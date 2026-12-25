@@ -114,11 +114,11 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
       bounds: { x: 80, y: 80, width: 1080, height: 660 },
     });
     const root = page.locator('.workspace-window[data-preset="logs"]').filter({ visible: true }).last();
-    const selector = root.locator(".logs-scope-select");
-    await expect(selector).toBeVisible();
-    await expect(selector.locator("option")).toHaveText(["Project", "Global"]);
+    const scopes = root.locator("[data-log-scope]");
+    const chosen = root.locator('[data-log-scope][aria-pressed="true"]');
+    await expect(scopes).toHaveText(["Project logs", "gwt logs"]);
     // A preceding theme run can reuse the singleton with Global selected.
-    await selector.selectOption("project");
+    await scopes.first().click();
     await root.getByRole("button", { name: "Refresh logs", exact: true }).click();
     await root.locator(".logs-search-input").fill(marker);
     const rows = root.locator(".logs-entry");
@@ -148,7 +148,7 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
     await expect(root).not.toContainText(`${marker}-foreign-live`);
     await expect(root).not.toContainText(`${marker}-global-live`);
 
-    await selector.selectOption("global");
+    await scopes.last().click();
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText(globalMessage);
     await expect(root).not.toContainText(projectMessage);
@@ -160,7 +160,7 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
     await expect(rows.first()).toContainText(`${marker}-global-live`);
     await expect(root).not.toContainText(`${marker}-project-live`);
     await expect(root).not.toContainText(`${marker}-foreign-live`);
-    await expect(selector).toHaveValue("global");
+    await expect(chosen).toHaveText("gwt logs");
 
     const search = root.locator(".logs-search-input");
     await search.fill(`${marker}-retained-`);
@@ -202,7 +202,7 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
       await expect(rows).toHaveCount(1000);
       await expect(search).toHaveValue(`${marker}-retained-`);
       await expect(search).toBeFocused();
-      await expect(selector).toHaveValue("global");
+      await expect(chosen).toHaveText("gwt logs");
     }
     expect(await page.evaluate(() => (window as any).__logsErrorExecuted)).toBeUndefined();
     await page.evaluate(({ id, marker }) => {
@@ -219,7 +219,7 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
     await expect(root.locator(".logs-status")).not.toHaveClass(/error/);
     await expect(search).toBeFocused();
     // SPEC #5016 LOGSNAP: equal-valued snapshots settle each reload and
-    // retain the selected entry even when a newer entry becomes available.
+    // keep the open record even when a newer entry becomes available.
     for (let receipt = 0; receipt < 2; receipt++) {
       await root.getByRole("button", { name: "Refresh logs", exact: true }).click();
       await search.focus();
@@ -232,11 +232,12 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
         }));
       }, { id: windowId, marker });
       await expect(rows).toHaveCount(2);
-      await expect(root.locator('.logs-entry[aria-current="true"]')).toContainText(`${marker}-retained-10001003`);
+      if (receipt === 0) await rows.last().locator(".logs-entry-main").click();
+      await expect(root.locator(".logs-entry.selected")).toContainText(`${marker}-retained-10001003`);
       await expect(root.locator(".logs-status")).toHaveText("2 visible / 2 total");
       await expect(search).toHaveValue(`${marker}-retained-`);
-      await expect(search).toBeFocused();
-      await expect(selector).toHaveValue("global");
+      if (receipt > 0) await expect(search).toBeFocused();
+      await expect(chosen).toHaveText("gwt logs");
     }
     await search.hover();
     await page.screenshot({ path: testInfo.outputPath("logs-scope.png") });

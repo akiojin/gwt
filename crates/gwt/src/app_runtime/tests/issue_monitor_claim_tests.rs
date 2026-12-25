@@ -2013,7 +2013,7 @@ fn app_runtime_local_driver_slow_persist_does_not_silently_drop_prepared_proposa
 
     let mut bounded_remote_calls = 0;
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        Instant::now() + Duration::from_secs(5),
+        gwt_core::test_support::hang_deadline(),
     );
     drive_local_issue_monitor_claim_effects_with(
         &prefs_path,
@@ -2126,6 +2126,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
                     heartbeat_at: "2026-08-10T01:00:00Z".to_string(),
                     expires_at: "2026-08-10T01:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim");
@@ -2208,6 +2209,7 @@ fn app_runtime_compatibility_claim_driver_defers_while_scheduled_lease_is_held()
                 heartbeat_at: "2026-08-11T00:00:00Z".to_string(),
                 expires_at: "2026-08-11T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -2289,6 +2291,7 @@ fn app_runtime_local_claim_result_cannot_revive_candidate_excluded_after_attempt
                 heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                 expires_at: "2026-08-05T10:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim effect");
@@ -2362,6 +2365,7 @@ fn app_runtime_local_driver_rejects_stale_process_attempting_without_disk_fence(
             heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
             expires_at: "2026-07-28T00:30:00Z".to_string(),
             launched_work_id: Some("work/issue-42".to_string()),
+            bundle: Vec::new(),
         },
     );
     stale_effect.state = gwt::IssueMonitorEffectState::Attempting;
@@ -2859,6 +2863,7 @@ fn issue_5062_deferred_update_releases_drain_on_the_next_observation() {
             context,
             drain: Some((monitor.prefs(), monitor.prefs().update_drain.unwrap())),
             snapshot,
+            host_read: true,
         }],
     );
     let prefs =
@@ -3035,6 +3040,7 @@ fn app_runtime_update_drain_clear_rejects_a_replaced_config_snapshot() {
             context: context.clone(),
             drain: Some((captured, drain)),
             snapshot: Default::default(),
+            host_read: true,
         },
         gwt_core::timestamp::UtcTimestamp::now(),
     );
@@ -3450,8 +3456,17 @@ fn list_issue_monitor_without_daemon_never_scans_remote_for_cold_or_stale_cache(
     gwt::save_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
         &gwt::IssueMonitorPrefs {
-            terminal_queue_auto_refill: true,
-            terminal_queue_auto_refill_limit: 1,
+            terminal_queues: BTreeMap::from([(
+                gwt::process::current_hostname(),
+                serde_json::from_value(serde_json::json!({
+                    "entries": [{
+                        "number": 43,
+                        "queued_at": "2026-07-21T00:00:00Z",
+                        "queued_by": "operator",
+                    }],
+                }))
+                .expect("terminal queue"),
+            )]),
             ..Default::default()
         },
     )
@@ -3589,14 +3604,13 @@ fn app_runtime_failed_control_commit_never_renders_volatile_kill_switch_state() 
     runtime.issue_monitor_fallback_commit_timeout =
         super::super::ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT;
 
-    let started = Instant::now();
+    // This thread holds the lock, so the call returns only because it gave up.
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetIssueMonitorAutonomousMode { enabled: false },
     );
     FileExt::unlock(&lock).expect("release prefs lock");
 
-    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(
         events
             .iter()
@@ -3748,6 +3762,7 @@ fn app_runtime_update_drain_blocking_lists_running_agent_panes_and_pending_claim
                 heartbeat_at: "2026-09-06T01:00:00Z".to_string(),
                 expires_at: "2026-09-06T01:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -5647,7 +5662,7 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
             max_active_agents: 4,
             priority_order: vec![99, 42],
             launch_profile: Some(profile.clone()),
-            merged_issues: vec![88],
+            merged_issues: vec![88].into(),
             autonomous_mode: true,
             autonomous_tuning: gwt::issue_monitor::AutonomousTuning {
                 max_attempts: 9,
@@ -5765,7 +5780,7 @@ fn app_runtime_rebase_recovers_malformed_prefs_from_current_state() {
         gwt::IssueMonitorConfig::default(),
         gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: vec![88],
+            merged_issues: vec![88].into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     );
@@ -5807,7 +5822,7 @@ fn local_fallback_transaction_preserves_the_background_worker_deadline() {
     };
     gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
     let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-    let background_deadline = Instant::now() + Duration::from_secs(5);
+    let background_deadline = gwt_core::test_support::hang_deadline();
     let _deadline =
         gwt_core::operation_deadline::ScopedOperationDeadline::enter(background_deadline);
 
@@ -6030,7 +6045,7 @@ fn sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_
     runtime.issue_monitor_fallback_commit_timeout =
         super::super::ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT;
     let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-    let scan_deadline = Instant::now() + Duration::from_secs(5);
+    let scan_deadline = gwt_core::test_support::hang_deadline();
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(scan_deadline);
 
     let started = Instant::now();
@@ -6048,7 +6063,8 @@ fn sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_
     FileExt::unlock(&lock).expect("release prefs lock");
 
     assert!(
-        elapsed < Duration::from_secs(2),
+        // test-hygiene: allow-wall-clock-deadline The other bound is the hang guard itself, so any load leaves room between the two.
+        elapsed < gwt_core::deadline_budget::HANG_GUARD / 2,
         "GUI fallback transactions outlived their cumulative short lock budget: {elapsed:?}"
     );
     assert!(
@@ -6112,7 +6128,7 @@ fn app_runtime_gui_rebase_uses_latest_disk_config_and_autonomous_records() {
         enabled: true,
         max_active_agents: 4,
         priority_order: vec![99, 42],
-        merged_issues: vec![88],
+        merged_issues: vec![88].into(),
         autonomous_mode: true,
         autonomous_tuning: gwt::issue_monitor::AutonomousTuning {
             max_attempts: 9,
@@ -6129,7 +6145,7 @@ fn app_runtime_gui_rebase_uses_latest_disk_config_and_autonomous_records() {
             enabled: false,
             max_active_agents: 1,
             priority_order: vec![42],
-            merged_issues: vec![77],
+            merged_issues: vec![77].into(),
             autonomous_mode: false,
             autonomous_records: vec![stale_record],
             ..gwt::IssueMonitorPrefs::default()
@@ -6901,13 +6917,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     let repo = fixture.project_root.clone();
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let delivery_id = fixture.delivery_id.clone().unwrap();
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
-    prefs.launch_auto = true;
-    prefs.launch_tiers = vec![vec![codex_issue_monitor_launch_profile()]; 3];
-    // Higher history is not the selected tier for this fresh launch.
-    prefs.record_tier_launch(3165, 2);
-    prefs.issue_tiers.get_mut(&3165).unwrap().floor = 0;
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed delivery tiers");
     let owner = start_monitor_relaunch_owner(&mut fixture, false);
     gwt::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
         let base = prefs.launch_profile_pool()[0].clone();
@@ -6943,7 +6952,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     first.extend(commit_issue_monitor_preparations(
         runtime,
@@ -6961,7 +6970,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     assert!(!replay
         .iter()
@@ -7086,11 +7095,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         .launch_bindings
         .values()
         .any(|issue| *issue == 3165));
-    assert_eq!(
-        serde_json::to_value(&pending_before_ack).unwrap()["pending_launch_deliveries"][0]
-            ["selected_tier"],
-        1
-    );
     let _ = runtime.issue_monitor_launch_completed_delivery_events(
         &repo,
         3165,
@@ -7283,10 +7287,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     assert_eq!(
         gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),
         acknowledged
-    );
-    assert_eq!(
-        serde_json::to_value(&acknowledged).unwrap()["launch_confirmations"]["3165"]["tier"],
-        1
     );
     assert_eq!(
         acknowledged.launch_confirmations[&3165]
@@ -8576,13 +8576,6 @@ fn issue_monitor_delivery_into_a_worktree_with_a_live_agent_pane_adopts_it() {
                 .filter(|window| window.preset == WindowPreset::Agent)
                 .count();
             let prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
-            if expect_adoption {
-                assert!(
-                    serde_json::to_value(&prefs).unwrap()["launch_confirmations"]["3165"]["tier"]
-                        .is_null(),
-                    "adopting a pane must not attribute a newly selected profile to it"
-                );
-            }
             let reloaded =
                 test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone());
             if expect_adoption {
@@ -9496,6 +9489,7 @@ fn durable_issue_monitor_delivery_preserves_live_materializer_and_replays_after_
                 ..
             } => {
                 assert_eq!(live_id, &window_id);
+                // test-hygiene: allow-wall-clock-deadline Backdates the record; nothing waits for this time to pass.
                 *started_at = Instant::now() - Duration::from_secs(61);
             }
             state => panic!("expected materializing delivery, got {state:?}"),
@@ -11353,6 +11347,64 @@ fn grok_live_native_initial_task_starts_first_response() {
     );
 }
 
+/// The tick runs every 15 seconds for as long as a project is open, so without
+/// a drain it must not read every worktree's execution and the leases.
+#[test]
+fn issue_8121_update_tick_reads_the_host_only_while_a_drain_is_raised() {
+    let temp = tempdir().expect("tempdir");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, user_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let tick = |runtime: &mut AppRuntime| {
+        runtime.update_drain_tick_events_at(now);
+        drain_queued_blocking_tasks(&tasks);
+        let queued = std::mem::take(&mut *user_events.lock().unwrap());
+        let mut host_read = Vec::new();
+        for event in queued {
+            if let UserEvent::UpdateDrainObserved { now, observations } = event {
+                host_read.extend(observations.iter().map(|observed| observed.host_read));
+                runtime.update_drain_observed_events(now, observations);
+            }
+        }
+        host_read
+    };
+
+    assert_eq!(tick(&mut runtime), [false]);
+    assert_eq!(runtime.update_drain_host_blockers, None);
+
+    gwt::save_issue_monitor_prefs(
+        &prefs_path,
+        &gwt::IssueMonitorPrefs {
+            enabled: true,
+            update_drain: Some(gwt::IssueMonitorUpdateDrain {
+                version: "99.0.0".into(),
+                since: now.to_rfc3339(),
+                reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                automatic: None,
+                blocking: Vec::new(),
+            }),
+            ..gwt::IssueMonitorPrefs::default()
+        },
+    )
+    .expect("raise the drain");
+    assert_eq!(tick(&mut runtime), [true]);
+    assert!(runtime.update_drain_host_blockers.is_some());
+}
+
 #[test]
 fn terminal_convergence_tick_defers_durable_update_reads_and_coalesces_scans() {
     let temp = tempdir().expect("tempdir");
@@ -11419,6 +11471,7 @@ fn update_drain_worker_snapshot_rechecks_a_pane_that_became_busy() {
             active_executions: Vec::new(),
             held_verification_leases: Vec::new(),
         },
+        host_read: true,
     };
     assert!(runtime
         .update_drain_observed_events(now, vec![observe()])

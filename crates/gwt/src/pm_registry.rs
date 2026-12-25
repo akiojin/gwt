@@ -14,6 +14,7 @@
 //! stays testable without a running pane.
 
 mod machine_settings;
+pub mod messages;
 
 pub(crate) use machine_settings::{
     has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
@@ -26,12 +27,39 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::environment_choice::ProjectManagerPlace;
+pub use crate::environment_choice::ProjectManagerRuns;
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
+
 /// Bootstrap prompt: invokes the materialized gwt-pm guidance skill.
 ///
 /// Issue #3965: the restore path rebuilds a launch config from structured
 /// `Session` fields, so it re-applies this shared value rather than recovering it
 /// out of the persisted `launch_args`.
 pub const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
+
+/// The same for tools that do not open a skill by `$name`.
+const PM_BOOTSTRAP_REQUEST: &str =
+    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as the PM it describes.";
+
+pub fn pm_bootstrap_prompt(agent_id: &gwt_agent::AgentId) -> &'static str {
+    use gwt_agent::AgentId;
+    match agent_id {
+        AgentId::OpenCode | AgentId::OpenClaw | AgentId::Hermes => PM_BOOTSTRAP_REQUEST,
+        _ => PM_BOOTSTRAP_PROMPT,
+    }
+}
+
+/// Whether a conversation turn is only gwt starting the PM.
+pub fn is_pm_bootstrap_prompt(text: &str) -> bool {
+    [PM_BOOTSTRAP_PROMPT, PM_BOOTSTRAP_REQUEST]
+        .into_iter()
+        .filter_map(|start| text.strip_prefix(start))
+        .any(|rest| rest.is_empty() || rest.starts_with(PM_HANDOVER))
+}
+
+/// Follows the bootstrap prompt of a PM that takes over from another tool's.
+const PM_HANDOVER: &str = "\n\nYou take over from a Project Manager that ran on ";
 
 /// Issue #3632 FR-1/FR-2/FR-3 (user ruling 2026-08-17): how every prompt gwt
 /// injects into the resident PM must end.
@@ -72,6 +100,17 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
 /// Keep saved request reconciliation visible in wakes and forced PM cycles.
 pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
+
+/// Issue #8526: only the PM's or a person's queueing starts an Issue, so one
+/// whose work failed waits until the PM decides. The Stop-gate continuation carries this; the PTY
+/// wake prompts have no room for it and name the Issue as `assign:N` instead.
+pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
+    "Each `assignment_waits` Issue waits for you: read `issue.monitor.schedule.read`, then queue it again with `issue.monitor.queue.push` when it should start.";
+
+/// A project opened for the first time starts nothing until the user agrees to
+/// the order the PM proposes.
+pub const PM_FIRST_ORDER_WAKE_CLAUSE: &str =
+    "Nothing starts here until the user agrees to the first order: read `issue.monitor.start_gate.read`, and unless the question already waits, ask with `issue.monitor.first_order.propose`.";
 
 /// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
 /// and subscribe-ordering reminder for the Stop-gate continuation. The
@@ -188,15 +227,221 @@ pub const PM_LOOP_INTERVAL_DEFAULT_SECS: u64 = 60;
 /// contract for preventing a runaway resident loop.
 pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 
-/// Agents that can resolve the `$gwt-pm` bootstrap prompt.
+/// Agents that find the `gwt-pm` skill, take gwt's hooks and can go on by
+/// themselves at the end of a turn.
 ///
-/// Managed assets only reach agents with a skills mirror, and `pm_guidance`
-/// writes the `.claude` and `.codex` mirrors. Grok consumes the existing
-/// Claude-compatible target rather than inventing a third mirror. Launching
-/// the PM as any other agent would hand it a prompt that resolves to nothing —
-/// the exact failure the T-052 materialization fix removed, reintroduced
-/// through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
+/// Each reads the skill from its own mirror (`ManagedAssetTarget::skills_root`);
+/// Grok uses the Claude Code one. Launching the PM as any other agent would hand
+/// it a prompt that resolves to nothing, the exact failure the T-052
+/// materialization fix removed, reintroduced through configuration.
+pub const PM_SUPPORTED_AGENTS: &[&str] =
+    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
+
+/// The Project Manager always works at this level (Issue #9052).
+pub(crate) const PM_LEVEL: crate::agent_names::Proficiency =
+    crate::agent_names::Proficiency::Level3;
+
+/// The tools the Project Manager can start on, in the machine's order. While
+/// no order was saved, the tool saved for the Project Manager comes first. The
+/// tools that offer no Level 3 model are left out unless there is no other.
+fn project_manager_tools(store: &crate::execution_environments::Store, saved: &str) -> Vec<String> {
+    let (ordered, list) = store.pm_list();
+    let mut tools: Vec<String> = Vec::new();
+    for environment in list {
+        let tool = &environment.via_tool;
+        if pm_agent_is_supported(tool) && !tools.contains(tool) {
+            tools.push(tool.clone());
+        }
+    }
+    if !ordered {
+        tools.sort_by_key(|tool| tool != saved);
+    }
+    let offers = |tool: &String| matches!(model_for(tool, PM_LEVEL), RankedModel::Model(_));
+    if tools.iter().any(offers) {
+        tools.retain(offers);
+    }
+    if tools.is_empty() {
+        tools.push(saved.to_string());
+    }
+    tools
+}
+
+/// Whether the Project Manager may run on `tool`.
+pub(crate) fn project_manager_can_use(saved: &str, tool: &str) -> bool {
+    crate::execution_environments::load().is_ok_and(|store| {
+        project_manager_tools(&store, saved)
+            .iter()
+            .any(|own| own == tool)
+    })
+}
+
+/// A place for the Project Manager, as its launch needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectManagerSeat {
+    pub tool: String,
+    /// The contract, where gwt keeps the tool's.
+    pub account: Option<String>,
+    /// Percent left there, where it is known.
+    pub left: Option<f32>,
+}
+
+impl From<ProjectManagerPlace> for ProjectManagerSeat {
+    fn from(place: ProjectManagerPlace) -> Self {
+        Self {
+            left: place.room.map(|room| room.left),
+            tool: place.tool,
+            account: place.account,
+        }
+    }
+}
+
+/// Where the Project Manager of `project_root` starts now. `running` is where
+/// its conversation is, which it keeps while that has room left.
+pub fn project_manager_place(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+) -> ProjectManagerSeat {
+    project_manager_choice(project_root, saved, running).map_or_else(
+        || ProjectManagerSeat {
+            tool: saved.to_string(),
+            account: None,
+            left: None,
+        },
+        |(place, _)| place.into(),
+    )
+}
+
+/// Where the Project Manager goes on between two replies, because little is
+/// left where it is `running`, and whether that still has room for a reply.
+/// `None` while it stays, also when no other place can take it.
+pub fn project_manager_next_place(
+    project_root: &Path,
+    saved: &str,
+    running: &ProjectManagerRuns,
+) -> Option<(ProjectManagerSeat, bool)> {
+    let (next, places) = project_manager_choice(project_root, saved, Some(running))?;
+    if running.is_on(&next) || next.room.is_some_and(|room| room.left <= 0.0) {
+        return None;
+    }
+    let one_more_reply = !running.lowered
+        && places
+            .iter()
+            .filter(|place| running.is_on(place))
+            .all(crate::environment_choice::has_room_for_a_reply);
+    Some((next.into(), one_more_reply))
+}
+
+fn project_manager_choice(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
+    let store = crate::execution_environments::load().ok()?;
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+        project_root,
+    ))
+    .unwrap_or_default();
+    let store = store.used_by(&prefs);
+    let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
+    loop {
+        let chosen =
+            crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
+        // Only a move needs its sign-in confirmed; that may ask the tool.
+        let signed_in = running.is_none_or(|running| running.is_on(&chosen))
+            || chosen.account.as_deref().is_none_or(|id| {
+                store
+                    .account(id)
+                    .is_some_and(|account| crate::account_homes::pool_sign_in(account).is_some())
+            });
+        if signed_in || places.len() == 1 {
+            return Some((chosen, places));
+        }
+        places.retain(|place| *place != chosen);
+    }
+}
+
+/// Every contract of the tools the Project Manager can use, in the machine's
+/// order, with what is left for its model.
+pub(crate) fn project_manager_places(
+    store: &crate::execution_environments::Store,
+    saved: &str,
+    holds: &std::collections::BTreeMap<String, String>,
+) -> Vec<ProjectManagerPlace> {
+    use crate::environment_choice::Room;
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let rows = crate::usage_reading::accounts();
+    let mut places = Vec::new();
+    for tool in project_manager_tools(store, saved) {
+        let held = holds
+            .get(&tool)
+            .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
+            .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
+            .map(|until| Room {
+                left: 0.0,
+                spare: -100.0,
+                resets_at: Some(until),
+            });
+        let model = match model_for(&tool, PM_LEVEL) {
+            RankedModel::Model(model) => Some(model),
+            _ => None,
+        };
+        let accounts = store.accounts_without_extra_charge(&tool);
+        if accounts.is_empty() {
+            let room = held.or_else(|| {
+                // Its own sign-in is not known here, so the contract new work
+                // would take stands for it.
+                let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
+                let model = model.as_deref()?;
+                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
+            });
+            places.push(ProjectManagerPlace {
+                tool,
+                account: None,
+                room,
+            });
+            continue;
+        }
+        for account in accounts {
+            let room = held.or_else(|| {
+                crate::usage_reading::room_of(&rows, &tool, account, model.as_deref()?, now)
+            });
+            places.push(ProjectManagerPlace {
+                tool: tool.clone(),
+                account: Some(account.to_string()),
+                room,
+            });
+        }
+    }
+    // The user's one order goes across the tools.
+    places.sort_by_key(|place| store.place_in_order(&place.tool, place.account.as_deref()));
+    places
+}
+
+/// What a Project Manager is told when its conversation could not come along
+/// to another tool. Everything it decided is on record by its own rules, so it
+/// is pointed there.
+/// The PM over all projects keeps no plan or Issue queue of its own; its record
+/// is the projects and the conversation.
+pub fn pm_handover_prompt(
+    agent_id: &gwt_agent::AgentId,
+    before: &str,
+    session_id: &str,
+    over_all_projects: bool,
+) -> String {
+    let start = pm_bootstrap_prompt(agent_id);
+    let records = if over_all_projects {
+        "`pm.projects` and `pm.conversation.list`"
+    } else {
+        "`pm.request_tasks.read`, `pm.plan.status`, `pm.report.list` and `issue.monitor.status`"
+    };
+    format!(
+        "{start}{PM_HANDOVER}{before} (gwt Session {session_id}) and whose conversation cannot be continued here. Before you \
+         answer or start anything, read {records}, and `handover.read` for what was said there \
+         last, and go on from what they say. Do not ask \
+         the user again for what is recorded there."
+    )
+}
 
 pub fn pm_agent_is_supported(agent_id: &str) -> bool {
     PM_SUPPORTED_AGENTS.contains(&agent_id)
@@ -273,18 +518,16 @@ impl PmSettings {
     /// Resolve NEW tuning identically for the GUI draft and its owner fence.
     /// The saved PM profile and its CAS revision remain project-specific.
     pub fn launch_profile_with_agent_defaults(&self, project_root: &Path) -> PmLaunchProfile {
-        let mut profile = self.launch_profile_or_default();
-        if let Some(defaults) = crate::load_issue_monitor_prefs(
+        let mut profile = self.launch_profile_or_default().normalized();
+        if let Ok(prefs) = crate::load_issue_monitor_prefs(
             &crate::issue_monitor_prefs_path_for_repo_path(project_root),
-        )
-        .ok()
-        .and_then(|prefs| {
-            prefs.launch_profile_pool().into_iter().find(|candidate| {
+        ) {
+            if let Some(defaults) = prefs.launch_profile_pool().into_iter().find(|candidate| {
                 gwt_agent::resolve_agent_id(&candidate.agent_id)
                     == gwt_agent::resolve_agent_id(&profile.agent_id)
-            })
-        }) {
-            profile = profile.with_agent_defaults(&defaults);
+            }) {
+                profile = profile.with_agent_defaults(&defaults);
+            }
         }
         profile.normalized()
     }
@@ -325,27 +568,50 @@ impl PmLaunchProfile {
         self
     }
 
-    /// Issue #7647 (SPEC #7007 item 26): the reasoning level and speed of the
-    /// agent serving as Project Manager, mapped to this profile's tool the way
-    /// an implementation session maps them. The dedicated PM's reasoning
-    /// comes exclusively from Traits, including a deliberate reset to Auto.
-    pub fn with_traits(mut self, traits: &crate::agent_names::AgentTraits) -> Self {
-        if traits.dedicated_pm {
-            self.reasoning = None;
+    /// The profile the Project Manager starts with on `tool` (Issue #9052,
+    /// launch-resolver FR-022): its Level 3 model and the reasoning of design
+    /// work, both chosen by gwt, and the speed of the agent serving as Project
+    /// Manager. A saved model or reasoning stays saved and is not read.
+    pub fn for_project_manager(
+        mut self,
+        tool: &str,
+        traits: Option<&crate::agent_names::AgentTraits>,
+    ) -> Self {
+        if gwt_agent::resolve_agent_id(&self.agent_id) != gwt_agent::resolve_agent_id(tool) {
+            // The version and the speed were saved for the other tool.
+            self = Self {
+                agent_id: tool.to_string(),
+                ..Self::default()
+            };
         }
+        self.model = match model_for(tool, PM_LEVEL) {
+            RankedModel::Model(model) => Some(model),
+            // Only where no environment of the machine offers the level. The
+            // Session records it.
+            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+        };
         let mut candidate = crate::IssueMonitorLaunchProfile {
             model: self.model.clone(),
-            reasoning: self.reasoning.clone(),
             codex_speed: self.codex_speed.unwrap_or_default(),
             fast_mode: self.fast_mode.unwrap_or(false),
-            ..crate::IssueMonitorLaunchProfile::for_tool(&self.agent_id)
+            ..crate::IssueMonitorLaunchProfile::for_tool(tool)
         };
-        crate::launch_wizard::apply_agent_traits(&mut candidate, traits);
-        self.reasoning = candidate.reasoning;
-        if traits.speed.is_some() {
+        crate::launch_wizard::apply_reasoning(
+            &mut candidate,
+            crate::agent_names::TraitReasoningLevel::High,
+        );
+        self.reasoning = candidate.reasoning.take();
+        if let Some(traits) = traits.filter(|traits| traits.speed.is_some()) {
+            crate::launch_wizard::apply_agent_speed(&mut candidate, traits);
             self.codex_speed = Some(candidate.codex_speed);
-            self.fast_mode = Some(candidate.fast_mode);
         }
+        let allowed =
+            crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+        crate::execution_environments::hold_paid_speed(&mut candidate, allowed);
+        self.fast_mode = self
+            .fast_mode
+            .map(|_| candidate.fast_mode)
+            .or(candidate.fast_mode.then_some(true));
         self
     }
 
@@ -1086,6 +1352,16 @@ fn finish_pm_delivery_receipt_unlocked(
                 ))
             }
         }
+    }
+    // Under the lock both share, so a cancellation and this acknowledgement
+    // cannot both win. The caller then keeps the prompt from its agent.
+    if status == PmDeliveryReceiptStatus::Verified
+        && messages::cancelled_pm_message(path, operation_id)?.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the PM cancelled this message before it was delivered",
+        ));
     }
     let terminal = PmDeliveryReceipt {
         operation_id: operation_id.to_string(),
@@ -7527,7 +7803,7 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "opencode", "hermes", "copilot", ""] {
+        for agent_id in ["gemini", "copilot", "custom", ""] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {

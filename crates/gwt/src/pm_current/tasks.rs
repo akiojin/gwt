@@ -205,8 +205,9 @@ pub(super) fn load(repo: &Path) -> PmTaskOverview {
     };
     let unfinished =
         |status: TaskStatus| !matches!(status, TaskStatus::Completed | TaskStatus::Cancelled);
-    // Count direct children before the preview limit; cancellation does not
-    // satisfy a parent's completion conditions and grandchildren are separate.
+    // Count direct children before the preview limit. A cancelled child is not
+    // progress: its parent still needs its own review and evidence.
+    // Grandchildren are separate.
     let mut child_progress: HashMap<&str, PmTaskChildProgress> = HashMap::new();
     for task in state.tasks.values() {
         if let Some(parent) = task.parent_id.as_deref() {

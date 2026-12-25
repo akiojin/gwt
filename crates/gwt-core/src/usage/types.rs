@@ -35,6 +35,14 @@ pub enum UsageProvider {
     OpenClaw,
     /// No usage source of its own yet: reported as [`UsageState::Unknown`].
     Hermes,
+    /// `muse usage` exists, but its output format is undocumented (Issue
+    /// #9054): reported as [`UsageState::Unknown`].
+    MuseCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    QwenCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    #[serde(rename = "zcode")]
+    ZCode,
 }
 
 impl UsageProvider {
@@ -49,6 +57,9 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse_code",
+            UsageProvider::QwenCode => "qwen_code",
+            UsageProvider::ZCode => "zcode",
         }
     }
 
@@ -64,6 +75,9 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse",
+            UsageProvider::QwenCode => "qwen",
+            UsageProvider::ZCode => "zcode",
         }
     }
 }
@@ -312,6 +326,9 @@ pub struct SessionUsage {
     pub session_id: String,
     pub provider: UsageProvider,
     pub model: Option<String>,
+    /// The model asked for, when the session runs another one (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substituted_for: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -450,6 +467,9 @@ mod tests {
             // SPEC #7347: every built-in agent has a provider row.
             (UsageProvider::OpenCode, "opencode", "opencode"),
             (UsageProvider::OpenClaw, "openclaw", "openclaw"),
+            (UsageProvider::MuseCode, "muse_code", "muse"),
+            (UsageProvider::QwenCode, "qwen_code", "qwen"),
+            (UsageProvider::ZCode, "zcode", "zcode"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);
@@ -616,6 +636,7 @@ mod tests {
                 session_id: "s1".into(),
                 provider: UsageProvider::ClaudeCode,
                 model: Some("claude-opus-4-7".into()),
+                substituted_for: None,
                 input_tokens: 10,
                 output_tokens: 5,
                 total_tokens: 15,

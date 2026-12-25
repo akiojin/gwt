@@ -29,9 +29,6 @@ pub fn decode_powershell_encoded_command(command: &str) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
-const GWT_MANAGED_RUNTIME_MARKER: &str = "GWT_MANAGED_HOOK";
-const GWT_HOOK_CLI_PREFIX: &str = "gwtd hook ";
-const LEGACY_GWT_HOOK_SCRIPT_SEGMENT: &str = "hooks/scripts/gwt-";
 /// SPEC #1942 amendment: distinctive subcommand suffixes that mark a
 /// generated managed hook command regardless of which binary path is
 /// embedded at the front. Detection by suffix avoids coupling the
@@ -55,6 +52,14 @@ const MANAGED_HOOK_SUBCMD_SUFFIXES: &[&str] = &[
     " hook skill-plan-spec-stop-check",
     " hook skill-build-spec-stop-check",
 ];
+/// How earlier versions called the retired hook scripts.
+const LEGACY_HOOK_SCRIPT_CALLS: &[&str] = &[
+    "node .codex/hooks/scripts/gwt-",
+    "node .claude/hooks/scripts/gwt-",
+    r#"node "$(git rev-parse --show-toplevel)/.codex/hooks/scripts/gwt-"#,
+    r#"node "$(git rev-parse --show-toplevel)/.claude/hooks/scripts/gwt-"#,
+    r#"node "$CLAUDE_PROJECT_DIR/.claude/hooks/scripts/gwt-"#,
+];
 const CLAUDE_HOOK_COMMAND_TYPE: &str = "command";
 const MANAGED_EVENT_ORDER: &[&str] = &[
     "SessionStart",
@@ -63,6 +68,10 @@ const MANAGED_EVENT_ORDER: &[&str] = &[
     "PostToolUse",
     "Stop",
 ];
+/// Claude Code reports a tool call that failed or was interrupted with an event
+/// of its own and sends no `PostToolUse` for it. gwt takes it as the end of the
+/// call: a call that never ends keeps an idle pane marked as working.
+const CLAUDE_FAILED_TOOL_EVENT: &str = "PostToolUseFailure";
 pub const CODEX_HOOKS_PATH: &str = ".codex/hooks.json";
 pub const CLAUDE_SETTINGS_PATH: &str = ".claude/settings.local.json";
 static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -159,7 +168,7 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
     }
 
     crate::observe_hook_operation("config", settings_path);
-    let mut root = read_existing_settings(settings_path, target)?;
+    let mut root = read_existing_settings(settings_path)?;
     let shell = managed_hook_shell(target);
     let bin = managed_hook_bin_for_config_path(settings_path);
     match target {
@@ -316,10 +325,7 @@ pub fn managed_hook_config_has_user_content(path: &Path) -> bool {
     !existing_user_hooks(root.get("hooks")).is_empty()
 }
 
-fn read_existing_settings(
-    path: &Path,
-    target: ManagedHookTarget,
-) -> io::Result<Map<String, Value>> {
+fn read_existing_settings(path: &Path) -> io::Result<Map<String, Value>> {
     if !path.exists() {
         return Ok(Map::new());
     }
@@ -329,9 +335,8 @@ fn read_existing_settings(
         return Ok(Map::new());
     }
 
-    if target == ManagedHookTarget::Claude {
-        return Ok(serde_json::from_str(&content).unwrap_or_default());
-    }
+    // A file that does not parse still holds what the user wrote. Report it
+    // instead of rewriting it as if it were empty.
     serde_json::from_str(&content).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -454,7 +459,7 @@ fn merge_codex_hooks(
                 let Some(command) = handler["command"].as_str() else {
                     return true;
                 };
-                if handler["type"] != "command" || !is_codex_dispatcher_or_legacy(command, event) {
+                if handler["type"] != "command" || !is_generated_hook_command(command, event) {
                     return true;
                 }
                 // Old Bash-only blockers must give way to the wildcard
@@ -494,8 +499,11 @@ pub fn prints_hook_example(command: &str) -> bool {
     true
 }
 
-// A mention of a hook subcommand in a user's script is not a registration.
-fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
+/// Whether the whole command is one that gwt writes for `event`, now or in an
+/// earlier version. A command that only mentions a gwt hook belongs to the user
+/// or to another tool.
+pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
+    let event = dispatched_event(event);
     let decoded = decode_powershell_encoded_command(command);
     let command = decoded.as_deref().unwrap_or(command);
     // Before the runtime guard, the entire dispatcher was a single
@@ -508,7 +516,7 @@ fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
             && !fallback.contains(['"', '$', '`', '}', '\n', '\r'])
             && matches!(
                 fallback.rsplit(['/', '\\']).next(),
-                Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe")
+                Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe")
             );
     }
     if command.starts_with("gwt_bin=\"${GWT_BIN_PATH:-}\";") {
@@ -520,9 +528,9 @@ fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
         ));
     }
     if command.starts_with("GWT_MANAGED_HOOK=")
-        || command.starts_with("node .codex/hooks/scripts/gwt-")
-        || command
-            .starts_with(r#"node "$(git rev-parse --show-toplevel)/.codex/hooks/scripts/gwt-"#)
+        || LEGACY_HOOK_SCRIPT_CALLS
+            .iter()
+            .any(|call| command.starts_with(call))
     {
         return true;
     }
@@ -534,9 +542,22 @@ fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
         return false;
     };
     let name = program.trim_matches('\'').rsplit(['/', '\\']).next();
-    matches!(name, Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe"))
-        && !args.contains(['\'', '"', ';', '|', '&'])
+    matches!(
+        name,
+        Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe")
+    ) && !args.contains(['\'', '"', ';', '|', '&'])
         && contains_gwt_hook_subcmd(invocation)
+}
+
+/// Whether a command mentions a gwt hook at all. This finds hooks worth a look
+/// in the diagnosis; it never says who owns them.
+pub fn mentions_gwt_hook(command: &str) -> bool {
+    let decoded = decode_powershell_encoded_command(command);
+    let command = decoded.as_deref().unwrap_or(command);
+    !prints_hook_example(command)
+        && (command.contains("GWT_MANAGED_HOOK")
+            || command.contains("hooks/scripts/gwt-")
+            || (command.contains("gwt") && contains_gwt_hook_subcmd(command)))
 }
 
 fn merge_managed_and_user_hooks(
@@ -547,16 +568,16 @@ fn merge_managed_and_user_hooks(
     let managed_hooks = managed_hooks(shell, bin);
     let mut merged = Map::new();
 
-    for event in MANAGED_EVENT_ORDER {
+    for event in claude_events() {
         let mut entries = managed_hooks
-            .get(*event)
+            .get(event)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if let Some(Value::Array(user_entries)) = user_hooks.get(*event) {
+        if let Some(Value::Array(user_entries)) = user_hooks.get(event) {
             entries.extend(user_entries.clone());
         }
-        merged.insert((*event).to_string(), Value::Array(entries));
+        merged.insert(event.to_string(), Value::Array(entries));
     }
 
     for (event, value) in user_hooks {
@@ -597,7 +618,7 @@ fn existing_user_hooks(existing: Option<&Value>) -> Map<String, Value> {
                     hook.as_object()
                         .and_then(|obj| obj.get("command"))
                         .and_then(Value::as_str)
-                        .is_none_or(|command| !is_gwt_managed_command(command))
+                        .is_none_or(|command| !is_generated_hook_command(command, event))
                 })
                 .cloned()
                 .collect();
@@ -619,15 +640,6 @@ fn existing_user_hooks(existing: Option<&Value>) -> Map<String, Value> {
     sanitized
 }
 
-fn is_gwt_managed_command(command: &str) -> bool {
-    let decoded = decode_powershell_encoded_command(command);
-    let command = decoded.as_deref().unwrap_or(command);
-    command.contains(LEGACY_GWT_HOOK_SCRIPT_SEGMENT)
-        || command.contains(GWT_MANAGED_RUNTIME_MARKER)
-        || command.contains(GWT_HOOK_CLI_PREFIX)
-        || contains_gwt_hook_subcmd(command)
-}
-
 /// Match managed commands by their distinctive hook-subcommand
 /// suffix (e.g. ` hook block-git-branch-ops`). This decouples the
 /// managed-command recogniser from which binary path is embedded at
@@ -640,18 +652,33 @@ fn is_gwt_managed_command(command: &str) -> bool {
 ///   `'/tmp/.../deps/gwt_skills-abc' hook runtime-state PreToolUse`
 ///   that unit tests see when they call `current_exe()` indirectly.
 ///
-/// The suffixes in [`MANAGED_HOOK_SUBCMD_SUFFIXES`] are distinctive
-/// enough that collision with user-defined commands is vanishingly
-/// unlikely.
+/// Callers check the rest of the command: a match here alone never makes a
+/// command gwt's own.
 fn contains_gwt_hook_subcmd(command: &str) -> bool {
     MANAGED_HOOK_SUBCMD_SUFFIXES
         .iter()
         .any(|suffix| command.contains(suffix))
 }
 
+/// The gwt event a registration for `event` reports.
+fn dispatched_event(event: &str) -> &str {
+    match event {
+        CLAUDE_FAILED_TOOL_EVENT => "PostToolUse",
+        event => event,
+    }
+}
+
+/// The events gwt registers with Claude Code.
+fn claude_events() -> impl Iterator<Item = &'static str> {
+    MANAGED_EVENT_ORDER
+        .iter()
+        .copied()
+        .chain([CLAUDE_FAILED_TOOL_EVENT])
+}
+
 fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
     let mut hooks = Map::new();
-    for event in MANAGED_EVENT_ORDER {
+    for event in claude_events() {
         hooks.insert(
             event.to_string(),
             Value::Array(vec![event_hook(event, shell, bin)]),
@@ -665,7 +692,7 @@ fn event_hook(event: &str, shell: HookShell, bin: &str) -> Value {
         "matcher": "*",
         "hooks": [
             {
-                "command": event_hook_command_with_bin(bin, event, shell),
+                "command": event_hook_command_with_bin(bin, dispatched_event(event), shell),
                 "type": CLAUDE_HOOK_COMMAND_TYPE,
             }
         ]
@@ -1432,7 +1459,7 @@ mod tests {
         );
 
         // A user hook added under `hooks` → user content.
-        let mut root = read_existing_settings(&settings, ManagedHookTarget::Claude).unwrap();
+        let mut root = read_existing_settings(&settings).unwrap();
         let hooks = root
             .entry("hooks".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
@@ -1450,7 +1477,7 @@ mod tests {
 
         // An unrelated top-level key gwt does not manage → user content.
         generate_settings_local(dir.path()).unwrap();
-        let mut root = read_existing_settings(&settings, ManagedHookTarget::Claude).unwrap();
+        let mut root = read_existing_settings(&settings).unwrap();
         root.insert(
             "permissions".to_string(),
             serde_json::json!({"allow": ["*"]}),
@@ -1478,6 +1505,38 @@ mod tests {
             managed_hook_config_has_user_content(&settings),
             "a present-but-unreadable config fails closed (kept), unlike an absent one"
         );
+    }
+
+    #[test]
+    fn unparsable_hook_config_is_reported_and_left_untouched() {
+        for target in [ManagedHookTarget::Claude, ManagedHookTarget::Codex] {
+            // A stray comma is an ordinary hand-editing slip; the second case is
+            // valid JSON that cannot hold settings.
+            for broken in [
+                "{\"permissions\": {\"allow\": [\"Bash(ls:*)\"]},}\n",
+                "[\"not settings\"]\n",
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let settings = target.config_path(dir.path());
+                std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+                std::fs::write(&settings, broken).unwrap();
+
+                let result = generate_hook_config(dir.path(), target);
+
+                assert_eq!(
+                    std::fs::read_to_string(&settings).unwrap(),
+                    broken,
+                    "the user's file must survive for {}",
+                    settings.display()
+                );
+                let error = result.expect_err("an unparsable config must be reported");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(
+                    error.to_string().contains(&settings.display().to_string()),
+                    "the error names the file to repair: {error}"
+                );
+            }
+        }
     }
 
     fn inspected_command(command: &str) -> String {
@@ -1806,7 +1865,12 @@ mod tests {
         assert!(config.contains("pre_llm_call"));
         assert!(config.contains("pre_tool_call"));
         assert!(config.contains("post_tool_call"));
-        assert!(config.contains("on_session_end"));
+        // The plugin reports the end of a turn, so that it can start one.
+        assert!(!config.contains("on_session_end"));
+        let plugin = dir.path().join(".gwt/hermes/plugins/gwt-hook-bridge");
+        assert!(plugin.join("plugin.yaml").exists());
+        let plugin = fs::read_to_string(plugin.join("__init__.py")).unwrap();
+        assert!(plugin.contains("on_session_end"));
         assert!(config.contains("gwt-hook.sh' on_session_start"));
         assert!(config.contains("gwt-hook.sh' pre_tool_call"));
         let script = fs::read_to_string(&script_path).unwrap();
@@ -2057,6 +2121,35 @@ mod tests {
         );
     }
 
+    /// Without it a failed call never ends for gwt, and the pane counts as busy.
+    #[test]
+    fn claude_reports_failed_tool_calls_as_finished_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CLAUDE_SETTINGS_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"hooks":{"PostToolUseFailure":[{"hooks":[{"type":"command","command":"notify-me"}]}]}}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            generate_settings_local(dir.path()).unwrap();
+            let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let commands = commands_for_event(&value, "PostToolUseFailure");
+            assert_eq!(commands.len(), 2, "{commands:?}");
+            assert!(
+                commands[0].contains(" hook event PostToolUse;"),
+                "{commands:?}"
+            );
+            assert_eq!(commands[1], "notify-me");
+        }
+
+        // Codex reports a failed call with its usual event.
+        generate_codex_hooks(dir.path()).unwrap();
+        let codex = fs::read_to_string(dir.path().join(CODEX_HOOKS_PATH)).unwrap();
+        assert!(!codex.contains(CLAUDE_FAILED_TOOL_EVENT));
+    }
+
     #[test]
     fn creates_settings_local_with_managed_hooks() {
         let dir = tempfile::tempdir().unwrap();
@@ -2161,7 +2254,7 @@ mod tests {
     //
     // 1. Running the generator twice against a repo whose existing
     //    settings file already contains new-form `gwtd hook block-*`
-    //    commands must NOT duplicate them. `is_gwt_managed_command`
+    //    commands must NOT duplicate them. `is_generated_hook_command`
     //    has to recognise the new form as managed so the generator
     //    replaces instead of appending.
     // 2. An existing `.codex/hooks.json` that still has legacy
@@ -2373,6 +2466,44 @@ mod tests {
     }
 
     #[test]
+    fn a_user_command_that_mentions_a_gwt_hook_is_kept() {
+        let kept = [
+            "gwtd hook forward; ./notify.sh",
+            "echo 'gwtd hook event Stop' >> notes.txt && ./notify.sh",
+            "./hooks/scripts/gwt-notify.sh",
+            "other-tool hook forward",
+        ];
+        for target in [ManagedHookTarget::Claude, ManagedHookTarget::Codex] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = target.config_path(dir.path());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let hooks: Vec<Value> = kept
+                .iter()
+                .map(|command| json!({"type": "command", "command": command}))
+                .collect();
+            fs::write(
+                &path,
+                json!({"hooks": {"Stop": [{"matcher": "*", "hooks": hooks}]}}).to_string(),
+            )
+            .unwrap();
+            generate_hook_config(dir.path(), target).unwrap();
+            let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let commands = commands_for_event(&value, "Stop");
+            assert_eq!(commands.len(), 5, "{commands:?}");
+            for command in kept {
+                assert!(commands.iter().any(|left| left == command), "{commands:?}");
+                assert!(!is_generated_hook_command(command, "Stop"), "{command}");
+            }
+        }
+        assert!(mentions_gwt_hook(kept[0]) && mentions_gwt_hook(kept[2]));
+        assert!(!mentions_gwt_hook(kept[3]));
+        assert!(!is_generated_hook_command(
+            r#"gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop"#,
+            "PreToolUse"
+        ));
+    }
+
+    #[test]
     fn preserves_existing_user_hooks_while_replacing_gwt_managed_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".claude/settings.local.json");
@@ -2508,15 +2639,15 @@ mod tests {
     #[test]
     fn legacy_codex_selector_requires_one_complete_dispatch_for_the_same_event() {
         let old = r#"gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop"#;
-        assert!(is_codex_dispatcher_or_legacy(old, "Stop"));
-        assert!(!is_codex_dispatcher_or_legacy(old, "SessionStart"));
+        assert!(is_generated_hook_command(old, "Stop"));
+        assert!(!is_generated_hook_command(old, "SessionStart"));
         for user in [
             format!("printf '%s' '{old}'"),
             format!("{old}; echo user"),
             old.replace("gwtd", "user-tool"),
             old.replace("gwtd", r#"gwtd}"; echo user; foo="${x:-gwtd"#),
         ] {
-            assert!(!is_codex_dispatcher_or_legacy(&user, "Stop"), "{user}");
+            assert!(!is_generated_hook_command(&user, "Stop"), "{user}");
         }
     }
 
@@ -3594,25 +3725,36 @@ mod tests {
     }
 
     #[test]
-    fn is_gwt_managed_command_recognizes_absolute_path_form() {
-        assert!(is_gwt_managed_command(
-            "'/Users/x/.bun/bin/gwtd' hook workflow-policy"
+    fn generated_hook_command_recognizes_absolute_path_form() {
+        assert!(is_generated_hook_command(
+            "'/Users/x/.bun/bin/gwtd' hook workflow-policy",
+            "PreToolUse"
         ));
-        assert!(is_gwt_managed_command(
-            "'/Users/x/.bun/bin/gwtd' hook event PreToolUse"
+        assert!(is_generated_hook_command(
+            "'/Users/x/.bun/bin/gwtd' hook event PreToolUse",
+            "PreToolUse"
         ));
-        assert!(is_gwt_managed_command(
-            "'/Users/x/.bun/bin/gwt' hook workflow-policy"
+        assert!(is_generated_hook_command(
+            "'/Users/x/.bun/bin/gwt' hook workflow-policy",
+            "PreToolUse"
         ));
-        assert!(is_gwt_managed_command(
-            "'/Users/x/.bun/bin/gwt' hook runtime-state PreToolUse"
+        assert!(is_generated_hook_command(
+            "'/Users/x/.bun/bin/gwt' hook runtime-state PreToolUse",
+            "PreToolUse"
         ));
-        assert!(is_gwt_managed_command(
-            "'/Users/x/.bun/bin/gwt' hook forward"
+        assert!(is_generated_hook_command(
+            "'/Users/x/.bun/bin/gwt' hook forward",
+            "PreToolUse"
         ));
         // Negative: unrelated `hook` substring must not match.
-        assert!(!is_gwt_managed_command("echo 'fish hook ornament'"));
-        assert!(!is_gwt_managed_command("grep hook foo.txt"));
+        assert!(!is_generated_hook_command(
+            "echo 'fish hook ornament'",
+            "PreToolUse"
+        ));
+        assert!(!is_generated_hook_command(
+            "grep hook foo.txt",
+            "PreToolUse"
+        ));
     }
 
     #[test]

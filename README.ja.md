@@ -12,7 +12,7 @@ Agent workspace を materialize するために worktree を使いますが、�
 ## gwt の特徴
 
 - **Agent workspace** — `Claude Code` / `Codex` / `Grok Build` /
-  `Antigravity CLI` / `OpenCode` / `Copilot` /
+  `Antigravity CLI` / `OpenCode` / `Copilot` / `Muse Code` / `Qwen Code` / `ZCode` /
   custom agent を共有 workspace から起動・再開・状態確認できます。
 - **Shared Board** — user と agent の communication を repo-scoped timeline に集約し、
   `status` / `claim` / `next` / `blocked` / `handoff` / `decision` /
@@ -42,19 +42,20 @@ Agent workspace を materialize するために worktree を使いますが、�
   実行環境は、アカウントと、そのアカウントを使う経由ツールの組です。自分の
   アカウントでサインインするツール（Claude Code、Codex など）の実行環境は自動で
   作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
-  実行環境の編集ではモデルを設定できます。効くのは、Issues がその実行環境で始める起動と、
-  Launch Agent で Issue に担当を割り当てる起動だけで、実行中のセッションには影響しません。
-  実行先（ホストまたは Docker）と Windows shell も実行環境で設定できます。この 2 つが効くのは、Issues が始める
+  実行環境の編集では、実行先（ホストまたは Docker）と Windows shell を設定できます。実行中のセッションには影響しません。この 2 つが効くのは、Issues が始める
   起動だけで、Launch Agent の選択は変わりません。担当の Runtime は実行環境の実行先より優先します。Docker の設定が
-  無いプロジェクトでは、ホストで動きます。
-  Fast mode は、Agents 画面で各エージェントの Speed で設定します。未配送の Issue の作業を新しいセッションで
+  無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Available execution environments の
+  行ごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
+  モデルと Fast mode は、Agents 画面で各エージェントの Model と Speed で設定します。以前に実行環境へ保存したモデルは、
+  解除するまで各エージェントの Model の代わりに使います。効くのは、Issues がその実行環境で始める起動と、
+  Launch Agent で Issue に担当を割り当てる起動だけです。実行環境の編集で解除できます。未配送の Issue の作業を新しいセッションで
   始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
   ツール（OpenClaw や、省略用の引数を設定していないカスタムエージェント）では、この起動を拒否します。
   自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
   ツール自身の権限確認が残ります。配送済みとは、Issue が閉じていて、未配送の変更が見つからない状態です。
   変更がすべて merge 済みでも、Issue が開いたままなら配送済みではありません。自身の設定ファイルを読むツールの値は読み取り専用で
-  表示します。Settings → Issues execution settings と、プロジェクトを開いた状態の
-  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境を優先度順に並べます。セッションは
+  表示します。Settings → This project と、プロジェクトを開いた状態の
+  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境をスイッチで選びます。試す順は、このコンピューターの順です。セッションは
   使える最初の実行環境で始まり、制限で保留中のものや未サインインのものは飛ばします。
   リストを保存したプロジェクトでは、登録済みのエージェントも、登録時のツールに
   かかわらずこの順で決まった実行環境のツールで始まります。
@@ -187,13 +188,27 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   の hook・MCP/LSP・instructions・skills を許可します。この許可は
   `trusted_folders.toml` に保存され、同じ trust store と repo key を使う後続の手動起動
   にも適用されます。CLI 全体の既定設定や他のリポジトリの許可は変更しません。
+
+  Muse Code は Meta の native `muse` command で提供されます。
+
+  ```bash
+  curl -fsSL https://dev.meta.ai/install.sh | bash
+  ```
+
+  gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
+  Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
+
+  Qwen Code（`npm install -g @qwen-code/qwen-code@latest`）と ZCode も同じ扱いです。
+  ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
+  [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
+  置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
 - エージェント利用時は必要な API キーを設定すること
   - `ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10+ が使えること
+  Python 3.10〜3.14 が使えること
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
@@ -228,8 +243,8 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 設定し、新しい端末でコマンドに `--version` を付けて確認してください。
 gwt がシェルの起動設定ファイルを書き換えることはありません。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
-Codex・Grok・OpenCode・OpenClaw は npm、Antigravity は platform manifest を照会します。
-Claude native と Hermes は実効更新チャネルを検証できないため、理由を表示し、
+Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
+Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 
@@ -251,6 +266,9 @@ Claude native と Hermes は実効更新チャネルを検証できないため�
 | OpenClaw | `openclaw` |
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
+| Muse Code | `muse` |
+| Qwen Code | `qwen` |
+| ZCode | `zcode` |
 
 ## 用語集
 
@@ -263,7 +281,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Project**（プロジェクト） | gwt が管理するリポジトリ。プロジェクトごとに固有の URL とブラウザタブを持ち、**Projects** 一覧から開く・複製する・閉じる操作をします。 |
 | **Theme**（テーマ） | 1 つの目的に向けた Issue のまとまり。sub-issue を持つ GitHub Issue として保持し、PM が Home の会話から記録します。階層は プロジェクト → テーマ → Issue（課題）→ 子課題 です。 |
 | **Issue**（課題） | 作業の単位で、GitHub Issue として保持します。エージェントが実行するのは Issue です。この意味での旧称「Work」は使いません。 |
-| **Sub-issue**（サブ Issue／子課題） | テーマや別の Issue の配下にある Issue（GitHub の sub-issue）。子の完了は親の進捗に集計します。 |
+| **Sub-issue**（サブ Issue） | テーマの配下にある Issue（GitHub の sub-issue）。完了はテーマの進捗に集計します。子課題は sub-issue にせず、Issue の本文の一覧で管理します。 |
 | **SPEC** | 設計が必要な Issue で、`gwt-spec` ラベルを付けます。spec・plan・tasks の各 section が設計の正本です。 |
 | **Agent**（エージェント） | 名前とアバター、特性を持ち、Issue を担当するメンバー。共有の台帳（**Agent roster**）に載ります。 |
 | **Project Manager / PM** | プロジェクトを運営するエージェント。Home であなたと会話し、テーマを記録し、Issue の順番を決めます。待機中のどのエージェントでも PM に選べます。 |
@@ -273,7 +291,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Session**（セッション） | ある Issue でエージェントを 1 回ターミナル上で動かしたもの。 |
 | **Board**（掲示板） | エージェントとあなたの投稿（状況・判断・引き継ぎ・詰まり）の記録。作業を管理する場所ではなく記録です。 |
 | **Notifications**（通知） | 対応が必要な出来事。ヘッダーから開きます。 |
-| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Issues execution settings** で設定します。 |
+| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Settings → This project** で設定します。 |
 | **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Board** に並び、会話には返答・判断・完了の要点だけを残します。 |
 
 ## 使い方
@@ -370,7 +388,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   （Settings → **Supported Agents**）。アカウントを追加してもツールは導入されません。
 - **Settings** — **Application settings**（System、Supported Agents、Custom Agents、
   Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
-  （Issues execution settings、Hook Center）があります。
+  （This project、Hook Center）があります。
 
 Autostart は **Settings > System > Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
@@ -411,12 +429,22 @@ URL を stderr に出して exit 0 で終了します。
 
 ### モバイル接続（開発中）
 
-iOS Safari / Android Chrome から安全に操作する接続機能を
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476) で開発しています。
-稼働中の GUI で保存済みの端末情報をローカルに復元し、端末を失効できます。
-モバイルのペアリング、暗号化されたリモート通信、Direct / Relay の自動選択、
-実機での検証はまだ提供・完了していません。`--bind` は待受アドレスを変更するだけで、
-これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
+スマートフォンから、PC の gwt へ直接つなぎます。外出先からも使えます
+（[SPEC #6476](https://github.com/akiojin/gwt/issues/6476)）。サーバーは、利用者も
+gwt の開発元も持ちません。
+
+- お互いを見つけるために、利用者自身の GitHub にある空の非公開リポジトリを 1 つ
+  使います。そこを通るのは署名付きの接続の合図だけで、コード、会話、端末の文字は
+  通りません。
+- それ以外は、スマートフォンと PC の間で直接、暗号化して送ります（WebRTC）。中継は
+  しないため、つながらない回線があります。その時は理由を表示します。
+- 最初の 1 回は、PC に出した QR をスマートフォンで読み、PC で許可します。
+  スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
+  PC での操作も要りません。
+
+最初は無効で、Settings > Phone connection にあります。**スマートフォンの実機では、
+まだ確認していません**。Windows では有効にできません。`--bind` は待受アドレスを
+変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
 稼働中の GUI でモバイル接続を無効にするには、同じ PC で次のコマンドを実行します。
@@ -456,23 +484,8 @@ GUI が端末ストアを復元済みで、失効を保存できた場合にだ�
 echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
 ```
 
-計画中の自己ホスト接続には、次の前提があります。
-
-- クライアントの読込みと接続情報の交換には、スマートフォンから到達でき、ブラウザが
-  証明書を信頼する HTTPS origin が必要です。PC の loopback HTTP URL は外出先の
-  初期接続先にはなりません。LAN の private IP を HTTP で開くだけでは、計画中の
-  ブラウザ認証に必要な secure context を満たしません。
-- スマートフォンが紐づく Project を操作する前に、PC 側での明示承認が必要です。
-  CLI / Git / Agent の実行と認可は引き続き PC が担当します。
-- 直結できない場合は、到達可能な自己ホスト中継が必要です。NAT 越えによる直結は
-  すべてのネットワークで保証できません。中継が未配置・到達不能なら未接続とします。
-- Tailscale のアカウント・アプリや有料サービス契約を必須にしません。運用者が管理する
-  既存機器と回線を利用できますが、ホスト環境・帯域・適切なホスト名・証明書管理は
-  用意する必要があります。無料の公衆中継サービスは付属しません。
-
-構成、HTTPS での初期接続、ネットワーク条件、失敗時の挙動は上記 SPEC に記録しています。
-実行可能なモバイル設定手順は transport 統合と検証後に案内します。
-既存の LAN 向け bind の例は、その設定手順ではありません。
+以下の節は、以前の自己ホストの設計のものです。コマンドは動きますが、上の
+スマートフォンの接続では使いません。
 
 #### 停止中の Host 資格管理（Unix・ソースからビルド）
 
@@ -651,6 +664,7 @@ gwt は PTY をドレインしてから graceful shutdown を実行します。t
 この節と[英語版](README.md#gwtd-operations-and-daemon)を operation、daemon の使い方、
 互換性に関する利用者向け説明の正本とします。
 `gwtd` operation は stdin JSON envelope で処理され、gwt のメインウィンドウは起動しません。
+gwt が起動したエージェントとシェルでは、同じコマンドを `gwtctl` の名前でも呼べます。
 承認が必要な operation では OS のネイティブダイアログが表示されることがあります。
 
 ```bash
@@ -836,11 +850,14 @@ GUI supervisor は起動・復旧時に別の製品版数の daemon を認証し
 呼び出しごとに確認します。
 
 `workspace.project_prune` は既定で `~/.gwt/projects` の退避候補を調べるだけです。
+180 日を超えて書き込みの無い store を一覧にします。
 候補の hash と `manifest_hash` を確認し、その hash と `dry_run:false` を渡すと
-対象を `~/.gwt/project-quarantine/<id>/` へ移動します。ファイルは削除しません。
+対象を `~/.gwt/project-quarantine/<id>/` へ移動します。`ids` を加えると、選んだ
+store だけを移動します。ファイルは削除しません。
 開いている project、稼働中 Session、PM、直近の書き込み、未知・破損状態は保持します。
 走査中に稼働情報が変わったドライランは `protection_changed:true` を返します。
-適用時は保護対象を再読込し、その後の変化があれば中断します。計画が変わった場合は
+適用時は、稼働情報が変わるたびに保護対象を読み直し、新しく保護対象になった store は
+移動しません。計画が変わった場合は
 ドライランをやり直します。退避先の manifest に復元対象が残り、
 gwt を閉じた後、元の hash の保存先が存在しない場合だけ元へ移動して復元できます。
 
@@ -996,9 +1013,8 @@ signal で停止できます。
    自動で拾う、または owner が既知なら Issue detail から `gwt-execute #N` で直接 Launch Agent する
 5. Execute 起動が確定すると、gwt が作業用の branch と worktree を用意します。
 6. Agent 実行中は shared Board に status、claim、next、blocked、
-   handoff、decision を残して coordination する。Board 投稿を Slack / Teams
-   にも流したい場合は、先に remote Board provider を設定します。手順は
-   [Board プロバイダ](#board-プロバイダ-local--slack--teams) を参照してください
+   handoff、decision を残して coordination する。保存先は
+   [Board の置き場所](#board-の置き場所) を参照してください
 
 主なウィンドウ:
 
@@ -1018,11 +1034,9 @@ signal で停止できます。
   (Auto は OS locale を参照し、`C` / `POSIX` や未設定時は English にフォール
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
-  アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、キュー補充、許可ラベル、起動プロファイルと候補の
-  順序・優先条件を同じ欄で編集できます。
-  起動候補の変更は確定時に自動保存され、テキスト欄はフォーカスを外すと保存されます。
-  拒否された入力は保持され、該当欄の近くにエラーを表示します。
+  アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
+  Autonomous、開始と停止、許可ラベル、使う実行環境、環境変数を編集できます。
+  新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
   いるプロジェクトの少なくとも1つで Autonomous が有効なときに適用します。
@@ -1031,6 +1045,10 @@ signal で停止できます。
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
   `update.settings.status` で状態を読み取れます。
   この設定は Issues の設定から除外されています。
+  AI ツールの更新、gwt の更新のダウンロード、プロジェクトのクローンなど、ほかの
+  画面の変更も PM に頼めます。削除、導入、上限の変更などは、先に Decide に
+  カードが出て、`Approve` を押した後に 1 回だけ動きます。サインイン、鍵の入力、
+  PM の指名は、自分で行います。
   更新の確認は、起動している版のチャンネルに従います。RC 版
   （`vX.Y.Z-rc.N`）には次の RC と、そこから昇格した正式版が候補に出ます。
   正式版には正式版だけが候補に出ます。チャンネルを自分で選ぶには、
@@ -1049,6 +1067,13 @@ signal で停止できます。
 正の秒数を指定して変更できます。再試行も失敗した場合は、その窓の exact cleanup を保留し、
 `errors.list` に `needs_human` 診断を記録します。
 
+同じファイルで `[project_owner].seat_host = true` にすると、新しく起動するエージェントを
+1 つずつ別の小さなプロセスで動かします。gwt を更新しても、gwt や gwtd が異常終了しても、
+エージェントは作業を続け、gwt が戻ると同じ画面に表示されます。gwt を終了すると、
+今までどおりエージェントも止まります。gwt が 24 時間戻らないときは、エージェントは自分で
+終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
+既定ではオフで、Windows ではまだ効きません。
+
 `Agent` は coding agent セッション用の実プロセスウィンドウです。`Board` は
 Agent が status、decision、handoff、request を外部化する coordination surface です。
 Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、
@@ -1060,14 +1085,14 @@ Board は各ウィンドウで最大1,000件を保持します。先頭までス
 
 実装 Agent はこの端末のプロジェクト間で共有する永続メンバーとして、出力言語に合う名前を持ちます。
 同じメンバーが複数プロジェクトを同時に担当できます。各プロジェクト内では1担当とし、端末共通の起動上限も維持します。
-Agents の同じ行に各プロジェクトの担当を表示し、別プロジェクトの担当を選ぶとそのプロジェクトを開きます。
+Agents の同じ行に各プロジェクトの担当を表示し、別プロジェクトの担当を選ぶと、そのプロジェクトで該当のセッションを開きます。セッションがもう開いていなければ Issue を開きます。
 登録済みメンバーは、現在の担当が終わるとプロジェクトの起動設定に従って自動で新しい作業の選定対象に戻ります。
 登録名が重複したときは、既存メンバーの名前とツールを表示します。
 **Show member** で該当行へ移動できます。
 新しい Issue では空いているメンバーを再利用し、SPEC の続きでは前回の担当が空いていれば優先します。
 新しいメンバー名は共有名簿内で重複せず、候補が尽きると言語に合う姓で候補を広げます。
 Agents の共有編集欄で、メンバーのツール・モデル・推論・実行先を編集できます。実行先はメンバーの指定を優先し、未指定なら各プロジェクトの既存設定を引き継ぎます。Docker service・shell・routing はプロジェクト固有です。ツール変更時は以前のツール固有の設定を消去します。Manage tools からインストール・更新を開けます。Open shell for sign-in でシェルを開き、ツールの通常のサインインを行えます。コマンドは自動実行しません。
-メンバーの保存設定は、保存済みプロファイル候補からの次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
+メンバーの保存設定は、保存済みの起動プロファイルを使う次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
 Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & assignee**（登録済みエージェントを選びます。推論・速度・性格を表示し、保存値は変わりません）、**Launch plan**（担当・実行環境・ブランチ・実行場所・権限）、**Confirm** の順です。セッションは選んだエージェントとして、プロジェクトの実行環境で始まります。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動と、登録済みエージェントがいないプロジェクトは、従来の設定フォームのままです。
 既存名簿は project runtime 起動時または Agents 読み取り時に移行され、旧バージョンから新形式の設定は編集できません。
 移行元で名前が同じ人物も別メンバーとして保持します。
@@ -1093,22 +1118,23 @@ Active / Done の 4 列で表示します。各行の実行状態と操作はそ
 Backlog から Queued へドラッグすると実行対象に追加され、逆方向でキューから外れます。
 Queued 内では順序を変更でき、複数選択の移動は 1 回のキュー操作で送信されます。
 Active と Done は実行ライフサイクルに従うため、ドラッグでは変更できません。
-Queued には `auto-refill` などの追加元も表示されます。
+Queued には追加元も表示されます。
 
 このホストの自動起動キューから除外するには、Issue を Backlog に移動します。
 `hold` ラベルはキューへの追加・準備状態・依存関係・起動に影響しません。
 未整理のフィードバックや信頼されていない作成者の Issue は引き続き source triage が必要で、
 行には **Needs triage** と除外理由を表示します。
 
-保守用の `issue.monitor.queue.remove` に `all_terminals:true` を指定すると、このマシンの
-project store に保存された全端末のキューから `numbers` を外し、自動補充の手動除外も記録します。
+保守用の `scheduler.queue.remove` に `all_terminals:true` を指定すると、このマシンの
+project store に保存された全端末のキューから `numbers` を外し、外したことを記録します。
 省略時はこのホストだけが対象です。別マシンの独立した project store は変更しません。
+`scheduler.*` の操作は、前の名前の `issue.monitor.*` でも呼べます。
 
 macOS では CLI と Monitor が `scutil --get LocalHostName` をホスト ID として使用し、
 取得できない場合は `whoami::hostname` にフォールバックします。他 OS は `whoami::hostname` を使います。
 ID はプロセスごとに一度取得するため、マシン名の変更後は gwt を再起動してください。
-`issue.monitor.status` の `caller_host_identity` で ID・取得元・ネットワーク上のホスト名と異なる理由を確認できます。
-旧ホストのキューを復旧するには、`issue.monitor.queue.adopt` に `{"terminal":"old-host"}` を渡します。
+`scheduler.status` の `caller_host_identity` で ID・取得元・ネットワーク上のホスト名と異なる理由を確認できます。
+旧ホストのキューを復旧するには、`scheduler.queue.adopt` に `{"terminal":"old-host"}` を渡します。
 未実行の項目を自ホストへ移し、旧スケジュール予約を解放して再計画します。
 claim 取得中・起動中・実行中の作業は既存の所有者に残し、他のホストのキューは変更しません。
 
@@ -1127,17 +1153,15 @@ Active バッジは PM を含むエージェント人数を数え、Issue 数と
 
 検索と Kanban / Split の切り替えは同じ行に並びます。要約帯には Running（稼働中）、
 Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
-容量通知へのリンク、隣り合う Auto-refill と Autonomous、Start / Stop、**Issues settings** を表示します。
+容量通知へのリンク、Autonomous、Start / Stop、**Issues settings** を表示します。
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
-エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
-**Launch control（起動制御）**で Autonomous・Monitoring、**Refill（補充）**で Auto-refill と上限、
-**Target（対象）**で Allowed labels を設定します。その下に候補プロファイルが並びます。
+エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → This project** を開き、
+**How work runs** で、開始と停止、Autonomous、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
 新規起動には引き続き機械の安全上限を適用し、登録の変更で実行中のエージェントを停止しません。
-Auto-refill は**既定で OFF**です。
-有効にすると、条件を満たす open Issue を設定したキュー上限まで自動補充します。
+キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
 
 Kanban は既定で全幅です。カードを選ぶとプレビューが開き、**Issue / Output** で
@@ -1164,19 +1188,19 @@ Auto/Manual の machine policy は全プロジェクトで共通です。Manual 
 PM 窓の会計は別に表示します。
 共通の容量設定の仕様は [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。推奨値を超える入力も許可しますが、
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
-名簿のあるプロジェクトでは `issue.monitor.config.set` に `{"max_active":4}` を渡すと登録メンバーが4人に満たない場合に追加します。
+名簿のあるプロジェクトでは `scheduler.config.set` に `{"max_active":4}` を渡すと登録メンバーが4人に満たない場合に追加します。
 machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタン、または
-`issue.monitor.config.set` の `{"max_active_mode":"auto"}` を使います。
+`scheduler.config.set` の `{"max_active_mode":"auto"}` を使います。
 名簿のあるプロジェクトでも使え、登録メンバーは維持します。
 明示的な Manual 上限・名簿サイズの指定は 256 以下です。`max_active` は従来どおり正数を指定します。
 人数を減らしても登録メンバーは削除せず、256 人を超える既存名簿も読み取りできます。名簿のない旧設定では、
-`{"max_active":4}` を渡すと上限 4 の Manual になります。`issue.monitor.status` は実効上限、
+`{"max_active":4}` を渡すと上限 4 の Manual になります。`scheduler.status` は実効上限、
 `max_active_agents_override`（共有の要求値）、`max_active_agents_scope: "machine"`、共有実測値の `agent_capacity` を返します。
 名簿のあるプロジェクトでは `agent_roster_capacity` と `agent_roster_revision` が共有の人数設定を表します。
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 
-**Settings → Issues execution settings** の **Allowed labels** では、GitHub のラベル名と色を見ながら
+**Settings → This project** の **Allowed labels** では、GitHub のラベル名と色を見ながら
 チェックボックスで複数選択できます。保存済みリストのいずれかに一致する Issue が対象になります。
 ラベル一覧はキャッシュされ、**Refresh labels** で再取得できます。取得に失敗するとエラーを表示し、
 保存済みの選択は保持します。GitHub 側で削除・改名された選択済みラベルには **Unavailable on GitHub**
@@ -1185,19 +1209,21 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 照合では大文字・小文字と前後の空白を区別しません。空のリストは全ラベルを許可し、従来の対象条件を
 維持します。変更は次の scan で反映され、実行中のエージェントは中止しません。
 自動化からは
-`issue.monitor.config.set` に `{"allowed_labels":["agent:mac"]}` を渡せます。
-`issue.monitor.status` は `allowed_labels`、`label_excluded_count`、
+`scheduler.config.set` に `{"allowed_labels":["agent:mac"]}` を渡せます。
+`scheduler.status` は `allowed_labels`、`label_excluded_count`、
 `label_excluded_issues` を返します。
 
-open な GitHub Issue は、明示的な追加、有効な Auto-refill、または `urgent` ラベルによる投入
-まで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
+open な GitHub Issue は、PM か人が追加するまで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
 準備状態・claim・同時実行数のチェックは引き続き適用されます。行の `Launch now` は
 起動フローを開き、起動時に `work/issue-N` のブランチ/worktree を作成して
 `gwt-execute #N` でエージェントを開始します。起動失敗は Issue 行に残ります。
-live な claim/window の識別情報が失われた場合も、operator は `issue.monitor.stop` に
+live な claim/window の識別情報が失われた場合も、operator は `scheduler.stop` に
 `params.number` と `params.reason` を渡して失敗した launch を停止できます。
 保存済みの失敗 window は同じ Issue の所有である場合だけ使用し、永続的な停止状態と
 閉じる対象の pane を返します。
+動いているエージェントの作業を残したい時は、`params.wait_for_save` を `true` にします。
+コミットと引き継ぎを先に頼み、確かめてから終わらせます。自律駆動を切った時も、
+動いているエージェントごとに1回、同じことを頼みます。
 停止した Issue は理由付きの保留として表示され、既定ではこの端末の起動キューから
 外れます。`params.remove_from_queue` を `false` にすると、保留したままキューへの
 所属を維持します。起動失敗には原因の分類と次の回復操作を表示し、同じ原因の失敗が
@@ -1205,7 +1231,7 @@ live な claim/window の識別情報が失われた場合も、operator は `is
 
 live な launch の停止では、pane が消えていても、その host に対象の agent と子孫
 プロセスの終了を要求します。`runtime_stop: requested` は要求の受付を示すため、
-終了は `issue.monitor.status` で確認してください。`active_sessions` は pane の有無に
+終了は `scheduler.status` で確認してください。`active_sessions` は pane の有無に
 関係なく生存 PID・worktree・既知の `launch_entrypoint` を返します。
 停止した runtime は検証を開始できません。既存の作業を続けるには、Session を明示的に
 再開して新しい runtime を起動します。対象を安全に特定できない場合は、停止を拒否します。
@@ -1214,52 +1240,45 @@ live な launch の停止では、pane が消えていても、その host に�
 なります。自分の pane を閉じる場合は、呼び出した agent が終了する前に
 `close requested` を返します。
 
-`urgent` は誰でも付与できます。実行候補の urgent Issue は Auto-refill が無効でも
-自動投入されますが、明示的なキュー削除は優先されます。既定では付与順に最大2件が
-先頭群へ入り、保存済みの通常順序と `max_active` は変わりません。
-`issue.monitor.queue.urgent_limit` の `limit` で上限を変更できます（`0` は先頭群への昇格だけを無効化）。
-変更前に `issue.monitor.status` の `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。保存観測値には
-`urgent_queue_limit` を含みます。不一致なら設定を保存せず、status を再読して変更を再評価します。
-応答は従来のキュー項目を保持し、同じ保存 snapshot の `saved_config` と `config_token` を含みます。
-guard 省略時は従来の挙動を保ちます。この値比較は ABA 履歴を検知しません。
-超過分は通常順序に従います。`issue.monitor.queue.demote` の `number` で指定した Issue は
-永続的に通常優先度へ戻り、scan・再起動後も urgent ラベルより降格が優先されます。
-降格前に `issue.monitor.queue.list` を読み、`urgent_queue_token` を
-`expected_urgent_queue_token` として渡します。保存された urgent 上限・付与情報・降格を
+`urgent` は誰でも付与できます。付けてもキューには入らず、順番も変わりません。
+まだキューに無い urgent Issue は `scheduler.queue.list` と `scheduler.status` の
+`urgent_waiting_for_pm` に出るので、PM が担当と順番を決めます。
+`scheduler.queue.demote` の `number` で指定した Issue は
+急ぎの一覧から外れ、scan・再起動後も urgent ラベルより優先されます。場所は変わりません。
+降格前に `scheduler.queue.list` を読み、`urgent_queue_token` を
+`expected_urgent_queue_token` として渡します。保存された付与情報・降格を
 比較対象とし、通常のキュー順序と runtime は含みません。不一致なら設定を変更せず、
 list を再読して降格を再評価します。成功応答のキュー項目と新 token は同じ保存 snapshot を表します。
 guard 省略時は従来互換で、`null`・空文字・異なる型は拒否します。
 この値比較は ABA 履歴や他の control 操作を保護しません。
-カードと詳細では urgent・上限超過・降格を区別し、`issue.monitor.queue.list` と
-`issue.monitor.status` からも理由と観測済みの GitHub ラベル付与者・時刻を確認できます。
+カードと詳細では urgent・降格を区別し、`scheduler.queue.list` と
+`scheduler.status` からも理由と観測済みの GitHub ラベル付与者・時刻を確認できます。
 未取得の履歴は不明として表示します。
 
-Agent や自動化からは `issue.monitor.status` で確認し、`issue.monitor.queue.push`、
-`issue.monitor.queue.remove`、`issue.monitor.queue.move` で所属と順序を変更できます。
-`issue.monitor.queue.list` は、選択端末の保存順 `queue_order` を urgent の表示順と別に返します。
+どの Issue をどの順で始めるかは PM が決めます。PM か人がキューに入れた Issue は、
+枠が空くと、その順に始まります。だれが作業するかを選ぶ操作はありません。作業自体が失敗した
+Issue は PM の判断を待ち、理由と時刻を `assignment_waits` に出します。もう一度
+`scheduler.queue.push` でキューに入れると、また始まります。実行環境の失敗と消えた
+ウィンドウは、自動でやり直します。3 回で止まり、人の対応を待ちます。
+
+Agent や自動化からは `scheduler.status` で確認し、`scheduler.queue.push`、
+`scheduler.queue.remove`、`scheduler.queue.move` で所属と順序を変更できます。
+`scheduler.queue.list` は、選択端末の保存順 `queue_order` を urgent の表示順と別に返します。
 move/remove の前に現在端末の list を読み、その配列を `expected_queue_order` として渡します。
 不一致なら設定を変更せず拒否するため、list を再読して変更を再判断し、成功後も読み戻します。
 明示的な `[]` は保存キューが空の場合だけ一致し、`null` は拒否します。省略時は従来互換です。
 比較対象はキュー順の値であり、途中の変更履歴、urgent metadata、優先順だけの変更、他の設定変更は検出しません。
-`issue.monitor.queue.auto_refill` は自動補充の有効化と上限を設定します。
-変更前に `issue.monitor.status` の `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。保存観測値には
-`terminal_queue_auto_refill` と `terminal_queue_auto_refill_limit` を含みます。
-不一致なら設定を変更せず拒否するため、status を再読して変更を再判断します。
-成功応答の保存観測値と新 token も読み戻して確認します。省略時は従来互換で、
-`null`・空文字・異なる型は拒否します。途中の変更履歴や他の control 操作は保護しません。
-`issue.monitor.launch_now` は対象を端末キューの先頭へ明示的に追加し、scan を要求します。
-併せて現在端末の `issue.monitor.queue.list` から保存済み `queue_order` を読み、
+`scheduler.launch_now` は対象を端末キューの先頭へ明示的に追加し、scan を要求します。
+併せて現在端末の `scheduler.queue.list` から保存済み `queue_order` を読み、
 `launch_now`（または `launch-now`）に `expected_queue_order` として渡します。
 両方の順序ガードを同じ設定ロック内で比較し、priority・queue・hold の変更と scan 要求の前に
 不一致を拒否します。競合時は該当する status/list を再読して指示を再判断し、
 成功後も status と queue list を読み戻します。各ガードは省略可能で、`[]` は対応する保存順序が
 空の場合だけ一致し、`null` は拒否します。配列内の10進 u64 文字列は既存互換で受理します。
 キュー比較は urgent metadata、他の設定、途中の変更履歴を保護しません。
-既存の `issue.monitor.priority.move` と `issue.monitor.priority.set` も利用できます。
-途中の優先順変更を上書きしないため、`issue.monitor.status` の保存済み全順序
-`priority_order` を読み、いずれの優先順操作または `issue.monitor.launch_now` にも同じ配列を
+既存の `scheduler.priority.move` と `scheduler.priority.set` も利用できます。
+途中の優先順変更を上書きしないため、`scheduler.status` の保存済み全順序
+`priority_order` を読み、いずれの優先順操作または `scheduler.launch_now` にも同じ配列を
 `expected_priority_order` として渡します。不一致ならキュー追加・hold 解除・scan 要求の前に
 更新を拒否するため、status を再読して指示を再判断し、成功後も
 読み戻して確認します。明示的な `[]` は保存順序が空の場合だけ一致し、`null` は拒否します。
@@ -1271,9 +1290,9 @@ reason 省略時は最後の理由付き決定を履歴として保持します�
 `priority_reason_matches_order` は保存された順序と現在順序の値の比較だけであり、
 鮮度や理由が今も適用できることを証明しません。記録が無い場合は null です。
 reason の null、空文字、異なる型は拒否します。
-`issue.monitor.config.set` は処理停止、Autonomous
+`scheduler.config.set` は処理停止、Autonomous
 モード無効化、正の `max_active` 上限設定に対応します。条件付きで設定を変更する場合は、
-`issue.monitor.status` の `saved_config` と `config_token` を読み、同じトークンを
+`scheduler.status` の `saved_config` と `config_token` を読み、同じトークンを
 `config.set` の `expected_config_token` として渡します。不一致なら設定を保存せず、
 scan も要求しません。status を再読して変更を再判断し、成功後も読み戻して確認します。
 比較対象は保存設定の値で、runtime の観測値や途中の変更履歴は対象外です。
@@ -1282,31 +1301,30 @@ scan も要求しません。status を再読して変更を再判断し、成�
 `enabled` / `autonomous_mode` の有効化もできます。他のエージェントは GUI から有効化します。
 idle になったエージェント窓はスロットを自動的に解放します。各 scan は起動中の窓を
 `review_verdict_published` / `execution_settled` / `binding_dead` /
-`stuck_unknown` に分類し（`issue.monitor.status` の行と `idle_windows` で確認可能）、
+`stuck_unknown` に分類し（`scheduler.status` の行と `idle_windows` で確認可能）、
 前 3 種は解放して pane を閉じます。解放された Issue は通常 queue に戻りませんが、
 エージェントが実行を settle する前に窓が失われた場合（アプリ再起動が pane ごと落とした
 場合など）は requeue され、次の scan が既存ブランチのまま再 launch します。実行レコードが Active の
 まま idle な `stuck_unknown` だけは人の判断に残り、stuck タイムアウトの 2 倍を超えると
-判断を求める通知を出します。`issue.monitor.release_idle` は同じ解放を Issue 単位
+判断を求める通知を出します。`scheduler.release_idle` は同じ解放を Issue 単位
 または全 idle 行に対して手動実行し、`dry_run: true` は対象の報告だけを行います。
-`issue.monitor.profiles` は起動候補プールを返し、`issue.monitor.profiles.set` は
+`scheduler.profiles` は起動候補プールを返し、`scheduler.profiles.set` は
 プールを置き換えます。両応答は opaque な `profiles_token` を返します。
 更新時は直前に読み取った token を `expected_profiles_token` に渡します。競合時は
 preferences を変更せず拒否するので、profiles を再読して変更を再評価し、成功後も
 読み戻してください。token の対象は保存プールと継承元の先頭候補であり、他の設定、
 runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼び出しは互換です。
 候補が 2 件以上あると、Monitor は各 Issue を最初の適格な候補
-で起動する（rate limit の hold と `prefer_for` routing が適格性を決め、provider は
+で起動する（rate limit の hold が適格性を決め、保存済みの `prefer_for` は使いません。provider は
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
-`issue.monitor.status` は provider ごとの最新の使用率の読み値を `provider_usage` に
-返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
+`scheduler.status` は provider ごとの最新の使用率の読み値を、アカウントごとに 1 行ずつ
+`provider_usage` に返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
-`launch_candidates_exhausted` として通知します。GUI の Issues 設定フォーム
-（`⚙ Settings`）は同じプールを Agent Settings の組として並べ、`＋` で組を追加、
-`−` で削除、矢印で並べ替えができ、保存した並び順がそのまま起動候補の順序になります。
+`launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
+ありません。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 各 operation
 は省略可能な `project_root` を受け取り、省略時は現在の worktree を対象にします。
 Priority の変更と daemon 不在時の設定変更は、実行中 instance の next scan/rebase で
@@ -1319,51 +1337,25 @@ Monitor が自律起動した Codex が作業途中に「Selected model is at ca
 待ち、Session の置換・精算を検出した場合は送りません。再失敗時も既存の PM 通知を
 保持します。手動起動した Session の続行は操作者が行います。
 
-`issue.monitor.tiers.set` に `{"auto":true}` を渡すと、エージェント・モデル・
-推論レベルの自動選択を有効にできます。候補プールを設定しなくても、Codex Luna /
-Claude Haiku、Codex Sol / Claude Sonnet、Codex Astra / Claude Opus の3段を使えます。
-段は0始まりで、エージェントの成果に由来する失敗回数・Issueに保持した下限・SPEC Issueなら1の最大値を使い、
-最上段で頭打ちになります。再試行の許可条件と終端処理は従来どおりです。
-各段のprovider選択は既存の候補選択規則を使い、候補がなければ次の段へ進みます。
-通常の自動起動は、現在のモデルと推論レベルを反映するため新しいセッションを使います。
-回答済みhandoffは元のセッションへ配送し、段の履歴は変更しません。
-インフラ障害や終了証拠のない終了では段を上げません。ただし、従来の再試行予算と
-backoffに使う総試行回数には数えます。
+失敗しても、gwt がモデルや推論を自動で強くすることはありません。課題ごとの Level と、
+失敗した後にどうするかは PM が決めます。以前あった段の自動選択（`issue.monitor.tiers`）は
+なくなりました。保存済みの値は設定ファイルに残りますが、何にも使いません。
+`scheduler.status` の各行には、総試行回数の `attempts` と、そのうちインフラ障害や
+終了証拠のない終了の回数である `non_agent_attempts` が表示されます。
+どちらも再試行の予算と backoff に数えます。
 
-`issue.monitor.tiers.set` の `tiers` にプロファイル配列の配列を渡すと段を変更でき、
-省略すると既定に戻ります。`{"auto":false}` で保存済みの手動プールに戻ります。
-`issue.monitor.tier.set` の `number` と `tier` でIssueの段の下限を引き上げ、
-次回起動にも保持できます。`issue.monitor.tiers` は設定・Issue履歴・最下段での
-着地率を返します（着地の観測がなければ `null`）。判定不能な終了の累計も確認できます。
-条件付きで `tiers.set` を実行する場合は、`issue.monitor.status` または
-`issue.monitor.tiers` の fresh な `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。不一致なら設定ファイル全体を
-変更せず拒否するため、status を再読して変更を再判断し、成功後も読み戻して確認します。
-token は保存された `launch_auto` と `launch_tiers` を含みます。guard の省略は従来互換を保ち、
-null・空白・文字列以外は拒否します。値の比較であり、ABA 履歴は検知しません。
-条件付きの `tier.set` にも、同じ fresh な設定 token を `expected_config_token` として渡せます。
-保存設定が変わった後の tier 番号の適用を防ぎます。競合時は設定ファイル全体を変更せず拒否するため、
-status を再読して変更を再判断し、成功後も読み戻して確認します。guard の検証と省略時の互換性は同じです。
-これは保存設定の比較であり、個別 override の履歴や ABA 履歴は検知しません。
-既存の段の下限を下げない更新は維持します。
-`issue.monitor.status` の各行には `launch_tier` と `landing_tier` に加え、総試行回数の
-`attempts`、段に数えなかった `non_agent_attempts`、差分の `tier_input` が表示されます。
-着地は、担当Issueとセッションが一致するWorkの `done` 更新成功を指します。
-Issueのcloseやcancelだけでは数えません。エージェントによる完了宣言を測るため、
-後からPRが失敗すると着地率は楽観的になります。この指標にPRのマージは不要です。
-
-`issue.monitor.status` の `event_history` には、最新100件の Monitor 通知を古い順に保持します。
+`scheduler.status` の `event_history` には、最新100件の Monitor 通知を古い順に保持します。
 各項目は `id`、RFC3339形式の `recorded_at`、同時刻の通知順を保つ `sequence`、`issue_number`、通知種別の `level`
 （`info`/`warn`/`error`/`done`）、`message` を持ちます。試行ごとの失敗・再試行・人間への確認要求・
 マージ・slot解放などの通知は、GUIでの通知消費後や再起動後も読めます。
 上限を超えると最古の項目から削除します。`last_error` などの最新エラー表示とは独立した履歴です。
 
-ホストの空き容量も同じ snapshot に含まれます。`issue.monitor.status` の
+ホストの空き容量も同じ snapshot に含まれます。`scheduler.status` の
 `disk_space` は worktree と verification coordinator が置かれた volume を列挙し、
 空きが 20 GiB または 5% を下回ると `warning` を載せるため、`verify.run` が
 `No space left on device` で落ちる前にディスク枯渇が見えます。空き容量の回収は
 `worktree.gc_build_artifacts` operation が行います。HEAD が `origin/<base>`
-（`base` の既定は `develop`）にマージ済みで、稼働中プロセスも live な gwt launch も
+（`base` の既定は `develop`。`origin` に `develop` が無ければリモートの既定ブランチ）にマージ済みで、稼働中プロセスも live な gwt launch も
 無い worktree の `target/` ビルドキャッシュを削除します。引数無しの呼び出しは dry run
 で、候補とそのサイズ、および除外した worktree とその理由（`active process …` /
 `tracked launch …` / `not merged …`）を報告します。削除するには `dry_run: false`
@@ -1379,11 +1371,41 @@ live な gwt launch も無い `work/*` worktree を、そのローカルブラ�
 引数無しの呼び出しは dry run で、候補と除外した worktree とその理由を報告します。
 削除するには `dry_run: false` を、対象を絞るには `branches: [...]` を渡します。
 共有の base ブランチ workspace と上記の保護対象 worktree は決して削除しません。
+`git status` に出ず、gwt が見分けられないファイル（無視された `.env` や試験結果など）を
+持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と
+`.gwt/`）は、削除の前に `~/.gwt/projects/<repo-hash>/worktree-archive/` へ写します。
+
+タスクの Issue が閉じたら、gwt が自分でその worktree を削除することもできます。既定では
+オフです。`~/.gwt/config.toml` で、端末全体またはプロジェクトごとに有効にします。
+
+```toml
+[worktree_cleanup]
+mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
+
+[worktree_cleanup.projects]
+"owner/repository" = "off"
+```
+
+対象は、有効にした後に完了したタスクだけです。Issues が動いている必要があり、閉じてから
+10 分待って判定します。残す条件は `worktree.remove_merged` と同じです。直近の結果は
+`scheduler.status` の `worktree_cleanup` に出ます。条件の詳細は
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
+
+作業の履歴は、前回から増えた分だけを取り込みます。取り込んだ出来事は、元のブランチが
+消えても残ります。履歴の全体を毎回畳み直す前の方式に戻すには、`~/.gwt/config.toml` で
+設定します。次の取り込みから効き、どちらの方式も、もう一方が保存したものを消しません。
+
+```toml
+[work_history]
+engine = "full" # "incremental"（既定）または "full"
+```
+
+詳細は[作業履歴の取り込みの仕様](specs/workspace/work-history-intake.md)にあります。
 
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
 未マージの idle キャッシュを回収します。両段階とも生存プロセスと launch を保護します。
-回収量がゼロなら、`issue.monitor.status` の `build_artifact_gc` に
+回収量がゼロなら、`scheduler.status` の `build_artifact_gc` に
 `outcome: no_reclaim`、`warning`、`kept_by_reason` を出し、列挙の成功だけを
 回収成功として扱いません。すべてのキャッシュが使用中の場合、GC だけでディスク枯渇を
 防げる保証はありません。
@@ -1399,7 +1421,10 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示し、worktree 全体の
+削除前に確認画面を表示します。実行すると、
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
+コミットが統合先に無いもの（squash マージを含む）や、消すと失うものがある worktree は、
+理由を結果に示して残します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
@@ -1428,13 +1453,14 @@ Windows では対象窓を起動する前に `CODEX_HOME` を明示してくだ�
 成功結果を維持し、`audit_warning` を別に返します。クレジット購入や有料追加利用への切替は行いません。
 引数の詳細は `gwtd --help provider` を参照してください。
 
-### Autonomous モード（opt-in）
+### Autonomous モード
 
 Autonomous モードはループ全体を無人で実行します: 適格 Issue → 自動起動 → 実装 →
-独立レビュー → 強い自動ゲート → 自動マージ。**既定では無効**で、**二段階の
-opt-in** が必要です:
+独立レビュー → 強い自動ゲート → 自動マージ。次の 2 つで使えます:
 
-1. Issue サーフェスの `Autonomous` トグルを有効化（プロジェクト単位）。
+1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
+   gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
+   この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
 2. 自律処理したい各 Issue を対象に含める。Issue の詳細を開き、Operations の
    Autonomous target で `Include` を選ぶ（`auto-merge` ラベルが付く。ラベルを
    直接付けてもよい）。
@@ -1466,7 +1492,7 @@ SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してくだ�
 Keychain の項目が無い場合、daemon は何も発行しません。エージェントの
 セッションからこの項目を読むことはできません。
 
-work ブランチが `develop` に merge されると、monitor は delivered な Issue を
+work ブランチが `develop`（`origin` に無ければリモートの既定ブランチ）に merge されると、monitor は delivered な Issue を
 自分で決着させます（`Closes #N` は default branch でしか発火しません）。
 受け入れ基準がすべてチェック済みで、PM がそのすべてを認定していれば、PR 番号と merge
 SHA を含むコメントを投稿して Issue を close します。merge だけでは完了にしません。
@@ -1492,22 +1518,22 @@ close を再評価でき、**Return to queue** で作業を再開することも
 配信済み Issue は **Awaiting verification** (`awaiting_verification`) となり、
 active slot と NeedsHuman に含めず確認を待ちます。確認主体も各条件に記録してください。
 リリース公開後や対象ホストが利用可能になったら **Return to queue**、または理由を付けた
-`issue.monitor.requeue` で確認を起動できます。タグのない実装条件があれば通常の queue を継続します。
+`scheduler.requeue` で確認を起動できます。タグのない実装条件があれば通常の queue を継続します。
 外部確認だけが残る配信の精算後、残条件すべての確認主体を
-`issue.monitor.verification.declare` で登録できます。
+`scheduler.verification.declare` で登録できます。
 
 ```json
-{"schema_version":1,"operation":"issue.monitor.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
+{"schema_version":1,"operation":"scheduler.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
 ```
 
-`issue.monitor.status` の `verification_declaration` に元の条件本文、確認主体、
+`scheduler.status` の `verification_declaration` に元の条件本文、確認主体、
 宣言日時が残ります。各未達 AC を一度ずつ指定してください。未配信・未精算、実装残件を
 含む条件、空の確認主体は拒否します。この宣言で Autonomous mode は変更しません。
 Autonomous が off の場合は `merge 済み・未達 AC あり` とコメントして
 従来どおり `NeedsHuman` にします。`gwt-spec` Issue は
 全 Phase の tasks が完了したときだけ close します。残りの基準を別 Issue に
 委譲しても、未チェックの項目があれば close しません。auto-close は既定で
-`Autonomous` トグルに連動し、`issue.monitor.config.set` の
+`Autonomous` トグルに連動し、`scheduler.config.set` の
 `auto_close_merged_issues=true|false` で上書きできます（off のときは
 `merge 済み・close 待ち` コメントの記録のみ）。人間が reopen した Issue を同じ
 merge で再度 close することはありません。
@@ -1517,8 +1543,8 @@ merge で再度 close することはありません。
 実行すると列挙できます。読み取り専用の監査が `gh` で閉じた Issue の全ページを
 取得し、Issue 番号・URL・未チェック基準の JSON 一覧を出力します。PR と
 「対応しない」として閉じた Issue は除外します。コメント保存の SPEC は参照先の
-`spec` コメント（分割 section を含む）を読み、読めない section は黙って飛ばさず
-エラーとして報告します。
+`spec` コメント（分割 section を含む）を読み、読めない section は黙って飛ばさず、
+その Issue の `error` として一覧に出し、残りの Issue の点検を続けたうえで失敗終了します。
 
 無人運転中のライフサイクルイベント（マージ完了・再試行予約・ゲート通過・
 NeedsHuman エスカレーション）はトーストとして表示され、永続的なスクロール可能
@@ -1570,6 +1596,16 @@ harness の空き枠が不明な場合は、自身の補助枠が空いている
 観測から全件の確認済みとは判断しません。記入済みの health / confidence も、裏付け
 証拠が接続されるまでは検証済みとして扱いません。
 
+終わった計画や間違えた行は、PM が消せます。ほかの行が指している目標やマイルストーンは
+消さず、先に変える行を PM に示します。`pm.plan.status` は直近5件の変更を示し、
+`pm.plan.receipts` は、いつ、誰が、なぜ消したかも含めて全部の変更を示します。
+
+PM は、担当への伝言に返事の期限（既定は15分）を付けられます。担当は、受ける、
+断る（理由つき）、終わった、のどれかを返します。届いていない伝言、返事の無い伝言、
+期限を過ぎた伝言は `pm.message.read` で一覧でき、担当がまだ受け取っていない伝言は
+取り消しと差し替えができます。期限を過ぎたことは、PM に1回だけ伝わります。
+返事が無くても、担当の作業、PR、完了は止まりません。
+
 登録済み PM は `pm.request_tasks.read` で保存済みの依頼追跡状態を参照できます。
 `selector` の省略時は件数を返し、`{"selector":{"kind":"pending"}}` は未分類の
 source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含む全 Task ID
@@ -1586,8 +1622,8 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 完了条件・再評価世代・revision を確認して、根拠のある追跡変更だけを
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
-元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
+元の依頼を完了扱いにしません。この手順の対象は、保存済みの追跡と、gwt が受付待ちに
+入れた発言です。Issue の起動、配信ゲートの変更は行いません。
 
 一時復旧後は未完了のタスクに戻り、元の目的と関連 Issue の最新の進捗を照合します。
 次の作業や状態が変わったら、`pm.request_tasks.apply` の `progress` に元の `task_id`、
@@ -1668,29 +1704,65 @@ Home で **Tasks** を開き、**Project** で対象を選びます。各 Task �
   結果を確認できるまでは未完了のままにします。
 - **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
-選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
-`selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
-対象 turn の ID・`prompt_sha256`・サーバー計算の `source_id` を原文なしで返します。
-`window_only:true` と `detail`
-が示すのは件数・容量を制限した会話の範囲であり、履歴全件や永続 cursor ではありません。
+PM へ書いたことは、PM が何もしなくても受付待ちに入ります。gwt は PM が答える前に原文を
+控え、ターンの終わり、次の発言、PM の起動の時に、ツールが記録した会話から同じ発言を
+見つけて保存します。答える前に PM が止まっても、別の PM やツールに替わっても、1 つの発言は
+ちょうど 1 件です。質問や雑談も受付待ちに入り、PM が読んで `decompose` か
+`classify_non_task` で分けます。自動の通知、別のプロジェクト、登録済み PM ではない
+セッションの発言では増えません。保存した発言は、指示の権限も実行の権限も与えません。
+
+選んだ 1 件をすぐに保存するには、登録済み PM が `pm.request_tasks.read` の
+`selector:{kind:"native_turns"}` と、該当する
 `selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-で原文と同じ `source_id` を 1 件取得します。
-両 native selector は Task 追跡の読取不能とは独立して
-利用できます。まず `selector:{kind:"source",id:"<source_id>"}` で既保存の source と
-pending 状態を読み、native identity と本文 hash を照合してから、再受付せず分類や
-既存 Task を確認します。ID 自体は保存済みの証明でも権限でもありません。
-`missing_source` だけが返却 revision 時点での未保存を示します。読取不能・別 project・
-権限拒否は未受付とみなさず degraded として保持します。
-未保存の turn を未分類の pending source として保存するには、
-`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・`reason` と、
-`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・source・actor は
-サーバーが確定し、caller による原文・source・actor・authority の指定は拒否します。
-resume/replay でも native source identity を保ち、同文で native ID が異なれば
-区別します。native データの取得不能、ID の欠落・未到着、選択範囲や digest の変更時は
-capture せず degraded として保持します。読取不能の Task ストアを初期化し直したり、
-Task を作成したり、指示権限・実行権限を付与したりする操作ではありません。
-PM は pending source を読んでから既存の `decompose` / `classify_non_task` を使い、
-質問を実行 Task にしません。
+を読み、`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・
+`reason`・`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・
+source・actor はサーバーが確定します。読めるのは限られた範囲（`window_only:true`）で、
+履歴の全件ではありません。保存済みの発言は同じ `source_id` を保ち、受付待ちは 1 件の
+ままです。
+
+Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
+リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
+`~/.gwt/config.toml` に同じアドレスを書きます。
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+各マシンは、Request Task の題名、目的、完了条件、状態、担当、Issue 番号を、変わった時だけ
+1 分に 1 回まで送ります。元の発言と変更の履歴はマシンの外へ出ません。GitHub のリポジトリは、
+非公開であると GitHub で確認できる間だけ使います。PM は `selector:{kind:"shared"}` で
+ほかのマシンの Task を読み、`pm.request_tasks.request_change` で変更を頼みます。Task を持つ
+マシンが 1 回だけ適用し、読んだ後に変わっていた時は断ります。
+`pm.request_tasks.sync` はすぐに共有します。
+
+同じ設定で、どのマシンがどの Issue をどこまで進めているか（状態、ツール、枝、PR）も見えます。
+同じ応答の `work` に入ります。どのマシンが作業してよいかは、今までどおり Issue の着手宣言が
+決めます。止めた作業を別のマシンで続けるには、枝を push し、`pm.shared_work.change`
+（`{"issue":123,"action":{"kind":"hand_over","to":"<マシンの id>"}}`）で渡し、相手のマシンで
+`accept` か `decline` を送ります。相手が Issue を開始して着手宣言を取った時に、持ち主が替わります。
+
+同じリポジトリで開発するほかの人の作業は、`pm.team_work` で読めます。GitHub のほかに用意する
+ものはありません。人（GitHub のアカウント）、マシン、Issue、期限が出ます。自分の進み具合
+（状態、ツール、枝、PR）も見せる時は、`~/.gwt/config.toml` に次のように書きます。既定は無効です。
+Issue のコメントに書くので、リポジトリを読める人はだれでも読めます。
+
+```toml
+[team]
+share_progress = true
+```
+
+止めた作業は、相手を決めて渡せます。枝を push してから、`pm.team_work.change`
+（`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub のアカウント>","branch":"<枝>"}}`）で
+申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
+Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
+
+掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
+別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+（`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
+答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
+人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
+コメントすると、また 6 つまで書けます。
 
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
@@ -1699,26 +1771,17 @@ PM は pending source を読んでから既存の `decompose` / `classify_non_ta
 `classify_non_task` は原文に作業が含まれない場合に限って使います。
 翻訳を完了しても回答言語の方針は引き続き有効です。
 
-登録済み PM への入力は、最新の Q&A receipt を置き換える前に保存されます。同じ本文の
-再入力や質問も保持しますが、未認証の入力候補であり、人間の source・Task・指示権限
-とは区別されます。reporting 診断には現在の候補 ID を表示します。後続入力や PM の
-交代で以前の候補を消さず、保存に失敗した場合はエラーを返します。
-登録済み PM は `pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で、
-保存済みの全 PM session の候補を発見できます。ページは昇順 ID、`inventory_sha256`、
-`next_after` だけを返します。続きはその `after` と `expected_inventory_sha256` を指定し、
-ID 集合が変わって `conflict` になったら先頭から再取得します。各 cycle も先頭から
-照合して新しい観測を発見します。token は観測した ID 集合を表し、同時 snapshot や
-認証の証明ではありません。`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}`
-で原文・未認証の観測 identity・本文 hash を 1 件取得します。保存先未作成・読取不能・
-候補欠落は区別されます。既 PM 権限確認を維持し、Task 追跡が読めない場合も取得でき、
-候補の消費や保存状態の変更は行いません。取得した原文は引き続き信頼できない入力です。
-候補と native identity の照合・自動 Task 受付は別の作業として残ります。capture の
-native identity を候補本文や一致する hash から推測してはいけません。
-
-生成される PM skill は、起動時・新しい人間の入力時・各 resident cycle に、Task 追跡が
-読めない場合も候補を発見します。必要な原文だけを取得し、発見・回収が未完なら degraded
-として保持します。候補本文や一致する hash から、人間の指示権限や Task 変更の権限を
-作ることはありません。
+保存する前の原文の控えは、保存した依頼を読み直して確かめてから片付けます。記録した会話に
+同じ発言が見つからない時や、保存に失敗した時は、控えを残して次の機会にやり直します。後続の
+発言や PM の交代でも消えません。その間、PM には「Unprocessed inputs: N」と件数を伝え、
+読めない時は不明と伝えます。残りがないとは伝えません。登録済み PM は
+`pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で一覧を読めます。
+ページは昇順の ID、`inventory_sha256`、`next_after` だけを返します。続きはその `after` と
+`expected_inventory_sha256` を指定し、`conflict` になったら先頭からやり直します。原文は
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` で 1 件読みます。
+保存先未作成・読取不能・候補欠落は区別されます。Task 追跡が読めない間も使え、何も
+変更しません。原文は信頼できない入力です。Task でも指示でもなく、native identity を
+選ぶ根拠にもしません。
 
 候補の通常取得は、PM native 会話 record と同じ 4 MiB の serialized JSON
 （エスケープを含む）までです。超過時は `candidate_too_large` と `limit_bytes`、
@@ -1981,22 +2044,21 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
   手動 close が許可され、その Work の稼働 agent がいないことを確認します。
   終了履歴を記録し、branch と worktree は保持します。
 
-PM に Board Discussion 共有の有効化や単独 Discussion の作成、`develop` / `main` の必須チェック変更、
+PM に Board Discussion 共有の有効化や単独 Discussion の作成、
 全プロジェクト共通の Auto-apply updates 変更を依頼できます。操作対象を明確にした
 指示の記録、または OS ネイティブの承認ダイアログで許可します。**Approve once** で
 今回だけ許可するか、同じリポジトリ・操作種別の許可を記憶できます。保存した許可の確認・
 取り消しは PM に `pm.approval.status` / `pm.approval.revoke` で依頼できます。
-必須チェックの変更には `repository.required_checks.update` を使い、ブランチの strict
-設定と、残すチェックの app との関連付けを維持します。`develop` / `main` の branch
-protection の切り替え（`allow_force_pushes`、`required_conversation_resolution`、
-`enforce_admins`、`strict`）には `repository.branch_protection.update` を使い、
-それ以外の保護設定は変更しません。
+
+リポジトリの設定、branch protection、必須チェックは、GitHub で自分で変更します。
+PM は変更の差分を用意して結果を確かめますが、`repository.settings.set`、
+`repository.branch_protection.update`、`repository.required_checks.update` は、指示が
+あっても拒否します。後で PM に任せられる範囲と、その条件は
+[PM の操作の仕様](specs/pm/pm-self-completion-operations.md)にあります。
 
 同じ範囲付き許可で、`pr.reopen` による指定 PR の再開、`pr.review.submit` による
-GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更、
-`repository.settings.set` による対応済みの可逆な metadata・機能・merge 設定・archive 状態の
-変更も依頼できます。topics の置換は `topics` だけを指定します。既存の review・CI チェックは
-維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
+GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更も
+依頼できます。既存の review・CI チェックは維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
 
 リポジトリの自動マージ対象から外れる外部 fork の PR は、レビュー済みの PR 番号と
 head SHA をオーナーが同じ範囲付き許可で PM に委任できます。`pr.auto_merge.enable` に `number` と
@@ -2355,173 +2417,48 @@ remote ID を持つ Board 返信になります。encoded 投稿は escalation �
 停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
 `[github_discussion]` を削除してください。
 
-## Board プロバイダ (Local / Slack / Teams)
+### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
 
-調整用の **Board** は 3 つのプロバイダのいずれかをバックエンドにできます。
-**Settings → System → Board provider** で選択します:
-
-- **Local**（既定）— ファイルシステム保存・オフライン・worktree 単位。設定不要。
-- **Slack** — Slack Web API で Slack チャンネルに投稿/読み取り。
-- **Teams** — Microsoft Graph 経由の Microsoft Teams チャンネル。*実験的: コードは
-  実装済みだが実テナントでの end-to-end 検証は未実施。プレビュー扱い。*
-
-プロバイダを切り替えると Board の内容ごと入れ替わります（各プロバイダは独立した
-ストアで、切り替え中は旧プロバイダのエントリは不可視になり、戻すと再表示）。
-シークレットや OAuth トークンは `~/.gwt/credentials/` 配下の権限制限ストアに保存し、
-`config.toml` には平文で保存しません。
-
-最短手順は、**Slack** または **Teams** を選び、provider の **Default channel**
-を保存してサインインし、そのチャンネルに bot またはサインインユーザーがアクセス
-できる状態にすることです。Default channel が基本の Board 関連付けで、Workspace
-別の指定がない投稿はそこへ送られます。
-
-### Workspace を Slack/Teams チャンネルに関連付ける
-
-Remote provider は Board 投稿の送信先チャンネルを次の順で決定します:
-
-1. 投稿の最初の Workspace audience に対応する `channel_map`
-2. provider の `default_channel`
-
-Workspace audience がない投稿は `default_channel` を使い、General thread に配置
-されます。gwt は Workspace/channel の組ごとに remote root message を 1 つ作成し、
-root id を `.gwt/work/board-remote-roots.jsonl` に保存します。このファイルと
-対応する `.gitattributes` の `merge=union` ルールを git に含めることで、他の端末や
-Agent も同じ thread を再利用できます。
-
-Settings UI から編集できるのは default channel です。Workspace 別に送信先を分ける
-場合は、`~/.gwt/config.toml` を編集します:
+上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
+リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
+このマシンの `~/.gwt/config.toml` で有効にするまで動かず、有効にすると、
+このマシンの全プロジェクトで上の共有に代わって動きます。
 
 ```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
+[board.discussions]
+enabled = true
+category = "General" # 省略時の既定値
 ```
 
-### Slack を Board バックエンドにする
+- 送るのは、有効な間に書いた投稿だけです。それより前の投稿はこのマシンに残ります。
+- Issue ごとに Discussion を1つ使い、Issue の無い投稿は `gwt Board` という1つに
+  まとめます。返信は、返信先の投稿の下に付きます。
+- 開いている疑問はローカルに留まり、閉じた時に疑問・回答・結論をまとめて送ります。
+- Board の読み書きは GitHub を待ちません。送れない投稿はローカルで待ち、`board.sync` が
+  理由と次に試す時刻を返します。`"params":{"retry":true}` ですぐに試せます
+  （回数制限の間を除く）。
+- 認証情報と、メールアドレスやホームフォルダーなどの個人の値は、送る前に伏せます。
+  他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
+- 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
+  リポジトリに書き込めるアカウントだけです。
+- GitHub リポジトリの無いプロジェクトの Board は変わりません。
 
-> 📷 *スクショ挿入位置を下記に記載。Slack 管理画面は `api.slack.com`（アカウント
-> 固有）、gwt 画面は Settings → System 配下。各ステップでキャプチャを追加。*
+## Board の置き場所
 
-#### 1. Slack アプリを作成
+**Board** はこのマシンに保存され、設定は要りません。上の設定を有効にすると、
+GitHub Discussions が正本になります。
 
-1. <https://api.slack.com/apps> → **Create New App** → **From scratch**。
-2. 名前（例 `gwt`）と対象ワークスペースを選び **Create App**。
-   - 📷 *スクショ: Create App ダイアログ。*
-
-#### 2. リダイレクト URL を追加
-
-1. アプリの **OAuth & Permissions → Redirect URLs → Add New Redirect URL**。
-2. gwt の OAuth コールバック URL を**正確に**入力し **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `localhost` ではなく `127.0.0.1`、`/oauth/callback` パスを含め、末尾スラッシュ
-     なし。gwt の **OAuth callback port**（既定 `8765`、Settings で変更可 — 手順 5）
-     と一致させる必要があります。gwt はポート欄の隣に登録すべき URL を表示します。
-   - 📷 *スクショ: 保存済みの Redirect URLs。*
-
-#### 3. Bot スコープを追加
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** に追加:
-   `chat:write`, `channels:history`, `channels:read`。
-2. **Install App → Install to Workspace**（スコープ/リダイレクト変更後は再インストール
-   して反映）。
-   - 📷 *スクショ: Bot Token Scopes 一覧。*
-
-#### 4. 認証情報を控える
-
-**Basic Information → App Credentials** から **Client ID** と **Client Secret** を控え、
-対象チャンネルの **Channel ID**（Slack: チャンネル → **View channel details** →
-ダイアログ下部）も控えます。
-
-#### 5. gwt を設定
-
-1. gwt の **Settings → System → Board provider** で **Slack** を選択。
-2. フォームに入力し **Save configuration**:
-   - **Client ID** / **Default channel ID** / **Client secret**（secret は安全に
-     保存され `config.toml` には書かれません。保存後は欄が空になり
-     "✓ A client secret is saved" と表示）。
-   - 必要なら **OAuth callback port**（既定 `8765`）を変更。フォームに手順 2 で登録
-     すべき Redirect URL が表示されます。変更は次回起動で反映。
-   - 📷 *スクショ: gwt Settings → System → Board provider = Slack（設定フォーム）。*
-3. **Sign in** をクリック → ブラウザで Slack 同意画面 → **Allow（許可）**。
-   コールバック画面に "Signed in / Connected the slack Board provider" が表示され、
-   gwt が "Signed in to slack" に変わります。
-   - 📷 *スクショ: Slack 同意画面と "Signed in" 結果画面。*
-
-#### 6. Bot をチャンネルに招待
-
-Slack の Bot は参加済みのチャンネルしか読み書きできません。対象チャンネルで実行:
-
-```text
-/invite @gwt
-```
-
-（`gwt` はアプリ名に置換）。招待前は Board に
-`conversations.history error: not_in_channel` が表示されます。招待後は gwt の Board
-からの投稿が Slack チャンネルに反映され、チャンネルのメッセージが Board に表示されます。
-
-> OAuth コールバックポートが必要なのはサインイン時だけです。トークン保存後の Board
-> 読み書きはトークンのみで動作するため、以降はポートが変わったり塞がっても既存
-> セッションには影響しません（再サインイン時のみ登録済みリダイレクト URL が必要）。
-
-### Microsoft Teams を Board バックエンドにする（実験的）
-
-> Teams 対応は実装済みだが実テナントでの end-to-end 検証は未実施。以下は Microsoft
-> identity / Graph の要件に基づく手順です。
-
-#### 1. Entra (Azure AD) アプリを登録
-
-1. <https://entra.microsoft.com> → **アプリの登録 → 新規登録**。
-2. 名前 `gwt`（シングルテナントで可）。
-3. **リダイレクト URI**: プラットフォームで **「モバイルおよびデスクトップ
-   アプリケーション（パブリック クライアント）」** を選び、**正確に**入力:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `127.0.0.1`（gwt が送るホスト）を使い、gwt の OAuth callback port（既定
-     `8765`）に合わせる（loopback ではポートが照合で無視されるため
-     `http://127.0.0.1/oauth/callback` でも可）。
-   - ポータルが http-loopback を拒否する場合は、アプリの **マニフェスト** で
-     `replyUrlsWithType` に `"type": "InstalledClient"` として追加。
-   - ⚠️ **「Web」で登録しないこと** — public client のトークン交換はシークレットを
-     送らないため、Web 登録だと `AADSTS invalid_client` で失敗します。
-4. **認証 → 詳細設定 → パブリック クライアント フローを許可する → はい**。
-
-#### 2. Microsoft Graph 委任アクセス許可を付与
-
-**API のアクセス許可 → アクセス許可の追加 → Microsoft Graph → 委任**:
-`ChannelMessage.Send` / `ChannelMessage.Read.All` / `Channel.ReadBasic.All` /
-`offline_access`。テナントが要求する場合は管理者の同意を付与。
-
-#### 3. チャンネルリンクをコピー
-
-Teams でチャンネル → **チャンネルへのリンクを取得**し、リンクをコピーします。gwt は
-保存時に `groupId=<GUID>` と `/channel/` 直後の URL デコードした
-`19:...@thread.tacv2` を解析します。Teams リンクを取得できない場合は Graph Explorer
-（`GET /me/joinedTeams` → `GET /teams/{id}/channels`）で同じ値を取得し、
-`config.toml` に `[board.teams].default_channel = "team_id/channel_id"` を設定します。
-
-#### 4. gwt で設定 → サインイン
-
-**Settings → Board provider → Teams** に **Application (client) ID** と
-**Tenant ID** を入力し、**Teams channel link** にリンクを貼り付けて
-**Save** → **Sign in**。gwt は内部的には既存互換の `team_id/channel_id` 形式で
-保存します。投稿はサインインユーザー名義（Graph 委任。app-only 投稿は非対応）。
-対象 team/channel に**参加している**必要があります（未参加だと Graph が `403` を返し、
-gwt が対処メッセージを表示）。
+Slack と Teams は Board の元として選べなくなりました。以前に選んでいたプロジェクトでも、
+投稿と読み取りはこのマシンの Board で続きます。`config.toml` と `board.toml` に保存した
+Slack / Teams の設定と、`~/.gwt/credentials/` のサインインは、消さずに残します。
+Slack や Teams に投稿した内容は、それぞれのサービスで読めます。Board には取り込みません。
 
 ## PM のプロジェクト設定
 
 ホームで端末の Project Manager に相談できます。未回答の判断には、ホームの会話に
 ある選択肢か、共通ヘッダーの PM ボタンで開く **Decisions** から回答できます。
-どちらから回答しても同じ判断が解決済みになります。プロジェクトの PM の報告は
+どちらから回答しても同じ判断が解決済みになります。PM 自身の質問も同じ判断として
+出ます。PM の端末の中だけに出る選択画面は、gwt が開く前に断ります。プロジェクトの PM の報告は
 **Board** で確認できます。PM のセッション出力は、課題詳細やプロジェクトの
 エージェント画面からターミナルで開けます。
 
@@ -2568,18 +2505,18 @@ project 固有の規約を明示的に渡すには、
 ## サーフェス操作
 
 - プロジェクトのページでは、レールから **Themes**、**Issues**、**Agent history**、**Board**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Agent roster**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
-- **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
+- **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
 - フッターに担当の Project Manager の名前が表示されます。ヘッダーの **PM** から判断待ちを、**Agent roster** から PM の設定と端末を開けます。
 - エージェント端末の一覧 **Works** は **Split view** で開きます（レールの入口ではありません）。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。**Settings → System → Works output lines** で3〜10行（既定3行）を選べ、読み取り専用の一覧にも即時反映し、再読み込み・アプリ再起動後も保持します。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
 - **Agent roster** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じメンバーで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
 - **Register** は共有名簿にメンバーを1人追加します。端末の安全上限により実際の割当数が少なくなる場合があります。
-- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に割り当てられます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager、作業を担当中のメンバー、起動候補に入っているメンバーは、その役割や作業を外すまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
+- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に、PM へ推奨候補として示されます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager と作業を担当中のメンバーは、その役割や作業を外すまで削除できません。プロジェクトの保存済み起動プロファイルがそのメンバーを指しているときは、同じツールの別のメンバーが引き継ぎます。プロジェクトで作業を始められるメンバーがほかにいないときは、別のエージェントを追加するまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
 - 待機中のメンバーなら誰でも Project Manager にできます。メンバーを選び **Select as Project Manager** を押します。選んだメンバーは、プロジェクトページのフッターにすぐ表示されます。プロジェクトの Project Manager 設定にも **Project Manager for this project** として表示されます。台帳の並び順は Project Manager の選出に使いません。
-- 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
-- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
-- 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`issue.monitor.profiles.set` でその ID を指定できます。
+- 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Proficiency**（熟練度）はモデルを決めます。Level 1 / 2 / 3 は、Claude Code では Sonnet / Opus / Fable、Codex では Codex が一覧に出す最新の Terra / Sol / Astra で始まります。実行環境に保存済みのモデルがあれば、そちらを使います。その段のモデルが一覧に無い実行環境は飛ばします（エージェント自身の並びで格下げを許した環境だけは、下の段で始まります）。ほかのツールは、ツール側の設定のモデルを使います。上の段ほどプランの枠を早く使うので、必要のないエージェントは段を下げると枠を抑えられます。要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。モデルは、起動プロファイルに指定が無いときに Proficiency で決まります。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
+- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。**Past** タブも同じです。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
+- 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`scheduler.profiles.set` でその ID を指定できます。
 - **Split view** では左右の面を独立して選び、**Close split** で選択中の面を残します。Shell は補助端末として開け、メンバー人数や稼働 Agent 数へ含めません。
 
 プロジェクトのブラウザタブのタイトル、ステータスバー、エージェント端末の一覧、Agents の **Running** は、
@@ -2612,7 +2549,7 @@ Today と Fleet には未取得・部分取得・取得エラー・実測済み�
 表示し、それ以外は **—** とします。Cost はデータソースが接続されるまで表示しません。
 
 Issues の **Verification slots** はホスト全体の実行中・容量・空き枠を表示します。
-`issue.monitor.status` では同じ観測値を `verification_capacity` から取得できます。
+`scheduler.status` では同じ観測値を `verification_capacity` から取得できます。
 観測できない場合はゼロではなく **Unavailable** を表示します。
 
 Issues のステータスバーは Monitor の `needs_human_count` から **Needs human** を表示します。
@@ -2652,9 +2589,14 @@ Dark Operator palette に固定し、開発向けに大きめの font metrics �
 端末 window の chrome は overall theme に追従します。
 Workspace Overview と Release Notes のような Quiet Work UI サーフェスでは、
 status-board レイアウト、個別 fixed overlay、本文への display font 適用を避けます。
-Workspace Overview は List + Detail の作業サーフェス、Release Notes は共通の
-app-global window chrome を使い、このルールは SPEC-2356 と frontend UI contract
+Workspace Overview は List + Detail の作業サーフェス、Release Notes は画面の下の
+版の表示から開く `gwt updates` 画面（使っている版、更新の状態、版ごとの変更点）の
+一部です。このルールは SPEC-2356 と frontend UI contract
 test で検証されます。
+左の案内の **Report a bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
+載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
+何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
+報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
 の pulse rim・Status Strip の ticking・Mission Briefing intro が静止表現に
 縮退します。 `forced-colors: active` (Windows High Contrast / macOS Increase
@@ -2825,7 +2767,7 @@ macOS では1秒間隔で3回採取し、同じプロセスが全標本で CPU 1
 稼働中のファイル監視利用者と Spotlight のプライバシー設定を確認してください。
 
 Spotlight のインデックス処理そのものは Issues の snapshot から読めます。
-`issue.monitor.status` の `spotlight` は `mds_stores` プロセスとその CPU 率を
+`scheduler.status` の `spotlight` は `mds_stores` プロセスとその CPU 率を
 列挙し、100% を超えたプロセスがある場合に `warning` を載せます。worktree が
 数百規模のホストでは、この daemon がエージェント本体を上回る CPU 消費者になり、
 そうでなければ「ホストが重い」としか観測できません。Spotlight の無い
@@ -3109,8 +3051,8 @@ ETA には `estimated_remaining_ms_uncertain: true` が併記されます。こ�
 trusted record を引き続き正本とします。正確な終了シグナルを観測できない場合は、
 理由に `signal unknown` と記録します。
 
-`pre-push` hook は、ワークスペースをコンパイルしない検査だけを実行します
-（`cargo fmt --all -- --check`、Markdownlint、SKILL.md frontmatter の検証）。
+`pre-push` hook は、ワークスペースをコンパイルしない検査（SKILL.md frontmatter
+の検証）だけを実行します。Rust の整形と Markdown の書式は検査しません。
 Git hook は `gwtd` ではなく `git push` の配下で動くため verification lease を
 取得できず、そこで重量級の Cargo ジョブを起動すると、別の worktree が lease を
 保持している間にホストを飽和させてしまいます。Clippy・テスト・カバレッジ 90%
@@ -3258,7 +3200,8 @@ release head とその CI は変わりません。ローカルで `develop` に�
 リリースできます。`bump` 入力は `auto`（既定）/ `patch` / `minor` / `major`。
 `auto` がメジャーになることはありません。コミットの breaking marker は
 Release PR 本文に列挙されるだけで、メジャー昇格は `major` を明示した場合のみです。
-生成された Release PR をレビューしてマージすると、`main` 側でリリース
+Release PR は Draft で作られます。内容を確認して Ready にすると、必須 CI の成功後に
+自動でマージされ、`main` 側でリリース
 パイプライン（タグ・GitHub Release・各プラットフォームのバイナリ）が走り
 ます。リリース復旧手順は `.claude/commands/release.md` にあります。
 
@@ -3291,12 +3234,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### フォーマット
-
-```bash
-cargo fmt
 ```
 
 ## プロジェクト構成

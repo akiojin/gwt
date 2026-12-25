@@ -8,7 +8,7 @@ use std::{
 };
 
 use fs2::FileExt;
-use gwt_config::{board_config::GitHubDiscussionConfig, BoardProviderKind, ProjectBoardConfig};
+use gwt_config::{board_config::GitHubDiscussionConfig, ProjectBoardConfig};
 use gwt_core::coordination::{self, BoardEntry};
 use gwt_github::{
     client::http::{
@@ -176,29 +176,55 @@ impl SyncReport {
 }
 
 fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
-    let config =
-        ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root));
-    if config
-        .provider
-        .unwrap_or_else(crate::board_provider::current_kind)
-        != BoardProviderKind::Local
-    {
-        return None;
+    ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root))
+        .github_discussion
+}
+
+/// What the Board screen shows about the copy. Never asks GitHub.
+pub fn view(root: &Path) -> Option<crate::protocol::BoardDiscussionView> {
+    let binding = binding_for(root)?;
+    let detail = match load_state(root, &binding) {
+        Ok(state) => state.last_error,
+        Err(error) => Some(error),
+    };
+    Some(crate::protocol::BoardDiscussionView {
+        repository: format!("{}/{}", binding.owner, binding.repo),
+        problem: detail.as_deref().map(|error| problem(error).to_string()),
+        detail,
+    })
+}
+
+/// The saved error is the text of an [`ApiError`]; the test pins each prefix.
+fn problem(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("disabled") || lower.contains("category") {
+        "disabled"
+    } else if lower.starts_with("authentication required") || lower.contains("gh auth") {
+        "signed_out"
+    } else if lower.starts_with("rate limited") {
+        "rate_limit"
+    } else if lower.starts_with("permission denied") {
+        "permission"
+    } else if lower.starts_with("network error") || lower.starts_with("operation timed out") {
+        "network"
+    } else {
+        "other"
     }
-    config.github_discussion
 }
 
 fn load_state(root: &Path, binding: &GitHubDiscussionConfig) -> Result<SyncState, String> {
     let path = coordination::coordination_dir(root).join(STATE_FILE);
     match std::fs::read(path) {
         Ok(bytes) => {
-            let state: SyncState = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("invalid Discussion sync state: {e}"))?;
-            Ok(if &state.binding == binding {
-                state
-            } else {
-                SyncState::new(binding.clone())
-            })
+            // The state only remembers what GitHub already has, so an unreadable
+            // one is rebuilt from there like one of another repository.
+            let state = serde_json::from_slice::<SyncState>(&bytes)
+                .inspect_err(
+                    |error| tracing::warn!(%error, "Discussion sync state is unreadable; reading again"),
+                )
+                .ok()
+                .filter(|state| &state.binding == binding);
+            Ok(state.unwrap_or_else(|| SyncState::new(binding.clone())))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SyncState::new(binding.clone())),
         Err(e) => Err(e.to_string()),
@@ -217,9 +243,30 @@ fn save_state(root: &Path, state: &SyncState) -> Result<(), String> {
     Ok(())
 }
 
-fn encode_entry(entry: &BoardEntry) -> Result<String, String> {
+/// The copy of a post that may leave this machine. The hidden payload repeats
+/// the text, so it is masked together with what a reader sees.
+fn shared_copy(root: &Path, entry: &BoardEntry) -> BoardEntry {
+    let mask = |text: &str| gwt_core::feedback::mask_shared_text(text, root);
     let mut entry = entry.clone();
     entry.body_html = None;
+    entry.body = mask(&entry.body);
+    entry.author = mask(&entry.author);
+    for text in [
+        &mut entry.title,
+        &mut entry.title_summary,
+        &mut entry.state,
+        &mut entry.origin_agent_name,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *text = mask(text);
+    }
+    entry
+}
+
+fn encode_entry(root: &Path, entry: &BoardEntry) -> Result<String, String> {
+    let entry = shared_copy(root, entry);
     let json = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     let body = format!(
         "### {} — {}\n\n{}\n\n{MARKER}{json}\n-->",
@@ -251,7 +298,8 @@ fn decode_entry(body: &str) -> Option<BoardEntry> {
     Some(entry)
 }
 
-fn topic_title(entry: &BoardEntry) -> String {
+fn topic_title(root: &Path, entry: &BoardEntry) -> String {
+    let entry = shared_copy(root, entry);
     let owners = entry
         .related_owners
         .iter()
@@ -274,7 +322,11 @@ fn topic_title(entry: &BoardEntry) -> String {
     title.chars().take(100).collect()
 }
 
-fn encode_root(entry: &BoardEntry, binding: &GitHubDiscussionConfig) -> Result<String, String> {
+fn encode_root(
+    root: &Path,
+    entry: &BoardEntry,
+    binding: &GitHubDiscussionConfig,
+) -> Result<String, String> {
     let links = entry
         .related_owners
         .iter()
@@ -291,7 +343,7 @@ fn encode_root(entry: &BoardEntry, binding: &GitHubDiscussionConfig) -> Result<S
         "Board entry: `{}`\n\n{}\n\n{}",
         entry.id,
         links,
-        encode_entry(entry)?.replace(MARKER, ROOT_MARKER)
+        encode_entry(root, entry)?.replace(MARKER, ROOT_MARKER)
     );
     if body.len() > MAX_COMMENT_BYTES {
         return Err(format!(
@@ -341,9 +393,8 @@ struct SharedReply {
     entry: BoardEntry,
 }
 
-fn encode_reply(entry: &BoardEntry, root_id: &str) -> Result<String, String> {
-    let mut entry = entry.clone();
-    entry.body_html = None;
+fn encode_reply(root: &Path, entry: &BoardEntry, root_id: &str) -> Result<String, String> {
+    let entry = shared_copy(root, entry);
     let reply = SharedReply {
         root_id: root_id.into(),
         entry,
@@ -397,6 +448,14 @@ fn received_comment(comment: &DiscussionComment, topic: &Topic) -> Option<BoardE
 }
 
 fn import(root: &Path, state: &mut SyncState, entry: BoardEntry) -> Result<(), String> {
+    // Our own post read back is masked, so it is recognized by its identity.
+    if coordination::load_board_entry(root, &entry.id)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        state.delivered.insert(entry.id);
+        return Ok(());
+    }
     let receipt = coordination::post_entry_exact(root, entry.clone()).map_err(|e| e.to_string())?;
     if receipt.disposition == coordination::BoardExactAppendDisposition::Appended {
         state.received += 1;
@@ -539,7 +598,7 @@ fn synchronize(
             caught_up = false;
             break;
         }
-        let body = match encode_root(entry, &state.binding) {
+        let body = match encode_root(root, entry, &state.binding) {
             Ok(body) => body,
             Err(error) => {
                 state.last_error = Some(error);
@@ -547,7 +606,7 @@ fn synchronize(
             }
         };
         let discussion = remote
-            .create(&state.binding.category, &topic_title(entry), &body)
+            .create(&state.binding.category, &topic_title(root, entry), &body)
             .map_err(|e| e.to_string())?;
         state.topics.insert(
             entry.id.clone(),
@@ -586,7 +645,7 @@ fn synchronize(
             caught_up = false;
             break;
         }
-        let body = match encode_reply(entry, &key) {
+        let body = match encode_reply(root, entry, &key) {
             Ok(body) => body,
             Err(error) => {
                 state.last_error = Some(error);
@@ -669,7 +728,7 @@ pub fn sync_now(root: &Path) -> Result<SyncReport, String> {
     Ok(SyncReport::from_state(status, Some(&state)))
 }
 
-/// No GitHub work occurs in the caller. The short-lived child owns its own lock and timeouts.
+/// No GitHub work occurs in the caller.
 #[cfg(not(test))]
 pub(crate) fn schedule(root: &Path) {
     let Some(binding) = binding_for(root) else {
@@ -687,6 +746,11 @@ pub(crate) fn schedule(root: &Path) {
     if UtcTimestamp::now() < state.next_attempt {
         return;
     }
+    spawn_sync(root, false);
+}
+
+/// Run `board.sync` in a short-lived child that owns its own lock and timeouts.
+pub(crate) fn spawn_sync(root: &Path, retry: bool) {
     let Some(bin) = std::env::current_exe()
         .ok()
         .map(|p| crate::cli::gwtd_resolver::gwtd_companion_path(&p))
@@ -705,8 +769,12 @@ pub(crate) fn schedule(root: &Path) {
         .spawn();
     if let Ok(mut child) = child {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin
-                .write_all(b"{\"schema_version\":1,\"operation\":\"board.sync\",\"params\":{}}\n");
+            let request = serde_json::json!({
+                "schema_version": 1,
+                "operation": "board.sync",
+                "params": if retry { serde_json::json!({ "retry": true }) } else { serde_json::json!({}) },
+            });
+            let _ = writeln!(stdin, "{request}");
         }
         // Start the child before returning from a short-lived CLI process.
         // Only reaping is delegated to a thread; it never holds up the caller.
@@ -863,6 +931,50 @@ mod tests {
             category: "General".into(),
         })
     }
+    /// board-window FR-047: the screen names the copy and why it stopped.
+    #[test]
+    fn view_reports_the_repository_and_the_saved_problem() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        assert_eq!(view(root.path()), None);
+
+        let work = gwt_core::paths::gwt_repo_local_work_dir(root.path());
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            work.join("board.toml"),
+            "provider = \"local\"\n[github_discussion]\nowner = \"example\"\nrepo = \"project\"\n",
+        )
+        .unwrap();
+        let shown = view(root.path()).unwrap();
+        assert_eq!(shown.repository, "example/project");
+        assert_eq!(shown.problem, None);
+
+        for (error, expected) in [
+            (ApiError::Unauthorized, "signed_out"),
+            (ApiError::RateLimited { retry_after: None }, "rate_limit"),
+            (
+                ApiError::PermissionDenied {
+                    message: "Resource not accessible".into(),
+                },
+                "permission",
+            ),
+            (
+                ApiError::PermissionDenied {
+                    message: "Discussions are disabled for this repo".into(),
+                },
+                "disabled",
+            ),
+            (ApiError::Network("offline".into()), "network"),
+            (ApiError::Unexpected("502".into()), "other"),
+        ] {
+            let mut state = state();
+            state.last_error = Some(error.to_string());
+            save_state(root.path(), &state).unwrap();
+            let shown = view(root.path()).unwrap();
+            assert_eq!(shown.problem.as_deref(), Some(expected), "{error}");
+            assert_eq!(shown.detail, Some(error.to_string()));
+        }
+    }
     #[test]
     fn root_is_a_discussion_instead_of_a_comment() {
         let root = tempfile::tempdir().unwrap();
@@ -915,6 +1027,43 @@ mod tests {
             .comments
             .is_empty());
     }
+    #[test]
+    fn credentials_never_leave_and_the_masked_copy_is_still_recognized() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = Discussion::default();
+        let mut state = state();
+        let secret = format!("ghp_{}", "c3".repeat(18));
+        let entry = post(
+            root.path(),
+            BoardEntryKind::Decision,
+            &format!("uses {secret}"),
+        );
+        reply(
+            root.path(),
+            &entry,
+            BoardEntryKind::Handoff,
+            &format!("also {secret}"),
+        );
+        synchronize(root.path(), &mut state, &remote).unwrap();
+        {
+            let topics = remote.topics.borrow();
+            assert_eq!(topics[0].comments.len(), 1);
+            for text in [
+                &topics[0].title,
+                &topics[0].body,
+                &topics[0].comments[0].body,
+            ] {
+                assert!(!text.contains(&secret), "{text}");
+            }
+        }
+        // Read everything back as if the local state had been lost.
+        let mut again = SyncState::new(state.binding.clone());
+        synchronize(root.path(), &mut again, &remote).unwrap();
+        synchronize(root.path(), &mut again, &remote).unwrap();
+        assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
+        assert_eq!(again.received, 0);
+    }
+
     #[test]
     fn two_machines_share_only_fixed_kinds_without_echoing_or_losing_metadata() {
         let a = tempfile::tempdir().unwrap();
@@ -1055,6 +1204,26 @@ mod tests {
         synchronize(root.path(), &mut state, &remote).unwrap();
         assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
     }
+    /// The state only remembers what GitHub already has. An unreadable copy is
+    /// read again from GitHub instead of stopping every later sync.
+    #[test]
+    fn an_unreadable_state_is_rebuilt_without_posting_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = Discussion::default();
+        let mut state = state();
+        let entry = post(root.path(), BoardEntryKind::Decision, "topic");
+        reply(root.path(), &entry, BoardEntryKind::Decision, "response");
+        synchronize(root.path(), &mut state, &remote).unwrap();
+        let path = coordination::coordination_dir(root.path()).join(STATE_FILE);
+        std::fs::write(&path, "{\"binding\":").unwrap();
+
+        let mut state = load_state(root.path(), &state.binding).unwrap();
+        while !synchronize(root.path(), &mut state, &remote).unwrap() {}
+
+        assert_eq!(remote.topics.borrow().len(), 1);
+        assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
+        assert_eq!(state.received, 0);
+    }
     #[test]
     fn plain_remote_comments_are_stable_board_replies_without_echo() {
         let root = tempfile::tempdir().unwrap();
@@ -1131,7 +1300,7 @@ mod tests {
                 .create(
                     "General",
                     "topic",
-                    &encode_root(&entry, &state.binding).unwrap(),
+                    &encode_root(root.path(), &entry, &state.binding).unwrap(),
                 )
                 .unwrap();
         }

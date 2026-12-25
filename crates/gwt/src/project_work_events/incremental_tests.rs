@@ -1,0 +1,319 @@
+use std::path::PathBuf;
+
+use gwt_config::WorkHistoryEngine::{self, Full, Incremental};
+use gwt_core::workspace_projection::{load_workspace_work_items_from_path, WorkItem};
+
+use super::super::{
+    ingest_project_work_events,
+    tests::{event_line, folded_work_items, init_repo, run, write_shard},
+};
+use super::*;
+
+/// A repository, its store, and the engine its history is taken in with.
+struct Project {
+    temp: tempfile::TempDir,
+    _home: gwt_core::test_support::ScopedGwtHome,
+    repo: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        Self {
+            _home: home,
+            repo,
+            temp,
+        }
+    }
+
+    fn works(&self) -> PathBuf {
+        self.temp.path().join("state/works.json")
+    }
+
+    fn pass_with(&self, engine: WorkHistoryEngine, works: &Path) -> WorkEventsIngestSummary {
+        let state = works.with_file_name("work-events-intake.json");
+        ingest_project_work_events(&self.repo, works, &state, None, engine)
+    }
+
+    fn pass(&self) -> WorkEventsIngestSummary {
+        let summary = self.pass_with(Incremental, &self.works());
+        assert_eq!(summary.load_error, None);
+        summary
+    }
+
+    fn git(&self, args: &[&str]) {
+        run(gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(&self.repo));
+    }
+
+    /// Commit shards on a branch only `origin` keeps.
+    fn origin_branch(&self, branch: &str, shards: &[(&str, &str)]) {
+        self.git(&["checkout", "-q", "-b", branch, "main"]);
+        for (id, work) in shards {
+            let shard = write_shard(&self.repo, id, work);
+            self.git(&["add", shard.to_str().unwrap()]);
+        }
+        self.git(&["commit", "-q", "-m", "events"]);
+        self.git(&[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ]);
+        self.git(&["checkout", "-q", "main"]);
+        self.git(&["branch", "-q", "-D", branch]);
+    }
+
+    fn worktree(&self, name: &str, branch: &str) -> PathBuf {
+        let path = self.temp.path().join(name);
+        run(gwt_core::process::hidden_command("git")
+            .args(["worktree", "add", "-q", "-b", branch])
+            .arg(&path)
+            .current_dir(&self.repo));
+        // Git and gwt report the long name of a short Windows temp path.
+        dunce::canonicalize(path).expect("worktree path")
+    }
+
+    fn items(&self) -> Vec<WorkItem> {
+        load_workspace_work_items_from_path(&self.works())
+            .unwrap()
+            .unwrap()
+            .work_items
+    }
+
+    fn item(&self, id: &str) -> WorkItem {
+        self.items().into_iter().find(|item| item.id == id).unwrap()
+    }
+
+    /// The complete engine's answer for the same checkout in an empty store.
+    fn complete_answer(&self) -> serde_json::Value {
+        let works = self.temp.path().join("complete/works.json");
+        let _ = std::fs::remove_dir_all(works.parent().unwrap());
+        assert!(self.pass_with(Full, &works).projection_rebuilt);
+        without_copies(folded_work_items(&works))
+    }
+
+    fn answer(&self) -> serde_json::Value {
+        without_copies(folded_work_items(&self.works()))
+    }
+}
+
+/// Identical copies of one event are not compared (FR-011).
+fn without_copies(mut items: serde_json::Value) -> serde_json::Value {
+    let items_list = items.as_array_mut().unwrap();
+    for item in items_list.iter_mut() {
+        item.as_object_mut()
+            .unwrap()
+            .remove("duplicate_event_containers");
+    }
+    items_list.sort_by_key(|item| item["id"].to_string());
+    items
+}
+
+fn portable_line(id: &str, work: &str, branch: &str) -> String {
+    let line = event_line(id, work, "Portable", "2026-09-15T01:00:00Z");
+    line.replacen(
+        '{',
+        &format!("{{\"execution_container\":{{\"branch\":\"{branch}\",\"worktree_path\":\".\"}},"),
+        1,
+    )
+}
+
+fn write_shard_line(worktree: &Path, id: &str, line: &str) {
+    let shard = write_shard(worktree, id, "placeholder");
+    std::fs::write(shard, format!("{line}\n")).unwrap();
+}
+
+#[test]
+fn worktrees_and_refs_fold_like_the_complete_engine_and_then_cost_nothing() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    std::fs::write(
+        project.repo.join(EVENTS_TREE_PATH),
+        [("evt-old-1", "work-old"), ("evt-old-2", "work-main")]
+            .map(|(id, work)| event_line(id, work, "Legacy", "2026-08-01T00:00:00Z") + "\n")
+            .concat(),
+    )
+    .unwrap();
+    let linked = project.worktree("linked", "work/linked");
+    write_shard_line(
+        &linked,
+        "evt-linked",
+        &portable_line("evt-linked", "work-linked", "work/linked"),
+    );
+    project.origin_branch(
+        "work/far",
+        &[("evt-far", "work-far"), ("evt-main", "work-main")],
+    );
+    std::fs::create_dir_all(project.repo.join(EVENTS_TREE_DIR)).unwrap();
+    write_shard(&project.repo, "evt-main", "work-main");
+
+    let first = project.pass();
+    assert!(first.projection_rebuilt, "{first:?}");
+    assert_eq!(project.answer(), project.complete_answer());
+    assert_eq!(
+        project.item("work-linked").execution_containers[0].worktree_path,
+        Some(linked.clone())
+    );
+
+    let works = std::fs::read(project.works()).unwrap();
+    let settled = project.pass();
+    assert_eq!(settled.sources_ingested, 0, "{settled:?}");
+    assert_eq!((settled.changed(), settled.state_bytes_written), (false, 0));
+    assert_eq!(std::fs::read(project.works()).unwrap(), works);
+
+    write_shard(&linked, "evt-added", "work-added");
+    let added = project.pass();
+    assert_eq!((added.sources_ingested, added.events_applied), (1, 1));
+    assert_eq!(added.rebuild_trigger, None);
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// AC-005, FR-014: a branch that vanished, or was rewritten, takes no history
+/// along and asks for no rebuild.
+#[test]
+fn a_vanished_or_rewritten_branch_keeps_its_history() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    project.origin_branch("work/one", &[("evt-one", "work-one")]);
+    project.origin_branch("work/two", &[("evt-two", "work-two")]);
+    project.pass();
+    let before = project.answer();
+
+    project.git(&["update-ref", "-d", "refs/remotes/origin/work/one"]);
+    project.git(&["update-ref", "refs/remotes/origin/work/two", "main"]);
+    let summary = project.pass();
+    assert_eq!((summary.changed(), summary.rebuild_trigger), (false, None));
+    assert_eq!(project.answer(), before);
+}
+
+/// AC-006, FR-013: only where a Work can be found follows the worktrees.
+#[test]
+fn a_worktree_that_left_the_branch_leaves_the_work() {
+    let project = Project::new();
+    let linked = project.worktree("linked", "work/linked");
+    write_shard_line(
+        &linked,
+        "evt-linked",
+        &portable_line("evt-linked", "work-linked", "work/linked"),
+    );
+    let path = |project: &Project| {
+        project.item("work-linked").execution_containers[0]
+            .worktree_path
+            .clone()
+    };
+    project.pass();
+    assert_eq!(path(&project), Some(linked.clone()));
+
+    run(gwt_core::process::hidden_command("git")
+        .args(["checkout", "-q", "-b", "work/elsewhere"])
+        .current_dir(&linked));
+    assert_eq!(project.pass().rebuild_trigger, None);
+    assert_eq!(path(&project), None);
+
+    run(gwt_core::process::hidden_command("git")
+        .args(["checkout", "-q", "work/linked"])
+        .current_dir(&linked));
+    project.pass();
+    assert_eq!(path(&project), Some(linked.clone()));
+
+    project.git(&["worktree", "remove", "--force", linked.to_str().unwrap()]);
+    assert_eq!(project.pass().rebuild_trigger, None);
+    assert_eq!(path(&project), None);
+    assert_eq!(project.item("work-linked").events.len(), 1);
+}
+
+/// FR-016: Works nobody can read come back from the sources, and what only
+/// the corpus still holds comes back with them.
+#[test]
+fn unreadable_works_are_recovered_with_the_history_of_vanished_branches() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    project.origin_branch("work/one", &[("evt-one", "work-one")]);
+    project.pass();
+    let before = project.answer();
+    project.git(&["update-ref", "-d", "refs/remotes/origin/work/one"]);
+    project.pass();
+
+    std::fs::write(project.works(), "{ not json").unwrap();
+    let summary = project.pass();
+    assert!(summary.projection_rebuilt, "{summary:?}");
+    assert_eq!(project.answer(), before);
+
+    std::fs::remove_file(project.works()).unwrap();
+    assert!(project.pass().projection_rebuilt);
+    assert_eq!(project.answer(), before);
+}
+
+/// AC-011: the engine can be set back and forth without losing a Work.
+#[test]
+fn the_engine_can_be_switched_back_and_forth() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    project.origin_branch("work/one", &[("evt-one", "work-one")]);
+    let full = project.pass_with(Full, &project.works());
+    assert!(full.projection_rebuilt);
+    let complete = project.answer();
+
+    assert_eq!(project.pass().events_applied, 0);
+    assert_eq!(project.answer(), complete);
+    write_shard(&project.repo, "evt-new", "work-new");
+    project.git(&["update-ref", "-d", "refs/remotes/origin/work/one"]);
+    project.pass();
+    let incremental = project.answer();
+    assert_eq!(project.items().len(), 3);
+
+    // The complete engine folds what its sources hold; going back brings the
+    // vanished branch's Work back.
+    assert_eq!(project.pass_with(Full, &project.works()).load_error, None);
+    assert!(project.items().iter().any(|item| item.id == "work-new"));
+    project.pass();
+    assert_eq!(project.answer(), incremental);
+}
+
+/// AC-009, FR-006: what one source holds that nobody can read hides neither
+/// its own readable events nor another source's.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_source_does_not_hold_back_the_others() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    let broken = write_shard(&project.repo, "evt-broken", "work-broken");
+    std::fs::write(broken, "{ not json\n").unwrap();
+    project.origin_branch("work/one", &[("evt-one", "work-one")]);
+
+    // A ref whose event store is not made of regular files.
+    project.git(&["checkout", "-q", "-b", "work/links", "main"]);
+    let link = project.repo.join(EVENTS_TREE_DIR).join("link.jsonl");
+    std::os::unix::fs::symlink("nowhere", &link).unwrap();
+    project.git(&["add", ".gwt/work/events/link.jsonl"]);
+    project.git(&["commit", "-q", "-m", "link"]);
+    project.git(&["update-ref", "refs/remotes/origin/work/links", "HEAD"]);
+    project.git(&["checkout", "-q", "main"]);
+    project.origin_branch("work/two", &[("evt-two", "work-two")]);
+
+    project.pass();
+    let mut works = project
+        .items()
+        .into_iter()
+        .map(|item| item.id)
+        .collect::<Vec<_>>();
+    works.sort();
+    assert_eq!(works, ["work-main", "work-one", "work-two"]);
+}
+
+/// A Current nobody can read stops the pass before anything is written.
+#[test]
+fn an_unreadable_current_stops_the_pass() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    std::fs::create_dir_all(project.works().parent().unwrap()).unwrap();
+    std::fs::write(project.works().with_file_name("current.json"), "{ not json").unwrap();
+    let summary = project.pass_with(Incremental, &project.works());
+    assert!(summary.load_error.is_some());
+    assert!(!project.works().exists());
+}

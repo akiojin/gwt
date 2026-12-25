@@ -3,15 +3,26 @@ set -euo pipefail
 
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
+  crates/gwt/web/__tests__/attachment-upload.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
+  crates/gwt/web/__tests__/issues-list.test.mjs \
+  crates/gwt/web/__tests__/home-places.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
+  crates/gwt/web/__tests__/initial-setup.test.mjs \
+  crates/gwt/web/__tests__/crew-settings.test.mjs \
+  crates/gwt/web/__tests__/project-agents.test.mjs \
+  crates/gwt/web/__tests__/open-project.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
+  crates/gwt/web/__tests__/repository-screen.test.mjs \
+  crates/gwt/web/__tests__/project-specs.test.mjs \
+  crates/gwt/web/__tests__/phone-connection.test.mjs \
+  crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
@@ -35,6 +46,10 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/split-surfaces.test.mjs \
   crates/gwt/web/__tests__/surface-layout-only.test.mjs \
   crates/gwt/web/__tests__/works-surface.test.mjs \
+  crates/gwt/web/__tests__/monitor-issues.test.mjs \
+  crates/gwt/web/__tests__/terminal-links.test.mjs \
+  crates/gwt/web/__tests__/terminal-widths.test.mjs \
+  crates/gwt/web/__tests__/terminal-host.test.mjs \
   crates/gwt/web/__tests__/agents-surface.test.mjs \
   crates/gwt/web/__tests__/terminal-text-preview.test.mjs \
   crates/gwt/web/__tests__/pm-launcher.test.mjs \
@@ -92,6 +107,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/issue-render-sync.test.mjs \
   crates/gwt/web/__tests__/render-degradation-banner.test.mjs \
   crates/gwt/web/__tests__/workspace-state-notice.test.mjs \
+  crates/gwt/web/__tests__/profile-variable-names.test.mjs \
   crates/gwt/web/__tests__/ui-trace-profiler.test.mjs \
   crates/gwt/web/__tests__/ui-trace-wiring.test.mjs \
   crates/gwt/web/__tests__/interaction-guard.test.mjs \
@@ -101,6 +117,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/toast-host.test.mjs \
   crates/gwt/web/__tests__/notification-center.test.mjs \
   crates/gwt/web/__tests__/notification-fanout.test.mjs \
+  crates/gwt/web/__tests__/notification-settings.test.mjs \
   crates/gwt/web/__tests__/playwright-cleanup.test.mjs \
   crates/gwt/web/__tests__/playwright-embedded-routes.test.mjs \
   crates/gwt/web/__tests__/system-settings-interaction-guard-wiring.test.mjs \
@@ -108,12 +125,13 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/clone-modal-focus-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/recent-row-style.test.mjs \
   crates/gwt/web/__tests__/release-notes-window.test.mjs \
+  crates/gwt/web/__tests__/bug-report.test.mjs \
+  crates/gwt/web/__tests__/developer-mode.test.mjs \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \
   crates/gwt/web/__tests__/window-runtime-state.test.mjs \
   crates/gwt/web/__tests__/agent-avatar.test.mjs \
   crates/gwt/web/__tests__/board-incremental.test.mjs \
-  crates/gwt/web/__tests__/branch-list-state.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-execution-environment.test.mjs \
   crates/gwt/web/__tests__/terminal-input-commit.test.mjs

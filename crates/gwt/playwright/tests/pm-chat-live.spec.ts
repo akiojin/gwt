@@ -37,14 +37,13 @@ test('typed model content selects the renderer across surfaces', async ({ page }
   await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
   await gotoEmbeddedModules(page);
   const style = await page.addStyleTag({ content: `
-    body { height: auto !important; overflow: auto !important; }
+    body { display: block !important; height: auto !important; overflow: auto !important; }
     body > :not(#typed-content-host):not(script) { display: none !important; }
     #typed-content-host { display: grid; gap: var(--space-3); padding: var(--space-3); background: var(--color-canvas); color: var(--color-text); }
     #typed-content-host > section { height: 820px; min-height: 0; border: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }
     #typed-content-host > section > h2 { margin: var(--space-2); }
     #typed-content-host [data-factory-root] { position: relative; contain: layout paint; height: 760px; }
     #typed-content-host .window-body { position: relative; inset: auto; height: 100%; }
-    #typed-content-host .release-notes-window { position: relative; inset: auto; transform: none; width: 100%; height: 760px; max-width: none; max-height: none; }
   ` });
   try {
     // Controlled factory acceptance against the checkout's hosted modules.
@@ -123,11 +122,11 @@ test('typed model content selects the renderer across surfaces', async ({ page }
 
       const releaseRoot = mount('release', 'Release Notes');
       const release = releaseModule.createReleaseNotesWindow({ document, send: noop });
-      cleanup.push(() => release.close());
       release.handlePayload({ entries: [{ version: '9.0.0', date: '2026-10-21', sections: [
         { ...markdown, heading: 'Markdown' }, { heading: 'Legacy items', items: [literal] },
       ] }] });
-      releaseRoot.append(release._state.root);
+      release.setVisible(true);
+      releaseRoot.append(release.element);
       return { literal,
         types: [board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
           knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
@@ -135,12 +134,12 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
-    await host.locator('[data-surface="knowledge"] .knowledge-section').last().locator('summary').click();
+    await host.locator('[data-surface="knowledge"] details.knowledge-section').last().locator('summary').click();
     for (const surface of ['board', 'knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);
       await expect(panel.locator('.knowledge-markdown-body strong').first()).toBeVisible();
-      const plaintext = surface === 'release' ? panel.locator('.release-notes-section li') : panel.locator('.knowledge-markdown-body.is-plaintext');
+      const plaintext = surface === 'release' ? panel.locator('.gwt-updates__detail > section > ul > li') : panel.locator('.knowledge-markdown-body.is-plaintext');
       await expect(plaintext).toHaveCount(surface === 'board' ? 2 : 1);
       for (const body of await plaintext.all()) await expect(body).toHaveText(evidence.literal);
       await expect(plaintext.first()).toBeVisible();
@@ -275,82 +274,4 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     await expect(tasks.getByRole('button', { name: 'Cancel theme' })).toBeEnabled();
     expect(errors).toEqual([]);
   } finally { await target.stop(); }
-});
-
-// The shell mounts only a terminal for PM windows. Exercise the exported
-// surface against the real embedded module and its window model (#6943).
-test('T-051 PM chat keeps a failed draft across themes and reports', async ({ page }, info) => {
-  const errors: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-  const theme = info.project.name.includes('light') ? 'light' : 'dark';
-  await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
-  await gotoEmbeddedModules(page);
-  await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-  const heldFields = await page.evaluate(async () => {
-    const { createPmChat, createPmWindowModel } = await import(new URL('/pm-chat.js', location.href).href);
-    const root = document.createElement('main');
-    root.id = 'pm-chat-fixture';
-    root.style.cssText = 'position:fixed;inset:0;z-index:10000';
-    document.body.append(root);
-    const model = createPmWindowModel();
-    model.bindPmWindowState('pm', 'session');
-    const view = createPmChat({ document, root, sessionId: 'session', onLogVisibility() {},
-      onSend(text: string) {
-        const request = model.requestPmChatSend('pm', text);
-        root.dataset.sent = request.text;
-        model.markPmChatSendUnavailable('pm');
-      } });
-    const unsubscribe = model.subscribePmWindowState((s: any) => s.windows.pm, view.update);
-    const request = model.requestPmReports('pm');
-    model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session',
-      request_id: request.request_id, version: { epoch: 'fixture', revision: 1 }, snapshot: true,
-      // An older host still sends the ledger; the window neither keeps nor shows it.
-      reports: [{ id: 'one', kind: 'progress', created_at: '2026-12-21T00:00:00Z', body: 'Ledger entry' }],
-      current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [
-        { key: 'review', title: 'Review changes', status: 'pending', source_key: 'source' },
-      ] } } });
-    model.applyPmWindowReceiveEvent({ kind: 'pm_conversation', id: 'pm', session_id: 'session',
-      snapshot: { conversation_id: 'chat', availability: 'ready', messages: [
-        { id: 'request', role: 'user', text: 'Review <b>changes</b>', source_key: 'source' },
-        { id: 'start', role: 'assistant', text: 'Checking changes' },
-        { id: 'finish', role: 'assistant', text: 'Review scheduled' },
-      ] } });
-    root.addEventListener('cleanup', () => { unsubscribe(); view.dispose(); root.remove(); }, { once: true });
-    return Object.keys(model.readPmWindowState().windows.pm);
-  });
-  const root = page.locator('#pm-chat-fixture');
-  const click = (name: string) => root.getByRole('button', { name, exact: true }).click();
-  try {
-    expect(heldFields).toContain('current');
-    expect(heldFields).not.toContain('reports');
-    await click('Themes');
-    await click('Show in conversation');
-    const original = root.locator('[data-message-id="request"]');
-    await expect(original).toBeFocused();
-    await expect(original).toHaveText('Review <b>changes</b>');
-    await root.getByText('1 earlier message').click();
-    await expect(root.getByText('Checking changes')).toBeVisible();
-    const draft = root.getByRole('textbox', { name: 'Message to PM' });
-    await draft.fill('Review');
-    await draft.press('Shift+Enter');
-    await draft.pressSequentially('again');
-    await draft.press('Enter');
-    await expect(root).toHaveAttribute('data-sent', 'Review\nagain\r');
-    await expect(root.locator('.pm-chat__composer-status')).toContainText('Your message is kept.');
-    await click('Reports');
-    await expect(root.locator('.pm-chat__body:visible .pm-chat__current')).toBeVisible();
-    await expect(root.getByRole('log', { name: 'PM reports' })).toHaveCount(0);
-    await expect(root).not.toContainText('Ledger entry');
-    await click('Chat');
-    await expect(draft).toHaveValue('Review\nagain');
-    await expect(root.getByText('Checking changes')).toBeVisible();
-    await expect(root.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
-    const path = info.outputPath(`pm-chat-${theme}.png`);
-    await root.screenshot({ path });
-    await info.attach('PM chat', { path, contentType: 'image/png' });
-  } finally {
-    await root.dispatchEvent('cleanup');
-  }
-  expect(errors).toEqual([]);
 });

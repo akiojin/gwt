@@ -2,13 +2,14 @@
 id: repository-browser-window
 title: リポジトリブラウザウィンドウ — ブランチ一覧・ファイルツリー閲覧
 area: gui
-version: 2
-revision: 1
+version: 4
+revision: 3
 status: current
 depends_on:
   - git-view-branch-linkage
   - file-tree-browser
   - launch-wizard
+  - worktree-cleanup
 issues:
   - 2009
 supersedes_issues:
@@ -19,7 +20,7 @@ supersedes_issues:
 
 > 転記注記：出典は Issue #2009 のコメントに再投稿された SPEC 本体（2026-10-02、`artifact:spec` 全2部、issuecomment-5947081177／5947081316）。本体に 2026-05-07 Cross-reference、2026-05-16／05-18／05-20／05-22／06-01（2件）／06-08（2件）の各 Amendment と Issue #4825 superseding amendment を含む。原典の成功基準 SC-001〜SC-037 は AC-001〜AC-037 へ、NFR-001〜NFR-013 は NF-001〜NF-013 へ対応づけた。FR-001〜FR-072 は原典 ID を保持する。
 >
-> 差異注記：2026-07-28 の棚卸しコメント（issuecomment-5101163168）により、Branches window の mount が到達不能であることが記録されている（`presetSurface` が "work" を返し、FR-003／FR-004／FR-005／FR-016／FR-018 は到達不能なコード内にのみ実装されている）。完成させるか削除するかの判断は未決で、cleanup ロジック自体は Work surface 経由で存続している。内容は原文どおり転記し、ここに差異を記録する。
+> 差異注記：2026-07-28 の棚卸しコメント（issuecomment-5101163168）により、Branches window の mount が到達不能であることが記録されている（`presetSurface` が "work" を返し、FR-003／FR-004／FR-005／FR-016／FR-018 は到達不能なコード内にのみ実装されている）。完成させるか削除するかの判断は未決で、cleanup ロジック自体は Work surface 経由で存続している。内容は原文どおり転記し、ここに差異を記録する。（2026-12-25 更新：全体のモックに合わせ、キャンバスの Branches window と File Tree window は作り直さず、1 つの「ブランチの画面」にまとめる。入口・表示・片付け・ファイル閲覧は FR-077〜FR-094 が現行であり、キャンバスの窓を前提とする FR-001〜FR-018・FR-022〜FR-041・FR-046〜FR-058・FR-064〜FR-072 と、対応する受け入れ基準は、画面としては作らない。片付けの実行中の進み・再接続・結果の契約 FR-042〜FR-045・FR-059〜FR-063・FR-073・FR-074 は、ブランチの画面でもそのまま使う。どこからも開けないまま残っていたキャンバスの Branches window の一覧の画面側の実装は、#9183 で撤去した。`load_branches`／`branch_entries` の受け口は backend に残る）
 >
 > 原典内の supersession：FR-011 は Phase 1（2026-05-16）で再確認され、Phase 2（2026-05-18）で限定的に緩和されたため、現行形で転記し履歴を注記した。FR-054 の「手動 Refresh で回復」は FR-064 で、FR-053 は FR-065 で、FR-052 は FR-066 で、FR-005 と US-2 シナリオ2 は FR-070 で、それぞれ更新された。FR-059 の「operation_id は optional で未指定時は backend が生成する」は Issue #4825 amendment で supersede され、cleanup request では operation_id が必須になった（FR-060〜FR-063 の tracking と stale-event isolation は有効のまま）。いずれも各所に注記を付けた。
 
@@ -74,6 +75,8 @@ supersedes_issues:
 
 ### US-3: 開発者が repo tree を閲覧できる (P0) -- in-progress
 
+> 読み替え（2026-12-25）：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む（FR-075・FR-076）。
+
 1. Given File Tree window を開く / When 内容を確認する / Then repo root が表示される。
 2. Given directory entry がある / When expand する / Then 子 entry を lazy load できる。
 3. Given File Tree window / When 操作を試みる / Then 現時点では編集操作や rename は提供されない。
@@ -88,6 +91,8 @@ supersedes_issues:
 
 ### US-5: 開発者が File Tree を Worktree 単位で開ける (P0) -- planned（2026-05-16 Amendment）
 
+> 置き換え（2026-12-25 に明記）：File Tree の独立した窓は撤去した（#4174、#7007 の廃止一覧）。後継は FR-075・FR-076。原典の記録として残す。
+
 背景：File Tree window は現状 `tab.project_root` を暗黙固定で使い、左ペインの directory tree のみを描画している。Worktree ごとに作業中のファイル内容が異なる前提では、File Tree window をタブから独立させ、worktree picker → 左 directory tree / 右 file content viewer の構成へ拡張する必要がある。本 amendment は GUI 契約（picker modal、split viewer、hex viewer、size error、worktree lifecycle 整合）を所有する。file content read / binary 判定 / encoding 自動判定 / size limit は #2006 amendment が domain として所有する。
 
 1. Given File Tree window を新規に開く / When window が初期化される / Then 即座に Worktree Picker modal が表示され、tree は picker を閉じるまで描画されない。
@@ -98,6 +103,8 @@ supersedes_issues:
 
 ### US-6: 開発者が左右分割の File Tree window で内容を確認できる (P0) -- planned（2026-05-16 Amendment）
 
+> 置き換え（2026-12-25 に明記）：File Tree の独立した窓は撤去した（#4174、#7007 の廃止一覧）。後継は FR-075・FR-076。原典の記録として残す。
+
 1. Given Worktree が選択され File Tree が描画されている / When 左ペインで file entry を選択する / Then 右ペインに当該 file の内容（text または binary notice）が表示される。
 2. Given 左右ペインの境界 splitter / When splitter を drag する / Then 比率が変わり、当該 window では次回以降も同じ比率で復元される。
 3. Given window 幅が一定閾値未満（480 px 目安）になる / When layout を確認する / Then 自動で左右レイアウトから上下 stack レイアウトへ切替わる（上=tree、下=viewer）。
@@ -105,6 +112,8 @@ supersedes_issues:
 5. Given 左右ペイン上で plain wheel を回す / When スクロール挙動を確認する / Then FR-013 と同様、各ペイン内に scroll が留まり canvas pan へ委譲されない。
 
 ### US-7: 開発者がテキスト/バイナリを適切な viewer で確認できる (P0) -- planned（2026-05-16 Amendment）
+
+> 読み替え（2026-12-25）：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む（FR-075・FR-076）。
 
 1. Given UTF-8 / UTF-16 / Shift-JIS / EUC-JP のテキストファイル / When 右ペインで内容を表示する / Then text 表示モードで内容がそのまま読める。encoding 名は viewer header に表示される。
 2. Given バイナリファイル（`binary` 判定）/ When 右ペインで viewer を確認する / Then `Cannot display as text` notice と `View as hex` ボタンが表示され、内容は自動表示されない。
@@ -115,17 +124,23 @@ supersedes_issues:
 
 ### US-8: 開発者が巨大ファイル/拒否ファイルでも GUI を凍らせない (P0) -- planned（2026-05-16 Amendment）
 
+> 読み替え（2026-12-25）：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む（FR-075・FR-076）。
+
 1. Given file size > text 上限（既定 5 MiB）/ When text 表示を試みる / Then `File too large (NN MB). Open in external tool.` notice が表示され、内容は表示されない。`View as hex` も同様（10 MiB 超で同じ拒否）。
 2. Given tree に表示されない path（#2006 deny rule 対象）/ When file content load を試みる / Then `Access denied` notice が表示され、内容は表示されない。
 3. Given 表示中のファイルが外部から削除された / When viewer を確認する / Then `File no longer available` notice + 手動 reload ボタンが表示される。
 
 ### US-9: 開発者が worktree lifecycle と整合した File Tree を扱える (P1) -- planned（2026-05-16 Amendment）
 
+> 置き換え（2026-12-25 に明記）：File Tree の独立した窓は撤去した（#4174、#7007 の廃止一覧）。後継は FR-075・FR-076。原典の記録として残す。
+
 1. Given File Tree window が worktree A を表示中 / When worktree A が cleanup により削除される / Then 当該 File Tree window に `Worktree no longer available` notice が表示され、`Pick another worktree` ボタンで再 picker できる。
 2. Given File Tree window が worktree A を表示中 / When 他の worktree B の cleanup が完了する / Then worktree A の File Tree は影響を受けず継続表示される。
 3. Given Worktree picker modal を開いている / When worktree が cleanup により消える / Then picker 一覧は最新状態に更新され、消えた worktree は表示されない。
 
 ### US-10: 開発者がテキストファイルを編集して Save できる (P0) -- planned（2026-05-18 Amendment）
+
+> 廃止済み（2026-12-25 に明記）：ファイルの編集・保存は撤去した。ファイルは読むだけとする（FR-075）。原典の記録として残す。
 
 背景：Phase 1 amendment（2026-05-16）で FR-011 を「Phase 1 では read-only / Phase 2 で限定的な簡易テキスト編集を別途追加する予定」と明文化した。本 Phase 2 amendment はその「限定許可」を確定させ、File Tree window の viewer 内でテキスト編集と hex byte 編集（replace only）を許可する。rename / delete / create は Phase 2 でも禁止維持。書込み domain は #2006 Phase 2 amendment が所有し、本 SPEC は GUI edit affordance（dirty marker / Save / Discard modal / Conflict modal / read-only バッジ / undo）を所有する。
 
@@ -137,12 +152,16 @@ supersedes_issues:
 
 ### US-11: 開発者が外部変更との conflict を解決できる (P0) -- planned（2026-05-18 Amendment）
 
+> 廃止済み（2026-12-25 に明記）：ファイルの編集・保存は撤去した。ファイルは読むだけとする（FR-075）。原典の記録として残す。
+
 1. Given dirty 状態 + 外部で同 file を変更 / When Save を押す / Then Conflict modal が表示され、Overwrite / Reload / Cancel から選ぶ。
 2. Given Conflict modal で Overwrite を選ぶ / When 確定する / Then `expected_metadata` を最新の disk metadata に置き換えた上で再 Save する。
 3. Given Conflict modal で Reload を選ぶ / When 確定する / Then 編集内容を捨てて disk の最新を viewer に再読込する（dirty クリア）。
 4. Given Conflict modal で Cancel を選ぶ / When 確定する / Then modal を閉じて何もせず、viewer は dirty 状態のまま維持される。
 
 ### US-12: 開発者が dirty を保持したまま他の操作に進める前に確認できる (P0) -- planned（2026-05-18 Amendment）
+
+> 廃止済み（2026-12-25 に明記）：ファイルの編集・保存は撤去した。ファイルは読むだけとする（FR-075）。原典の記録として残す。
 
 1. Given dirty 状態 / When 左ペインで別のファイルを click する / Then Discard modal が表示され、Save / Discard / Cancel から選ぶ。
 2. Given dirty 状態 / When Worktree Picker を開こうとする / Then 同じ Discard modal が表示される。
@@ -151,12 +170,16 @@ supersedes_issues:
 
 ### US-13: 開発者がバイナリファイルの 1 byte を hex で書き換えできる (P1) -- planned（2026-05-18 Amendment）
 
+> 廃止済み（2026-12-25 に明記）：ファイルの編集・保存は撤去した。ファイルは読むだけとする（FR-075）。原典の記録として残す。
+
 1. Given hex viewer / When 任意の byte cell を click する / Then 16 進 2 桁の入力 affordance が起動し、有効な hex（0-9 a-f A-F）のみ受け付ける。
 2. Given hex byte 変更が確定 / When dirty marker が立ち、Save ボタンが active になる / Then `save_file_content(mode="hex", hex_offset, hex_byte)` 経由で disk に書込み。
 3. Given hex viewer 内で Ctrl+Z / When 押す / Then custom undo stack で直前の hex 変更が取り消される。redo（Ctrl+Shift+Z / Cmd+Shift+Z）も同じ stack を使う。
 4. Given Save 後 / When 再 open する / Then 変更した byte だけが置き換わり、ファイルサイズは不変。
 
 ### US-14: 開発者が read-only file を誤って編集しない (P1) -- planned（2026-05-18 Amendment）
+
+> 廃止済み（2026-12-25 に明記）：ファイルの編集・保存は撤去した。ファイルは読むだけとする（FR-075）。原典の記録として残す。
 
 1. Given read-only file（permissions.readonly=true）/ When viewer に読み込む / Then viewer header に "read-only" バッジが表示され、textarea は disabled、Save ボタンも disabled。
 2. Given read-only file の hex viewer / When byte cell を click する / Then 入力 affordance は起動しない。
@@ -289,9 +312,9 @@ supersedes_issues:
 - **FR-006**: remote-tracking row は、対応する local branch の upstream が当該 remote ref と完全一致する場合に限り cleanup execution branch へ解決し、解決後は execution branch の availability と merge target を継承しなければならない。
 - **FR-007**: cleanup flow は confirm modal、optional remote delete、per-branch result reporting を提供しなければならない。
 - **FR-008**: cleanup 実行と post-cleanup reload は UI を無応答にせず、backend error / backend-side timeout / socket loss を recoverable modal state として扱わなければならない。frontend は固定短時間 timer で cleanup failure を確定せず、backend result event を通常の結果確定 signal としなければならない。
-- **FR-009**: File Tree window は #2006 の entry contract をそのまま使い、frontend 独自の path filtering や sorting を実装してはならない。
-- **FR-010**: File Tree window は directory expand/collapse と lazy load を提供しなければならない。
-- **FR-011**: File Tree window は Phase 2 では text edit + hex 1 byte replace の 2 つに限定して edit を許可するが、rename / delete / create は Phase 2 でも禁止維持。Phase 3+ で再評価する（注記：原典の当初文面は「read-only とし、edit、rename、delete、create は提供しない」。2026-05-16 の Phase 1 amendment で再確認され、2026-05-18 の Phase 2 amendment で本形へ限定的に緩和された）。
+- **FR-009**: File Tree window は #2006 の entry contract をそのまま使い、frontend 独自の path filtering や sorting を実装してはならない。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-010**: File Tree window は directory expand/collapse と lazy load を提供しなければならない。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-011**: File Tree window は Phase 2 では text edit + hex 1 byte replace の 2 つに限定して edit を許可するが、rename / delete / create は Phase 2 でも禁止維持。Phase 3+ で再評価する（注記：原典の当初文面は「read-only とし、edit、rename、delete、create は提供しない」。2026-05-16 の Phase 1 amendment で再確認され、2026-05-18 の Phase 2 amendment で本形へ限定的に緩和された）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
 - **FR-012**: branch load / cleanup / file tree load 失敗は recoverable UI state として扱い、window 再読込を可能にしなければならない。
 - **FR-013**: Branches window と File Tree window の scroll surface 上では、plain wheel 入力を surface 内に留め、scroll 不可時も canvas pan へ委譲してはならない。
 - **FR-014**: Ctrl/Cmd + wheel は repo browser window 上でも canvas zoom 契約を維持しなければならない。
@@ -302,26 +325,26 @@ supersedes_issues:
 - **FR-019**: cleanup の canonical base branch は execution branch の upstream remote に対する `develop` → `main` → `master` を優先し、その remote に canonical base ref が存在しない場合に限り `origin/develop` → `origin/main` → `origin/master` へフォールバックしなければならない。
 - **FR-020**: gwt 管理外で upstream を持たない local branch は canonical remote base を確定できないため `Safe` にしてはならず、`Risky` と `no upstream` detail を表示しなければならない。
 - **FR-021**: cleanup detail / confirm modal は `merged to origin/develop` のように actual merge target ref を表示し、`main` / `develop` の抽象ラベルへ丸めてはならない。
-- **FR-022**: File Tree window は新規 open 時に必ず Worktree Picker modal を表示し、選択完了まで tree / viewer は描画してはならない（2026-05-16 Amendment）。
-- **FR-023**: Worktree Picker modal の母集団は gwt が管理する全 workspace（work/* worktree）と bare main repo とし、現タブの project_root に限定してはならない（2026-05-16 Amendment）。
-- **FR-024**: File Tree window は単一 window 内で左 directory tree pane / 右 file content viewer pane を持ち、その間に resizable splitter を提供しなければならない。比率は window 単位で永続化する（2026-05-16 Amendment）。
-- **FR-025**: window 幅が閾値（既定 480 px）未満の場合は自動で上下 stack layout（上=tree、下=viewer）に切替えなければならない（2026-05-16 Amendment）。
-- **FR-026**: 右 viewer pane は text mode と hex mode を持ち、#2006 amendment の domain 応答に従って自動でモードを決定しなければならない。`binary` 判定では text mode は無効化される（2026-05-16 Amendment）。
-- **FR-027**: hex viewer は `00000000  00 11 AA BB CC DD EE FF  |......|` 形式（offset 8 桁、16 bytes/行、ASCII サイドバー）で表示しなければならない。Non-printable バイトは `.` で表示する（2026-05-16 Amendment）。
-- **FR-028**: viewer header は読み込み中 file の relative path、size（human-readable）、検出 encoding（text モード時）または `binary` 表示を含まなければならない（2026-05-16 Amendment）。
-- **FR-029**: viewer pane は #2006 amendment の `denied` / `too_large` / `io_error` / `not_a_file` error variant に応じて明確な notice（`Access denied`, `File too large (NN MB). Open in external tool.`, `File no longer available`, `Not a file`）を表示しなければならない（2026-05-16 Amendment）。
-- **FR-030**: 表示中 worktree が cleanup により削除された場合、File Tree window は inline error + `Pick another worktree` ボタンを表示し、他 window や canvas 全体を壊してはならない（2026-05-16 Amendment）。
-- **FR-031**: viewer pane 上の plain wheel scroll は当該 pane 内に留め、scroll 端でも canvas pan へ委譲してはならない（FR-013 と同方針）（2026-05-16 Amendment）。
-- **FR-032**: text viewer は editable な textarea を備え、入力で内容が変わると per-window dirty state を true にする。dirty marker（●）を viewer header に表示する（2026-05-18 Amendment）。
-- **FR-033**: Save action は Save ボタンと Ctrl+S（Cmd+S on macOS）の双方で trigger できなければならない。Save 中は Save ボタンと viewer 入力を disabled にして race を防ぐ（2026-05-18 Amendment）。
-- **FR-034**: dirty 状態でファイル / worktree / window 遷移を試みた場合、Discard modal（Save / Discard / Cancel）を必須表示し、Cancel または Save 失敗時は遷移を中止しなければならない（2026-05-18 Amendment）。
-- **FR-035**: Save 時に backend が `Conflict { current_mtime, current_size }` を返したら、Conflict modal（Overwrite / Reload / Cancel）を表示しなければならない。modal の Overwrite では最新 metadata を `expected_metadata` に上書きして再 Save し、Reload では disk の最新を再読込して dirty をクリアする（2026-05-18 Amendment）。
-- **FR-036**: read-only file（`metadata.permissions().readonly() == true`）は viewer に "read-only" バッジを表示し、textarea / hex byte 入力 / Save ボタンを disabled にしなければならない（2026-05-18 Amendment）。
-- **FR-037**: hex viewer は byte cell click で 16 進 2 桁入力を受け付け、replace only（size 不変）で書き換えなければならない。insert / delete は提供しない（2026-05-18 Amendment）。
-- **FR-038**: hex viewer の undo / redo は per-file の custom stack で実装し、Ctrl+Z / Cmd+Z で undo、Ctrl+Shift+Z / Cmd+Shift+Z で redo を受け付けなければならない。textarea（text mode）の undo はブラウザ native に委ねる（2026-05-18 Amendment）。
-- **FR-039**: viewer header は `encoding`, `newline (LF/CRLF)`, `size` の badge を表示し、dirty 中は更に `●` marker を追加しなければならない（2026-05-18 Amendment）。
-- **FR-040**: Save 成功時は `Saved` notice を 2 秒程度 viewer header に表示し、`mtime` / `size` を最新値に更新して以降の Conflict 検査に使わなければならない（2026-05-18 Amendment）。
-- **FR-041**: viewer pane 内の Ctrl+S / Cmd+S は viewer pane に focus がある時だけ trigger し、他 window の input を奪ってはならない（FR-013/014 scroll routing と同方針）（2026-05-18 Amendment）。
+- **FR-022**: File Tree window は新規 open 時に必ず Worktree Picker modal を表示し、選択完了まで tree / viewer は描画してはならない（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-023**: Worktree Picker modal の母集団は gwt が管理する全 workspace（work/* worktree）と bare main repo とし、現タブの project_root に限定してはならない（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-024**: File Tree window は単一 window 内で左 directory tree pane / 右 file content viewer pane を持ち、その間に resizable splitter を提供しなければならない。比率は window 単位で永続化する（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-025**: window 幅が閾値（既定 480 px）未満の場合は自動で上下 stack layout（上=tree、下=viewer）に切替えなければならない（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-026**: 右 viewer pane は text mode と hex mode を持ち、#2006 amendment の domain 応答に従って自動でモードを決定しなければならない。`binary` 判定では text mode は無効化される（2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-027**: hex viewer は `00000000  00 11 AA BB CC DD EE FF  |......|` 形式（offset 8 桁、16 bytes/行、ASCII サイドバー）で表示しなければならない。Non-printable バイトは `.` で表示する（2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-028**: viewer header は読み込み中 file の relative path、size（human-readable）、検出 encoding（text モード時）または `binary` 表示を含まなければならない（2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-029**: viewer pane は #2006 amendment の `denied` / `too_large` / `io_error` / `not_a_file` error variant に応じて明確な notice（`Access denied`, `File too large (NN MB). Open in external tool.`, `File no longer available`, `Not a file`）を表示しなければならない（2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **FR-030**: 表示中 worktree が cleanup により削除された場合、File Tree window は inline error + `Pick another worktree` ボタンを表示し、他 window や canvas 全体を壊してはならない（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-031**: viewer pane 上の plain wheel scroll は当該 pane 内に留め、scroll 端でも canvas pan へ委譲してはならない（FR-013 と同方針）（2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **FR-032**: text viewer は editable な textarea を備え、入力で内容が変わると per-window dirty state を true にする。dirty marker（●）を viewer header に表示する（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-033**: Save action は Save ボタンと Ctrl+S（Cmd+S on macOS）の双方で trigger できなければならない。Save 中は Save ボタンと viewer 入力を disabled にして race を防ぐ（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-034**: dirty 状態でファイル / worktree / window 遷移を試みた場合、Discard modal（Save / Discard / Cancel）を必須表示し、Cancel または Save 失敗時は遷移を中止しなければならない（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-035**: Save 時に backend が `Conflict { current_mtime, current_size }` を返したら、Conflict modal（Overwrite / Reload / Cancel）を表示しなければならない。modal の Overwrite では最新 metadata を `expected_metadata` に上書きして再 Save し、Reload では disk の最新を再読込して dirty をクリアする（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-036**: read-only file（`metadata.permissions().readonly() == true`）は viewer に "read-only" バッジを表示し、textarea / hex byte 入力 / Save ボタンを disabled にしなければならない（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-037**: hex viewer は byte cell click で 16 進 2 桁入力を受け付け、replace only（size 不変）で書き換えなければならない。insert / delete は提供しない（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-038**: hex viewer の undo / redo は per-file の custom stack で実装し、Ctrl+Z / Cmd+Z で undo、Ctrl+Shift+Z / Cmd+Shift+Z で redo を受け付けなければならない。textarea（text mode）の undo はブラウザ native に委ねる（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-039**: viewer header は `encoding`, `newline (LF/CRLF)`, `size` の badge を表示し、dirty 中は更に `●` marker を追加しなければならない（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-040**: Save 成功時は `Saved` notice を 2 秒程度 viewer header に表示し、`mtime` / `size` を最新値に更新して以降の Conflict 検査に使わなければならない（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **FR-041**: viewer pane 内の Ctrl+S / Cmd+S は viewer pane に focus がある時だけ trigger し、他 window の input を奪ってはならない（FR-013/014 scroll routing と同方針）（2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
 - **FR-042**: Branch Cleanup は running 中に backend から branch 単位の progress event を送り、modal は current branch、index / total、branch ごとの state を表示しなければならない（2026-05-20 Amendment）。
 - **FR-043**: `RunBranchCleanup` / `RunWorkspaceCleanup` は `force_filesystem_delete` を optional wire field として受け取り、未指定時は `false` に default しなければならない（2026-05-20 Amendment）。
 - **FR-044**: force filesystem cleanup は explicit checkbox が有効な場合に限り実行でき、対象は validated `work/*` execution branch の Git-registered worktree path に限定しなければならない（2026-05-20 Amendment）。
@@ -356,6 +379,33 @@ supersedes_issues:
 - **FR-073**: Branch and Workspace cleanup requests shall require operation_id. Missing operation_id shall be rejected during deserialization before cleanup begins. Cleanup tasks, tracked progress/results, reconnect and reload responses shall retain the same required identity（Issue #4825 superseding amendment。元は ID なし、転記時に付番）。
 - **FR-074**: Untagged cleanup compatibility is retired under PM Board 020cbe0d. It is a transient frontend protocol contract, not a persistent-data migration subject to the v9.72.1 floor（Issue #4825 superseding amendment。元は ID なし、転記時に付番）。
 
+### ファイルの閲覧（2026-12-25 追加）
+
+- **FR-075**: worktree のファイルは、ブランチ画面の中で読むだけとする。編集、保存、改名、作成、削除の操作を置かない。独立したファイルの窓も置かない。（specs/gui/file-tree-console-surface-removal.md、#7007 の設計の照合表 第4部「ブランチ画面内の読み取り専用閲覧として内蔵するのが正」）
+- **FR-076**: ブランチ画面の閲覧部は、選んでいるブランチの worktree を対象にする。読める大きさを超えたファイル、読むことを拒むパス、読めなくなったファイルは、理由を示して止まり、画面のほかの部分を止めない。（FR-029 の定めを閲覧部へ引き継ぐ）
+### ブランチの画面（全体のモックの反映、2026-12-25）
+
+全体のモックのブランチの画面を、現行の製品の画面として定める。#7007 の項目130（この端末のものであることの明示）は git-view-branch-linkage の FR-008 が正本である。
+
+- **FR-077**: 左の案内の「This machine」の組に「Branches」を置き、押すと、開いているプロジェクトのブランチの画面を出す。画面は上から「Branches」「Worktrees」「Files」の 3 つの節からなり、縦に 1 本で読める。先頭の説明で、この端末のリポジトリの一覧であること、`work/issue-*` が課題の作業に当たること、開始待ちの課題はブランチだけで作業がまだ無いことを示す。複数プロジェクトの切り替えは、プロジェクトごとに画面を開く今の作りでは出さない。
+- **FR-078**: 「Branches」は、この端末のリポジトリにあるローカルブランチを、FR-018 の順（`main`・`master`・`develop` を先頭、残りは新しい順）で並べる。行には、名前、最後のコミットの日、追跡先、進み（↑）と遅れ（↓）、ブランチ名から分かる課題番号、使える操作を出す。追跡先が無い行は「No upstream (not pushed yet)」、追跡先が消えた行は「Upstream is gone」と出し、進みと遅れに数字を出さない。
+- **FR-079**: 課題番号を押すと、その課題を課題の画面で開く。番号は `work/issue-<番号>` と `work/issue-<番号>-…` からだけ読み、推測しない。
+- **FR-080**: ブランチの行の操作は 1 つにする。そのブランチでエージェントが動いていれば「Open conversation」でその端末を開く。動いていなければ、共有ブランチ（`main`・`master`・`develop`）は「Start here」、ほかは「Continue」とし、どちらも起動の画面を、そのブランチを選んだ状態で開く。押しただけでは何も起動しない。
+- **FR-081**: ワークツリーのあるブランチの行を選ぶと、そのワークツリーのファイルが「Files」に出る。表示中の行には「Showing files」の印を付ける。ワークツリーの無いブランチには「No worktree」と出し、選べる行にしない。
+- **FR-082**: 「Worktrees」は、Git に登録されたワークツリーを 1 行ずつ並べ、場所、ブランチ、使っているエージェント、片付けられない理由を出す。場所は、プロジェクトのフォルダーの中なら相対の形で、外なら全体を出す。bare リポジトリの本体は行に出さない。
+- **FR-083**: 一覧を開いた時に調べるのは、1 回の Git の問い合わせで全体が分かるものだけとする（元の場所、このプロジェクトを開いている場所、フォルダーが見つからない、固定、ブランチが無い、`work/` で始まらない、エージェントが動いている、統合先に入っていない）。どれかに当たる行は選べず、理由を出す。当たらない行は「Merged」とだけ出し、まだ調べていない「安全」や「片付けられる」とは表示しない。
+- **FR-084**: 選んだワークツリーの片付けは、確認画面を出す前に、worktree-cleanup の判定で 1 件ずつ調べる（読むだけで、何も変えない）。確認画面は、片付けるものと、残すもの（理由つき）を分けて出す。片付けられるものが 1 件も無ければ、実行のボタンを出さない。調べている間は進み（「Checking 2 of 5…」）を出す。
+- **FR-085**: 確認画面は、ローカルのブランチも消えることを文で示す。GitHub のブランチも消すかは利用者が選び、最初は選ばない。未コミットの変更を消して片付ける選択肢は出さない（worktree-cleanup FR-007 の残す条件を、画面から緩めない）。
+- **FR-086**: 片付けの実行は worktree-cleanup FR-016〜FR-018 の判定と消し方を使い、実行した時にもう一度調べる。進み、再接続、結果は、課題の画面の片付けと同じ確認画面を使う。終わったら一覧を読み直す。
+- **FR-087**: 「Files」は、選んだワークツリーのフォルダーとファイルを、フォルダーは開いた時に 1 階層ずつ読む。選んだファイルは行番号つきで、読み取り専用で出し、パスをコピーできる。編集・保存・16 進の表示は、この画面では提供しない。
+- **FR-088**: ファイルの一覧と中身は、file-tree-browser の規則（隠す場所、`.gitignore`、リポジトリの外の拒否、大きさの上限）に従う。読めない時は、理由（中身を出さない場所、文字ではない、大きすぎる、もう無い）を中身の場所に出す。
+- **FR-089**: 読み直すのは、画面を開いた時、「Refresh」を押した時、片付けが終わった時だけとする。定期の問い合わせはしない。古い応答が後から届いても、新しい表示を上書きしない。読み直しに失敗した時は、前の一覧を残して理由を出す。
+- **FR-090**: 50 件を超える節は、最初の 50 件と、残りの件数つきの「Show all」を出す。調べる対象や件数の表示は、全件で数える。
+- **FR-091**: 幅 760px 以下では、行を縦に積み、フォルダーの一覧を中身の上に置く。どの幅でも画面は横にあふれない。長い行のファイルだけは、中身の枠の中で横に送れる。
+- **FR-092**: ワークツリーの無い `work/` のブランチは、統合先に入っているものだけを「Branches」の一覧で選べる。片付けの調べ・確認・実行は FR-084〜FR-086 と同じものを使い、ワークツリーと一緒に選べる。
+- **FR-093**: 「Worktrees」の節に、完了したタスクの作業の場所を自動で片付けるか（worktree-cleanup FR-001・FR-002）の、このプロジェクトの選択を置く。選択肢は、この端末の設定に従う（今の値を添える）、切る、知らせるだけ、自動で片付ける、の 4 つ。自動で片付けるを選んだ時は、消えるものと残るものを示して確かめてから保存する。直近の結果（消した・片付けられる・残した・失敗と、その理由）を新しい順に出す。選ばなければ、既定は切ったままとする。端末全体の値の変更は、設定の画面の所掌とする。
+- **FR-094**: ほかの画面は、作業ツリーとファイルを指定してこの画面を開ける。そのときは一覧を読んでから、指定のワークツリーを選び、親のフォルダーを順に開き、ファイルの中身を見える所に出す。場所の書き方が違うワークツリーは、ブランチの名前で見分ける。そのワークツリーがもう読めなければ、別のワークツリーの同じ名前のファイルを代わりに出さず、読めないことを中身の場所に出す。
+
 ## 受け入れ基準
 
 - **AC-001**: Branches window の責務が branch browsing / filter / selection / cleanup / shared wizard entry に固定される（原典 SC-001）。
@@ -367,15 +417,15 @@ supersedes_issues:
 - **AC-007**: Branches window は inventory と cleanup metadata を段階表示しても他 window を固めない（原典 SC-007）。
 - **AC-008**: Branches list が base-branch-first と newest-first を組み合わせた順序で安定して表示される（原典 SC-008）。
 - **AC-009**: local base が stale でも canonical remote base が merge 済みなら false `Risky` を出さず、`Safe` と actual merge target ref を表示する（原典 SC-009）。
-- **AC-010**: File Tree window が worktree picker → split viewer → text/hex 切替まで一貫した UX で動作する（原典 SC-010、2026-05-16 Amendment）。
-- **AC-011**: 複数 worktree を同時に確認でき、各 File Tree window は他 window の lifecycle 変化に巻き込まれない（原典 SC-011、2026-05-16 Amendment）。
-- **AC-012**: 巨大ファイルや deny rule 対象 path を選んでも GUI が凍らず、明示的な notice で止まる（原典 SC-012、2026-05-16 Amendment）。
-- **AC-013**: 日本語プロジェクトの Shift-JIS / EUC-JP ファイルが text viewer で読める（原典 SC-013、2026-05-16 Amendment）。
-- **AC-014**: 編集 → Ctrl+S → 再 open で内容が完全に保持される（encoding / newline / BOM）（原典 SC-014、2026-05-18 Amendment）。
-- **AC-015**: 外部変更があるファイルへの Save が Conflict modal で安全に解決できる（原典 SC-015、2026-05-18 Amendment）。
-- **AC-016**: dirty 状態を保持したまま遷移を試みると Discard modal で必ず確認できる（原典 SC-016、2026-05-18 Amendment）。
-- **AC-017**: read-only file は誤って dirty にならない（原典 SC-017、2026-05-18 Amendment）。
-- **AC-018**: hex byte 編集が常にサイズ不変（原典 SC-018、2026-05-18 Amendment）。
+- **AC-010**: File Tree window が worktree picker → split viewer → text/hex 切替まで一貫した UX で動作する（原典 SC-010、2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **AC-011**: 複数 worktree を同時に確認でき、各 File Tree window は他 window の lifecycle 変化に巻き込まれない（原典 SC-011、2026-05-16 Amendment）。（置き換え、2026-12-25 に明記：オーナー決定（#4174）と設計正本 #7007 の廃止一覧により、File Tree の独立した窓は製品から撤去した。ファイルの中身はブランチ画面の中で読む。後継は FR-075・FR-076。削除せず明記して残す）
+- **AC-012**: 巨大ファイルや deny rule 対象 path を選んでも GUI が凍らず、明示的な notice で止まる（原典 SC-012、2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **AC-013**: 日本語プロジェクトの Shift-JIS / EUC-JP ファイルが text viewer で読める（原典 SC-013、2026-05-16 Amendment）。（読み替え、2026-12-25：「File Tree window」はブランチ画面の中のファイルの閲覧部と読む。読み方の定めは有効。FR-075・FR-076）
+- **AC-014**: 編集 → Ctrl+S → 再 open で内容が完全に保持される（encoding / newline / BOM）（原典 SC-014、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **AC-015**: 外部変更があるファイルへの Save が Conflict modal で安全に解決できる（原典 SC-015、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **AC-016**: dirty 状態を保持したまま遷移を試みると Discard modal で必ず確認できる（原典 SC-016、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **AC-017**: read-only file は誤って dirty にならない（原典 SC-017、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
+- **AC-018**: hex byte 編集が常にサイズ不変（原典 SC-018、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
 - **AC-019**: Branch Cleanup running modal で「現在削除中の branch」と全体進捗が分かる（原典 SC-019、2026-05-20 Amendment）。
 - **AC-020**: `Directory not empty` は通常 mode では失敗として見え、force checkbox 有効時だけ validated worktree path の残骸削除で復旧できる（原典 SC-020、2026-05-20 Amendment）。
 - **AC-021**: Branches window の上部 toolbar から Resume / Launch が消え、filter / cleanup / refresh の意味が明確になる（原典 SC-021、2026-05-22 Amendment）。
@@ -395,6 +445,7 @@ supersedes_issues:
 - **AC-035**: 切断時に既存 cleanup badge / detail が保持され、全 row が `Safety unknown` 化しない（原典 SC-035、2026-06-08 Amendment）。
 - **AC-036**: `Select all safe` と cleanable filter により、安全 branch を素早く一括 cleanup できる（原典 SC-036、2026-06-08 Amendment）。
 - **AC-037**: local `main` / `develop` が cleanup 選択可・remote 保護で、誤って remote base branch を削除しない（原典 SC-037、2026-06-08 Amendment）。
+- **AC-038**: ブランチ画面で選んだブランチの worktree のファイルを一覧と中身で読め、編集・保存・改名・作成・削除の操作がどこにも無い（検証方法：画面の表示確認。FR-075・FR-076）。
 
 Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分）：
 
@@ -402,6 +453,19 @@ Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分�
 - Given a current cleanup operation, progress and results keep their identity; reconnect retrieves only the matching operation and reload enumerates the latest live operations.
 
 （LaunchWizardView の generic fast mode fields に関する同 amendment のシナリオは Launch Wizard（#2014）側に記録した。）
+
+### ブランチの画面（全体のモックの反映、2026-12-25）
+
+- **AC-039**: 案内の「Branches」から画面が開き、ローカルブランチの追跡先・進み・遅れ・課題番号と、ワークツリーの場所・使っているエージェント・残す理由が出る。（検証方法：自動テスト。FR-077〜FR-083）
+- **AC-040**: 課題番号で課題が、「Open conversation」で動いている端末が、「Start here」と「Continue」でそのブランチを選んだ起動の画面が開く。（検証方法：自動テスト。FR-079・FR-080）
+- **AC-041**: 統合先に入っているが未コミットの変更があるワークツリーを選ぶと、確認画面では「残すもの」に理由つきで出て、実行しても消えない。調べただけでは、ワークツリーもブランチも変わらない。（検証方法：一時のリポジトリでの自動テスト。FR-084〜FR-086）
+- **AC-042**: 確認画面に、未コミットの変更ごと消す選択肢が無い。GitHub のブランチを消す選択は、最初は外れている。（検証方法：自動テスト。FR-085）
+- **AC-043**: 片付けた後、一覧から行が消え、残したものは理由が結果に出る。（検証方法：自動テスト。FR-086）
+- **AC-044**: ファイルを選ぶと、行番号つきの中身が出る。`.git`、`.env`、無視されたファイル、ワークツリーの外を指すシンボリックリンク、このプロジェクトのものではない場所は、一覧に出ず、直接頼んでも拒否する。（検証方法：自動テスト。FR-087・FR-088）
+- **AC-045**: 画面を開いたままにしても、利用者の操作と片付けの完了のほかに問い合わせをしない。（検証方法：自動テスト。FR-089）
+- **AC-046**: 幅 1440・1024・390・360px で横にあふれず、文字と操作が読める。（検証方法：各幅の画像。FR-091）
+- **AC-047**: 何も選んでいないプロジェクトでは、自動の片付けは切れている。自動を選んでも、確かめるまで保存しない。保存するとこのプロジェクトだけが変わり、結果の一覧に理由が出る。（検証方法：自動テスト。FR-093）
+- **AC-048**: 検索の結果からファイルを開くと、探したワークツリーのそのファイルが、フォルダーを開いた状態で見える所に出る。ワークツリーが無くなっていれば、その理由が出る。（検証方法：自動テスト、各幅の画像。FR-094）
 
 ## 非機能要件
 
@@ -424,6 +488,7 @@ Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分�
 - Git ビュー・ブランチ連携（`git-view-branch-linkage`、#1937）：branch list data の domain owner。
 - ファイルツリーブラウザ（`file-tree-browser`、#2006）：file tree / file content domain の owner。File Tree window はその entry contract と content/write domain を利用する。
 - Launch Wizard（`launch-wizard`、#2014）：移管先。Branches window の double click / `Launch` row action は shared Launch Wizard を開く。
+- ワークツリーの片付け（`worktree-cleanup`、#5767）：ブランチの画面の片付けが使う、消す条件と残す条件の正本。
 - ワークスペース初期化（`workspace-initialization`、#1934）：protected branch 定義（main 保護）と整合する（2026-06-08 Amendment の cross-reference）。
 - Workspace lifecycle（SPEC-2359）：worktree cleanup signal の owner。Workspace cleanup は本仕様の Branch Cleanup guardrails と実行を再利用する（未転記）。
 - フロントエンドプロトコル（`frontend-protocol`、#2012）：`BranchEntries` の wire 契約（phase の単調遷移、cleanup payload の machine-readable な merge target ref）を持つ。
@@ -432,3 +497,7 @@ Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分�
 
 - v1（2026-12-04、#8148）：Issue #2009 から転記。本体（2026-10-02 再投稿）に 2026-05-07 Cross-reference と 2026-05-16／05-18／05-20／05-22／06-01（2件）／06-08（2件）の各 Amendment、Issue #4825 superseding amendment を含む。Branches window mount が到達不能である差異（2026-07-28 記録）を差異注記として記録し、FR-011 の緩和履歴と FR-052〜FR-054／FR-059 の supersession を各所に注記した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2009 のコメント 5947081177・5947081316）と箇条単位で照合し、Issue #4825 superseding amendment の機能要件のうち転記されていなかった 2 件（cleanup の required identity の保持、untagged cleanup compatibility の退役）を FR-073・FR-074 として原文で追加した。同 amendment の Out of scope を対象外へ原文で追記した。差し替え 0 件。
+- v3 r1（2026-12-25、#8149）：意味変更。File Tree の独立した窓と編集・保存の撤去（#4174、#7007）に合わせ、ファイルの閲覧をブランチ画面の中の読むだけの部分として FR-075・FR-076・AC-038 に定めた。US-3・US-5〜US-14、FR-009〜FR-011・FR-022〜FR-041、AC-010〜AC-018 に、廃止・置き換え・読み替えを明記した。閲覧部はまだ製品に無い。
+- v4 r1（2026-12-25、#7007、全体のモックの反映）：Branches window と File Tree window を 1 つの「ブランチの画面」にまとめ、FR-077〜FR-093・AC-039〜AC-047 を加えた。冒頭の差異注記で未決だった「完成させるか削除するか」は、これで決めた。モックとの違いは次の 3 つ。未コミットの変更ごと消す選択肢は、worktree-cleanup の残す条件を緩めるので置かない。片付けられるかどうかは、件数の多いリポジトリでの負荷を避けるため、一覧ではなく選んだ後に調べて出す。プロジェクトの切り替えは、画面がプロジェクトごとなので置かない。
+- v4 r2（2026-12-25、#7007）：検索の結果からファイルを開くための FR-094・AC-048 を加えた。
+- v4 r3（2026-12-25、#9183）：作らないと決めた Branches window の一覧のうち、画面側に残っていた到達不能な実装を撤去したことを、冒頭の差異注記に書いた。振る舞いの変更はない。

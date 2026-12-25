@@ -183,7 +183,7 @@ fn manifest_entry_count(manifest_path: &Path) -> Option<u64> {
     Some(entries.len() as u64)
 }
 
-fn issue_build_is_active(db_path: &Path) -> bool {
+pub(crate) fn issue_build_is_active(db_path: &Path) -> bool {
     // Open only an existing runner lock: status must never create index files.
     let lock = match fs::OpenOptions::new()
         .read(true)
@@ -250,7 +250,9 @@ fn issues_status(repo_dir: &Path, issue_cache_root: &Path) -> Value {
         "collection_missing"
     } else if meta.is_null() {
         "metadata_missing"
-    } else if document_count == 0 {
+    } else if document_count == 0 && meta["source_all_closed"] != json!(true) {
+        // Closed Issues stay out of the index (FR-435), so a repository that
+        // has only closed ones is complete without a record.
         "empty_corpus"
     } else {
         "ready"
@@ -713,6 +715,66 @@ fn verify_closure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_issue_index_is_ready_only_when_every_cached_issue_is_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let cache = repo.join("cache");
+        let generation = repo.join("issues.gen/gen-1-1");
+        let store = repo.join("issues.gen/record-stores/issues-records-v1/store");
+        for dir in [&generation, &store, &repo.join("issues"), &cache.join("7")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let issue_meta = |state: &str| {
+            fs::write(
+                cache.join("7/meta.json"),
+                json!({"title":"Done", "state":state, "labels":[]}).to_string(),
+            )
+            .unwrap();
+        };
+        issue_meta("closed");
+        fs::write(cache.join("7/body.md"), "body").unwrap();
+        fs::write(store.join("chroma.sqlite3"), b"fixture").unwrap();
+        let members = json!({});
+        let digest = canonical_json_sha256(&members);
+        fs::write(
+            generation.join("membership.json"),
+            json!({"schema_version": 1, "writer_protocol": "issues-records-v1",
+                   "record_layout": "issue-spec-chunks-v1", "members": members,
+                   "members_digest": digest})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            repo.join("issues.gen/active.json"),
+            json!({"schema_version": 2, "writer_protocol": "issues-records-v1",
+                   "scope": "issues", "generation": "gen-1-1", "document_count": 0,
+                   "membership_digest": digest})
+            .to_string(),
+        )
+        .unwrap();
+        let mut meta = json!({
+            "document_count": 0,
+            "issue_cache_fingerprint": crate::issue_cache::issue_cache_source_fingerprint(&cache)
+                .unwrap().unwrap().fingerprint,
+            "source_content_fingerprint":
+                crate::index_worker::legacy_issue_source_snapshot(&cache).unwrap(),
+        });
+        let meta_path = repo.join("issues/meta.json");
+        fs::write(&meta_path, meta.to_string()).unwrap();
+        assert_eq!(issues_status(repo, &cache)["reason"], "empty_corpus");
+
+        meta["source_all_closed"] = json!(true);
+        fs::write(&meta_path, meta.to_string()).unwrap();
+        assert_eq!(issues_status(repo, &cache)["reason"], "ready");
+
+        issue_meta("open");
+        assert_eq!(
+            issues_status(repo, &cache)["reason"],
+            "source_cache_changed"
+        );
+    }
 
     #[test]
     fn issues_record_pool_projection_requires_supported_exact_membership() {

@@ -1,7 +1,6 @@
 use super::*;
 
-/// Shared by the launch wizard and the editable runtime settings (#8925).
-pub fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
+fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
     model_display_options(tool)
         .into_iter()
         .map(|option| LaunchWizardOptionView {
@@ -110,6 +109,7 @@ impl LaunchWizardState {
                     id: agent.id.clone(),
                     name: agent.name.clone(),
                     is_custom: agent.custom_agent.is_some(),
+                    level_models: super::model_ranks::level_models(&agent.id),
                     model_catalog_warning: (agent.id == "codex"
                         && super::codex_models::cached_rows().is_none())
                     .then(|| "The live Codex model catalog is unavailable. Saved values are kept; built-in suggestions remain available. Retry after Codex refreshes its catalog.".to_string()),
@@ -149,7 +149,12 @@ impl LaunchWizardState {
         // Issue #7771: the assignee stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
         let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
-        let show_opencode_options = show_setup_form && self.current_agent_is_opencode();
+        // The section holds the model alone.
+        let show_opencode_options =
+            show_setup_form && self.current_agent_is_opencode() && !self.work_model_is_chosen();
+        // Nobody picks a model or its reasoning where gwt knows the tool's
+        // models (Issue #9052), so the form offers neither.
+        let work_model_is_chosen = self.work_model_is_chosen();
         LaunchWizardView {
             title: match self.wizard_mode {
                 LaunchWizardMode::StartWork => "Start Work".to_string(),
@@ -184,6 +189,7 @@ impl LaunchWizardState {
             agent_member_options: Vec::new(),
             selected_agent_member_id: None,
             selected_agent_id: self.effective_agent_id().to_string(),
+            model_is_chosen: work_model_is_chosen,
             model_options: self.model_options_view(),
             selected_model: self.model.clone(),
             reasoning_options: self.reasoning_options_view(),
@@ -208,7 +214,8 @@ impl LaunchWizardState {
             show_agent_settings: show_setup_form && self.launch_target_is_agent(),
             show_reasoning: show_setup_form
                 && self.launch_target_is_agent()
-                && self.agent_uses_reasoning_step(),
+                && self.agent_uses_reasoning_step()
+                && !work_model_is_chosen,
             show_runtime_target: show_runtime_confirmation && self.has_docker_workflow(),
             show_windows_shell: self.runtime_context_resolved
                 && show_setup_form
@@ -220,7 +227,9 @@ impl LaunchWizardState {
                 && show_runtime_confirmation,
             show_execution_mode: false,
             show_skip_permissions: false,
-            show_fast_mode: show_setup_form && self.effective_agent_id() == "claude",
+            show_fast_mode: show_setup_form
+                && self.effective_agent_id() == "claude"
+                && !work_model_is_chosen,
             show_codex_speed: show_setup_form && self.agent_is_codex(),
             codex_ultrafast_unavailable_reason: self
                 .agent_is_codex()
@@ -233,6 +242,11 @@ impl LaunchWizardState {
             opencode_needs_setup: show_opencode_options
                 && self.agent_needs_configuration("opencode"),
             agent_setup: self.agent_setup_view(show_setup_form),
+            safety_hooks_notice: self
+                .launch_target_is_agent()
+                .then(|| agent_id_from_key(self.effective_agent_id()).safety_hooks_notice())
+                .flatten()
+                .map(str::to_string),
             // Issue #4079 AC-2: only the app runtime knows the saved candidate
             // pool, so it fills this in when the wizard is Issues
             // Agent Settings form.
@@ -1202,6 +1216,7 @@ mod tests {
         // SPEC-1921 T483: the Rust view model must expose the Grok launch
         // values without substituting a fixed model catalog.
         let mut state = grok_manual_state();
+        state.use_profile_launch_preferences();
         state.set_model("grok-4.20-beta");
         state.set_reasoning("high");
 
@@ -1229,6 +1244,43 @@ mod tests {
             .launch_summary
             .iter()
             .any(|item| item.label == "Effort" && item.value == "high"));
+    }
+
+    /// Issue #9054 AC-2 / AC-4: Muse Code offers its documented efforts, takes
+    /// a free-text model, and says gwt's safety hooks do not run there.
+    #[test]
+    fn muse_code_view_offers_efforts_and_warns_about_missing_safety_hooks() {
+        let mut state = grok_manual_state();
+        assert_eq!(state.view().safety_hooks_notice, None);
+        state.detected_agents.push(AgentOption {
+            id: "muse".to_string(),
+            name: "Muse Code".to_string(),
+            available: true,
+            installed_version: Some("1.5.5".to_string()),
+            custom_agent: None,
+        });
+        state.set_agent_id("muse");
+        state.set_model("muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), None);
+        state.set_reasoning("xhigh");
+
+        let view = state.view();
+        let efforts: Vec<&str> = view
+            .reasoning_options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect();
+        assert_eq!(
+            efforts,
+            ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert!(view.show_reasoning);
+        assert_eq!(view.selected_model, "muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), Some("xhigh"));
+        assert!(view
+            .safety_hooks_notice
+            .expect("notice")
+            .contains("safety hooks do not run in Muse Code"));
     }
 
     #[test]
@@ -2220,7 +2272,7 @@ mod tests {
         assert_eq!(view.selected_model, "gpt-6-luna");
         assert_eq!(view.selected_reasoning, "high");
         assert_eq!(view.selected_runtime_target, "host");
-        assert!(view.show_reasoning);
+        assert!(view.model_is_chosen && !view.show_reasoning);
         assert!(!view.show_fast_mode);
         let payload = serde_json::to_value(&view).expect("serialize wizard view");
         assert_eq!(payload["show_fast_mode"], false);

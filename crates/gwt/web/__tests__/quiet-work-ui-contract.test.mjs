@@ -49,16 +49,11 @@ test("Release Notes remains app-global and does not spawn a project workspace pr
   );
 });
 
-test("Release Notes uses shared global window chrome instead of a custom fixed overlay rule", () => {
-  assert.match(readFileSync(resolve(here, "../../web-react/src/surfaces/ReleaseNotesWindow.jsx"), "utf8"), /op-global-window/);
-  assert.match(componentsCss, /\.op-global-window\s*\{/);
-
-  const legacyRule = ruleFor(componentsCss, ".release-notes-window");
-  assert.doesNotMatch(
-    legacyRule,
-    /position:\s*fixed/,
-    "Release Notes should inherit positioning from global window chrome, not a bespoke fixed overlay",
-  );
+test("gwt updates is hosted in the surface area instead of floating over it", () => {
+  const surface = readFileSync(resolve(here, "../../web-react/src/surfaces/ReleaseNotesWindow.jsx"), "utf8");
+  assert.doesNotMatch(surface, /op-global-window/);
+  assert.match(appSource, /onUpdatesHost: setUpdatesHost/);
+  assert.match(appSource, /show: \(\) => openSurface\("updates"\)/);
 });
 
 test("Text-first UI primitives define shared readable content formatting", () => {
@@ -93,7 +88,6 @@ test("Core readable surfaces opt into the text-first app-wide format bridge", ()
     ".workspace-overview-row",
     ".workspace-detail-agent",
     ".workspace-detail-event",
-    ".terminal-overlay",
     ".board-panel",
     ".logs-panel",
     ".knowledge-panel",

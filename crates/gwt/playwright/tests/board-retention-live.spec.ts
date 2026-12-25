@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test("ordinary reconnect recovers Board and Logs reads without losing drafts or filters", async ({ page }, info) => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
@@ -22,7 +23,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
   }
   const board = page.locator('.workspace-window[data-preset="board"]').last();
   const logs = page.locator('.workspace-window[data-preset="logs"]').last();
-  await page.locator('.op-rail__surface[data-surface="board"]').click();
+  await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
   await expect(board).toBeVisible();
   await expect(board.locator(".board-destination-text")).toHaveText("Local");
   const boardId = (await board.getAttribute("data-id"))!;
@@ -74,7 +75,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
     await expect(board.locator(".board-destination-text")).toHaveText("Slack #stale-reconnect");
     await page.evaluate(() => (window as any).__boardLogsReconnect.old.close());
     await expect.poll(() => page.evaluate(() => (window as any).__boardLogsReconnect.recovered))
-      .toEqual([{ kind: "load_board", id: boardId, all: false },
+      .toEqual([{ kind: "load_board", id: boardId, all: true },
         { kind: "load_logs", id: logsId, scope: "project" }]);
     await expect.poll(() => page.evaluate(({ boardId, logsId }) => {
       const state = (window as any).__boardLogsReconnect;
@@ -95,7 +96,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
         sameInput: state.input === state.board.querySelector(".board-textarea"),
         sameFilter: state.filter === state.logs.querySelector(".logs-search-input"),
         draft: state.input.value, selection: [state.input.selectionStart, state.input.selectionEnd],
-        query: state.filter.value, scope: state.logs.querySelector(".logs-scope-select").value };
+        query: state.filter.value, scope: state.logs.querySelector("[data-log-scope][aria-pressed='true']").dataset.logScope };
     }, { boardId, logsId });
     expect(controls).toEqual({ sameBoard: true, sameLogs: true, sameInput: true, sameFilter: true,
       draft: "Unsent reconnect draft", selection: [2, 7], query: "retained reconnect filter", scope: "project" });
@@ -170,7 +171,7 @@ test("Board destination updates and runtime hook refresh preserve controls and f
     const originalCancel = window.cancelAnimationFrame;
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
-    const chip = root.querySelector("[data-action='board-destination']")!;
+    const chip = root.querySelector(".board-destination-chip")!;
     const changes = new MutationObserver(() => {});
     changes.observe(chip, { childList: true, subtree: true, characterData: true });
     const renders = () => changes.takeRecords().filter(record =>
@@ -226,15 +227,12 @@ test("Board destination updates and runtime hook refresh preserve controls and f
       changes.disconnect();
     }
   }, { id, projectRoot: process.env.GWT_PLAYWRIGHT_PROJECT_ROOT! });
-  expect(result).toEqual({ frozen: true, historyFrozen: true, errorShown: true, recovered: true, destination: "Slack #shared-49 ⚠", batch: { before: 0, sameBefore: true, frames: 1, after: 1 },
+  expect(result).toEqual({ frozen: true, historyFrozen: true, errorShown: true, recovered: true, destination: "Slack #shared-49", batch: { before: 0, sameBefore: true, frames: 1, after: 1 },
     ignored: 0, loading: expect.stringContaining("Loading"), whileLoading: 1,
     loads: [id, id], sameCard: true, sameInput: true, focused: true,
     draft: "Unsent draft", selection: [2, 5] });
-  await board.locator("[data-action='board-destination']").click();
-  const popover = page.locator(".board-destination-popover");
-  await expect(popover.locator("select")).toHaveValue("slack");
-  await expect(popover.locator("input").first()).toHaveValue("#shared-49");
-  await popover.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Slack is no longer offered; a project still kept there can be brought back.
+  await expect(board.getByRole("button", { name: "Keep the Board on this computer" })).toBeVisible();
   const restoreRaf = await page.evaluate(({ projectRoot }) => {
     (window as any).__boardConfigRaf = window.requestAnimationFrame;
     window.requestAnimationFrame = () => 0;
@@ -246,6 +244,7 @@ test("Board destination updates and runtime hook refresh preserve controls and f
   }, { projectRoot: process.env.GWT_PLAYWRIGHT_PROJECT_ROOT! });
   try {
     await expect(board.locator(".board-destination-text")).toHaveText("Local", { timeout: 1000 });
+    await expect(board.getByRole("button", { name: "Keep the Board on this computer" })).toHaveCount(0);
   } finally {
     if (restoreRaf) await page.evaluate(() => {
       window.requestAnimationFrame = (window as any).__boardConfigRaf;

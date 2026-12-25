@@ -1159,7 +1159,8 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
                     model: None,
                     reasoning: None,
                     version: None,
-                },
+                }
+                .for_project_manager("codex", None),
             )
         };
         assert_eq!(config.working_dir.as_deref(), Some(worktree.as_path()));
@@ -1376,6 +1377,42 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
         1
     );
     assert!(grok.args.iter().any(|arg| arg == "$gwt-pm"));
+
+    // These open no skill by `$name` and take no bare first prompt.
+    for (command, agent_id, option) in [
+        ("opencode", gwt_agent::AgentId::OpenCode, Some("--prompt")),
+        ("openclaw", gwt_agent::AgentId::OpenClaw, Some("--message")),
+        ("hermes", gwt_agent::AgentId::Hermes, None),
+    ] {
+        let profile = gwt::pm_registry::PmLaunchProfile {
+            agent_id: command.to_string(),
+            ..gwt::pm_registry::PmLaunchProfile::default()
+        };
+        let mut config = AppRuntime::pm_launch_config(worktree, &profile);
+        assert_eq!(config.agent_id, agent_id);
+        let prompt = gwt::pm_registry::pm_bootstrap_prompt(&agent_id);
+        assert!(gwt::pm_registry::is_pm_bootstrap_prompt(prompt));
+        let moved = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", false);
+        assert!(moved.starts_with(prompt) && gwt::pm_registry::is_pm_bootstrap_prompt(&moved));
+        assert!(moved.contains("`pm.plan.status`"));
+        let over_all = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", true);
+        assert!(over_all.contains("`pm.projects`") && !over_all.contains("`pm.plan.status`"));
+        assert!(prompt.contains("`gwt-pm` skill"));
+        let given = |config: &gwt_agent::LaunchConfig| match option {
+            Some(option) => config.args.windows(2).any(|pair| pair == [option, prompt]),
+            None => {
+                config
+                    .env_vars
+                    .get(gwt_agent::HERMES_INITIAL_PROMPT_ENV)
+                    .map(String::as_str)
+                    == Some(prompt)
+            }
+        };
+        assert!(given(&config), "{command}: {:?}", config.args);
+        config.remove_initial_prompt(prompt);
+        assert!(!given(&config));
+        assert!(!config.args.iter().any(|arg| Some(arg.as_str()) == option));
+    }
 }
 
 /// SPEC-3431 FR-119/FR-120 / T-484: selecting Grok is a durable PM profile,
@@ -3653,7 +3690,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
     profile.agent_id = "codex".into();
     let restart = Some((temp.path(), source.id.as_str()));
-    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (config, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_none());
     assert!(config
         .args
@@ -3671,7 +3709,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
 
     profile.agent_id = "claude".into();
-    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (changed, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_some());
     assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
     assert!(changed.resume_session_id.is_none());
@@ -3722,6 +3761,92 @@ fn unresumable_registered_pm_is_restarted_instead_of_retried() {
 #[test]
 fn registered_pm_without_a_conversation_account_restarts_in_a_new_conversation() {
     check_refused_automatic_pm_resume(false, false, false);
+}
+
+/// Issue #8121: an agent that exits before it records a conversation is
+/// refused on every resume, and each restart registers a new Session with a
+/// zero crash count. The first restart is immediate; the next ones wait, stay
+/// queued for the scheduled tick, and leave a human Restart available.
+#[test]
+fn a_pm_that_keeps_ending_waits_before_the_next_automatic_start() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let refuse = |runtime: &mut AppRuntime, session: &str| {
+        gwt::pm_registry::try_register_pm(
+            &prefs_path,
+            pm_registration_fixture(session, &repo),
+            |_| false,
+        )
+        .expect("register the restarted PM");
+        runtime.pm_ensure_after_restore_refusal(
+            &context,
+            "tab-1::agent-1",
+            "The saved Session has no native conversation handle",
+            None,
+            Some(&super::super::RestoreLaunchFeedback {
+                source: None,
+                source_session_id: session.into(),
+                origin: super::super::startup::RestoreOrigin::Automatic,
+                placeholder_existed: true,
+                placeholders: Vec::new(),
+            }),
+        )
+    };
+
+    assert!(matches!(
+        refuse(&mut runtime, "pm-1"),
+        Some(super::super::pm::PmEnsureTrigger::Restart(Some(source))) if source == "pm-1"
+    ));
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+
+    assert!(
+        refuse(&mut runtime, "pm-2").is_none(),
+        "the second restart in a row waits"
+    );
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    assert_eq!(
+        runtime.pending_pm_launch_retry_tabs,
+        vec!["tab-1".to_string()],
+        "the start stays queued until its wait is over"
+    );
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Automatic
+    ));
+
+    // The registration is gone, so the wait must not forget which conversation
+    // the restart was for.
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .pm_fallback_restarts
+        .end_wait();
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Restart(Some(source)) if source == "pm-2"
+    ));
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Automatic
+    ));
 }
 
 /// A refusal the owner marks retryable keeps the registration: the next

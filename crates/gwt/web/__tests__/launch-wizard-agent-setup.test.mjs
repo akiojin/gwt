@@ -39,6 +39,12 @@ test("no per-agent needs-setup branch survives in the wizard surface", () => {
   assert.doesNotMatch(surface, /Run OpenCode setup/);
 });
 
+// Issue #9054: agents that gwt's safety hooks do not reach say so.
+test("the safety hooks notice follows the backend, not an agent id", () => {
+  assert.match(surface, /appendSafetyHooksNote\(section, launchWizard\.safety_hooks_notice\)/);
+  assert.match(surface, /function appendSafetyHooksNote\(parent, notice\) \{\s*if \(!notice\) return;/);
+});
+
 test("setup affordance styling uses Operator tokens only", () => {
   const start = css.indexOf(".launch-agent-setup {");
   assert.ok(start > 0, "launch-agent-setup block exists");

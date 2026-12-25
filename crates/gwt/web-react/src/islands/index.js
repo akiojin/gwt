@@ -1,6 +1,8 @@
+import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
-import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
+import { BoardFrame } from "../surfaces/BoardFrame.jsx";
+import { BoardToolbar, BoardWorks } from "../surfaces/BoardToolbar.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { BoardComposer } from "../surfaces/BoardComposer.jsx";
 import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
@@ -12,12 +14,23 @@ import { UpdateCta } from "../surfaces/UpdateCta.jsx";
 import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
+import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
+import { SearchWindow } from "../surfaces/SearchWindow.jsx";
+import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
+import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
+import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
+import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
-export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
+export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
+export { copyThroughSelection } from "../hosts/clipboard.js";
+export { focusPage, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
+import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
@@ -28,25 +41,32 @@ import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
+export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { PmChat } from "../surfaces/PmChat.jsx";
-export { createPmChatHost } from "../hosts/pm-chat.js";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
-import { AppFooter, AppFooterPm, AppHeader, AppHeaderNav } from "../surfaces/AppChrome.jsx";
+import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
-import { HomeConversation } from "../surfaces/HomeConversation.jsx";
+import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
+import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
+import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
+import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
+import { CrewSettings } from "../surfaces/CrewSettings.jsx";
+import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -56,20 +76,33 @@ const islands = Object.freeze({
   "usage-settings": UsageSettings,
   "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
+  "notification-settings": NotificationSettings,
+  "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
+  "search-window": SearchWindow,
+  "profile-window": ProfileWindow,
+  "attachment-progress": AttachmentProgress,
+  "terminal-context-menu": TerminalContextMenu,
+  "terminal-text-preview": TerminalTextPreview,
+  "terminal-host": TerminalHost,
+  "project-execution-status": ProjectExecutionStatus,
+  "route-not-found": RouteNotFound,
   "release-notes": ReleaseNotesWindow,
+  "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
   "logs-window": LogsWindow,
   "agent-kanban": AgentKanban,
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
+  "monitor-view": MonitorView,
+  "board-frame": BoardFrame,
   "board-toolbar": BoardToolbar,
+  "board-works": BoardWorks,
   "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
-  "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
@@ -78,16 +111,27 @@ const islands = Object.freeze({
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
+  "app-side": AppSide,
+  "app-tabs": AppTabs,
+  "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
   "project-execution-environments": ProjectExecutionEnvironments,
   "pm-execution-environments": PmExecutionEnvironments,
-  "home-conversation": HomeConversation,
+  "home-conversation": HomePlaces,
+  "project-agents": ProjectAgents,
+  "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
+  "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
+  "crew-settings": CrewSettings,
+  "initial-setup": InitialSetup,
+  "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
+  "phone-connection": PhoneConnection,
+  "developer-mode": DeveloperMode,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

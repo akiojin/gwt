@@ -2,7 +2,7 @@
 id: hermes-agent-alignment
 title: Hermes エージェント整合 — 認証/設定 bridge・起動オプション parity・setup 導線
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -69,11 +69,12 @@ gwt 利用者が一度 Hermes をセットアップ（`hermes setup` / `hermes m
 - **FR-001**（credential bridge）: `crates/gwt-skills/src/provider_hooks.rs` の `generate_hermes_hooks` を拡張し、ソース HOME の `.env` / `auth.json` を `.gwt/hermes` へ symlink する（存在時のみ、貼り直し idempotent）。unix は `std::os::unix::fs::symlink`、Windows / symlink 失敗時は copy フォールバック。ソースが worktree `.gwt/hermes` 配下を指す場合は未設定扱いで skip。
 - **FR-002**（config merge）: `serde_yaml`（gwt-skills 導入済み）でソース `config.yaml` を base に `hooks:` / `hooks_auto_accept` を注入し `.gwt/hermes/config.yaml` へ書く。user の `model:` 等を保持、グローバル config 不変、冪等。`crates/gwt-skills/src/lib.rs` の `merge_hooks_safe` を参考にする。ソース config 不在時は従来どおり hooks のみ config を書く。
 - **FR-003**（launch options builder）: `AgentLaunchBuilder` に `provider` / `profile` / `toolsets` / `skills` / `max_turns` / `safe_mode` を追加（+ setter）し、`build_hermes_args` で `--provider <p>` / `--model <m>` / `--profile <name>` / `--toolsets <csv>` / `--skills <name>` / `--max-turns <N>` / `--safe-mode` を emit する。
-- **FR-004**（wizard 反映）: `crates/gwt/src/launch_wizard/{state.rs,options.rs,view_model.rs}` と `crates/gwt/web/app.js` に Hermes 向けの Provider 候補リスト（anthropic/openrouter/nous/openai-api/deepseek/bedrock + other）、Model free-text（空ならマージ済み `config.yaml` の `model:` に委譲）、Profile 入力、Advanced（toolsets/skills/max-turns/safe-mode）を gating 付きで追加する。`--safe-mode` / `--ignore-user-config` は user config を無効化し gwt hooks も無効化しうる旨を UI に明記する。
+- **FR-004**（wizard 反映）: `crates/gwt/src/launch_wizard/{state.rs,options.rs,view_model.rs}` と `crates/gwt/web/app.js` に Hermes 向けの Provider 候補リスト（anthropic/openrouter/nous/openai-api/deepseek/bedrock + other）、Model free-text（空ならマージ済み `config.yaml` の `model:` に委譲）、Profile 入力、Advanced（toolsets/skills/max-turns/safe-mode）を gating 付きで追加する。`--safe-mode` / `--ignore-user-config` は user config を無効化し gwt hooks も無効化しうる旨を UI に明記する。（2026-12-25 のオーナー決定で置き換え：モデルは人が選ばず、つなぎ先は実行環境で決める。モデル以外の Hermes の項目（Profile、Toolsets、Skills、Max turns、Safe mode）は変わらない。後継は specs/core/frontend-tools-alignment.md の FR-002。削除せず明記して残す）
 - **FR-005**（needs-setup 検知 + 案内）: `hermes_is_configured(source_home)` =（`.env` が存在し非空）or（`auth.json` が存在）を実装し、未設定時に wizard / web へノンブロッキング案内を表示する（`available` は true 維持、ハードブロックしない）。
 - **FR-006**（setup launcher）: 「Run Hermes setup」アクションを追加し、`hermes setup --portal`（または `hermes model`）を pane に起動する。HERMES_HOME はソース HOME（実体 `~/.hermes`）を指す（worktree `.gwt/hermes` ではない）。`hermes chat` 以外のコマンド起動経路（専用 launch variant か汎用 run-in-pane）を実機確認の上で確定する。
 - **FR-007**（capability / types 整理）: `crates/gwt-agent/src/types.rs` に必要な capability fn（例 `supports_provider_selection` / `supports_profile` / free-text model 可否）を追加し Hermes を含める。`backend_profile` を Hermes が黙殺している現状を整理し、対象外であることを明示する。
 - **FR-008**（#6868 amendment）: Hermes chat launches must pass an initial task with `--query`, never as a positional argument. Both ordinary prompts and the short instruction used for file-backed long prompts follow the same provider-specific argv assembly.
+  - 置き換え（2026-12-25、#8152）：最初の指示は、環境変数 `GWT_INITIAL_PROMPT` で gwt のプラグイン（`.gwt/hermes/plugins/gwt-hook-bridge`）に渡し、プラグインが対話の最初のターンとして始める。`--query` は使わない。Hermes Agent 0.19.0 の `chat --query` は 1 回答えると終了し、セッションが残らないため（公開されているソースで確認）。位置引数で渡さないことと、短い指示と長い指示を同じ道で渡すことは変わらない。AS-7・AC-007 の `--query` も同じように読み替える
 
 差異注記（FR-006 / 受け入れシナリオ 4 の移管、原典 Current Baseline より）：FR-006 / AS-4 の in-pane launcher の所有は #3160 へ正式に移管済みである（2026-08-07 baseline）。本仕様内の setup 導線は FR-005 のバナー（ターミナルで `hermes setup` を実行する案内）で充足され、in-pane launcher の再実装は本仕様では行わない。なお #3151 の FR-010（command_override 機構）が develop に着地済みであることが移管の前提である。
 
@@ -87,7 +88,7 @@ gwt 利用者が一度 Hermes をセットアップ（`hermes setup` / `hermes m
 - **AC-002**: 受け入れシナリオ 2（config merge）の期待結果を満たす。
 - **AC-003**: 受け入れシナリオ 3（未設定検知）の期待結果を満たす。
 - **AC-004**: 受け入れシナリオ 4（setup launcher）の期待結果を満たす（in-pane launcher は #3160 へ移管済み。機能要件の差異注記を参照）。
-- **AC-005**: 受け入れシナリオ 5（起動オプション parity）の期待結果を満たす。
+- **AC-005**: 受け入れシナリオ 5（起動オプション parity）の期待結果を満たす。（2026-12-25 のオーナー決定で置き換え：モデルは人が選ばず、つなぎ先は実行環境で決める。モデル以外の Hermes の項目（Profile、Toolsets、Skills、Max turns、Safe mode）は変わらない。後継は specs/core/frontend-tools-alignment.md の FR-002。削除せず明記して残す）
 - **AC-006**: 受け入れシナリオ 6（冪等性 / 移行）の期待結果を満たす。
 - **AC-007**: AS-7（#6868 amendment）の期待結果を満たす。
 - **AC-008**: AS-8（#6868 amendment）の期待結果を満たす。
@@ -109,4 +110,6 @@ gwt 利用者が一度 Hermes をセットアップ（`hermes setup` / `hermes m
 
 ## 変更履歴
 
+- v2 r1（2026-12-25、#9052）：意味変更。起動画面で Provider と Model を人が選ぶ部分に「置き換え」と後継を明記した。
 - v1（2026-12-04、#8148）：Issue #3152 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-25、#8152）：意味変更。FR-008 の渡し方を、`--query` から gwt のプラグインに置き換えた。元の文面は残した。

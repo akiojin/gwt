@@ -2,7 +2,7 @@
 id: pr-management
 title: PR 管理（PR ステータス表示とライフサイクル）
 area: git
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -64,7 +64,7 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 
 - **FR-001**: PR status 意味分離。`mergeUiState` の値集合は維持する。`checking` は mergeability 未確定、retry 中、必須 checks 実行中を表す。`blocked` は実際のマージ阻害状態のみを表す
 - **FR-002**: BACKEND 合成ロジック。`mergeStateStatus=BLOCKED` 単体では `blocked` を確定しない。必須 checks が未完了で、失敗や `CHANGES_REQUESTED` が無い場合は `checking` を返す。必須 checks 失敗、`CHANGES_REQUESTED`、その他の明示的阻害は `blocked` を返す
-- **FR-003**: UI 反映範囲。`PrStatusSection`、Sidebar/Worktree 系など `mergeUiState` を使う UI は同じ意味に揃える。文言が見えない箇所も badge class／挙動が同じ判定に従う
+- **FR-003**: UI 反映範囲。`PrStatusSection`、Sidebar/Worktree 系など `mergeUiState` を使う UI は同じ意味に揃える。文言が見えない箇所も badge class／挙動が同じ判定に従う（読み替え、2026-12-25：PR、チェック、レビューは独立した画面を作らず、課題の詳細の節に出す（#7007 項目202）。「Sidebar/Worktree 系」は、この節と読む。同じ判定にそろえることは有効）
 - **FR-004**: 既存表示との互換。`merged`／`closed`／`conflicting`／`mergeable` の表示と操作条件は変更しない。`nonRequiredChecksWarning` の挙動は変更しない
 
 ## 受け入れ基準
@@ -100,3 +100,4 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 
 - v1（2026-12-04、#8148）：Issue #1649 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけと UI 面の差異注記のみ行った。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1649 のコメント 4083133499）と箇条単位で照合した。Given／When の条件（「PR に必須 checks が設定されている」「PR 管理画面を開く」「PR 管理画面または関連バッジを表示する」「PR ステータスを表示する」）が落ちた要約になっていた AC-001〜AC-004 を、原典のシナリオ S1〜S4 の Given／When／Then の全文へ差し替えた。対象外から、原典に無い「PR のマージ管理の自動化（旧 Merge Sweep 系）の運用面」を外した。差し替え 4 件、追加 0 件。
+- v3 r1（2026-12-25、#7007）：意味変更。FR-003 の Sidebar と Worktree 系の表示先を、課題の詳細の節に読み替えた。元の文面は変えていない。

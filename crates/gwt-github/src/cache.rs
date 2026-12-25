@@ -26,6 +26,7 @@
 //! half-written file. Directories are created on demand.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -41,7 +42,10 @@ use uuid::Uuid;
 
 use crate::{
     body::{ParseError, SpecBody, SpecMeta},
-    client::{CommentId, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt},
+    client::{
+        CommentId, CommentOrigin, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState,
+        UpdatedAt,
+    },
     sections::SectionName,
 };
 
@@ -88,6 +92,10 @@ pub struct CacheMeta {
     pub state: String,
     pub updated_at: String,
     pub comment_ids: Vec<u64>,
+    /// Author and creation time by comment id. A comment cached before gwt
+    /// kept them has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comment_origins: BTreeMap<u64, CommentOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
 }
@@ -105,6 +113,11 @@ impl CacheMeta {
             },
             updated_at: snapshot.updated_at.0.clone(),
             comment_ids: snapshot.comments.iter().map(|c| c.id.0).collect(),
+            comment_origins: snapshot
+                .comments
+                .iter()
+                .filter_map(|c| Some((c.id.0, c.origin.clone()?)))
+                .collect(),
             generation: Some(generation),
         }
     }
@@ -119,6 +132,52 @@ pub struct CacheEntry {
     /// cannot be parsed. `spec_body` is then empty and must not drive a
     /// section write (Issue #4392).
     pub spec_parse_error: Option<String>,
+}
+
+impl CacheEntry {
+    /// The view of a snapshot, whether it was read from the cache or from
+    /// GitHub.
+    pub fn from_snapshot(snapshot: IssueSnapshot) -> Self {
+        let parsed_comments: Vec<crate::body::Comment> = snapshot
+            .comments
+            .iter()
+            .map(|c| crate::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect();
+        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
+        // body whose SPEC structure cannot be parsed (malformed sections
+        // index, missing referenced comment, a header quoted in prose) both
+        // surface with an empty SpecBody. The malformed case also carries
+        // the parse error: hiding it made every validated read fail forever
+        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
+        // section map never rewrites the index and orphans comment content.
+        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
+        {
+            Ok(spec_body) => (spec_body, None),
+            Err(error) => {
+                let spec_parse_error = match error {
+                    ParseError::MissingHeader => None,
+                    error => Some(error.to_string()),
+                };
+                let empty = SpecBody {
+                    meta: SpecMeta {
+                        id: snapshot.number.0.to_string(),
+                        version: 1,
+                    },
+                    sections_index: crate::body::SectionsIndex::default(),
+                    sections: std::collections::BTreeMap::new(),
+                };
+                (empty, spec_parse_error)
+            }
+        };
+        Self {
+            snapshot,
+            spec_body,
+            spec_parse_error,
+        }
+    }
 }
 
 /// Issue fields needed by lists, without comment hydration or SPEC parsing.
@@ -757,7 +816,8 @@ impl Cache {
     /// Drop one Issue from the cache. Used when the Issue was deleted on
     /// GitHub, where no later refresh would ever report it again.
     pub fn remove_issue(&self, number: IssueNumber) -> Result<(), CacheError> {
-        self.with_issue_lock(number, || {
+        // Like every other change of an Issue, so list readers notice it.
+        self.mutate_without_validation(number, || {
             match fs::remove_dir_all(self.issue_dir(number)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     Err(CacheError::Io(error))
@@ -907,6 +967,7 @@ impl Cache {
                         // issue-level updated_at is the authoritative cache key
                         // for conditional fetches.
                         updated_at: UpdatedAt::new(meta.updated_at.clone()),
+                        origin: meta.comment_origins.get(cid).cloned(),
                     });
                 }
             }
@@ -929,45 +990,7 @@ impl Cache {
             comments,
         };
 
-        let parsed_comments: Vec<crate::body::Comment> = snapshot
-            .comments
-            .iter()
-            .map(|c| crate::body::Comment {
-                id: c.id.0,
-                body: c.body.clone(),
-            })
-            .collect();
-        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
-        // body whose SPEC structure cannot be parsed (malformed sections
-        // index, missing referenced comment, a header quoted in prose) both
-        // surface with an empty SpecBody. The malformed case also carries
-        // the parse error: hiding it made every validated read fail forever
-        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
-        // section map never rewrites the index and orphans comment content.
-        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
-        {
-            Ok(spec_body) => (spec_body, None),
-            Err(error) => {
-                let spec_parse_error = match error {
-                    ParseError::MissingHeader => None,
-                    error => Some(error.to_string()),
-                };
-                let empty = SpecBody {
-                    meta: SpecMeta {
-                        id: meta.number.to_string(),
-                        version: 1,
-                    },
-                    sections_index: crate::body::SectionsIndex::default(),
-                    sections: std::collections::BTreeMap::new(),
-                };
-                (empty, spec_parse_error)
-            }
-        };
-        let entry = CacheEntry {
-            snapshot,
-            spec_body,
-            spec_parse_error,
-        };
+        let entry = CacheEntry::from_snapshot(snapshot);
         let mut loaded = loaded_entries()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1376,9 +1399,29 @@ mod snapshot_payload_tests {
                     id: CommentId(id),
                     body: body.into(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 })
                 .collect(),
         }
+    }
+
+    /// Issue #7007: who wrote a comment and when survives the cache, and a
+    /// comment cached without them stays readable.
+    #[test]
+    fn a_comment_keeps_its_author_and_time() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let mut written = snapshot("second comment");
+        written.comments[1].origin = CommentOrigin::from_json(&serde_json::json!({
+            "createdAt": "2026-12-24T00:00:00Z",
+            "author": { "login": "helper", "__typename": "Bot" },
+        }));
+        cache.write_snapshot(&written).unwrap();
+        let comments = cache.load_entry(IssueNumber(7)).unwrap().snapshot.comments;
+        assert_eq!(comments[0].origin, None);
+        let origin = comments[1].origin.as_ref().unwrap();
+        assert_eq!(origin.author_login.as_deref(), Some("helper[bot]"));
+        assert_eq!(origin.created_at, "2026-12-24T00:00:00Z");
     }
 
     /// Issue #8121: refreshing an Issue again rewrites only what changed.
@@ -1427,6 +1470,7 @@ mod summary_tests {
                 state: "open".to_owned(),
                 updated_at: "2026-10-14T00:00:00Z".to_owned(),
                 comment_ids: vec![1],
+                comment_origins: BTreeMap::new(),
                 generation: Some("fixture".to_owned()),
             })
             .unwrap(),

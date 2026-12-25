@@ -64,6 +64,10 @@ pub struct PerfLogRecord {
     /// Startup correlation and phase boundaries, absent on older samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<super::startup::StartupSample>,
+    /// Developer Mode was recording details. Such a value shows where time
+    /// goes; it is no evidence for or against a budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_mode: Option<super::developer::Stage>,
 }
 
 impl PerfLogRecord {
@@ -185,6 +189,9 @@ pub struct PerfTargetSummary {
     pub budget_source: Option<&'static str>,
     /// Whether `p95` exceeds `budget`.
     pub over_budget: bool,
+    /// Samples taken under Developer Mode. Only a target with zero of them can
+    /// be judged against its budget (SPEC developer-mode FR-003).
+    pub developer_mode_count: usize,
     /// Sustained violations recorded for this target in the same period.
     pub violations: usize,
 }
@@ -285,6 +292,9 @@ fn budget_source(target: &str, role: Option<&str>) -> Option<&'static str> {
     if let Some(route) = PerfRoute::from_target(target) {
         return Some(route_budget_source(route));
     }
+    if super::path_budget::budget_for_target(target).is_some() {
+        return Some("path_specific");
+    }
     match role {
         Some(OPERATION_ROLE_READ | OPERATION_ROLE_MUTATION) => Some("operation_class_default"),
         _ => None,
@@ -302,6 +312,21 @@ fn monitoring_rules(budgets: &PerfBudgets) -> Vec<PerfMonitoringRule> {
             budget_source: route_budget_source(route),
         })
         .collect();
+    for path in super::path_budget::PATH_BUDGETS {
+        if let super::path_budget::MeasuredBy::PerfLog(target) = path.measured_by {
+            rules.push(PerfMonitoringRule {
+                stream: if target.starts_with("phase:gwtd:") {
+                    "op"
+                } else {
+                    "ui"
+                },
+                target: target.to_string(),
+                role: None,
+                budget: path.budget_ms,
+                budget_source: "path_specific",
+            });
+        }
+    }
     for (role, budget) in [
         (OPERATION_ROLE_READ, budgets.gwtd_read_p95_ms),
         (OPERATION_ROLE_MUTATION, budgets.gwtd_mutation_p95_ms),
@@ -321,6 +346,9 @@ fn monitoring_rules(budgets: &PerfBudgets) -> Vec<PerfMonitoringRule> {
 pub fn budget_for_target(target: &str, role: Option<&str>, budgets: &PerfBudgets) -> Option<f64> {
     if let Some(route) = PerfRoute::from_target(target) {
         return Some(route.budget_ms(budgets));
+    }
+    if let Some(budget) = super::path_budget::budget_for_target(target) {
+        return Some(budget);
     }
     match role {
         Some(OPERATION_ROLE_READ) => Some(budgets.gwtd_read_p95_ms),
@@ -362,6 +390,7 @@ pub fn summarize(
             buckets.len() - 1
         });
         buckets[slot].values.push(record.value);
+        buckets[slot].developer_mode_count += usize::from(record.developer_mode.is_some());
     }
 
     for record in records.iter().filter(|record| record.is_violation()) {
@@ -434,6 +463,7 @@ struct Bucket {
     unit: String,
     role: Option<String>,
     values: Vec<f64>,
+    developer_mode_count: usize,
     violations: usize,
 }
 
@@ -445,6 +475,7 @@ impl Bucket {
             unit: record.unit.clone(),
             role: record.role.clone(),
             values: Vec::new(),
+            developer_mode_count: 0,
             violations: 0,
         }
     }
@@ -470,6 +501,7 @@ impl Bucket {
             over_budget: budget.is_some_and(|budget| p95 > budget) && !self.values.is_empty(),
             budget,
             budget_source,
+            developer_mode_count: self.developer_mode_count,
             violations: self.violations,
         }
     }
@@ -617,6 +649,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             })
             .collect();
         records.push(PerfLogRecord {
@@ -633,6 +666,7 @@ mod tests {
             duration_seconds: Some(1.5),
             detector_version: None,
             startup: None,
+            developer_mode: None,
         });
 
         let summary = summarize(&records, &budgets, Some(at(9, 0)));
@@ -668,6 +702,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             })
             .collect();
 
@@ -692,6 +727,7 @@ mod tests {
             duration_seconds: None,
             detector_version: None,
             startup: None,
+            developer_mode: None,
         }];
 
         let summary = summarize(&records, &PerfBudgets::default(), None);
@@ -756,7 +792,24 @@ mod tests {
             .as_array()
             .expect("monitoring rules");
 
-        assert_eq!(rules.len(), PerfRoute::ALL.len() + 2);
+        let paths: Vec<_> = super::super::path_budget::PATH_BUDGETS
+            .iter()
+            .filter_map(|path| match path.measured_by {
+                super::super::path_budget::MeasuredBy::PerfLog(target) => {
+                    Some((target, path.budget_ms))
+                }
+                super::super::path_budget::MeasuredBy::BrowserDriver(_) => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), PerfRoute::ALL.len() + paths.len() + 2);
+        for (target, budget) in paths {
+            let rule = rules
+                .iter()
+                .find(|rule| rule["target"] == target)
+                .expect("every recorded path has a rule even when unmeasured");
+            assert_eq!(rule["budget"], budget);
+            assert_eq!(rule["budget_source"], "path_specific");
+        }
         for route in PerfRoute::ALL {
             let rule = rules
                 .iter()
@@ -796,6 +849,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             },
             PerfLogRecord {
                 schema_version: 1,
@@ -811,6 +865,7 @@ mod tests {
                 duration_seconds: Some(4.0),
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             },
         ];
 

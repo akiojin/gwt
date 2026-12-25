@@ -2,8 +2,8 @@
 id: hermes-llm-endpoint-selection
 title: "Hermes の接続先 LLM（Z.ai GLM / ローカル LLM 等）をエージェント設定と Monitor 起動プロファイルで選択・切替できるようにする"
 area: core
-version: 1
-revision: 5
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -43,7 +43,7 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 ### Scope (要設計)
 
-- **FR-001**: Monitor / PM 起動プロファイルとエージェント設定に Hermes の Provider（＋その Provider に属する Model）を持たせ、同じ `agent_id: hermes` でも Provider 違いを別候補としてプールに並べられるようにする。
+- **FR-001**: Monitor / PM 起動プロファイルとエージェント設定に Hermes の Provider（＋その Provider に属する Model）を持たせ、同じ `agent_id: hermes` でも Provider 違いを別候補としてプールに並べられるようにする。（2026-12-25 のオーナー決定で置き換え：つなぎ先は Hermes だけの設定ではなく、全ツール共通の実行環境の行になり、モデルは課題の熟練度で決まる。既定のモデルも、つなぎ先とモデルの組の候補も持たない。後継は specs/core/runtime-environment-model.md の FR-026〜FR-030。削除せず明記して残す）
 - **FR-002**: 設定 UI で Hermes の Provider 定義（例: Z.ai GLM、OpenAI 互換のローカル LLM エンドポイント）を参照・追加・編集できるようにする。`~/.hermes/config.yaml` を直接書くか、Hermes の公式設定経路を使うかは設計で決める。秘密情報（API キー）の保存先と表示を明示する。（差異注記：「`~/.hermes/config.yaml` を直接書くか、Hermes の公式設定経路を使うかは設計で決める」は、Issue #7025 のコメント 6771713301「設計方針（オーナー承認、2026-11-10）」で「`~/.hermes/config.yaml` は書き換えない（候補として読むだけ）」に決着した。FR-004 を参照）
 - **FR-003**: 起動時に選択 Provider が config に無い／到達不可の場合の検出とエラー表示。
 
@@ -53,11 +53,11 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 - **FR-004**: 接続先の定義は gwt 側で管理し、起動時に Hermes へ渡す。`~/.hermes/config.yaml` は書き換えない（候補として読むだけ）。
 - **FR-005**: Agent Settings > Hermes の「接続先」一覧: gwt が管理する接続先と、`~/.hermes/config.yaml` から読んだ接続先（読み取り専用の表示）を並べる。
-- **FR-006**: 接続先の追加・編集: 種別（Z.ai GLM／OpenAI 互換ローカル LLM（Ollama・LM Studio・vLLM 等）／その他）、Base URL、API キー、既定モデル、表示名。
+- **FR-006**: 接続先の追加・編集: 種別（Z.ai GLM／OpenAI 互換ローカル LLM（Ollama・LM Studio・vLLM 等）／その他）、Base URL、API キー、既定モデル、表示名。（2026-12-25 のオーナー決定で置き換え：既定モデルの欄だけを無くす。種別、接続先の URL、キー、表示名は残る。削除せず明記して残す）
 - **FR-007**: API キーは OS のキーチェーン（macOS Keychain／Windows Credential Manager）に保存し、gwt の設定ファイル・UI・ログ・Board に平文で出さない。
 - **FR-008**: 「接続テスト」ボタン: エンドポイント到達性とモデル一覧の取得を確認する。
-- **FR-009**: 既定の接続先とモデルを選べる（Issue #7030 の Codex / Claude 設定と同じ画面・同じ保存形式）。
-- **FR-010**: Launch Wizard と Issue Monitor / PM 起動プロファイルで「Hermes + 接続先 + モデル」を 1 候補として選べ、同じ hermes でも接続先違いを別候補として並べられる（`prefer_for` で作業種別ごとに使い分け可能）。
+- **FR-009**: 既定の接続先とモデルを選べる（Issue #7030 の Codex / Claude 設定と同じ画面・同じ保存形式）。（2026-12-25 のオーナー決定で置き換え：つなぎ先は Hermes だけの設定ではなく、全ツール共通の実行環境の行になり、モデルは課題の熟練度で決まる。既定のモデルも、つなぎ先とモデルの組の候補も持たない。後継は specs/core/runtime-environment-model.md の FR-026〜FR-030。削除せず明記して残す）
+- **FR-010**: Launch Wizard と Issue Monitor / PM 起動プロファイルで「Hermes + 接続先 + モデル」を 1 候補として選べ、同じ hermes でも接続先違いを別候補として並べられる（`prefer_for` で作業種別ごとに使い分け可能）。（#4777 AC-085、2026-12-24 改訂：`prefer_for` は廃止し、作業種別による使い分けは行わない。）（2026-12-25 のオーナー決定で置き換え：つなぎ先は Hermes だけの設定ではなく、全ツール共通の実行環境の行になり、モデルは課題の熟練度で決まる。既定のモデルも、つなぎ先とモデルの組の候補も持たない。後継は specs/core/runtime-environment-model.md の FR-026〜FR-030。削除せず明記して残す）
 - **FR-011**: 起動時に接続先を Hermes の CLI 引数または環境変数で渡す。実装前に、Hermes が起動時の provider / base URL / API キー指定に対応しているかを公式情報で確認し、本 Issue に出典を記録すること。対応していない場合は、Hermes の設定を一時ファイルで重ねる方法を検討し、ユーザーの config.yaml は変更しない。
 - **FR-012**: 起動前に接続先へ疎通確認し、到達できなければその候補を理由を名指しして見送り、他候補の起動を妨げない。
 
@@ -72,8 +72,8 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 ## 受け入れ基準
 
-- AC-1: Issue Monitor の起動プロファイルに `agent_id: hermes` と Provider/Model の組を複数登録でき、Monitor の自動起動がその Provider/Model で Hermes を起動することを検証する。
-- AC-2: エージェント設定（GUI）で Hermes の Provider/Model を選択でき、`~/.hermes/config.yaml` 由来の候補と自由入力フォールバックがあることを検証する。
+- AC-1: Issue Monitor の起動プロファイルに `agent_id: hermes` と Provider/Model の組を複数登録でき、Monitor の自動起動がその Provider/Model で Hermes を起動することを検証する。（2026-12-25 のオーナー決定で置き換え：つなぎ先は Hermes だけの設定ではなく、全ツール共通の実行環境の行になり、モデルは課題の熟練度で決まる。既定のモデルも、つなぎ先とモデルの組の候補も持たない。後継は specs/core/runtime-environment-model.md の FR-026〜FR-030。削除せず明記して残す）
+- AC-2: エージェント設定（GUI）で Hermes の Provider/Model を選択でき、`~/.hermes/config.yaml` 由来の候補と自由入力フォールバックがあることを検証する。（2026-12-25 のオーナー決定で置き換え：モデルを人が選ぶ画面は置かない。後継は specs/core/runtime-environment-model.md の FR-030。削除せず明記して残す）
 - AC-3: Z.ai GLM とローカル LLM（OpenAI 互換エンドポイント）の Provider 定義を gwt から追加・切替でき、API キーが平文で UI/ログに出ないことを検証する。
 - AC-4: 存在しない Provider を指定した起動が、原因を名指しするエラーで失敗し、他プロファイルの起動を妨げないことを検証する。
 
@@ -123,6 +123,8 @@ Issue #7025 のコメント 6771725488「表示名の方針（オーナー指摘
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#9052）：意味変更。つなぎ先を全ツール共通の実行環境に移し、モデルを人が選ばないオーナー決定を反映した。接続先の保存（FR-004・FR-006）、キーの置き場（FR-007）、接続テスト（FR-008）、起動時の渡し方（FR-011・FR-012）は、全ツール共通の要件としてそのまま生きる。
 - v1 r4（2026-12-08、#8149）：機能要件の節の番号つきの箇条に FR-001〜FR-003 を付番した（元は ID なし。文面は変えていない）。
 - v1 r1（2026-12-03）：Issue #7025 から移行（初版）
 - v1 r5（2026-12-08、#8149）：転記漏れを補った。Issue #7025 のコメント 6771713301「設計方針（オーナー承認、2026-11-10）」とコメント 6771725488「表示名の方針（オーナー指摘、2026-11-10）」から、機能要件 FR-004〜FR-016（続きの番号を付番）、受け入れ基準 AC-5〜AC-11、設計の節を足した。FR-002 に、「設計で決める」が「`~/.hermes/config.yaml` は書き換えない」に決着したことを差異注記として添えた。FR-001〜FR-003 と AC-1〜AC-4 の文面は変えていない。
+- v2 r1（2026-12-24、#4777）意味変更。`prefer_for` による作業種別ごとの使い分けを廃止した（FR-010）。

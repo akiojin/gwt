@@ -2,14 +2,15 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 3
-revision: 2
+version: 6
+revision: 1
 status: current
 depends_on:
   - operator-design-system
   - server-url-surface
   - agent-color-coding
   - runtime-daemon
+  - terminal-gwtd
   - notification-error-bus
 issues:
   - 2970
@@ -143,10 +144,10 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **FR-004**: Claude Code のアカウント枠は `GET https://api.anthropic.com/api/oauth/usage` から取得し、`five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` を対応する窓に対応付ける。
 - **FR-005**: Claude のアカウント枠取得時は OAuth トークンを macOS では Keychain（service `Claude Code-credentials`）、他 OS では `~/.claude/.credentials.json` から解決し、`Authorization: Bearer <token>` / `anthropic-beta: oauth-2025-04-20` / `User-Agent: claude-code/<version>` / `Content-Type: application/json` を付与する。
 - **FR-006**: Claude アカウント枠のポーリング間隔は 180 秒以上を保証し、429・非 200・トークン欠如時は対応する劣化状態に写像し、間隔を縮めない。
-- **FR-007**: 使用量ポーリングは GUI（WebSocket クライアント）接続中のみ稼働し、GUI 切断時に停止してバックグラウンドのネットワークアクセスを発生させない。
+- **FR-007**: 使用量ポーリングは GUI（WebSocket クライアント）接続中のみ稼働し、GUI 切断時に停止してバックグラウンドのネットワークアクセスを発生させない。取りに行く主体は gwtd とし、取りに行くのは次の 2 つの時だけとする。(1) 画面がつながっている間の表示の更新。(2) 起動の前に、使える枠があるかを照合する直前。画面がつながっていない間は (2) でも新しく取りに行かず、最後に読めた値と、それを読んだ時刻で照合する。(2) でも FR-006 の間隔は縮めない。（2026-12-13 の推奨案の採用（裁定27、設計者議論の結論）と、その前提を決めた 2026-12-23 のオーナー裁定（裁定83「GUI 切断中の使用量取得は増やさない」）による。取得は、既定では今も gwt の本体が動かす。gwtd が動かす形は、既定オフのスイッチで入れた。移し方と、既定を替える条件は specs/core/terminal-gwtd.md の FR-006〜FR-009 が持つ）
 - **FR-008**: Codex のアカウント枠取得はローカルファイル読取のみであり、検出できたら既定で有効（自動 ON）とする。
 - **FR-009**: Claude Code の**アカウント枠取得**（Keychain 読取 + Anthropic 通信）は明示同意の **opt-in** とし、既定では無効とする。Settings の Usage & Limits で有効化でき、未 opt-in の間は Keychain 読取・外部通信を一切行わない（受け入れシナリオ 2・FR-012 の `Enable in Settings` と整合）。Claude の per-session 取得（ローカル transcript のみ）は opt-in 不要で常に自動取得する。
-- **FR-010**: 取得したスナップショットは `BackendEvent::ProviderUsage` として全 WebSocket クライアントへ broadcast され、フロントエンドはステータスバーに**安定サマリ**（`USAGE ⬡<週次%> ◇<週次%>`、回転なし）として常時表示する。フロント接続時（`FrontendReady`）に即時ポーリングを発火し、ページ読込直後の空表示を避ける。
+- **FR-010**: 取得したスナップショットは `BackendEvent::ProviderUsage` として、開いている全画面へ送られる。アカウントの行と稼働中のセッションの行は全画面に、過去のセッションの行はそのプロジェクトの画面にだけ含める（#8121）。フロントエンドはステータスバーに**安定サマリ**（`USAGE ⬡<週次%> ◇<週次%>`、回転なし）として常時表示する。フロント接続時（`FrontendReady`）に即時ポーリングを発火し、ページ読込直後の空表示を避ける。（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。取得した使用量を開いている画面へ送ることは有効。削除せず明記して残す）
 - **FR-011**: ステータスバー USAGE への**ホバー**で、全情報を集約した単一ポップオーバーを表示する（クリックで開く別ウィンドウ/モーダルは設けない）。ポップオーバーは**プロバイダ別カード**で構成し、各カードに全窓（5h・週次・Opus/Sonnet 週次・code-review 週次）を使用率バー + % + リセット時刻で、加えて消費（FR-024）と 7 日スパークラインを表示する。カーソルをポップオーバーに移すと保持・スクロールできる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-012**: データ欠損・劣化時は該当プロバイダ行を残したまま状態理由を明示する（Claude 未 opt-in=`Enable in Settings`、Codex 未 session=`No data yet`、取得失敗=`Unavailable`、鮮度切れ=`stale <age>`）。
 - **FR-013**: Claude / Codex のアカウント枠取得有効状態は gwt 設定（`~/.gwt/config.toml` の `[usage]`）に永続化し、`#[serde(default)]` による後方互換マイグレーションを伴う（旧設定・欠損は Codex=ON / Claude account=OFF（opt-in）に解決する）。
@@ -191,10 +192,10 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### Status usage labels and severity（2026-08-30 Follow-up、Issue #3784）
 
-- **FR-034**: status summary は provider ごとに可視 short label を付ける。Codex は `CX`、Claude Code は `CC` とし、未知 provider は決定的な短縮 fallback を使う。provider logo / Unicode symbol だけを識別子として使用しない。
-- **FR-035**: status summary の代表値は、その provider の利用可能な window の最大 `used_percent` とする。window が無い劣化状態は既存の `off` / `—` / `n/a` を維持する。（Claude の aggregate については FR-6638-1 が supersede — 差異注記 2 を参照）
+- **FR-034**: status summary は provider ごとに可視 short label を付ける。Codex は `CX`、Claude Code は `CC` とし、未知 provider は決定的な短縮 fallback を使う。provider logo / Unicode symbol だけを識別子として使用しない。（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
+- **FR-035**: status summary の代表値は、その provider の利用可能な window の最大 `used_percent` とする。window が無い劣化状態は既存の `off` / `—` / `n/a` を維持する。（Claude の aggregate については FR-6638-1 が supersede — 差異注記 2 を参照）（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
 - **FR-036**: 代表値と popover bar の severity は normal（80% 未満）/ warning（80% 以上 95% 未満）/ danger（95% 以上または `limit_reached`）の同一境界で分類し、`--agent-*`、`--color-state-needs-input`、`--color-state-blocked` 等の Operator token のみで表現する。raw color literal を追加しない。（Claude の aggregate については FR-6638-1 が supersede — 差異注記 2 を参照）
-- **FR-037**: status summary は 2 provider 以下なら全件、3 provider 以上なら severity 最大の 1 件 + `+N` に省略する。同順位は snapshot 順で安定させ、accessible label / title と popover の全件表示は省略しない。
+- **FR-037**: status summary は 2 provider 以下なら全件、3 provider 以上なら severity 最大の 1 件 + `+N` に省略する。同順位は snapshot 順で安定させ、accessible label / title と popover の全件表示は省略しない。（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
 
 ### Account-bound quota recovery（2026-09-14 Follow-up、Issue #4256）
 
@@ -217,12 +218,12 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### Phase 11: Claude Code のモデル別 Usage 常時表示（2026-11-01 追加）
 
 - **FR-042**: provider grouping は Codex / Claude Code のまま維持する。Codex の CX ラベル、利用可能 window の最大値、劣化 token、severity、および実 provider が 3 件以上の既存省略規則は変更しない。Fable / Opus は Claude Code account に属するモデル週次枠として同じ CC グループ内に置く。
-- **FR-043**: Claude Code account 行が存在するとき、CC グループ内に `Fable weekly <value>` と `Opus weekly <value>` を固定順（Fable、Opus）で同時に常時表示する。既存 wire の `fable_weekly` は Fable、`opus_weekly` は Opus へ 1 対 1 で対応させる。例示値が 20%/70% なら双方を表示し、最大値 70% だけで置換しない。狭幅の期間表記は `7d` へ短縮してよいが、Fable / Opus のモデル名は省略しない。
+- **FR-043**: Claude Code account 行が存在するとき、CC グループ内に `Fable weekly <value>` と `Opus weekly <value>` を固定順（Fable、Opus）で同時に常時表示する。既存 wire の `fable_weekly` は Fable、`opus_weekly` は Opus へ 1 対 1 で対応させる。例示値が 20%/70% なら双方を表示し、最大値 70% だけで置換しない。狭幅の期間表記は `7d` へ短縮してよいが、Fable / Opus のモデル名は省略しない。（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。Fable と Opus の週の値を取り違えず、一方だけに替えないことは有効。削除せず明記して残す）
 - **FR-044**: モデル枠の選択は account snapshot の window kind だけに基づく。selected pane、active session、per-session model/token、現在実行モデル、hover/focus の有無を値の選択条件に使わない。同じ account snapshot ならこれらの切替によって表示モデル・数値・順序は変化せず、新 snapshot 到着時に両値と詳細が同じデータから更新される。
 - **FR-045**: モデル枠の missing / null / 非数値は、そのモデル名を残して `—` とし、accessible 説明では `not provided` 等の未提供状態を示す。空文字・null の数値変換や共通枠による穴埋めで 0% を生成しない。有効な実値 0% は 0% として表示する。Disabled / NoData / Unavailable は既存状態に沿った `off` / `—` / `n/a` と理由を保持する。last-good の Stale は得られたモデル値を維持し、`stale` と既存 age 情報を明示して fresh と区別する。account 状態が不明なら正常と断定しない。
 - **FR-046**: 共通 `five_hour` / 全体 `weekly` / 他の window を Fable / Opus の週次値へ偽装しない。各モデル値・期間・得られる reset は同一 snapshot の hover 詳細と一致させる。provider 全体の severity は従来どおり全 window と既存 `limit_reached` から評価し、共通 5h/全体週次が 95% 以上・上限到達なら CC グループの警告と accessible 説明を維持する。個別モデルが 20% で共通枠が 100% でもモデルの数値は 20% のままにし、共通枠由来の警告であることを詳細/説明から識別できるようにする。100% 表示だけから新しい refusal/hold は作らない。（provider-warning の all-window 記述は FR-6638-1 が supersede — 差異注記 2 を参照）
-- **FR-047**: 通常幅・狭幅ともモデル名とそれぞれの値を同時に可視とする。幅不足時は CC 内を複数行へ reflow し、必要な Usage セル/strip の高さを確保する。片方を hover/title だけへ移す、ローテーションする、モデル名を F/O へ略す、ellipsis/clip/横スクロールの先へ隠す方法では満たさない。通常 1440px・狭幅 768px・360CSSpx の Usage 表示と 200% 表示倍率を検証対象とし、他の status/navigation 領域との重なり・意図しない viewport overflow を防ぐ。
-- **FR-048**: accessible name/説明には Claude Code、Fable weekly と Opus weekly、それぞれの数値または状態、stale/共通枠警告の区別を含める。色だけに依存せず可視モデル名・期間・数値/状態で識別できること。既存 keyboard focus/詳細 popover 導線を維持し、dark/light とも既存 Operator semantic token と正常/警告/危険の閾値で表示する。
+- **FR-047**: 通常幅・狭幅ともモデル名とそれぞれの値を同時に可視とする。幅不足時は CC 内を複数行へ reflow し、必要な Usage セル/strip の高さを確保する。片方を hover/title だけへ移す、ローテーションする、モデル名を F/O へ略す、ellipsis/clip/横スクロールの先へ隠す方法では満たさない。通常 1440px・狭幅 768px・360CSSpx の Usage 表示と 200% 表示倍率を検証対象とし、他の status/navigation 領域との重なり・意図しない viewport overflow を防ぐ。（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。モデル名と値を隠さないことは、実行環境の画面に当てはめる。削除せず明記して残す）
+- **FR-048**: accessible name/説明には Claude Code、Fable weekly と Opus weekly、それぞれの数値または状態、stale/共通枠警告の区別を含める。色だけに依存せず可視モデル名・期間・数値/状態で識別できること。既存 keyboard focus/詳細 popover 導線を維持し、dark/light とも既存 Operator semantic token と正常/警告/危険の閾値で表示する。（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。色だけに頼らず、名前、期間、値で分かることは、実行環境の画面に当てはめる。削除せず明記して残す）
 - **FR-049**: 既存 ProviderUsage snapshot と既存 reader を再利用し、表示のために新 endpoint、追加 polling、認証・opt-in 変更、rate-limit/reset 操作、backend wire/schema 拡張を導入しない。実 provider payload に必要なモデル枠が存在するのに既存 parser が落とすことを一次証拠で確認できた場合だけ、秘密を除いた fixture・元 field から既存 window への mapping・既存型で足りない理由を記録して同 owner の計画へ反映してから最小修正を検討する。推測の `seven_day_fable` 等や共通値からの補完はしない。未提供枠を正しく未提供表示できることは、payload を得るための新たな資格情報同意や実起動を要求しない。
 
 ### Corrective addendum: account versus model scope（2026-11-01、Issue #6638）
@@ -238,7 +239,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B9）
 
-- **FR-050**: 使用量の表示は2種類を分ける。残量・制限の状態（使用率・リセット・制限状態）はプロバイダー側の枠の状態でアカウントに紐づくため、出すのはアカウントの行に一元化し、1アカウントにつき1か所だけにする。消費の内訳（誰がどれだけ使ったか）はエージェントや作業の側の情報であり、アカウントの行には出さない。アカウントの行では識別・サインイン状態と残量・制限の状態を分けて読める表示とし、ツール側の参照行（「使っているアカウント」表示）には使用率などの数値を繰り返し出さず、アカウントへの参照だけにする。（#7007 項目75）
+- **FR-050**: 使用量の表示は2種類を分ける。残量・制限の状態（使用率・リセット・制限状態）はプロバイダー側の枠の状態でアカウントに紐づくため、出すのはアカウントの行に一元化し、1アカウントにつき1か所だけにする。消費の内訳（誰がどれだけ使ったか）はエージェントや作業の側の情報であり、アカウントの行には出さない。アカウントの行では識別・サインイン状態と残量・制限の状態を分けて読める表示とし、ツール側の参照行（「使っているアカウント」表示）には使用率などの数値を繰り返し出さず、アカウントへの参照だけにする。（#7007 項目75）（読み替え、2026-12-25：「アカウントの行」は「実行環境の行」と読む（オーナー決定 2026-12-25、specs/gui/agents-and-environments-screens.md FR-001）。残量と制限の状態を 1 か所だけに出すことは変わらない）
 
 ### rollout 履歴の走査（2026-12-23、Issue #8136）
 
@@ -266,9 +267,9 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-018**: `cargo clippy --all-targets --all-features -- -D warnings` が警告ゼロ、`cargo fmt --check` が差分なし（原典 成功基準）。
 - **AC-019**: `cargo test -p gwt-core --all-features` の Consumption テストが GREEN（イベント→local 日付バケット、内訳算出、week_start 境界、空シリーズ）。`cargo test -p gwt --bin gwt` の poller テスト（force-refresh、provider mapping、active 判定、cached-fallback）が GREEN（原典 成功基準）。
 - **AC-020**: gwt-verify（WebView 視覚, `--mode pre-pr`）: gwt 起動 → ステータスバーに安定サマリ `USAGE ⬡% ◇%` → ホバーで集約ポップオーバー（Codex/Claude のカード: 5h/週次バー + リセット + 消費 Today/Week 内訳 + 7 日スパークライン、Sessions 一覧）をユーザー視覚確認 `confirmed`（原典 成功基準）。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **AC-021**: frontend contract test が `CX` / `CC`、記号廃止、最大 window 代表値、79/80/94/95 境界、`limit_reached`、3 provider 以上の `+N`、accessible full summary、popover reset 時刻を固定する（原典 2026-08-30 follow-up 成功基準）。
+- **AC-021**: frontend contract test が `CX` / `CC`、記号廃止、最大 window 代表値、79/80/94/95 境界、`limit_reached`、3 provider 以上の `+N`、accessible full summary、popover reset 時刻を固定する（原典 2026-08-30 follow-up 成功基準）。（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
 - **AC-022**: frontend contract / embedded web test が変更 CSS の Operator token 使用と raw color literal 非追加を固定する（原典 2026-08-30 follow-up 成功基準）。
-- **AC-023**: headed Chromium で dark / light の両 theme、normal / warning / danger、2 provider / 3 provider 以上、hover / click popover を確認し、console / page error がない。User Verification Result が `confirmed` になるまで PR を create / update しない（原典 2026-08-30 follow-up 成功基準）。
+- **AC-023**: headed Chromium で dark / light の両 theme、normal / warning / danger、2 provider / 3 provider 以上、hover / click popover を確認し、console / page error がない。User Verification Result が `confirmed` になるまで PR を create / update しない（原典 2026-08-30 follow-up 成功基準）。（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
 - **AC-4256-1**: Authentication switch fixtures invalidate the old account usage/reset and durable provider/Issue retry holds, including persistence/reload.（Issue #4256、原典 ID を保持）
 - **AC-4256-2**: Evidence exposes fingerprint and actual observation age; rereading an unchanged rollout does not advance freshness or a relative reset deadline.（Issue #4256、原典 ID を保持）
 - **AC-4256-3**: A newer usable observation releases the same-account hold; older/unknown observations and another provider do not do so.（Issue #4256、原典 ID を保持）
@@ -293,14 +294,14 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-036**: (US-11, FR-045) Fable0%/Opus 欠損、Fable 欠損/Opus0%、両枠欠損、null/非数値、Disabled/NoData/Unavailable、last-good Stale を検証し、実 0% と未提供/取得不能を区別し、stale 値を fresh にも 0% にも捏造しない。（Phase 11、原典 ID を保持）
 - **AC-037**: (US-11, FR-046) 共通 5h100%・全体週次 95%・Fable20%・Opus70% 等でモデル値を保持したまま CC 全体の既存警告を示す。hover 詳細の各モデル kind/value/reset と常時表示が一致し、reset 欠損を捏造せず、quota/refusal/admission の契約を変更しない。（Phase 11、原典 ID を保持）
 - **AC-038**: (US-11, FR-042/FR-046) Codex 最大 window、劣化 token、79/80/94/95 境界、limit_reached、既存 3+provider selection/安定順/全件 accessible summary の回帰を検証する。CC が選択されたときは両モデルが残る。（Phase 11、原典 ID を保持）
-- **AC-039**: (US-11, FR-047) 1440/768/360CSSpx と 200% 表示倍率で両モデル名・期間・値/状態が同時に見え、重なり/clip/ellipsis/横スクロールによる隠蔽がない。reflow しても popover trigger、他の status/navigation 領域、更新時のレイアウトが機能する。(visual)（Phase 11、原典 ID を保持）
+- **AC-039**: (US-11, FR-047) 1440/768/360CSSpx と 200% 表示倍率で両モデル名・期間・値/状態が同時に見え、重なり/clip/ellipsis/横スクロールによる隠蔽がない。reflow しても popover trigger、他の status/navigation 領域、更新時のレイアウトが機能する。(visual)（Phase 11、原典 ID を保持）（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。FR-047 の注記のとおりに読む。削除せず明記して残す）
 - **AC-040**: (US-11, FR-048) dark/light の実 headed browser で、モデルごとの通常/警告/危険/未提供/stale 表示、accessible name、keyboard 導線、可視 focus、既存 popover/reset を機能 assertion で確認し、console/page error をゼロとする。screenshot/trace と Agent Visual Check を保存し、実ユーザー確認が無い場合はその結果を作らない。(visual)（Phase 11、原典 ID を保持）
 - **AC-041**: (US-11, FR-049) 新規 backend schema/polling/auth/quota 変更がないこと、または実 payload 一次証拠がある最小 mapping 変更の根拠と回帰検証を確認する。今回 source HEAD に一致する fresh canonical verification、独立 review、必須 CI/coverage、配送先への source 包含を確認して初めて追加 slice を完了とし、旧 PR/旧 PASS を新 slice の実績へ転用しない。（Phase 11、原典 ID を保持）
 - **AC-6638-1**: Only shared Claude windows determine account limit_reached and the CC aggregate headline; model-only 100% does not produce an account-wide limit.（Issue #6638、原典 ID を保持）
 - **AC-6638-2**: Named model detail retains a full model window and its reset while shared-limit positive and degraded/unknown/Codex behavior remain correct.（Issue #6638、原典 ID を保持）
 - **AC-6638-3**: Safe actual response evidence records the full window without credentials or account identifiers.（Issue #6638、原典 ID を保持）
 - **AC-6638-4**: Focused unit/DOM tests and isolated headed dark/light assertions pass in fresh canonical verification; the source is merged and contained by origin/develop before delivery is declared.（Issue #6638、原典 ID を保持）
-- **AC-CX-CREDITS-1**: 週次 100% かつ `has_credits=true` の応答を入力にすると、ステータスバーは `CX 100%` 単独ではなく、クレジット稼働中であることと残高を示す。`has_credits=false` の応答では従来どおり Limit reached を示す。両方を fixture テストで検証する。（原典 ID を保持）
+- **AC-CX-CREDITS-1**: 週次 100% かつ `has_credits=true` の応答を入力にすると、ステータスバーは `CX 100%` 単独ではなく、クレジット稼働中であることと残高を示す。`has_credits=false` の応答では従来どおり Limit reached を示す。両方を fixture テストで検証する。（原典 ID を保持）（読み替え、2026-12-25：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。「ステータスバー」は、実行環境の画面の行と読む。クレジットで動いていることと残高を示すことは有効）
 - **AC-CX-CREDITS-2**: Usage popover の Codex カードに、クレジット残高と、直近の観測から求めた 1 時間あたりの消費量が表示される。観測が 1 点しかないときは消費量を出さない。（原典 ID を保持）（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-CX-CREDITS-3**: 実 headed の dark / light で、クレジット稼働中の表示の証跡を残す。（原典 ID を保持）
 
@@ -311,6 +312,8 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### rollout 履歴の走査（2026-12-23、Issue #8136）
 
 - **AC-045**: `sessions/` 内に祖先へ戻るシンボリックリンクがあっても、各 rollout は 1 回だけ列挙され、走査が終わる。深い階層の rollout と、祖先へ戻らない共有リンク先の rollout は列挙される。ディレクトリを識別できない場所でも、通常のディレクトリの rollout は列挙され、祖先へ戻るリンクは再訪しない。
+- **AC-046**: エージェントの画面に残った制限の表示は、書かれたリセットの時刻を過ぎたら制限として扱わない。年の無い日付は現在に最も近い年と読む。時刻だけの表示は、今日のこれからの時刻か、日付をまたぐ直前なら翌日の時刻と読み、それ以外は過ぎた時刻と読む。リセットの時刻を読み取れない表示は、これまでどおり制限として扱う。
+- **AC-047**: 画面が 1 つもつながっていない間は、予約済みの Issue の起動の前の照合があっても、使用量を取りに行く通信と資格情報の読み取りが 0 回である。照合は、最後に読めた値とその時刻で行われる。画面がつながっている間の照合でも、Claude への問い合わせの間隔は 180 秒を下回らない。（検証方法：自動テスト）（FR-006・FR-007）
 
 ## 非機能要件
 
@@ -343,8 +346,13 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ## 変更履歴
 
+- v4 r1（2026-12-24、#2970）：意味変更。AC-046 を追加。リセットを過ぎた制限の表示を、翌日や翌年の制限と読み替えて席を止め続けないようにする。
 - v1（2026-12-04、#8148）：Issue #2970 から転記。シナリオと成功基準へ AC 番号を付番し（AC-001〜AC-023）、原典 ID の AC 群（AC-029〜AC-041、Issue 番号付き AC 群）はそのまま保持した。UI 正本の popover 集約（差異注記 1）、#6638 addendum による supersede（差異注記 2）、#3784 AC-6〜8 の対象外精算（差異注記 3）を記録した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B9 として、項目75（使用量の2種類の分離とアカウントの行への一元化）を統合し、FR-050・AC-024 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2970 のコメント 6814524941・6814525264）と照合し直した。原典にあって仕様に無かった ID なしの受け入れシナリオ 3 件（Issue #4256 の User scenario、Issue #5037・#5178 の Acceptance scenario）を AC-042〜AC-044 として原文で足した。あわせて、対象外に Issue #4256 の 1 項目を足し、目的の US-11 に落ちていた 1 文を戻し、設計の「Phase 11 と既存契約の優先関係」を要約から原典の表 7 行の原文へ差し替え、AC-5037-2 scope ruling の末尾 2 文を足した。差し替えた要件・受け入れ基準は無い。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 6 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-011、FR-021、FR-022、FR-CX-CREDITS-2、AC-020、AC-CX-CREDITS-2。文面は変えていない。
 - v3 r2（2026-12-23、#8136）：祖先へ戻るシンボリックリンクで rollout の走査が終わらない不具合の修正に合わせ、FR-051 と AC-045 を足した。
+- v4 r1（2026-12-24、#8121）：意味変更。FR-010 で、過去のセッションの行を送る先を、そのプロジェクトの画面だけにした。長く使った端末では過去の行が 1 万件になり、30 秒ごとに全画面へ送っていた。
+- v5 r1（2026-12-25、#8149）：意味変更。FR-007 に、使用量を取りに行く主体（gwtd）と、取りに行く 2 つの時を加え、AC-047 を足した。2026-12-13 の推奨案の採用（裁定27）と、2026-12-23 のオーナー裁定（裁定83）の反映。
+- v5 r2（2026-12-25、#9051）：FR-007 の注記を、gwtd が使用量を集める形を既定オフで入れたことに合わせた。決まりは変えていない。
+- v6 r1（2026-12-25、#7007）：意味変更。下の帯の使用量のまとめと、「アカウントの行」という置き場所が無くなったことを、FR-010・FR-034・FR-035・FR-037・FR-043・FR-047・FR-048・FR-050 と AC-021・AC-023・AC-039・AC-CX-CREDITS-1 に明記した。元の文面は変えていない。

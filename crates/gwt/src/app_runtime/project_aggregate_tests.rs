@@ -60,6 +60,30 @@ fn owner_inventory_only_dispatches_changed_panes() {
 }
 
 #[test]
+fn a_pointer_over_an_ended_pane_is_not_an_input_failure() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&id).unwrap().exit_confirmed = true;
+    let queued = |runtime: &AppRuntime| {
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture");
+        };
+        tasks.lock().unwrap().len()
+    };
+    let before = queued(&runtime);
+
+    let passing = "\x1b[<35;10;4M";
+    assert!(runtime.terminal_input_events(&id, passing).is_empty());
+    assert_eq!(queued(&runtime), before, "nobody is there to be told");
+    let _ = runtime.terminal_input_events(&id, "typed");
+    assert!(queued(&runtime) > before, "typed text is still tried");
+}
+
+#[test]
 fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     use super::{RemoteRuntimeCommandCompletion, RemoteRuntimeCommandKind};
     use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
@@ -592,10 +616,11 @@ fn project_aggregate_is_the_single_definition_of_run_block_idle_error() {
         (
             aggregate.running_count,
             aggregate.block_count,
+            aggregate.waiting_count,
             aggregate.idle_count,
             aggregate.error_count
         ),
-        (2, 4, 1, 1),
+        (2, 4, 1, 1, 1),
         "RUN counts launching agents, BLOCK includes stopped and errored agents, IDLE is waiting for work"
     );
 }

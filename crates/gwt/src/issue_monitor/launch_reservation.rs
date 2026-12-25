@@ -266,7 +266,7 @@ impl IssueMonitorPrefs {
                 return LaunchDecision::Refused {
                     reason: "issue_not_running",
                     detail: format!(
-                        "Issue #{} is not running; name its member with issue.monitor.schedule.reassign",
+                        "Issue #{} is not running; queue it with issue.monitor.queue.push",
                         instruction.issue_number
                     ),
                 };
@@ -388,7 +388,7 @@ impl IssueMonitorPrefs {
         ) {
             return Some(reason);
         }
-        self.member_launch_candidate(member_id)
+        self.member_launch_candidate(member_id, Some(issue_number))
             .is_none()
             .then(|| format!("member {member_id} has no usable launch profile"))
     }

@@ -8,6 +8,7 @@
 //! - block direct edits of trusted execution/evidence state files
 //! - require the Agent Workspace identity (title) before work starts
 //! - hold a pending gwt-discussion Goal Start until it is handled
+//! - refuse the direct command forms a repository bans for Codex
 //!
 //! Owner/SPEC linkage and lane membership never gate tool calls: the owner
 //! guard and the intake lane code-edit guard were removed by SPEC #3245
@@ -24,7 +25,9 @@ use gwt_skills::coordination_guidance::PANE_NAME_FIRST_ACTION_OPERATION;
 use crate::discussion_resume::PendingDiscussionGoal;
 use crate::pm_registry::pm_identity_exempt_session_for_worktree;
 
-use super::{block_bash_policy, effect_classifier, HookError, HookEvent, HookOutput};
+use super::{
+    block_bash_policy, effect_classifier, pm_source_guard, HookError, HookEvent, HookOutput,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowContext {
@@ -100,6 +103,12 @@ pub fn evaluate_with_context(
     if review_dispatch != HookOutput::Silent {
         return Ok(review_dispatch);
     }
+    if context.pm_session {
+        let source = pm_source_guard::evaluate(event, worktree_root);
+        if source != HookOutput::Silent {
+            return Ok(source);
+        }
+    }
     // Issue #3984 (AC-1/AC-4): a review dispatch window owns no Workspace Work,
     // so `workspace.update` can never succeed there. Demanding the title first
     // would deny every non-read-only command — including the verdict publish
@@ -132,9 +141,12 @@ pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> Result<HookOutput, H
     let context = WorkflowContext::default()
         .with_title_summary_missing(current_agent_workspace_identity_missing(worktree_root)?)
         .with_pending_discussion_goal(
-            crate::discussion_resume::load_pending_goal(worktree_root)
-                .ok()
-                .flatten(),
+            crate::discussion_resume::load_pending_goal(
+                worktree_root,
+                gwt_core::env::var(GWT_SESSION_ID_ENV).ok().as_deref(),
+            )
+            .ok()
+            .flatten(),
         )
         .with_review_dispatch_session(crate::issue_monitor_review::review_dispatch_session_active())
         .with_pm_session(pm_identity_exempt_session_for_worktree(worktree_root));
@@ -162,7 +174,11 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
         return Ok(HookOutput::Silent);
     };
     let root = crate::cli::hook::worktree::detect_worktree_root();
-    evaluate(&event, &root)
+    let output = evaluate(&event, &root)?;
+    if output != HookOutput::Silent {
+        return Ok(output);
+    }
+    Ok(super::direct_bans::evaluate(input, &root).unwrap_or(HookOutput::Silent))
 }
 
 fn load_session_from_env() -> Option<Session> {
@@ -269,7 +285,7 @@ While the gate is closed you may also run execution.adopt, execution.repair, exe
 ///
 /// With the title gate lifted, the review session must not inherit a producing
 /// session's write surface. It may publish its verdict
-/// (`issue.monitor.review_verdict`), explain it on the Board, and read whatever
+/// (`scheduler.review_verdict`), explain it on the Board, and read whatever
 /// it needs; it must not rewrite what the implementer produced. The denial is
 /// keyed on the canonical JSON envelope operation, which is how every skill
 /// invokes gwtd.
@@ -283,10 +299,7 @@ fn evaluate_review_dispatch_guard(
     // The title gate used to stop file edits in a review window as a side
     // effect of denying everything. Lifting it must not open that door: the
     // file tools are the most direct way to rewrite the very diff under review.
-    if matches!(
-        event.tool_name.as_deref(),
-        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
-    ) {
+    if is_file_edit_tool(event) {
         return Ok(review_dispatch_denial("editing files"));
     }
     if event.tool_name.as_deref() != Some("Bash") {
@@ -311,7 +324,7 @@ fn review_dispatch_denial(subject: &str) -> HookOutput {
 Editing files, and the operations that rewrite the implementer's artifacts or authority — `pr.*`, `issue.spec.*`, `execution.*`, `workspace.*`, `build.*`, `verify.*` — belong to the implementing session and are refused here.\n\n\
 Publish the verdict instead, then report it on the Board:\n\
   gwtd <<'JSON'\n\
-  {\"schema_version\":1,\"operation\":\"issue.monitor.review_verdict\",\"params\":{\"issue_number\":<n>,\"reviewed_sha\":\"<sha>\",\"verdict\":\"<verdict json>\"}}\n\
+  {\"schema_version\":1,\"operation\":\"scheduler.review_verdict\",\"params\":{\"issue_number\":<n>,\"reviewed_sha\":\"<sha>\",\"verdict\":\"<verdict json>\"}}\n\
   JSON\n\n\
 Read-only inspection (`git log`, `git diff`, the target test run, `issue.view`, `pr.view`, `execution.status`, `verify.lease.status`) stays available.",
     )
@@ -398,28 +411,71 @@ fn evaluate_pm_spec_survey_guard(
     if !is_issue_registration_event(event) {
         return Ok(HookOutput::Silent);
     }
-    Ok(HookOutput::pre_tool_use_permission(
+    Ok(pm_spec_survey_denial())
+}
+
+fn pm_spec_survey_denial() -> HookOutput {
+    HookOutput::pre_tool_use_permission(
         "establish the owning SPEC before registering",
         "Run JSON operation `issue.spec.list` first, then register.\n\n\
 It returns every open SPEC with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
 Read the candidate owner's body, spec/plan/tasks, and all addenda, corrections, and comments. Compare them with current develop, source code, tests, merged PRs, and closed Issues before deciding what remains. Update the existing owner's FR/AC, or justify an independently deliverable child Issue that names its parent.\n\n\
-For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found."
+For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found.\n\n\
+Also supply `params.theme_check`: `{\"theme\":123}` for the theme this work belongs to, or `{\"theme\":null,\"reason\":\"...\"}` when it belongs to none."
             .to_string(),
-    ))
+    )
+}
+
+/// Why gwtd itself refuses `operation` to the calling Session, if it does.
+///
+/// The hook reads the operation out of a command line, so a payload that comes
+/// from a file, a pipe or another program passes it unseen. Both contracts are
+/// about the operation, so the process that runs it asks again.
+pub(crate) fn operation_denial(operation: &str, repo_path: &Path) -> Option<String> {
+    let denial = if crate::issue_monitor_review::review_dispatch_session_active() {
+        if !is_review_dispatch_denied_operation(operation) {
+            return None;
+        }
+        review_dispatch_denial(&format!("`{operation}`"))
+    } else {
+        let lists = SPEC_SURVEY_OPERATIONS.contains(&operation);
+        if !lists && !ISSUE_REGISTRATION_OPERATIONS.contains(&operation) {
+            return None;
+        }
+        let root = gwt_core::paths::resolve_current_worktree_root(repo_path);
+        if !pm_identity_exempt_session_for_worktree(&root) {
+            return None;
+        }
+        if lists {
+            super::pm_spec_survey::record_survey(&root);
+            return None;
+        }
+        if super::pm_spec_survey::survey_is_fresh(&root) {
+            return None;
+        }
+        pm_spec_survey_denial()
+    };
+    match denial {
+        HookOutput::PreToolUsePermission { deny_reason, .. } => Some(deny_reason),
+        _ => None,
+    }
 }
 
 /// The two operations that put a new Issue into the backlog.
+const ISSUE_REGISTRATION_OPERATIONS: &[&str] = &["issue.create", "issue.spec.create"];
+const SPEC_SURVEY_OPERATIONS: &[&str] = &["issue.spec.list"];
+
 fn is_issue_registration_event(event: &HookEvent) -> bool {
     event.command().is_some_and(is_issue_registration_command)
 }
 
 fn is_issue_registration_command(command: &str) -> bool {
-    is_json_envelope_operation(command, &["issue.create", "issue.spec.create"])
+    is_json_envelope_operation(command, ISSUE_REGISTRATION_OPERATIONS)
 }
 
 /// The read-only survey whose execution the gate above is waiting for.
 fn is_spec_survey_command(command: &str) -> bool {
-    is_json_envelope_operation(command, &["issue.spec.list"])
+    is_json_envelope_operation(command, SPEC_SURVEY_OPERATIONS)
 }
 
 /// SPEC-3248 P9a (T-120): the execution/evidence state files are written
@@ -441,10 +497,7 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
-    if !matches!(
-        event.tool_name.as_deref(),
-        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
-    ) {
+    if !is_file_edit_tool(event) {
         return Ok(HookOutput::Silent);
     }
     let paths = event_target_paths(event);
@@ -471,15 +524,25 @@ Use the canonical JSON operations instead: `execution.complete` / `execution.blo
     ))
 }
 
+/// The provider tools that write a file.
+pub(super) fn is_file_edit_tool(event: &HookEvent) -> bool {
+    matches!(
+        event.tool_name.as_deref(),
+        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
+    )
+}
+
 pub(crate) fn event_target_paths(event: &HookEvent) -> Vec<String> {
     let mut paths = Vec::new();
-    if let Some(path) = event
-        .tool_input
-        .as_ref()
-        .and_then(|input| input.get("file_path"))
-        .and_then(serde_json::Value::as_str)
-    {
-        paths.push(path.to_string());
+    for key in ["file_path", "notebook_path"] {
+        if let Some(path) = event
+            .tool_input
+            .as_ref()
+            .and_then(|input| input.get(key))
+            .and_then(serde_json::Value::as_str)
+        {
+            paths.push(path.to_string());
+        }
     }
     if event.tool_name.as_deref() == Some("apply_patch") {
         if let Some(input) = event.tool_input.as_ref() {
@@ -502,6 +565,7 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
         "*** Delete File: ",
         "*** Update File: ",
         "*** Move to: ",
+        "*** Move File: ",
     ];
 
     patch
@@ -512,8 +576,10 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
                 .find_map(|prefix| line.strip_prefix(prefix))
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
-                .map(ToOwned::to_owned)
         })
+        // Hermes Agent writes a move as `*** Move File: from -> to`.
+        .flat_map(|path| path.split(" -> "))
+        .map(|path| path.trim().to_owned())
         .collect()
 }
 
@@ -699,7 +765,7 @@ pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
             | "execution.blocked"
             // Issue #4363: waiting must remain reportable before identity
             // recovery; the operation still checks for a live owner itself.
-            | "issue.monitor.wait"
+            | "scheduler.wait"
             | "memory.add"
             // Feedback retains its own source identity and native consent.
             // A broken Work assignment must not prevent reporting that fault.
@@ -727,7 +793,8 @@ fn is_escalation_event(event: &HookEvent) -> bool {
         .get("operation")
         .and_then(serde_json::Value::as_str)
     {
-        Some("issue.comment") => true,
+        // Answering the PM: the PM may be asking why this window is stuck.
+        Some("issue.comment" | "pm.message.reply") => true,
         Some("board.post") => {
             envelope
                 .get("params")
@@ -801,7 +868,7 @@ fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a 
     let path = quoted_path.unwrap_or(value);
     // Accept a literal resolved path without admitting shell expansions.
     if !path.starts_with('/')
-        || !path.ends_with("/gwtd")
+        || !(path.ends_with("/gwtd") || path.ends_with("/gwtctl"))
         || !path.chars().all(|ch| {
             ch.is_alphanumeric()
                 || matches!(ch, '/' | '.' | '_' | '-')
@@ -875,9 +942,14 @@ fn is_standalone_json_envelope_command(command: &str) -> bool {
 }
 
 fn is_read_only_json_envelope_command(command: &str) -> bool {
-    json_envelope_operation(command)
-        .as_deref()
-        .is_some_and(is_read_only_json_envelope_operation)
+    json_envelope(command).is_some_and(|envelope| {
+        envelope
+            .get("operation")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|operation| {
+                is_read_only_json_envelope_call(operation, envelope.get("params"))
+            })
+    })
 }
 
 pub(crate) fn json_envelope_operation(command: &str) -> Option<String> {
@@ -898,76 +970,32 @@ pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
         return None;
     }
     let json = extract_json_object(command)?;
-    serde_json::from_str::<serde_json::Value>(json).ok()
+    let mut envelope = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let operation = envelope.get("operation").and_then(|name| name.as_str());
+    if let Some(name) = operation.map(crate::cli::operation_catalog::present_name) {
+        envelope["operation"] = name.into_owned().into();
+    }
+    Some(envelope)
 }
 
+/// Whether `operation` is a reading one, by the operation catalog. Decide about
+/// one call with [`is_read_only_json_envelope_call`]: a switch can make a
+/// reading operation write.
 pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
-    if operation == "pm.approval.status" {
-        return true;
-    }
-    matches!(
-        operation,
-        "agent.registry.status"
-            | "workspace.candidates"
-            | "feedback.status"
-            | "workspace.receipt"
-            | "workspace.projection_list"
-            | "workspace.projection-list"
-            | "board.show"
-            | "board.config.show"
-            | "board.config-show"
-            | "concern.list"
-            | "decision.list"
-            | "issue.view"
-            | "issue.comments"
-            | "issue.linked_prs"
-            | "issue.linked-prs"
-            | "issue.spec.read"
-            | "issue.spec.section"
-            | "issue.spec.list"
-            | "issue.spec.audit"
-            | "issue.monitor.status"
-            | "update.settings.status"
-            | "actions.release_policy.status"
-            | "actions.diagnostic.policy.status"
-            | "issue.monitor.profiles"
-            | "issue.monitor.tiers"
-            | "pr.current"
-            | "pr.list"
-            | "github.budget"
-            | "pr.view"
-            | "pr.head_check"
-            | "pr.checks"
-            | "pr.reviews"
-            | "pr.review_threads"
-            | "pr.review-threads"
-            | "actions.logs"
-            | "actions.job_logs"
-            | "actions.job-logs"
-            | "actions.queued"
-            | "index.status"
-            | "diagnostics.cpu"
-            | "daemon.status"
-            | "execution.status"
-            | "execution.continue"
-            | "hook.health"
-            | "fleet.inventory"
-            | "fleet.orphans"
-            | "pane.list"
-            | "pane.health"
-            | "pane.read"
-            | "perf.summary"
-            | "perf.startup"
-            | "perf.violations"
-            | "pm.capabilities"
-            | "pm.plan.status"
-            | "pm.request_tasks.read"
-            | "pm.status"
-            | "project.execution.status"
-            | "pm.report.list"
-            | "pm.theme.list"
-            | "search"
-    )
+    crate::cli::operation_catalog::find(operation)
+        .is_some_and(|operation| operation.class == crate::cli::operation_catalog::Class::Read)
+        // It rebinds the Session, so the catalog calls it a change. It is also
+        // the way out of the states these gates report, and stays open.
+        || operation == "execution.continue"
+}
+
+pub(crate) fn is_read_only_json_envelope_call(
+    operation: &str,
+    params: Option<&serde_json::Value>,
+) -> bool {
+    is_read_only_json_envelope_operation(operation)
+        && crate::cli::operation_catalog::find(operation)
+            .is_none_or(|entry| operation == "execution.continue" || entry.only_reads(params))
 }
 
 fn extract_json_object(segment: &str) -> Option<&str> {
@@ -1105,11 +1133,11 @@ pub(crate) fn normalize_command_name(token: &str) -> String {
     if matches!(token, "$GWT_BIN" | "${GWT_BIN}") {
         return "gwtd".to_string();
     }
-    Path::new(token)
+    let name = Path::new(token)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(token)
-        .to_string()
+        .unwrap_or(token);
+    super::executed_commands::canonical_gwt_command(name).to_string()
 }
 
 fn is_read_only_git_tokens(tokens: &[&str]) -> bool {
@@ -1441,7 +1469,7 @@ mod tests {
         let worktree = worktree_dir.path();
         for command in [
             envelope_command(
-                "issue.monitor.review_verdict",
+                "scheduler.review_verdict",
                 r#"{"issue_number":3984,"reviewed_sha":"abc123","verdict":"{}"}"#,
             ),
             envelope_command("board.post", r#"{"kind":"status","body":"verdict: fail"}"#),
@@ -1487,7 +1515,7 @@ mod tests {
             };
             assert!(summary.contains(operation), "{summary}");
             assert!(
-                detail.contains("issue.monitor.review_verdict"),
+                detail.contains("scheduler.review_verdict"),
                 "the denial must route to the verdict publish: {detail}"
             );
         }
@@ -2096,37 +2124,46 @@ mod tests {
         );
     }
 
+    /// scheduler AC-055: a gate decides about the operation, not about which
+    /// of its names the Session used.
+    #[test]
+    fn the_earlier_scheduler_names_pass_the_same_gates() {
+        let command = |operation: &str| {
+            format!("gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON")
+        };
+        for earlier in ["issue.monitor.wait", "issue.monitor.status"] {
+            let operation = json_envelope_operation(&command(earlier)).expect(earlier);
+            assert_eq!(operation, earlier.replace("issue.monitor.", "scheduler."));
+        }
+        assert!(is_identity_gate_exempt_operation(
+            &json_envelope_operation(&command("issue.monitor.wait")).unwrap()
+        ));
+        assert!(is_read_only_json_envelope_operation("issue.monitor.status"));
+        assert!(!is_read_only_json_envelope_operation("issue.monitor.stop"));
+    }
+
     #[test]
     fn issue_monitor_json_operations_have_the_expected_policy_classification() {
-        assert!(is_read_only_json_envelope_operation("issue.monitor.status"));
-        assert!(is_read_only_json_envelope_operation("issue.monitor.tiers"));
-        assert!(!is_read_only_json_envelope_operation(
-            "issue.monitor.tiers.set"
-        ));
-        assert!(!is_read_only_json_envelope_operation(
-            "issue.monitor.tier.set"
-        ));
+        assert!(is_read_only_json_envelope_operation("scheduler.status"));
         // SPEC #3914 FR-011: reading the candidate pool mutates nothing.
-        assert!(is_read_only_json_envelope_operation(
-            "issue.monitor.profiles"
-        ));
+        assert!(is_read_only_json_envelope_operation("scheduler.profiles"));
         for operation in [
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
             // SPEC #3914 FR-011: replacing the pool is a config write.
-            "issue.monitor.profiles.set",
+            "scheduler.profiles.set",
             // SPEC-3431 FR-006: launch_now mutates priority order, so it is
             // not read-only — but it must stay ownerless-safe like its siblings.
-            "issue.monitor.launch_now",
+            "scheduler.launch_now",
             // SPEC-3431 FR-033: stop revokes a launch's authority and slot.
-            "issue.monitor.stop",
+            "scheduler.stop",
             // SPEC-3431 FR-029〜031: failover revokes it and requeues.
-            "issue.monitor.failover",
+            "scheduler.failover",
             // Issue #3645 / #3628: requeue releases a dead failure hold.
-            "issue.monitor.requeue",
+            "scheduler.requeue",
             // Issue #3844: a wait declaration mutates the driver's liveness view.
-            "issue.monitor.wait",
+            "scheduler.wait",
         ] {
             assert!(!is_read_only_json_envelope_operation(operation));
         }
@@ -2134,16 +2171,16 @@ mod tests {
         let repo = tempfile::tempdir().expect("repo");
         let context = WorkflowContext::unknown();
         for operation in [
-            "issue.monitor.status",
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
-            "issue.monitor.profiles",
-            "issue.monitor.profiles.set",
-            "issue.monitor.launch_now",
-            "issue.monitor.stop",
-            "issue.monitor.failover",
-            "issue.monitor.requeue",
+            "scheduler.status",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
+            "scheduler.profiles",
+            "scheduler.profiles.set",
+            "scheduler.launch_now",
+            "scheduler.stop",
+            "scheduler.failover",
+            "scheduler.requeue",
         ] {
             let command = format!(
                 "gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON"
@@ -2225,6 +2262,30 @@ mod tests {
             evaluate_title_summary_guard(&event, true).expect("guard output"),
             HookOutput::Silent
         );
+    }
+
+    /// SPEC core/runtime-daemon AC-074.
+    #[test]
+    fn both_names_of_the_command_get_the_same_answer() {
+        let update = envelope_command(
+            "workspace.update",
+            r#"{"purpose":"Title","current_focus":"Fix it"}"#,
+        );
+        let incomplete = envelope_command("workspace.update", r#"{"purpose":"Title"}"#);
+        for command in [&update, &incomplete] {
+            assert!(command.contains("gwtd"), "{command}");
+            let answer = |command: &str| {
+                evaluate_title_summary_guard(&bash_event(command), true).expect("guard output")
+            };
+            for name in ["gwtctl", "/home/me/.gwt/bin/gwtctl"] {
+                assert_eq!(
+                    answer(&command.replacen("gwtd", name, 1)),
+                    answer(command),
+                    "{name}: {command}"
+                );
+            }
+        }
+        assert_eq!(normalize_command_name("gwtctl"), "gwtd");
     }
 
     #[test]
@@ -2455,10 +2516,18 @@ JSON"#;
     fn pm_plan_operations_preserve_identity_and_mutation_boundaries() {
         for (operation, admitted) in [
             ("pm.plan.status", true),
+            ("pm.plan.receipts", true),
             ("pm.plan.apply", false),
             ("pm.request_tasks.read", true),
             ("pm.request_tasks.apply", false),
             ("pm.request_tasks.capture", false),
+            ("pm.request_tasks.sync", false),
+            ("pm.request_tasks.request_change", false),
+            ("pm.shared_work.change", false),
+            ("pm.team_question", true),
+            ("pm.team_question.change", false),
+            ("pm.team_work", true),
+            ("pm.team_work.change", false),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),

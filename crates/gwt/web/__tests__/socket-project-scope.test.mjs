@@ -9,14 +9,13 @@ import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
+import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const boardSource = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
 const { createBoardLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(boardSource).toString("base64")}`);
-const profileSource = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8")
-  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`);
-const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(profileSource).toString("base64")}`);
+const { createProfileWindowSurface } = await loadProfileWindowSurface();
 const indexSource = readFileSync(new URL("../project-index-search-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
 const { createProjectIndexSearchSurface } = await import(`data:text/javascript;base64,${Buffer.from(indexSource).toString("base64")}`);
@@ -54,13 +53,16 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterHost: null,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
     resyncCalls: [],
     resyncBoardLogs: (ids) => context.resyncCalls.push(["board-logs", ...ids]),
-    resyncBranches: (ids) => context.resyncCalls.push(["branches", ...ids]),
+    REPOSITORY_SCREEN_ID: "repository-screen",
+    updateRepositoryConnection() {},
+    // Without ids it re-syncs every running cleanup, on each connection.
+    syncRunningBranchCleanups: (ids) => { if (ids) context.resyncCalls.push(["branches", ...ids]); },
     resyncKnowledge: (ids) => context.resyncCalls.push(["knowledge", ...ids]),
     resyncProfile: (ids) => context.resyncCalls.push(["profile", ...ids]),
     resyncProjectIndexSearch: (ids) => context.resyncCalls.push(["index", ...ids]),
@@ -81,6 +83,7 @@ function fixture({ routeProjectKey = null } = {}) {
       assert.equal(context.overlayDisposed, true);
       context.notFoundRendered = (context.notFoundRendered || 0) + 1;
     },
+    appChrome: { setDevice() {} },
     renderAppState(state) { context.appState = context.mergeProjectCatalog(state); context.connectSocket(); },
     window: {
       location: { href: "http://localhost:1234/?token=discard#fragment" },
@@ -97,7 +100,6 @@ function fixture({ routeProjectKey = null } = {}) {
     cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
-    syncRunningBranchCleanups() {},
     dispatcherOptions: [],
     disposedDispatchers: 0,
     URL, ArrayBuffer, createProjectionSpliceReceiver,
@@ -111,11 +113,14 @@ function fixture({ routeProjectKey = null } = {}) {
     received: [], receive(event) { context.received.push(event); },
     uiTraceWiring: { isTracing: () => false }, traceUi() {},
   });
+  context.bugReportReconnects = 0;
+  context.bugReport = { reconnect() { context.bugReportReconnects++; } };
   let releaseRequestSequence = 0;
   context.releaseNotesWindow = createReleaseNotesWindow({
     document: parseHTML("<html><body></body></html>").document,
     send: message => context.send(message),
     generateId: () => `release-${++releaseRequestSequence}`,
+    show: () => context.releaseNotesWindow.setVisible(true),
     scheduleFrame: callback => { callback(); return () => {}; },
   });
   for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
@@ -364,14 +369,9 @@ test("Project tab discards an early connection that closed or belongs to another
 
 test("route-bound Project tab reconnects to the same Project only", t => {
   const { document } = parseHTML('<html><body><div data-id="index"><div id="index-body"></div></div></body></html>');
-  const previous = { document: globalThis.document, CSS: globalThis.CSS };
+  const previous = { document: globalThis.document };
   globalThis.document = document;
-  globalThis.CSS = { escape: value => value };
-  const selectPrototype = document.defaultView.HTMLSelectElement.prototype;
-  const previousValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", { configurable: true,
-    get() { return this.getAttribute("value") || ""; }, set(value) { this.setAttribute("value", value); } });
-  t.after(() => { Object.assign(globalThis, previous); Object.defineProperty(selectPrototype, "value", previousValue); });
+  t.after(() => { Object.assign(globalThis, previous); });
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
   context.activeWorkspace = () => ({ windows: [{ id: "board" }, { id: "logs" }, { id: "profile" }, { id: "index" }] });
   const surface = createBoardLogsSurface({
@@ -383,9 +383,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
     context.resyncCalls.push(["board-logs", ...ids]);
     surface.resyncBoardLogs(ids);
   };
-  const profile = createProfileWindowSurface({
-    send: event => context.send(event), windowMap: new Map([["profile", {}]]),
-  });
+  const profile = createProfileWindowSurface({ send: event => context.send(event) });
   context.resyncProfile = ids => {
     context.resyncCalls.push(["profile", ...ids]);
     profile.resyncProfile(ids);
@@ -393,15 +391,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const frames = new Set();
   const index = createProjectIndexSearchSurface({
     send: event => context.send(event), activeProjectTab: () => ({ project_root: "/repo" }),
-    makeEl: (tag, options = {}) => {
-      const node = document.createElement(tag);
-      node.className = options.className || "";
-      if (options.text) node.textContent = options.text;
-      for (const [key, value] of Object.entries(options.attrs || {})) node.setAttribute(key, value);
-      Object.assign(node.dataset, options.dataset);
-      return node;
-    },
-    clearChildren: node => node.replaceChildren(), requestFullIndexStatusRefresh() {},
+    requestFullIndexStatusRefresh() {},
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
   });
   context.resyncProjectIndexSearch = ids => {
@@ -417,8 +407,8 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   searchState.selectedScopes = new Set(["memory"]);
   const query = document.querySelector(".index-search-input");
   query.value = "retained query";
-  query.dispatchEvent(new document.defaultView.Event("input"));
-  document.querySelector(".index-search-box").dispatchEvent(new document.defaultView.Event("submit"));
+  query.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  index.resyncProjectIndexSearch(["index"]);
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
@@ -433,9 +423,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   foreign.loading = true;
   surface.requestBoard("board");
   surface.requestLogs("logs");
-  const draft = profile.ensureProfileState("profile");
-  draft.draft = { name: "Unsent Profile draft" };
-  draft.saveTimer = 17;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
   context.releaseNotesWindow.openAbout("9.38.0");
@@ -458,18 +445,17 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-search-input"), query);
   assert.equal(query.value, "retained query");
   assert.match(document.querySelector(".index-result-list").textContent, /Recovered/);
-  assert.equal(document.querySelector(".index-search-layout").getAttribute("aria-busy"), "false");
+  assert.equal(document.querySelector(".index-result-list").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
-    { kind: "load_board", id: "board", all: false },
+    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
     { kind: "load_profile", id: "profile" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" },
   ], "ordinary reconnect recovers interrupted reads without replaying the pending post");
   context.releaseNotesWindow.handlePayload({ id: "release-2", focus_version: "9.38.0",
     entries: [{ version: "9.38.0", sections: [] }] });
-  assert.equal(context.releaseNotesWindow.isOpen(), true);
-  assert.equal(context.releaseNotesWindow._state.mode, "about");
+  assert.equal(context.releaseNotesWindow.element.querySelector(".gwt-updates__release-version")?.textContent, "9.38.0");
   assert.deepEqual(context.resyncCalls, [
     ["settings"],
     ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
@@ -477,8 +463,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
     ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
-  assert.equal(draft.draft.name, "Unsent Profile draft");
-  assert.equal(draft.saveTimer, 17);
   const count = sockets.at(-1).sent.length;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
@@ -521,7 +505,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
     tuningController: { disconnectTuning() {} },
-    handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),
+    handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     requestDecisionCounts() {},
     executionEnvironmentsModel: {
@@ -657,7 +641,7 @@ test("receive recovery requests pane and open surface snapshots only on the owni
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" }]);
   context.releaseNotesWindow.handlePayload({ id: "release-2", entries: [] });
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"],
     ["index", "pane-a"], ["settings"],
   ]);
@@ -787,7 +771,7 @@ test("foreground recovery replaces the native backlog without replaying mutation
   assert.equal(context.droppedInputs, 0);
   assert.deepEqual(replacement.sent, [{ kind: "frontend_ready" }, { kind: "get_system_settings" }], "one full sync and no mutation replay");
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"], ["index", "pane-a"], ["settings"],
   ]);
   oldDispatcher.onResync("visible");
@@ -974,6 +958,23 @@ test("switch mutations never queue or replay, and a closed-socket race retains a
   assert.equal(context.pendingMessages.length, 0);
 });
 
+
+// SPEC bug-report-sheet FR-009: a press while disconnected must not publish later.
+test("a bug report uses only the current live socket and never queues a replay", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  sockets[1].open();
+  const report = { kind: "bug_report", request_id: 1, action: "send", draft: { text: "It stopped" }, digest: "d" };
+  assert.equal(context.send(report), "sent");
+  sockets[1].close();
+  assert.equal(context.send(report), "unavailable");
+  assert.equal(context.pendingMessages.length, 0);
+  const reconnects = context.bugReportReconnects;
+  context.connectSocket();
+  sockets.at(-1).open();
+  assert.ok(sockets.at(-1).sent.every(message => message.kind !== "bug_report"));
+  assert.equal(context.bugReportReconnects, reconnects + 1);
+});
 
 test("Hook Doctor repair uses only the current live socket and never queues a replay", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });

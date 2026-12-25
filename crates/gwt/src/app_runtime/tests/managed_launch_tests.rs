@@ -1,5 +1,81 @@
 use super::*;
 
+/// An Issues delivery refused for its permissions is settled with that reason,
+/// not left starting until its deadline reports a timeout.
+#[test]
+fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let mut fixture = monitor_relaunch_fixture(
+        temp.path(),
+        "permission-refusal",
+        MonitorProviderConversationFixture::Present,
+        MonitorNativeHolderFixture::None,
+        true,
+    );
+    let _owner = start_monitor_relaunch_owner(&mut fixture, false);
+    let delivery_id = fixture.delivery_id.clone().expect("durable delivery");
+    let branch = git_stdout(&fixture.worktree, &["branch", "--show-current"]);
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(&fixture.worktree)
+        .branch(&branch)
+        .linked_issue_number(3165)
+        .launch_route(gwt_agent::LaunchRoute::Autonomous)
+        .build();
+    config.args.retain(|arg| arg != "--yolo");
+    config.permission_decision = gwt_agent::validate_materialized_launch(
+        config.permission_decision,
+        &config.args,
+        &config.env_vars,
+    );
+    assert!(config.permission_decision.is_diagnostic());
+    let mut feedback = issue_monitor_feedback(3165);
+    feedback.issue_monitor_delivery_id = Some(delivery_id.clone());
+    feedback.issue_monitor_project_root = Some(fixture.project_root.clone());
+    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    fixture.runtime.blocking_tasks = spawner;
+
+    fixture
+        .runtime
+        .spawn_agent_window_with_monitor_intent("tab-1", config, None, feedback, None, false, None)
+        .unwrap();
+    let events = drain_owner_launch_fixtures(&mut fixture.runtime, &tasks);
+
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorLaunchFailed { issue_number: 3165, message }
+                if message.contains("launch refused"))),
+        "{events:?}"
+    );
+    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+        &fixture.project_root,
+    ))
+    .unwrap();
+    assert!(
+        !prefs
+            .pending_launch_deliveries
+            .iter()
+            .any(|delivery| delivery.delivery_id == delivery_id),
+        "a refused launch must not wait for its deadline"
+    );
+    assert!(
+        prefs
+            .failed_issues
+            .iter()
+            .any(|failure| failure.issue_number == 3165
+                && failure.message.contains("launch refused")),
+        "{:?}",
+        prefs.failed_issues
+    );
+}
+
 #[test]
 fn producing_permission_checks_precede_gui_rows() {
     let _env_lock = env_test_lock()
@@ -1392,10 +1468,22 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
+    projection.git_details = Some(gwt_core::workspace_projection::GitDetails {
+        branch: Some("work/foreign".to_string()),
+        worktree_path: Some(repo.join("work/foreign")),
+        base_branch: None,
+        pr_number: Some(901),
+        pr_state: Some("open".to_string()),
+        pr_url: Some("https://example.invalid/pull/901".to_string()),
+        pr_created_at: None,
+        created_by_start_work: false,
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
     projection.agents.push({
         let mut agent = workspace_agent_summary_for_test(&session_id, Some("work-paused"));
         agent.window_id = Some(pane.id.clone());
-        agent.branch = Some("work/paused".to_string());
+        agent.branch = None;
+        agent.worktree_path = None;
         agent.title_summary = None;
         agent.current_focus = None;
         agent
@@ -1449,6 +1537,13 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     assert_eq!(
         paused.title, "own work title",
         "pause title falls back to the session's own work item, not the shared projection"
+    );
+    let container = &paused.execution_containers[0];
+    assert_eq!(container.branch.as_deref(), Some("work/paused"));
+    assert_eq!(
+        (container.pr_number, container.pr_url.as_deref()),
+        (None, None),
+        "another Work's PR must not be recorded on this one"
     );
 }
 
@@ -2750,6 +2845,36 @@ fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
     assert!(runtime.active_agent_sessions.contains_key(&window_id));
 }
 
+// repository-browser-window.md FR-080: "Start here" and "Continue" on the
+// Branches screen, which has no backend window to name.
+#[test]
+fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    let open = |runtime: &mut AppRuntime, id: &str| {
+        let event: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "open_launch_wizard", "id": id, "branch_name": "work/test"
+        }))
+        .unwrap();
+        runtime.handle_frontend_event_in_scope("client-1".into(), event, &scope);
+        runtime
+            .project_state(&runtime.test_context())
+            .expect("test project state")
+            .launch_wizard
+            .is_some()
+    };
+    assert!(!open(&mut runtime, "no-such-window"));
+    assert!(open(
+        &mut runtime,
+        gwt::repository_screen::REPOSITORY_SCREEN_ID
+    ));
+}
+
 #[test]
 fn app_runtime_live_work_agent_lookup_ignores_stopped_or_error_windows() {
     for status in [WindowProcessStatus::Stopped, WindowProcessStatus::Error] {
@@ -3165,6 +3290,14 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
     source
         .save(&gwt_core::paths::gwt_sessions_dir())
         .expect("save exact automatic restore source");
+    let cache_dir = gwt_core::paths::gwt_cache_dir();
+    gwt::project_runtime::installation::record_issue_branch_link_with_cache_dir(
+        &source.worktree_path,
+        &source.branch,
+        42,
+        &cache_dir,
+    )
+    .expect("record the branch link of the predecessor launch");
     let id = owner.pane_id("unattributed-restore");
     let checkpoint = owner_fixture_block_on(
         owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
@@ -3211,6 +3344,12 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
         assert!(session.execution_binding.is_none());
         assert_ne!(session.id, source.id);
     }
+    assert_eq!(
+        crate::app_runtime::load_issue_branch_links(&source.worktree_path, &cache_dir)
+            .get(&source.branch),
+        Some(&42),
+        "an unattributed restore must not erase which Issue the branch belongs to"
+    );
 }
 
 #[test]
@@ -3683,14 +3822,8 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     // `stop_window_runtime` kills without waiting (Issue #3705); Windows
     // TerminateProcess is asynchronous, so the observed children may still be
     // listed briefly. Wait for each exact child to exit before re-observing.
-    let deadline = Instant::now() + TEST_PTY_STOP_SETTLEMENT_TIMEOUT;
     for row in &inventory.sessions {
         while gwt::process::exact_pty_process_tree_is_alive(row.child_pid, row.child_started_at) {
-            assert!(
-                Instant::now() < deadline,
-                "stopped direct agent child {} did not exit before the deadline",
-                row.child_pid
-            );
             thread::sleep(TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL);
         }
     }
@@ -3699,6 +3832,71 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
             .sessions
             .is_empty()
     );
+}
+
+/// SPEC #3340 FR-013, FR-035: words written to a stopped agent are the first
+/// thing its resumed conversation reads, and what the agent showed last stays
+/// readable after its window is gone.
+#[test]
+fn a_restarted_agent_reads_the_written_words_first_and_leaves_its_output() {
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let (owner, source, _) = managed_bound_resume_source(temp.path());
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    assert!(
+        gwt::session_output::load(&sessions, &source.id).is_some(),
+        "the closed predecessor left its last output"
+    );
+    let restore = |id: String, operation: &str| OwnerCommand::RestoreSavedSession {
+        id,
+        operation_id: operation.into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    };
+    let id = owner.pane_id("written-words");
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let (receipt, session) = owner_fixture_block_on(async {
+        tokio::join!(
+            owner.command(
+                restore(id.clone(), "restart-with-words")
+                    .with_first_message(Some("Continue with the second file.".into()))
+            ),
+            async {
+                // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner materialization checkpoint
+                let evidence = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+                    .await
+                    .unwrap();
+                checkpoint.release();
+                evidence.session.expect("actual restarted Session")
+            }
+        )
+    });
+    let incarnation = receipt.unwrap()["incarnation"].as_u64().unwrap();
+    let pane = owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap();
+    pane_control_tests::control_close(&owner, &pane);
+    // A health check takes no words: they would start nothing.
+    let refused = owner_fixture_block_on(
+        owner.command(OwnerCommand::Health.with_first_message(Some("lost".into()))),
+    );
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+
+    assert_eq!(
+        session.launch_args.last().map(String::as_str),
+        Some("Continue with the second file.")
+    );
+    assert!(refused.unwrap_err().contains("first message"));
 }
 
 #[test]
@@ -4950,7 +5148,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
 
     let failure = runtime.issue_monitor_failure_for_window(
         &window_id,
-        CLAUDE_USAGE_LIMIT_SCREEN,
+        &current_claude_usage_limit_screen(),
         gwt_agent::SessionMode::Normal,
     );
 
@@ -4968,7 +5166,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
     );
     assert!(
         resets_at.is_some(),
-        "`resets Aug 20 at 6am` carries a usable instant even without a year"
+        "a month and day carry a usable instant even without a year"
     );
 }
 

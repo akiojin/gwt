@@ -362,6 +362,85 @@ fn without_negated_pr_requests(lower: &str) -> std::borrow::Cow<'_, str> {
     NEGATED_PR.replace_all(lower, " ")
 }
 
+/// Whether the prompt asks for work. A work verb that describes, asks about or
+/// forbids the work ("やっていますか", "実装してはいけない", "how do we fix this?",
+/// "any update on") is not a request.
+fn requests_work(lower: &str) -> bool {
+    static JAPANESE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:登録し|作成し|作っ|更新し|修正し|実装し|追加し|記録し|直し|検証し|実行し|やっ|進め)て|してほしい",
+        )
+        .expect("valid Japanese work pattern")
+    });
+    // What follows a te-form when it isn't a request: an ongoing or finished
+    // state, a permission that is asked for, or a prohibition.
+    static NOT_A_REQUEST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)^(?:
+                も?(?:いい|良い|よい|よろし|大丈夫|構|かまわ|問題)[^。\n]*[か?？] |
+                い(?:$|[^たい]|た(?:$|[^だ])) | る | た | ま(?:す|した) | あ[るっり] |
+                しま[いうっ] | き(?:た|ま) | は | も(?:$|[^らい良よ大構か問]) |
+                ほしく | 欲しく | くれ(?:た|まし|てあ|てい)
+            )",
+        )
+        .expect("valid Japanese continuation pattern")
+    });
+    static ENGLISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?-u:\b)(?:fix|implement|create|update)\s")
+            .expect("valid English work pattern")
+    });
+    // Words that make the verb a noun, or forbid it.
+    static NOT_AN_ORDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?-u:\b)(?:the|a|an|any|this|that|no|your|my|our|its|latest|last|next|new|status|do\s+not|don't|don’t|never|not\s+to|without)\s+$",
+        )
+        .expect("valid English lead pattern")
+    });
+    static QUESTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\W*(?:how|why|what|when|where|which|who|did|does|do|is|are|was|were|has|have|should)(?-u:\b)[^.!\n]*\?$",
+        )
+        .expect("valid English question pattern")
+    });
+
+    JAPANESE
+        .find_iter(lower)
+        .any(|verb| !NOT_A_REQUEST.is_match(&lower[verb.end()..]))
+        || ENGLISH.find_iter(lower).any(|verb| {
+            let start = lower[..verb.start()]
+                .rfind(['.', '!', '?', '\n', '。', '？', '！'])
+                .map_or(0, |at| {
+                    at + lower[at..].chars().next().map_or(0, char::len_utf8)
+                });
+            let end = lower[verb.end()..]
+                .find(['.', '!', '?', '\n'])
+                .map_or(lower.len(), |at| verb.end() + at + 1);
+            !NOT_AN_ORDER.is_match(&lower[start..verb.start()])
+                && !QUESTION.is_match(&lower[start..end])
+        })
+}
+
+/// Drop the words that tell gwt not to verify, so they never read as a request
+/// to verify.
+fn without_negated_verification(lower: &str) -> std::borrow::Cow<'_, str> {
+    static NEGATED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)
+            (?:検証|テスト)
+            \s*(?:の?\s*実行)?\s*(?:を|は|も)?\s*
+            (?:し(?:ない|なく)|せず|やら(?:ない|なく|ず)|実行(?:しない|しなく|せず)|不要|いら(?:ない|な[いく]|ん)|
+               必要(?:は|も)?(?:ない|なし|ありません)|な(?:し|くて)|無し|省|スキップ|飛ば)
+            |
+            (?-u:\b)(?:do\s+not|don't|don’t|never|no\s+need\s+to|without|skip(?:ping)?|no)\s+
+            (?:(?:run|running|execute|executing|the|any|all|unit|e2e)\s+)*
+            (?:tests?|testing|verify|verifying|verification)(?-u:\b)
+            ",
+        )
+        .expect("valid negated verification pattern")
+    });
+    NEGATED.replace_all(lower, " ")
+}
+
 /// T-240 core classifier: a prompt arms an obligation only when it carries
 /// an explicit WORK verb (imperative/te-form). Polite forms alone
 /// ("ください", "お願い", "please", "can you") are not sufficient — polite
@@ -376,28 +455,8 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
         return None;
     }
     let lower = trimmed.to_lowercase();
-    const WORK_FORMS: &[&str] = &[
-        "登録して",
-        "作成して",
-        "作って",
-        "更新して",
-        "修正して",
-        "実装して",
-        "追加して",
-        "記録して",
-        "直して",
-        "検証して",
-        "実行して",
-        "やって",
-        "進めて",
-        "してほしい",
-        "fix ",
-        "implement ",
-        "create ",
-        "update ",
-    ];
     let affirmative = without_negated_pr_requests(&lower);
-    if !WORK_FORMS.iter().any(|form| affirmative.contains(form)) {
+    if !requests_work(&affirmative) {
         return None;
     }
     if affirmative.contains("pull request")
@@ -406,11 +465,12 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
     {
         return Some(ObligationKind::Pr);
     }
-    if lower.contains("検証")
-        || lower.contains("テスト")
-        || contains_word(&lower, "test")
-        || contains_word(&lower, "tests")
-        || contains_word(&lower, "verify")
+    let wanted = without_negated_verification(&lower);
+    if wanted.contains("検証")
+        || wanted.contains("テスト")
+        || contains_word(&wanted, "test")
+        || contains_word(&wanted, "tests")
+        || contains_word(&wanted, "verify")
     {
         return Some(ObligationKind::Verification);
     }
@@ -448,6 +508,28 @@ fn classify_prompt_for_worktree(
     kind
 }
 
+/// The trusted ledger is damaged. Its mirror still holds the earlier requests,
+/// so the ledger goes on from there when the mirror is intact. The damaged
+/// file is moved aside for inspection instead of being written over.
+fn recover_damaged(worktree: &Path, damage: &str) -> Option<ActionObligationState> {
+    let mirror = fs::read(state_path(worktree))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ActionObligationState>(&bytes).ok())
+        .filter(|state| !state.content_hash.is_empty() && integrity_ok(state));
+    let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree)
+        .map(|dir| dir.join("action-obligations.json"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| state_path(worktree));
+    let aside = crate::cli::trusted_store::quarantine_file(&trusted);
+    tracing::warn!(
+        damage,
+        recovered = mirror.is_some(),
+        aside = ?aside.map(|moved| moved.destination),
+        "action obligation ledger was damaged"
+    );
+    mirror
+}
+
 fn mark_locked(
     worktree: &Path,
     session_id: &str,
@@ -455,15 +537,21 @@ fn mark_locked(
     kind: ObligationKind,
 ) -> io::Result<()> {
     let digest = prompt_digest(prompt);
-    let mut state = match load(worktree) {
-        Ok(Some(state)) if state.session_id == session_id && integrity_ok(&state) => state,
-        // New session (or tampered/unreadable state) starts a fresh ledger.
-        _ => ActionObligationState {
+    let kept = match load(worktree) {
+        Ok(state) => state
+            .map(|state| integrity_ok(&state).then_some(state).ok_or("integrity"))
+            .transpose(),
+        Err(_) => Err("unreadable"),
+    }
+    .unwrap_or_else(|damage| recover_damaged(worktree, damage));
+    // A new session starts a fresh ledger.
+    let mut state = kept
+        .filter(|state| state.session_id == session_id)
+        .unwrap_or_else(|| ActionObligationState {
             session_id: session_id.to_string(),
             obligations: Vec::new(),
             content_hash: String::new(),
-        },
-    };
+        });
     // Re-submitting the same prompt refreshes the open obligation instead
     // of stacking duplicates.
     if let Some(entry) = state
@@ -897,6 +985,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn classifier_ignores_questions_and_reports_about_work() {
+        for prompt in [
+            "今何をやっていますか",
+            "今なにやってるの？",
+            "もう修正していますか？",
+            "そのバグはもう直してあります",
+            "昨日実装していた機能の説明が見たい",
+            "この方針で進めて大丈夫ですか？",
+            "先に進めてもいいですか",
+            "テストを実行してはいけない",
+            "担当が勝手に更新してしまった",
+            "まだ実装してほしくない",
+            "もう登録してくれましたか？",
+            "is there any update on this?",
+            "what is the status update for today",
+            "how do we fix this?",
+            "did you create the file?",
+            "the fix is already in",
+            "don't fix it yet",
+            "add a prefix to the name",
+        ] {
+            assert_eq!(classify_prompt(prompt), None, "{prompt}");
+        }
+    }
+
+    #[test]
+    fn classifier_keeps_requests_in_any_polite_form() {
+        for prompt in [
+            "このバグを修正していただけますか？",
+            "このバグを修正してもらえますか",
+            "このバグを修正してくれますか？",
+            "このバグを修正しておいてください",
+            "このバグを修正してほしい",
+            "この方針で進めていいですよ",
+            "どうなっていますか？ まだなら修正して",
+            "can you fix the login bug?",
+            "What happened? Fix the login bug",
+            "I want you to fix the login bug",
+        ] {
+            assert_eq!(
+                classify_prompt(prompt),
+                Some(ObligationKind::Implementation),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifier_never_reads_a_refused_verification_as_a_request() {
+        for prompt in [
+            "検証しないで修正して",
+            "テストは不要なので修正して",
+            "テストを実行せずに直して",
+            "fix the login bug without running tests",
+            "fix the login bug, don't run the tests",
+        ] {
+            assert_eq!(
+                classify_prompt(prompt),
+                Some(ObligationKind::Implementation),
+                "{prompt}"
+            );
+        }
+        for prompt in [
+            "PR を作らずに検証して",
+            "失敗したテストを修正して",
+            "fix the tests",
+        ] {
+            assert_eq!(
+                classify_prompt(prompt),
+                Some(ObligationKind::Verification),
+                "{prompt}"
+            );
+        }
+    }
+
     fn materialize_execution(
         worktree: &Path,
         owner_number: u64,
@@ -1190,6 +1354,55 @@ mod tests {
             "issue.comment",
         );
         assert!(open_obligation_refusal(dir.path(), "sess-1", &[ObligationKind::Pr]).is_none());
+    }
+
+    /// A damaged ledger used to be replaced by an empty one, and the requests
+    /// before it could be left undone without a word.
+    #[test]
+    fn a_damaged_ledger_goes_on_from_its_mirror_and_is_kept_aside() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(dir.path()).unwrap();
+        let ledger = trusted.join("action-obligations.json");
+
+        mark_from_prompt(dir.path(), "sess-1", "PR を作成して").unwrap();
+        fs::write(&ledger, "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-1", "バグを修正して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-1"),
+            vec![ObligationKind::Pr, ObligationKind::Implementation]
+        );
+        let aside = || {
+            fs::read_dir(&trusted)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+                .count()
+        };
+        assert_eq!(aside(), 1);
+
+        // Another session's mirror never carries over.
+        fs::write(&ledger, "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-2", "バグを修正して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-2"),
+            vec![ObligationKind::Implementation]
+        );
+
+        // With both copies damaged nothing is left to go on from.
+        fs::write(&ledger, "{ half").unwrap();
+        fs::write(state_path(dir.path()), "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-2", "テストを実行して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-2"),
+            vec![ObligationKind::Verification]
+        );
+        assert_eq!(aside(), 3);
     }
 
     // T-248 absorbed core: revival reopens only DEFERRED entries of the

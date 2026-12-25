@@ -107,7 +107,7 @@ PR, or settlement step without another `pm.message.send`.
 Stop for a decision only at irreversible decisions or `needs_human` boundaries
 (security/credentials, external side effects, or a genuine scope conflict).
 Existing permissions and delivery gates still apply. Temporary verification
-admission or CI waits remain active under `issue.monitor.wait`; resume when
+admission or CI waits remain active under `scheduler.wait`; resume when
 the recorded condition clears instead of declaring completion or blocked.
 
 ## Autonomous investigation authority
@@ -226,7 +226,7 @@ refuses it:
 `Symptom:` / `Cause:` / `Request:` / `Resume:` are accepted in place of
 the Japanese labels. Attach the owning Issue with `params.owners`; a
 blocked post inherits your session's Issue when you omit it, and an
-escalation with no owner cannot reach `issue.monitor.status`
+escalation with no owner cannot reach `scheduler.status`
 `needs_human`.
 
 Posting `blocked` also mirrors the same text onto the owning Issue as a
@@ -251,6 +251,26 @@ posting output and every PM-facing surface repeat back to you:
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
 
+### Questions and disagreements: record how they end
+
+A `question` post stays open until a post closes it. Close it with
+`params.discussion`, naming the evidence, once it is `resolved` between
+you, `escalated` to the decision maker, or `withdrawn`:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+When two findings cannot both hold, open a disagreement instead of
+repeating yours: `{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`.
+Reply under it. Attach new evidence with
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` and
+settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` (`corrected`, `settled`,
+`withdrawn` or `escalated`). After two round trips without new evidence it
+is reported as `stalled`: register a decision instead of arguing on.
+`board.show` with `{"discussion":true,"owner":"2338"}` lists both.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -268,18 +288,21 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`) or `technical` or `process`
+least two `options` and a `recommendation`; `option_effects` says in one
+line each what choosing that option changes) or `technical` or `process`
 (the PM closes these). A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
-in this session. `decision.answer`, `decision.merge` and `decision.defer`
-belong to the PM and the user.
+in this session. When what you asked about is gone, the decision is
+withdrawn and you get that and the reason instead; do not wait on.
+`decision.answer`, `decision.merge`, `decision.defer` and
+`decision.withdraw` belong to the PM and the user.
 
 ### Waiting is not a stall: declare it
 
@@ -291,19 +314,19 @@ produces no activity either, so before you go quiet for that long,
 declare the wait:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
     JSON
 
 `number` is the Issue this launch owns - replace `4324` with yours. While
 the declaration is in force stuck detection skips your issue and the PM
 reads `reason` / `resume_condition` / `expires_at` from the `waiting`
-field of your row in `issue.monitor.status`. It is capped
+field of your row in `scheduler.status`. It is capped
 (`max_wait_secs` in the response, 3 hours): re-declaring refreshes the
 text but never the cap, and past it the ordinary rule applies again.
 Clear it the moment you resume:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"clear":true}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"clear":true}}
     JSON
 
 Always pass `number`. Omitting it resolves the owner Issue from
@@ -321,7 +344,7 @@ with an explicit `number`, never by releasing what you hold.
 Do not fake activity instead (periodic `workspace.update` or Board posts
 to look alive) - a declared wait is the honest signal.
 
-The PM can void your declaration with `issue.monitor.wait.invalidate`
+The PM can void your declaration with `scheduler.wait.invalidate`
 when its ruling removes the condition (Issue #4286). Your row then reads
 `waiting.in_force:false` with `waiting.invalidated` naming who and why,
 and ordinary stuck detection applies from your last activity, so read
@@ -463,8 +486,11 @@ writing its marker; do not persist placeholders.
 
 Markers are relationship data and do not grant execution or mutation authority.
 Keep the existing PM registration, Issue adoption, readiness, launch, verification
-and merge gates. Recording `Bundle-with:` does not claim that bundle launch,
-claim fan-out or completion fan-out is implemented or enabled.
+and merge gates. When the Primary starts, one agent takes every open Issue its
+`Bundle-with:` names, on the Primary's work branch; those Issues never start by
+themselves while the Primary is open. Queue only the Primary. Completion does
+not fan out: the PM certifies each Issue of the bundle with its own
+`issue.settle`.
 
 ## Git environment
 
@@ -578,7 +604,7 @@ there is no manual acquire loop or fixed retry schedule.
 `deferred` is a temporary wait, not a verification failure or a terminal outcome.
 While the verification tool process is alive, keep polling that same invocation.
 After `deferred`, retry `verify.run` with the identical full requested matrix,
-or declare an active wait through `issue.monitor.wait` with explicit `params.number`
+or declare an active wait through `scheduler.wait` with explicit `params.number`
 for the owner Issue, `params.reason`, and `params.resume_condition`. Keep ownership
 until that condition is met. On a resume notification, retry the same matrix;
 do not leave the owner idle. Never use `execution.blocked` or `build.abort` for ordinary admission contention.
@@ -722,7 +748,7 @@ implementation / verification / PR / settlement の次工程へ進みます。
 判断待ちで停止できるのは不可逆な判断または `needs_human` 相当の境界
 （security/credentials、外部副作用、真の scope conflict）だけです。
 既存 permission / delivery gate は維持し、一時的な admission / CI 待ちは
-`issue.monitor.wait` で active のまま宣言し、条件が満たされたら再開します。
+`scheduler.wait` で active のまま宣言し、条件が満たされたら再開します。
 
 ## Delegated helpers
 
@@ -801,7 +827,7 @@ blocked の本文には次の 4 項目を必ずラベル行として含めます
 
 `Symptom:` / `Cause:` / `Request:` / `Resume:` も受け付けます。担当 Issue
 は `params.owners` で付けます（省略時は session の Issue を継承）。owner の
-無い escalation は `issue.monitor.status` の `needs_human` に届きません。
+無い escalation は `scheduler.status` の `needs_human` に届きません。
 
 blocked 投稿は同じ本文を担当 Issue のコメントにも自動でミラーします。
 Board は流れ、pane は閉じれば transcript ごと消えるためです。ミラーに
@@ -823,6 +849,26 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
 
+### 疑問と食い違い: 終わり方を記録する
+
+`question` の投稿は、閉じる投稿が来るまで未解決のままです。担当どうしで
+解けたら `resolved`、決定者へ上げたら `escalated`、取り下げたら
+`withdrawn` で、根拠を付けて `params.discussion` で閉じます:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+両立しない所見が 2 つあるときは、自分の所見を繰り返さずに食い違いを開きます:
+`{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`。往復はその
+投稿への返信で行います。新しい根拠は
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` で
+足し、`{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` で閉じます（`corrected` /
+`settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
+`stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
+`board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
+
 ### 判断: gwtd の判断キューへ登録する
 
 自分では決められない判断が必要になったら、判断キューへ登録します。キュー
@@ -839,16 +885,19 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須）または `technical` / `process`（PM が閉じる）です。
+`recommendation` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
-待ちます。回答はこの session への入力として届きます。`decision.answer` /
-`decision.merge` / `decision.defer` は PM とユーザーの操作です。
+待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。`decision.answer` /
+`decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
+操作です。
 
 ### 待機は停滞ではない: 申告する
 
@@ -858,18 +907,18 @@ Issues は `stuck_timeout_secs`（既定 30 分）活動が無い launched agent
 の完走待ちも活動を生まないため、その長さの沈黙に入る前に待機を申告します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
     JSON
 
 `number` はこの launch の担当 Issue です。`4324` を自分の担当 Issue に
 置き換えてください。申告が有効な間は stuck 判定が自分の Issue をスキップし、
-PM は `issue.monitor.status` の自分の行の `waiting` フィールドから
+PM は `scheduler.status` の自分の行の `waiting` フィールドから
 `reason` / `resume_condition` / `expires_at` を読めます。申告には上限が
 あります（応答の `max_wait_secs`、3 時間）。再申告は本文を更新しますが上限は
 延びず、超過後は通常の判定に戻ります。再開したらすぐ解除します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"clear":true}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"clear":true}}
     JSON
 
 `number` は必ず渡してください。省略した場合は `GWT_AUTONOMOUS_ISSUE` から
@@ -886,7 +935,7 @@ PM は `issue.monitor.status` の自分の行の `waiting` フィールドから
 生存を装うために定期的な `workspace.update` や Board 投稿で活動を偽装しない
 でください。待機の申告が正直なシグナルです。
 
-PM の裁定で待機条件が消えた場合、PM は `issue.monitor.wait.invalidate` で
+PM の裁定で待機条件が消えた場合、PM は `scheduler.wait.invalidate` で
 申告を無効化できます（Issue #4286）。自分の行は `waiting.in_force:false` と
 なり `waiting.invalidated` に誰が・なぜが残り、最後の活動時刻から通常の
 stuck 判定に戻ります。戻ってきたら Board を読んで裁定に従い、別のものを
@@ -1194,40 +1243,21 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-coordination SKILL.md under both `.claude/skills/`
-/// and `.codex/skills/` of the target worktree. Convenience wrapper used by
-/// standalone callers and tests; the orchestrator prefers the
-/// target-specific functions so it can honor per-agent target filters.
+/// Materialize the gwt-coordination SKILL.md where `target` looks for skills.
 ///
-/// - Atomic write per file (durable rename, same pattern as
-///   `generate_settings_local`).
-/// - Idempotent: subsequent calls produce byte-identical files.
-/// - User-edited content is overwritten by design — this is a gwt-managed
-///   asset.
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_coordination_guidance_for(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_coordination_guidance(worktree: &Path) -> io::Result<()> {
-    generate_coordination_guidance_for_claude(worktree)?;
-    generate_coordination_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.claude/skills/` only.
-/// Used by the orchestrator when the target set includes `ClaudeCode` but
-/// may exclude `Codex`.
-pub fn generate_coordination_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.codex/skills/` only.
-/// Used by the orchestrator when the target set includes `Codex` but may
-/// exclude `ClaudeCode`.
-pub fn generate_coordination_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -1434,7 +1464,7 @@ mod tests {
             "依頼:",
             "再開条件:",
             "params.resolves",
-            "issue.monitor.status",
+            "scheduler.status",
             "needs_human",
             "Do not call `issue.create`",
         ]
@@ -1894,7 +1924,7 @@ mod tests {
     #[test]
     fn generate_for_claude_only_does_not_touch_codex_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_claude(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::ClaudeCode).unwrap();
 
         assert!(
             tmp.path()
@@ -1917,7 +1947,7 @@ mod tests {
     #[test]
     fn generate_for_codex_only_does_not_touch_claude_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_codex(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::Codex).unwrap();
 
         assert!(
             tmp.path()
@@ -2163,7 +2193,7 @@ mod tests {
             .collect()
     }
 
-    /// Issue #4334 AC-1 / AC-4 / AC-5: every shipped `issue.monitor.wait`
+    /// Issue #4334 AC-1 / AC-4 / AC-5: every shipped `scheduler.wait`
     /// example must pass `number` explicitly.
     ///
     /// Omitting it only resolves inside a session launched by Issues,
@@ -2190,7 +2220,7 @@ mod tests {
         for (label, body) in sources {
             let waits: Vec<_> = json_examples(body)
                 .into_iter()
-                .filter(|(_, value)| value["operation"] == "issue.monitor.wait")
+                .filter(|(_, value)| value["operation"] == "scheduler.wait")
                 .collect();
             assert!(
                 !waits.is_empty(),
@@ -2199,7 +2229,7 @@ mod tests {
             for (line, value) in waits {
                 assert!(
                     value["params"]["number"].as_u64().is_some(),
-                    "{label}: issue.monitor.wait example must carry params.number \
+                    "{label}: scheduler.wait example must carry params.number \
                      so it does not depend on GWT_AUTONOMOUS_ISSUE: {line}"
                 );
             }

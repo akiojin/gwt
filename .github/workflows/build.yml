@@ -1,8 +1,9 @@
 name: Build
 
 on:
-  push:
-    branches: [develop]
+  # A develop push runs this workflow inside release.yml, and the release
+  # candidate waits for it (pr-ci-throughput FR-024).
+  workflow_call:
   pull_request:
     branches: [develop, main]
   # Issue #4872: retain merge-queue compatibility for organization repositories.
@@ -28,7 +29,7 @@ on:
 # per-commit push runs on 2026-12-09). The newest tree contains every push it
 # replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -51,7 +52,8 @@ jobs:
   # by crates/gwt/tests/ci_concurrency_contract_test.rs.
   specs-only:
     name: Classify specs-only change
-    if: ${{ github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    # A develop pull request builds nothing here (FR-023), so it decides nothing.
+    if: ${{ github.base_ref != 'develop' && (github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -113,13 +115,13 @@ jobs:
   # therefore safe for coverage but not for merges: `Build` is a required
   # status check on develop, so deleting it leaves every pull request waiting
   # for a context that no longer reports. Dropping the context is a branch
-  # protection change and stays the repository owner's call; until then the
-  # ~131s duplicate is deliberate. The duplication costs runner minutes and
-  # queue slots (#4119), not wall clock — build.yml runs beside test.yml.
+  # protection change and stays the repository owner's call. A develop pull
+  # request therefore skips the job and the context reports as skipped; the
+  # coverage job compiles the same crates there (pr-ci-throughput FR-023).
   build:
     name: Build
     needs: specs-only
-    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -195,7 +197,9 @@ jobs:
   check-windows:
     name: Check (Windows)
     needs: specs-only
-    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
+    # The four heads it stopped between 2026-12-04 and 2026-12-24 were all
+    # dependency updates, which merge by themselves once the checks pass.
+    if: ${{ !cancelled() && (github.base_ref != 'develop' || github.event.pull_request.user.login == 'dependabot[bot]') && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -243,7 +247,7 @@ jobs:
   check-macos:
     name: Check (macOS)
     needs: specs-only
-    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -284,3 +288,5 @@ jobs:
     permissions:
       issues: write
     uses: ./.github/workflows/post-merge-ci.yml
+    with:
+      check: Build

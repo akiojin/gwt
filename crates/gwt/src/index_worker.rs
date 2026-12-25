@@ -396,6 +396,27 @@ pub struct ProjectIndexStatusView {
     pub worktrees: BTreeMap<String, WorktreeMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<ProjectIndexStatusCoverage>,
+    /// Set on the events of a rebuild someone asked for, so a client changes
+    /// only that cell and keeps the rest of the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<ProjectIndexRebuildCell>,
+}
+
+/// One requested rebuild and where it stands (search-window FR-013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct ProjectIndexRebuildCell {
+    pub scope: IndexRebuildScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_hash: Option<String>,
+    pub state: ProjectIndexRebuildState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectIndexRebuildState {
+    Running,
+    Done,
+    Failed,
 }
 
 impl ProjectIndexStatusView {
@@ -408,6 +429,7 @@ impl ProjectIndexStatusView {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         }
     }
 
@@ -599,6 +621,7 @@ pub fn build_aggregated_status_view(
         scopes,
         worktrees,
         coverage: None,
+        rebuild: None,
     }
 }
 
@@ -1570,6 +1593,29 @@ pub(crate) fn rebuild_action_for_scope(
     }
 }
 
+/// Whether any process on this host is rebuilding the scope or waiting for
+/// its turn to.
+pub(crate) fn rebuild_job_is_live(
+    repo_hash: &str,
+    scope: IndexRebuildScope,
+    worktree_hash: Option<&str>,
+) -> bool {
+    let label = rebuild_action_for_scope(scope).label;
+    let key = match worktree_hash {
+        Some(worktree) => TargetKey::worktree(repo_hash, label, worktree),
+        None => TargetKey::repo_shared(repo_hash, label),
+    };
+    let Ok(coordinator) = IndexCoordinator::open_default() else {
+        return false;
+    };
+    // Open only an existing lock: asking must not create one.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(coordinator.target_lock_path(&key))
+        .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_err())
+}
+
 pub fn rebuild_index_target(
     project_root: &Path,
     scope: IndexRebuildScope,
@@ -1906,6 +1952,7 @@ where
         scopes: initial_scopes.clone(),
         worktrees: initial_worktrees.clone(),
         coverage: None,
+        rebuild: None,
     });
 
     let project_root_for_thread = project_root.clone();
@@ -1929,6 +1976,7 @@ where
                             scopes: initial_scopes.clone(),
                             worktrees: initial_worktrees.clone(),
                             coverage: None,
+                            rebuild: None,
                         });
                     }
                     Err(error) => {
@@ -2638,16 +2686,29 @@ pub fn bootstrap_project_index_for_path_with_broker<S: RunnerSpawner + ?Sized>(
     Ok(())
 }
 
-/// Claim the next runnable target whose repository this process registered.
-pub fn claim_registered_project_index_refresh(
-    broker: &RefreshBroker,
-) -> Result<Option<RefreshClaim>, String> {
-    let registered: std::collections::HashSet<String> = refresh_project_registry()
+fn registered_refresh_repositories() -> std::collections::HashSet<String> {
+    refresh_project_registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .keys()
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// Whether a registered project's index waits for its sources to stay quiet.
+/// An unreadable broker counts as waiting, so the sources are looked at soon.
+pub fn registered_project_index_is_settling(broker: &RefreshBroker) -> bool {
+    let registered = registered_refresh_repositories();
+    broker
+        .is_settling_where(|target| registered.contains(target.repo_hash()))
+        .unwrap_or(true)
+}
+
+/// Claim the next runnable target whose repository this process registered.
+pub fn claim_registered_project_index_refresh(
+    broker: &RefreshBroker,
+) -> Result<Option<RefreshClaim>, String> {
+    let registered = registered_refresh_repositories();
     broker
         .claim_next_where(|target| registered.contains(target.repo_hash()))
         .map_err(|err| format!("claim project index refresh: {err}"))
@@ -2956,13 +3017,13 @@ fn run_project_index_git_probe(
             vec![
                 OsString::from("-NoProfile"),
                 OsString::from("-Command"),
-                OsString::from("Start-Sleep -Seconds 4"),
+                OsString::from("Start-Sleep -Seconds 600"),
             ],
         );
         #[cfg(not(windows))]
         let command = (
             OsString::from("sh"),
-            vec![OsString::from("-c"), OsString::from("sleep 4")],
+            vec![OsString::from("-c"), OsString::from("exec sleep 600")],
         );
         command
     } else {
@@ -3269,7 +3330,7 @@ mod tests {
             runner: PathBuf::from("--ignored"),
         };
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + gwt_core::deadline_budget::HANG_GUARD,
+            gwt_core::test_support::hang_deadline(),
         );
         let error = gwt_core::process_console::spawn::with_spawn_ready_for_tests(
             // The cleanup reserve is a quarter of this budget, capped at the
@@ -3278,11 +3339,7 @@ mod tests {
             // path (no reap evidence, no marker) fired instead.
             Duration::from_secs(4),
             move || {
-                let started = Instant::now();
-                while !ready.exists() {
-                    assert!(started.elapsed() < gwt_core::deadline_budget::HANG_GUARD);
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                gwt_core::test_support::wait_until("the runner child is ready", || ready.exists());
             },
             || {
                 run_rebuild_runner_for_target(
@@ -3487,10 +3544,9 @@ mod tests {
             })).expect("repair JSON")).expect("write incomplete repair");
         }
         std::fs::write(marker, b"started").expect("write rebuild marker");
-        // Stay alive beyond the loaded-machine deadline used by the parent
-        // fixture so settlement proves process-tree termination, not a normal
-        // child exit.
-        std::thread::sleep(Duration::from_secs(15));
+        // Outlive every budget of the parent fixture, so settlement proves
+        // process-tree termination, not a normal child exit.
+        std::thread::sleep(gwt_core::deadline_budget::HANG_GUARD);
     }
 
     #[test]
@@ -3504,7 +3560,9 @@ mod tests {
         println!("fixture stdout");
         println!(
             "fixture home={:?} userprofile={:?}",
+            // home-seam: allow the child prints the home it was given
             std::env::var_os("HOME"),
+            // home-seam: allow the child prints the home it was given
             std::env::var_os("USERPROFILE")
         );
         eprintln!("fixture stderr");
@@ -3697,6 +3755,7 @@ mod tests {
             },
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
         std::fs::write(
             &fixture_path,
@@ -3924,7 +3983,7 @@ mod tests {
             let expected = default_project_index_worktree_root(temp.path())
                 .expect("public active default root");
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = default_project_index_worktree_root(temp.path())
                 .expect("deadline active default root");
@@ -3940,7 +3999,7 @@ mod tests {
             let expected = default_project_index_worktree_root(temp.path())
                 .expect("public first-active default root");
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = default_project_index_worktree_root(temp.path())
                 .expect("deadline first-active default root");
@@ -3979,7 +4038,7 @@ mod tests {
                 )
             });
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = project_index_git_context_for_search(path)
                 .expect("deadline-aware git probe")
@@ -4030,6 +4089,7 @@ mod tests {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize ready view");
@@ -4060,6 +4120,7 @@ mod tests {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize repairing view");
@@ -5102,6 +5163,7 @@ mod tests {
             scopes,
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         }
     }
 
@@ -5524,6 +5586,7 @@ mod tests {
             scopes,
             worktrees,
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize aggregated view");
@@ -5596,6 +5659,7 @@ mod tests {
                 let deadline =
                     gwt_core::operation_deadline::current().expect("issues build deadline");
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline An upper bound on what is left; load only shortens it.
                     deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(600)
                 );
                 let lease = coordinator.heavy_lease_status().unwrap();
@@ -5663,21 +5727,13 @@ mod tests {
             std::fs::write(&started_for_thread, b"started").expect("write marker");
             // PR #3301 review: only release after the joiner is registered,
             // so the main thread can never race into ownership.
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while guard.waiter_count().expect("waiter count") == 0 {
-                assert!(Instant::now() < deadline, "joiner never registered");
-                // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the registered joiner decides.
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            gwt_core::test_support::wait_until("the joiner is registered", || {
+                guard.waiter_count().expect("waiter count") > 0
+            });
             guard.complete(JobOutcome::Completed).expect("complete");
         });
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !started.exists() {
-            assert!(Instant::now() < deadline, "owner never started");
-            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the start marker decides.
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        gwt_core::test_support::wait_until("the owner started", || started.exists());
         let run = run_coordinated_index_job_with_coordinator::<()>(
             &coordinator,
             "coalescetestrepo",

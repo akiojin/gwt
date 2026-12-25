@@ -39,12 +39,52 @@ const EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY: &str = concat!(
 
 const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
     (
+        "claude",
+        concat!(
+            "Claude Code (`claude`) was not found in PATH. ",
+            "Install it with: npm install -g @anthropic-ai/claude-code. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
+        "codex",
+        concat!(
+            "Codex (`codex`) was not found in PATH. ",
+            "Install it with: npm install -g @openai/codex. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
         "agy",
         concat!(
             "Antigravity CLI (`agy`) was not found in PATH. ",
             "Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash. ",
             "If it is already installed, ensure ~/.local/bin or the install directory is on PATH and ",
             "restart gwt."
+        ),
+    ),
+    (
+        "muse",
+        concat!(
+            "Muse Code (`muse`) was not found in PATH. ",
+            "Install it with: curl -fsSL https://dev.meta.ai/install.sh | bash. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
+        "qwen",
+        concat!(
+            "Qwen Code (`qwen`) was not found in PATH. ",
+            "Install it with: npm install -g @qwen-code/qwen-code@latest. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
+        "zcode",
+        concat!(
+            "ZCode (`zcode`) was not found in PATH. ",
+            "Z.ai publishes the command-line version as source only: build it from ",
+            "https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
         ),
     ),
     (
@@ -307,6 +347,22 @@ mod install_hint_tests {
         let detail = "Unable to spawn agy: No viable candidates found in PATH";
         let user = AppRuntime::user_facing_launch_error_detail(detail);
         assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
+    }
+
+    // clean-environment-bootstrap AC-005.
+    #[test]
+    fn a_missing_claude_code_or_codex_names_its_install_command() {
+        for tool in ["claude", "codex"] {
+            let package = gwt_agent::builtin_agent_descriptor_for_command(tool)
+                .and_then(|descriptor| descriptor.distribution.npm_package())
+                .expect("an npm tool");
+            let detail = format!("Unable to spawn {tool}: No viable candidates found in PATH");
+            let user = AppRuntime::user_facing_launch_error_detail(&detail);
+            assert!(
+                user.contains(&format!("npm install -g {package}")),
+                "{user}"
+            );
+        }
     }
 
     /// SPEC-3864 FR-008 (AC-7): the preflight health check fails before any

@@ -103,6 +103,16 @@ pub(super) fn run_control<E: CliEnv>(
     Ok(0)
 }
 
+/// Send one authenticated request to the running gwt.
+pub(super) fn request_running_gwt<T: serde::de::DeserializeOwned>(
+    route: &str,
+    body: &impl serde::Serialize,
+    timeout: Duration,
+) -> Result<T, String> {
+    let lock = read_tray_lock(&gwt_core::paths::gwt_home())?;
+    send_control_request(&lock.url, tray_control_token(&lock)?, route, body, timeout)
+}
+
 fn control_error(message: String) -> SpecOpsError {
     gwt_github::ApiError::Unexpected(message).into()
 }

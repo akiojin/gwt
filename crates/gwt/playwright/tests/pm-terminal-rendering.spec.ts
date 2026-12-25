@@ -6,6 +6,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { gotoLiveGwt, openLiveDedicatedPm, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 if (process.env.GWT_CI_HEADED_EVIDENCE === "1") {
   test.use({ trace: { mode: "on", screenshots: false, snapshots: false, sources: false } });
@@ -16,7 +17,7 @@ const appUrl = liveBase ? new URL(new URL(APP_URL).pathname, liveBase).href : AP
 const PM = "pm-terminal";
 
 async function openPmTerminal(page: Page): Promise<void> {
-  await page.locator(".app-head [data-destination=agents]").click();
+  await chooseInNavigation(page, "[data-destination=agents]");
   await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
 }
 
@@ -29,7 +30,7 @@ test("Issue #8552 Agents shows the PM account wait until input resumes", async (
   if (!liveBase) await installEmbeddedRoutes(page);
   await installPmBackend(page);
   await page.goto(appUrl);
-  await page.locator(".app-head [data-destination=agents]").click();
+  await chooseInNavigation(page, "[data-destination=agents]");
   const waiting = page.locator(".roster-pm-identity .roster-pm-wait");
   const reason = "Claude Code requires confirmation to continue a session from another account";
   await page.evaluate(detail => (window as any).__pmTerminalFixture.emit({
@@ -160,8 +161,8 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installPmBackend(nativePage);
     await nativePage.goto(appUrl);
-    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector(".app-head [data-destination=agents]"))).toBe(true);
-    await nativePage.evaluate(click, ".app-head [data-destination=agents]");
+    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector("[data-destination=agents]"))).toBe(true);
+    await nativePage.evaluate(click, "[data-destination=agents]");
     const openTerminal = () => {
       const button = document.querySelector<HTMLButtonElement>('[data-action="pm-terminal"]');
       if (!button || !button.getClientRects().length) return false;
@@ -174,7 +175,7 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
     await openWorks(nativePage);
     await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="pm-terminal"]'))).toBe(true);
-    await nativePage.evaluate(click, ".app-head [data-destination=agents]");
+    await nativePage.evaluate(click, "[data-destination=agents]");
     await expect.poll(() => nativePage.evaluate(openTerminal)).toBe(true);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
     // Output is still flowing when the page returns.
@@ -414,7 +415,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
 
   // PM is a single-pane surface. Split a peer surface, then return through the
   // real rail entry and assert that the same terminal retains its state.
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
   await page.locator("#split-view-button").click();
   await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
   await openPmTerminal(page);
@@ -499,20 +500,28 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await emit(page, "terminal_output", "\r\nLive after catalog recovery");
   await expect.poll(() => text(page)).toContain("Live after catalog recovery");
   expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(catalogConnections + 1);
+  // A terminal nobody looks at gives up its backlog; the connection stays, and
+  // the first look asks the same socket for the current screen.
   const coldConnections = await page.evaluate(() => {
     const fixture = (window as any).__pmTerminalFixture;
-    fixture.addColdWindow(); // The browser has not received this catalog yet.
-    fixture.recoveryTail = "\r\nCOLD RECOVERY";
     const before = fixture.connections();
+    fixture.addColdWindow();
+    fixture.emitWorkspace();
+    fixture.emitColdActivity();
+    fixture.sent.length = 0;
     fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("X".repeat(512 * 1024 + 1)) });
+    fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("DISCARDED COLD SUFFIX") });
     return before;
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
-  await expect.poll(async () => (await text(page)).trim()).toBe("Reconnected status\nCOLD RECOVERY");
+  // Works has to open on the activity sent above, not on the one before it.
+  await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("pm-terminal").outputPending)).toBe(false);
   await openWorks(page);
   await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
   await expect(page.locator('.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.sent
+    .some((entry: any) => entry.kind === "frontend_ready"))).toBe(true);
+  await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot");
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("\r\nCOLD LIVE") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot\nCOLD LIVE");
@@ -522,9 +531,9 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await warning.getByRole("button", { name: "Dismiss" }).click();
   await expect(warning).toBeHidden();
   await openPmTerminal(page);
-  await emit(page, "terminal_output", "\r\nLive after cold recovery");
-  await expect.poll(() => text(page)).toContain("Live after cold recovery");
-  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
+  await emit(page, "terminal_output", "\r\nLive after cold output");
+  await expect.poll(() => text(page)).toContain("Live after cold output");
+  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections);
 
   const input = pm.locator(".xterm-helper-textarea");
   await input.focus();
@@ -547,6 +556,70 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await info.attach("terminal receive recovery", { path: recovered, contentType: "image/png" });
   await info.attach("PM terminal grid and errors", { body: JSON.stringify({ theme, grids, errors }), contentType: "application/json" });
   expect(errors, "zero console/page errors").toEqual([]);
+});
+
+// Issue #9188 (AC-1): React keeps the element the terminal lives in, so what
+// the person is doing in it survives every update around it.
+test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed text while the state around it updates", async ({ page }, info) => {
+  const errors: string[] = [];
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto(appUrl);
+  await openPmTerminal(page);
+  const pm = page.locator(`.workspace-window[data-id="${PM}"]`);
+  const screen = pm.locator(".xterm-screen");
+  await emit(page, "terminal_snapshot", "\x1b[H\x1b[2J" + Array.from({ length: 200 }, (_, line) => `kept line ${line}`).join("\r\n"));
+  await expect.poll(() => text(page)).toContain("kept line 199");
+  await expectGridConverged(page);
+
+  await screen.hover();
+  // One notch moves a few lines, however far its delta reaches.
+  for (let notch = 0; notch < 8; notch++) await page.mouse.wheel(0, -600);
+  await expect.poll(async () => { const { baseY, viewportY } = await metrics(page); return baseY - viewportY; }).toBeGreaterThan(5);
+  const box = (await screen.boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + box.height / 2 + 40, { steps: 6 });
+  await page.mouse.up();
+  await expect(pm.locator(".xterm-selection div").first()).toBeVisible();
+  await expect(pm.locator(".xterm-helper-textarea")).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  for (const draft of ["に", "にほ", "にほん"]) {
+    await cdp.send("Input.imeSetComposition", { text: draft, selectionStart: draft.length, selectionEnd: draft.length });
+  }
+  await expect(pm.locator(".composition-view.active")).toHaveText("にほん");
+  await settle(page);
+
+  const state = () => page.evaluate(id => {
+    const root = document.querySelector(`.workspace-window[data-id="${id}"] .terminal-root`)!;
+    const { cols, rows, baseY, viewportY, bufferLength } = (window as any).__gwtTerminalTestApi.metrics(id);
+    return { cols, rows, baseY, viewportY, bufferLength,
+      kept: (root as any).__kept === true && (root.querySelector(".xterm") as any).__kept === true,
+      selection: [...root.querySelectorAll(".xterm-selection div")].map(node => (node as HTMLElement).style.cssText),
+      composing: root.querySelector(".composition-view.active")?.textContent,
+      focused: document.activeElement === root.querySelector(".xterm-helper-textarea") };
+  }, PM);
+  await pm.locator(".terminal-root").evaluate(root => { (root as any).__kept = true; (root.querySelector(".xterm") as any).__kept = true; });
+  const before = await state();
+  expect(before).toMatchObject({ kept: true, composing: "にほん", focused: true });
+  expect(before.selection.length).toBeGreaterThan(0);
+  for (let round = 0; round < 40; round++) {
+    await page.evaluate(({ id, round }) => {
+      const fixture = (window as any).__pmTerminalFixture;
+      fixture.emitWorkspace();
+      fixture.emit({ kind: "terminal_status", id, status: round % 2 ? "running" : "waiting", detail: `round ${round}` });
+    }, { id: PM, round });
+    if (round % 10 === 9) await settle(page);
+  }
+  await settle(page);
+  expect(await state()).toEqual(before);
+  await page.screenshot({ path: info.outputPath(`terminal-kept-${theme}.png`) });
+  expect(errors, "console and page errors").toEqual([]);
 });
 
 async function metrics(page: Page): Promise<any> {
@@ -603,12 +676,16 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
       connections: () => connections,
       emit: (packet: unknown) => socket.emit(packet),
       emitWorkspace: () => socket.emit(workspace()),
-      updateTitle: (id: string, title: string) => {
-        const entry = windows.find(window => window.id === id);
-        if (!entry) throw new Error(`Missing fixture window ${id}`);
-        Object.assign(entry, { dynamic_title: title }); socket.emit(workspace());
-      },
       addColdWindow: () => windows.push({ ...windows[0], id: "cold-retention", title: "Cold agent", preset: "agent", is_pm: false, session_id: "cold-retention-session" }),
+      emitColdActivity: () => socket.emit({ kind: "active_work_projection", projection: {
+        id: "cold-retention-live", active_works: [], local_agent_activity: {
+          project_key: location.pathname.split("/").at(-1), host_id: "pm-fixture", observed_at: new Date().toISOString(),
+          agents: [
+            { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
+            { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
+          ],
+        },
+      } }),
       reconnect: () => socket.close(),
     };
     class FixtureWebSocket extends EventTarget {
@@ -637,15 +714,7 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
             this.emit({ kind: "terminal_snapshot", id: "pm-terminal", data_base64: btoa("\x1b[H\x1b[2JReconnected status") });
             if (fixture.recoveryTail) this.emit({ kind: "terminal_output", id: "pm-terminal", data_base64: btoa(fixture.recoveryTail) });
             if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") });
-            if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "active_work_projection", projection: {
-              id: "cold-retention-live", active_works: [], local_agent_activity: {
-                project_key: location.pathname.split("/").at(-1), host_id: "raw-cap-fixture", observed_at: new Date().toISOString(),
-                agents: [
-                  { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
-                  { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
-                ],
-              },
-            } });
+            if (windows.some(entry => entry.id === "cold-retention")) fixture.emitColdActivity();
           }
         }, 0);
       }
@@ -995,7 +1064,7 @@ exit 67
     expect(ownedGuiPid).toBeGreaterThan(0);
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-    await page.locator('.app-head [data-destination=agents]').click();
+    await chooseInNavigation(page, '[data-destination=agents]');
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
     await openLiveDedicatedPm(page, "Owned Codex PM");
     const detail = surface.locator(".roster-detail");
@@ -1004,9 +1073,9 @@ exit 67
       paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,
     });
     const selectedPmSettings = await pmSettings();
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
     await surface.locator('[data-tab="past"]').click();
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
     await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
@@ -1331,7 +1400,7 @@ exit 67
     // A real resize lets the native TUI clear and redraw its width-dependent
     // decorations. Its complete response must remain in scrollback exactly once.
     await expect.poll(responseState).toEqual(expectedResponseState);
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
     await openWorks(page);
     await expect(page.locator(".works-full")).toBeVisible();
     await expect.poll(responseState).toEqual(expectedResponseState);
@@ -1458,7 +1527,8 @@ test("ready Works terminal follows model header layout while native hidden", asy
   test.setTimeout(60_000);
   await page.goto("about:blank");
   const theme = info.project.name.includes("light") ? "light" : "dark";
-  const title = "Model task update " + "implement shared rendering and recover terminal state ".repeat(6).trim();
+  // The task keeps one line whatever its length; a reason for waiting adds its own.
+  const reason = "Model status update " + "waiting for an answer about shared rendering and terminal state ".repeat(6).trim();
   const result = await withNativeHiddenPage(playwright.chromium, info, async nativePage => {
     await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installPmBackend(nativePage);
@@ -1471,12 +1541,12 @@ test("ready Works terminal follows model header layout while native hidden", asy
     await nativePage.evaluate(() => (document.querySelector('.work-row[data-window-id="cold-retention"] .work-open') as HTMLElement).click());
     await expect.poll(() => nativePage.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
     await nativePage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }, async title => {
+  }, async reason => {
     const selector = '.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]';
     const host = document.querySelector(selector)!, xterm = host.querySelector(".xterm");
     const capture = () => ({ ...(window as any).__gwtTerminalTestApi.metrics("cold-retention"),
       hostHeight: host.getBoundingClientRect().height, screenHeight: host.querySelector(".xterm-screen")!.getBoundingClientRect().height,
-      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-meta')!.textContent,
+      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-header')!.textContent,
       sameHost: document.querySelector(selector) === host, sameXterm: host.querySelector(".xterm") === xterm,
       hidden: document.hidden, focused: document.hasFocus(),
       published: (window as any).__pmTerminalFixture.sent.filter((event: any) => event.kind === "update_terminal_grid" && event.id === "cold-retention").at(-1) });
@@ -1492,22 +1562,22 @@ test("ready Works terminal follows model header layout while native hidden", asy
       };
       const observer = new MutationObserver(() => {
         const after = capture(), cellHeight = before.screenHeight / before.rows;
-        if (after.header?.includes(title) && after.hostHeight < before.hostHeight && after.rows < before.rows
+        if (after.header?.includes(reason) && after.hostHeight < before.hostHeight && after.rows < before.rows
           && after.screenHeight <= after.hostHeight && after.hostHeight - after.screenHeight < cellHeight + 1
           && after.published?.rows === after.rows && after.published?.cols === after.cols) finish(false);
       });
       const timer = setTimeout(() => finish(true), 1000);
       observer.observe(host.closest(".works-full")!, { childList: true, subtree: true, attributes: true, characterData: true });
-      (window as any).__pmTerminalFixture.updateTitle("cold-retention", title);
+      (window as any).__pmTerminalFixture.emit({ kind: "terminal_status", id: "cold-retention", status: "waiting", detail: reason });
     });
-  }, title);
+  }, reason);
   await info.attach("native-ready-model-reflow.json", { contentType: "application/json", body: JSON.stringify(result) });
   expect(result.before.isReady).toBe(true); expect(result.after.isReady).toBe(true);
   expect(result.before.published).toMatchObject({ rows: result.before.rows, cols: result.before.cols });
   expect(result.before.screenHeight).toBeLessThanOrEqual(result.before.hostHeight);
   expect(result.before.hostHeight - result.before.screenHeight).toBeLessThan(result.before.screenHeight / result.before.rows + 1);
   expect(result.after.sameHost).toBe(true); expect(result.after.sameXterm).toBe(true);
-  expect(result.after.header).toContain(title);
+  expect(result.after.header).toContain(reason);
   expect(result.after.hostHeight).toBeGreaterThan(30); expect(result.after.hostHeight).toBeLessThan(result.before.hostHeight);
   expect(result.after.rows).toBeLessThan(result.before.rows);
   expect(result.after.published).toMatchObject({ rows: result.after.rows, cols: result.after.cols });

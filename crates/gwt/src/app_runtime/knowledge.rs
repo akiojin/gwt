@@ -28,6 +28,10 @@ use gwt::KnowledgeKind;
 
 type KnowledgeRelatedWorksByNumber = HashMap<u64, Vec<gwt::KnowledgeRelatedWorkView>>;
 
+/// One change to a GitHub Issue, run off the event loop before its detail is
+/// read back.
+type IssueWrite = Box<dyn FnOnce(&Path, &dyn gwt_github::IssueClient) -> Result<(), String> + Send>;
+
 const KNOWLEDGE_RELATED_SNAPSHOT_CAPACITY: usize = 8;
 
 struct KnowledgeRelatedSnapshotEntry {
@@ -202,6 +206,15 @@ impl KnowledgeMonitorSnapshotCache {
         let snapshot = Arc::clone(&entry.snapshot);
         self.entries.push_back(entry);
         Some(snapshot)
+    }
+
+    /// The Issues in line, with their places counted from 1.
+    pub(super) fn queue_positions(&mut self, project_root: &Path) -> HashMap<u64, usize> {
+        self.get(project_root)
+            .iter()
+            .flat_map(|snapshot| snapshot.iter())
+            .filter_map(|(number, item)| Some((*number, item.queue_position?)))
+            .collect()
     }
 
     fn replace(&mut self, project_root: &Path, items: &[gwt::IssueMonitorInboxItem]) {
@@ -565,6 +578,7 @@ mod monitor_snapshot_cache_tests {
         exclusion_reason: Option<&str>,
     ) -> gwt::IssueMonitorInboxItem {
         gwt::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: gwt::IssueMonitorIssue {
                 author_login: None,
@@ -1975,7 +1989,32 @@ impl AppRuntime {
             KnowledgeKind::Issue,
             Some(request_id),
             number,
-            Some(change),
+            Some(Box::new(move |project_root, client| {
+                gwt::knowledge_bridge::edit_issue_subtask(project_root, client, number, &change)
+            })),
+        )
+    }
+
+    pub(crate) fn issue_edit_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        number: u64,
+        change: gwt::issue_edit::IssueEdit,
+    ) -> Vec<OutboundEvent> {
+        self.knowledge_detail_events(
+            client_id,
+            id,
+            KnowledgeKind::Issue,
+            Some(request_id),
+            number,
+            Some(Box::new(move |project_root, client| {
+                let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path(project_root)
+                    .ok_or("Issues are available only for Git projects.")?;
+                let cache = gwt_github::Cache::new(cache_root);
+                gwt::issue_edit::edit_issue(project_root, &cache, client, number, &change)
+            })),
         )
     }
 
@@ -1986,7 +2025,7 @@ impl AppRuntime {
         kind: KnowledgeKind,
         request_id: Option<u64>,
         number: u64,
-        subtask_change: Option<gwt::knowledge_bridge::IssueSubtaskChange>,
+        edit: Option<IssueWrite>,
     ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id) else {
             return vec![OutboundEvent::reply(
@@ -2027,18 +2066,24 @@ impl AppRuntime {
         let client_factory = Arc::clone(&self.issue_client_factory);
         self.blocking_tasks.spawn(move || {
             let detail = (|| {
-                if let Some(change) = subtask_change {
+                let connect = || {
                     let (owner, repo) =
                         gwt::issue_monitor_worker::github_remote_owner_and_repo(&project_root)
                             .map_err(|error| error.to_string())?;
-                    let client =
-                        client_factory(&owner, &repo).map_err(|error| error.to_string())?;
-                    gwt::knowledge_bridge::edit_issue_subtask(
+                    client_factory(&owner, &repo).map_err(|error| error.to_string())
+                };
+                if let Some(edit) = edit {
+                    edit(&project_root, connect()?.as_ref())?;
+                }
+                if kind == KnowledgeKind::Issue
+                    && project_root.is_dir()
+                    && !gwt::knowledge_bridge::issue_is_cached(&project_root, number)
+                {
+                    return gwt::knowledge_bridge::fetch_uncached_issue_detail(
                         &project_root,
-                        client.as_ref(),
+                        connect()?.as_ref(),
                         number,
-                        &change,
-                    )?;
+                    );
                 }
                 gwt::load_knowledge_bridge_detail(&project_root, kind, number)
             })();
@@ -2172,20 +2217,25 @@ impl AppRuntime {
                         &mut view,
                         &monitor_snapshot,
                     );
-                    OutboundEvent::reply_with_knowledge_semantic_retry(
-                        client_id,
-                        BackendEvent::KnowledgeSearchResults {
-                            id: id.clone(),
-                            knowledge_kind: kind,
-                            query: query.clone(),
-                            request_id,
-                            entries: view.entries,
-                            selected_number: view.selected_number,
-                            empty_message: view.empty_message,
-                            refresh_enabled: view.refresh_enabled,
-                        },
-                        outcome.semantic_retry,
-                    )
+                    let event = BackendEvent::KnowledgeSearchResults {
+                        id: id.clone(),
+                        knowledge_kind: kind,
+                        query: query.clone(),
+                        request_id,
+                        entries: view.entries,
+                        selected_number: view.selected_number,
+                        empty_message: view.empty_message,
+                        refresh_enabled: view.refresh_enabled,
+                    };
+                    if outcome.semantic_unavailable {
+                        OutboundEvent::reply_with_knowledge_semantic_unavailable(client_id, event)
+                    } else {
+                        OutboundEvent::reply_with_knowledge_semantic_retry(
+                            client_id,
+                            event,
+                            outcome.semantic_retry,
+                        )
+                    }
                 }
                 Err(error) => OutboundEvent::reply_with_nonsemantic_knowledge_error(
                     client_id,
@@ -2210,6 +2260,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2221,6 +2272,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Project tab not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2232,6 +2284,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2243,6 +2296,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window is not an Index surface".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         }
@@ -2338,12 +2392,21 @@ impl AppRuntime {
                     request_id,
                     results: outcome.results,
                     suggestions: outcome.suggestions,
+                    unavailable_scopes: outcome
+                        .unavailable_scopes
+                        .into_iter()
+                        .map(|entry| entry.scope)
+                        .collect(),
                 },
                 Err(error) => BackendEvent::ProjectIndexSearchError {
                     id: id.clone(),
                     query: query.clone(),
                     request_id,
                     message: error.to_string(),
+                    unavailable_scopes: match error {
+                        gwt::IndexSearchError::NotReady(not_ready) => not_ready.affected_scopes,
+                        _ => Vec::new(),
+                    },
                 },
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(

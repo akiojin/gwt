@@ -343,9 +343,13 @@ impl BudgetLedger {
         }
     }
 
-    /// The machine-wide ledger under `~/.gwt/github-budget/`.
+    /// The machine-wide ledger under `~/.gwt/github-budget/`. GitHub counts
+    /// each account alone, so an agent's own App has a ledger of its own
+    /// (github-identity-separation FR-025).
     pub fn global() -> Self {
-        Self::at(&crate::paths::gwt_home().join(BUDGET_DIR_NAME))
+        Self::at(&crate::github_identity::budget_dir(
+            &crate::paths::gwt_home().join(BUDGET_DIR_NAME),
+        ))
     }
 
     pub fn dir(&self) -> &Path {
@@ -369,6 +373,36 @@ impl BudgetLedger {
             resource: resource.to_string(),
             source: source.to_string(),
             calls: 1,
+            cost: 1,
+        });
+    }
+
+    /// Record one `gh` run with `args`. A conditional read starts without a
+    /// charge (SPEC #4093 FR-003); see [`Self::record_changed_response`].
+    pub fn record_gh_spawn<S: AsRef<str>>(&self, args: &[S], source: &str, now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: source.to_string(),
+            calls: 1,
+            cost: u64::from(!crate::github_conditional::is_conditional(args)),
+        });
+    }
+
+    /// Charge the conditional read `args` whose response had changed. A `304`
+    /// is never charged.
+    pub fn record_changed_response<S: AsRef<str>>(&self, args: &[S], now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: spawn_source(args),
+            calls: 0,
             cost: 1,
         });
     }
@@ -476,8 +510,9 @@ impl BudgetLedger {
     /// Issue #3928 AC-1: an unmeasured refusal — the secondary limit, where
     /// GitHub reports the hourly budget as untouched — gets a window from the
     /// exponential schedule ([`backoff_secs`]) keyed by how many refusals in a
-    /// row this one is. A measured primary exhaustion keeps GitHub's own reset.
-    /// Either way an active window is never shortened.
+    /// row this one is, or the later reset the refusal itself named. A measured
+    /// primary exhaustion keeps GitHub's own reset. Either way an active window
+    /// is never shortened.
     pub fn record_block(&self, block: &RateLimitBlock, now: UtcTimestamp) -> RateLimitBlock {
         let mut blocks = self.read_blocks();
         let previous = blocks.get(&block.resource).cloned();
@@ -493,7 +528,9 @@ impl BudgetLedger {
         let mut reset_at = if measured_primary {
             block.reset_at
         } else {
-            now + Duration::seconds(backoff_secs(consecutive_refusals))
+            block
+                .reset_at
+                .max(now + Duration::seconds(backoff_secs(consecutive_refusals)))
         };
         if let Some(observed) = &previous {
             reset_at = reset_at.max(observed.reset_at);
@@ -538,6 +575,25 @@ impl BudgetLedger {
             .get(resource)
             .filter(|observed| observed.reset_at > now)
             .map(ObservedBlock::to_rate_limit_block)
+    }
+
+    /// GitHub's refusals still in force on this machine, or `None` while it
+    /// answers. Work on an Issue needs every budget, so they end together.
+    pub fn refusal(&self, now: UtcTimestamp) -> Option<GithubRefusal> {
+        let blocks = self.read_blocks();
+        let open: Vec<_> = [GitHubQuota::GraphQl, GitHubQuota::Rest]
+            .into_iter()
+            .filter_map(GitHubQuota::resource_name)
+            .filter_map(|resource| Some((resource, blocks.get(resource)?.reset_at)))
+            .filter(|(_, reset_at)| *reset_at > now)
+            .collect();
+        Some(GithubRefusal {
+            until: open.iter().map(|(_, reset_at)| *reset_at).max()?,
+            resources: open
+                .iter()
+                .map(|(resource, _)| resource.to_string())
+                .collect(),
+        })
     }
 
     /// Issue #3928 AC-3: how long a bulk reader must wait before its next
@@ -736,13 +792,36 @@ impl ThrottlePolicy {
     /// no settings file exists. Read on every call, so an edit takes effect
     /// on the next throttle decision — the next spawn — without a restart.
     pub fn current() -> Self {
+        Self::load().0
+    }
+
+    /// [`Self::current`], and why it is the default when the settings file
+    /// exists but cannot be read.
+    pub fn load() -> (Self, Option<String>) {
+        /// The last failure this process logged: the policy is read before
+        /// every call, and one failure is one warning.
+        static LOGGED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
         let path = crate::paths::gwt_home().join("config.toml");
         if !path.is_file() {
-            return Self::default();
+            return (Self::default(), None);
         }
-        gwt_config::Settings::load_from_path(&path)
-            .map(|settings| Self::from(&settings.github_budget))
-            .unwrap_or_default()
+        let error = match gwt_config::Settings::load_from_path(&path) {
+            Ok(settings) => return (Self::from(&settings.github_budget), None),
+            Err(error) => error.to_string(),
+        };
+        let mut logged = LOGGED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if logged.as_ref() != Some(&error) {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "GitHub budget settings could not be read; the default limits apply"
+            );
+            *logged = Some(error.clone());
+        }
+        (Self::default(), Some(error))
     }
 }
 
@@ -923,6 +1002,15 @@ pub struct ResourceBudgetStatus {
     pub cost_last_hour_by_source: BTreeMap<String, u64>,
 }
 
+/// GitHub refuses requests from this machine until `until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubRefusal {
+    /// When the last of the refused budgets resets.
+    pub until: UtcTimestamp,
+    /// The refused budgets: `graphql`, `core`.
+    pub resources: Vec<String>,
+}
+
 /// Issue #3928 AC-4: the budget state per reported resource (`graphql`,
 /// `core`), for `issue.monitor.status` and any other surface a PM reads.
 pub fn status_by_resource(
@@ -1088,5 +1176,21 @@ mod settings_tests {
         assert_eq!(clamped.reserve_fraction, 1.0);
         assert_eq!(clamped.burst_calls_per_minute, 1);
         assert_eq!(clamped.probe_max_age_secs, 0);
+    }
+
+    #[test]
+    fn unreadable_settings_fall_back_to_the_defaults_and_say_so() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        assert_eq!(ThrottlePolicy::load(), (ThrottlePolicy::default(), None));
+        let config = home.path().join(".gwt").join("config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[github_budget]\nburst_calls_per_minute = 5\n").unwrap();
+        let (policy, error) = ThrottlePolicy::load();
+        assert_eq!((policy.burst_calls_per_minute, error), (5, None));
+        std::fs::write(&config, "[github_budget\n").unwrap();
+        let (policy, error) = ThrottlePolicy::load();
+        assert_eq!(policy, ThrottlePolicy::default());
+        assert!(error.is_some());
     }
 }

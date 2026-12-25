@@ -386,28 +386,28 @@ pub(super) fn run<E: CliEnv>(
             file,
             labels,
         } => {
-            let raw = env.read_file(&file).map_err(|err| {
-                SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
-            })?;
-            create_spec_from_markdown(env, out, title, &raw, labels)?
+            let raw = env.read_file(&file).map_err(SpecOpsError::LocalIo)?;
+            create_spec_from_markdown(env, out, title, &raw, labels, None)?
         }
         IssueCommand::SpecCreateBody {
             title,
             body,
             labels,
-        } => create_spec_from_markdown(env, out, title, &body, labels)?,
+            theme_check,
+        } => create_spec_from_markdown(env, out, title, &body, labels, theme_check)?,
         IssueCommand::SpecCreateJsonBody {
             title,
             body,
             labels,
-        } => create_spec_from_structured_json(env, out, title, &body, labels)?,
+            theme_check,
+        } => create_spec_from_structured_json(env, out, title, &body, labels, theme_check)?,
         IssueCommand::SpecCreateJson {
             title,
             file,
             labels,
         } => {
             let raw = read_cli_input(env, file.as_deref())?;
-            create_spec_from_structured_json(env, out, title, &raw, labels)?
+            create_spec_from_structured_json(env, out, title, &raw, labels, None)?
         }
         IssueCommand::SpecCreateHelp => {
             out.push_str(SPEC_CREATE_HELP);
@@ -426,9 +426,24 @@ pub(super) fn run<E: CliEnv>(
             );
             if all {
                 let list = env.client().list_spec_issues(&SpecListFilter::default())?;
+                let total = list.len();
+                let mut failed = Vec::new();
                 for summary in list {
-                    ops.read_section(summary.number, &SectionName("spec".to_string()))
-                        .ok();
+                    match ops.read_section(summary.number, &SectionName("spec".to_string())) {
+                        // The Issue itself is cached, whatever sections it has.
+                        Ok(_) | Err(SpecOpsError::SectionNotFound(_)) => {}
+                        Err(error) => failed.push((summary.number, error)),
+                    }
+                }
+                if !failed.is_empty() {
+                    out.push_str(&format!(
+                        "pulled {} of {total} SPEC issues; these failed:\n",
+                        total - failed.len()
+                    ));
+                    for (number, error) in &failed {
+                        out.push_str(&format!("{number}: {error}\n"));
+                    }
+                    return Ok(1);
                 }
                 out.push_str("pulled all SPEC issues\n");
             } else if numbers.is_empty() {
@@ -948,13 +963,42 @@ fn write_structured_spec_section<E: CliEnv>(
     Ok(0)
 }
 
+/// The theme of a new SPEC Issue. An interrupted creation may have left some
+/// of its sections behind, so an open SPEC with the same title is reported
+/// instead of being created a second time.
+fn spec_registration_theme<E: CliEnv>(
+    env: &E,
+    title: &str,
+    theme_check: Option<&crate::themes::IssueThemeCheck>,
+) -> Result<Option<u64>, SpecOpsError> {
+    let theme = super::issue::registration_theme(env, theme_check)?;
+    if super::pm::caller_is_registered_pm(env.repo_path()) {
+        let existing = env
+            .client()
+            .list_recent_open_issues()?
+            .into_iter()
+            .find(|issue| {
+                issue.title.trim() == title.trim() && gwt_github::body::is_spec_body(&issue.body)
+            });
+        if let Some(existing) = existing {
+            return Err(SpecOpsError::Validation(format!(
+                "SPEC Issue #{number} is open with this title, so no second one was created. Read it with issue.spec.read, complete missing sections with issue.spec.edit, and put it under its theme with pm.theme.link.",
+                number = existing.number.0
+            )));
+        }
+    }
+    Ok(theme)
+}
+
 fn create_spec_from_markdown<E: CliEnv>(
     env: &mut E,
     out: &mut String,
     title: String,
     raw: &str,
     labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
+    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
         ClientRef {
@@ -986,7 +1030,12 @@ fn create_spec_from_markdown<E: CliEnv>(
         snapshot.number.0, snapshot.labels
     ));
     out.push_str(&receipts);
-    Ok(0)
+    Ok(super::issue::place_registered_issue(
+        env,
+        theme,
+        snapshot.number.0,
+        out,
+    ))
 }
 
 /// One `wrote N bytes to section 'NAME'` line per created section, in the
@@ -1016,7 +1065,9 @@ fn create_spec_from_structured_json<E: CliEnv>(
     title: String,
     raw_json: &str,
     labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
+    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
         ClientRef {
@@ -1040,7 +1091,12 @@ fn create_spec_from_structured_json<E: CliEnv>(
         snapshot.number.0, snapshot.labels
     ));
     out.push_str(&receipts);
-    Ok(0)
+    Ok(super::issue::place_registered_issue(
+        env,
+        theme,
+        snapshot.number.0,
+        out,
+    ))
 }
 
 #[cfg(test)]

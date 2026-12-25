@@ -13,6 +13,21 @@ fn forbid_real_gh_in_tests() {
     gwt_core::process_console::forbid_unsandboxed_gh_spawns_for_tests();
 }
 
+#[cfg(unix)]
+fn run_seat_host() -> ExitCode {
+    match gwt_terminal::seat_host::run_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        // The owner already received the reason.
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(not(unix))]
+fn run_seat_host() -> ExitCode {
+    eprintln!("seat hosts are not supported on this platform yet");
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     // Issue #8121: one command reads the Work list several times; decode it once.
     gwt_core::workspace_projection::enable_work_items_shared_reads();
@@ -57,6 +72,21 @@ fn main() -> ExitCode {
         };
         std::process::exit(exit_code.clamp(0, 255));
     }
+    // Issue #9051: this process owns one seat's PTY for the rest of its life.
+    if argv.get(1).map(String::as_str) == Some(gwt::seat_host::SEAT_HOST_ARG) {
+        return run_seat_host();
+    }
+    // Issue #9051: this process serves the whole terminal, not one project.
+    if argv.get(1).map(String::as_str) == Some(gwt::terminal_gwtd::TERMINAL_GWTD_ARG) {
+        return match gwt::terminal_gwtd::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("terminal gwtd failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    gwt::seat_host::follow_moved_runtime_state();
     match argv.get(1).map(String::as_str) {
         Some("-V" | "--version" | "version") => {
             println!("gwtd {}", env!("CARGO_PKG_VERSION"));
@@ -106,6 +136,12 @@ fn main() -> ExitCode {
         }
     }
 
+    // github-identity-separation FR-010: a project whose agents have their own
+    // GitHub Apps writes with them from here on.
+    if let Ok(root) = std::env::current_dir() {
+        gwt::github_apps::identity::install(root);
+    }
+
     let code = match argv.get(1).map(String::as_str) {
         None => run_json_envelope_cli(&argv),
         Some(_) if is_allowed_argv_exception(&argv) => {
@@ -147,12 +183,20 @@ fn format_global_help() -> String {
 /// family this table has not described yet (Issue #7522).
 const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ("issue", "Manage GitHub Issues and SPEC sections"),
+    (
+        "scheduler",
+        "Run the queued Issues in the order the PM decides",
+    ),
     ("pr", "Manage pull requests, reviews, checks, threads"),
     (
         "actions",
         "Read logs, re-run failures, and cancel GitHub Actions runs",
     ),
     ("board", "Read/write the coordination Board (SPEC-1974)"),
+    (
+        "handover",
+        "Read the conversation a Session took over, and leave notes for the next",
+    ),
     ("hook", "Dispatch Claude Code / Codex hook events"),
     ("index", "Manage the local search index"),
     (
@@ -206,12 +250,18 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ("fleet", "Inventory agent processes and dispose of orphans"),
     ("github", "Read the GitHub API budget"),
     ("intake", "Record an intake session outcome (SPEC-3248)"),
+    ("metrics", "Read today's landed work from the running gwt"),
     (
         "project",
         "Read or choose the project execution environment",
     ),
     ("release", "Release status, metadata, and update deferral"),
     ("repository", "Repository settings and required checks"),
+    (
+        "settings",
+        "Read and change the running gwt's settings (registered PM)",
+    ),
+    ("usage", "Refresh AI tool usage in the running gwt"),
     ("verify", "Plan and run recorded verification"),
     ("workflow", "Workflow policy bypass mode"),
     ("worktree", "Reclaim worktree build artifacts"),
@@ -264,6 +314,7 @@ fn format_undescribed_family_help(family: &str) -> String {
 fn described_family_help(family: &str) -> Option<String> {
     match family {
         "issue" => Some(format_issue_help()),
+        "scheduler" => Some(format_scheduler_help()),
         "pr" => Some(format_pr_help()),
         "actions" => Some(format_actions_help()),
         "board" => Some(format_board_help()),
@@ -347,8 +398,8 @@ fn format_workspace_help() -> String {
         "  agent_session                          Defaults to GWT_SESSION_ID when omitted",
         "  ids                                    Scope work_prune/projection_prune to these ids",
         "  work_id                                Existing Work for work_repair",
-        "  dry_run                                work_prune/work_repair default to dry-run;",
-        "                                         pass false to apply",
+        "  dry_run                                work_prune/projection_prune/work_repair default",
+        "                                         to dry-run; pass false to apply",
         "",
         "Resolving an ambiguous execution container:",
         "  1. workspace.candidates                List the Works on this container",
@@ -397,6 +448,7 @@ fn format_daemon_help() -> String {
         "Operations:",
         "  daemon.start                            Bootstrap and serve the runtime daemon",
         "  daemon.status                           Probe the daemon endpoint",
+        "  daemon.stop_seats                        End every agent that runs in a seat host",
         "  daemon.subscribe                         Subscribe to daemon broadcast channels",
         "",
         "Key params:",
@@ -438,15 +490,6 @@ fn format_issue_help() -> String {
         "  issue.spec.repair | issue.spec.rename | issue.spec.audit",
         "  issue.spec.lint | issue.spec.inspection.complete",
         "  issue.cache.repair",
-        "  issue.monitor.status | issue.monitor.priority.move",
-        "  issue.monitor.priority.set | issue.monitor.config.set",
-        "  issue.monitor.profiles | issue.monitor.profiles.set",
-        "  issue.monitor.launch_now | issue.monitor.stop",
-        "  issue.monitor.failover | issue.monitor.requeue",
-        "  issue.monitor.questions | issue.monitor.question.answer",
-        "  issue.monitor.wait | issue.monitor.wait.invalidate",
-        "  issue.monitor.quota_hold.list | issue.monitor.quota_hold.clear",
-        "  issue.monitor.reconcile | issue.monitor.release_idle",
         "",
         "Key params:",
         "  number, title, section, body, labels, refresh",
@@ -469,22 +512,48 @@ fn format_issue_help() -> String {
         "                                        finding. issue.spec.inspection.complete then",
         "                                        checks the GitHub-entity readback per section",
         "                                        and refuses undisposed critical findings",
+        "",
+    ]
+    .join("\n")
+}
+
+fn format_scheduler_help() -> String {
+    [
+        "scheduler.* — Run the queued Issues in the order the PM decides.",
+        "",
+        "Usage:",
+        "  gwtd <<'JSON'",
+        "  {\"schema_version\":1,\"operation\":\"scheduler.status\",\"params\":{}}",
+        "  JSON",
+        "",
+        "Operations:",
+        "  scheduler.status | scheduler.priority.move",
+        "  scheduler.priority.set | scheduler.config.set",
+        "  scheduler.profiles | scheduler.profiles.set",
+        "  scheduler.launch_now | scheduler.stop",
+        "  scheduler.failover | scheduler.requeue",
+        "  scheduler.questions | scheduler.question.answer",
+        "  scheduler.wait | scheduler.wait.invalidate",
+        "  scheduler.quota_hold.list | scheduler.quota_hold.clear",
+        "  scheduler.reconcile | scheduler.release_idle",
+        "",
+        "Key params:",
         "  project_root                          Optional Issues project scope",
         "  number, position                      Move one priority (head or numeric index)",
-        "  reason, claim_id, delivery_id, window_id  issue.monitor.stop identity + audit",
-        "  number, reason                        issue.monitor.requeue releases a dead",
+        "  reason, claim_id, delivery_id, window_id  scheduler.stop identity + audit",
+        "  number, reason                        scheduler.requeue releases a dead",
         "                                        agent_failed / launch_failed hold, or a",
         "                                        daemon-reported blocked_by_claim hold",
-        "  reason, resume_condition, clear       issue.monitor.wait declares that the",
+        "  reason, resume_condition, clear       scheduler.wait declares that the",
         "                                        current launch is waiting (stuck detection",
         "                                        pauses, max 3h); clear=true when resumed",
-        "  number, reason, by?                   issue.monitor.wait.invalidate: the PM",
+        "  number, reason, by?                   scheduler.wait.invalidate: the PM",
         "                                        voids a wait whose condition no longer",
         "                                        holds; stuck detection resumes next scan",
-        "  provider, reason                      issue.monitor.quota_hold.clear releases a",
+        "  provider, reason                      scheduler.quota_hold.clear releases a",
         "                                        provider-wide quota hold (e.g. codex / claude;",
         "                                        any agent id the hold is keyed by)",
-        "  number?, dry_run                      issue.monitor.release_idle frees the slots",
+        "  number?, dry_run                      scheduler.release_idle frees the slots",
         "                                        of idle windows (review verdict published /",
         "                                        settled execution / dead binding) and closes",
         "                                        their panes; dry_run reports only",
@@ -591,10 +660,15 @@ fn format_board_help() -> String {
         "Operations:",
         "  board.show                              Print the Board snapshot",
         "  board.post                              Append a Board entry",
+        "  board.sync                              Exchange posts with GitHub Discussions now",
         "",
         "Key params:",
         "  kind, body, title, topics, owners, targets, mentions, parent, broadcast",
         "  resolves                                 Blocked entry id(s) this post closes",
+        "  discussion                               How a question or disagreement moves on, e.g.",
+        "    {\"type\":\"close_question\",\"question_id\":\"...\",\"ending\":\"resolved\",\"evidence\":[\"...\"]}",
+        "  discussion:true, owner                   board.show: open questions and disagreements",
+        "  retry:true                               board.sync: also resend posts given up on",
         "  workspace, all, limit                    board.show filters; latest 20 by default",
         "  all:true removes the default cap; explicit limit always wins (0 is empty).",
         "  Provider retention still applies. Unknown board.show params are rejected.",
@@ -608,7 +682,7 @@ fn format_board_help() -> String {
         "",
         "A `blocked` post is an unblock request to the PM and must state 事象 / 原因 /",
         "依頼 / 再開条件 (or Symptom / Cause / Request / Resume), one per line. It is",
-        "mirrored onto the owning Issue and lands that Issue in issue.monitor.status",
+        "mirrored onto the owning Issue and lands that Issue in scheduler.status",
         "needs_human until a later post names its entry id in params.resolves.",
         "",
     ]
@@ -915,6 +989,17 @@ fn format_pm_help() -> String {
         "  pm.message.send Deliver text to an authorized live agent pane in this project.",
         "               PM principal only. Params: id, text (operation_id to replay a delivery).",
         "               Use it instead of pane.send, which is self-only.",
+        "               reply_required=true asks the agent to answer within 15 minutes;",
+        "               reply_timeout_seconds (60..86400) sets another limit.",
+        "               replaces=<operation_id> withdraws that undelivered message first.",
+        "  pm.message.read Read sent messages: delivery, reply, overdue (read-only).",
+        "               Params: operation_id for one, or state (all, undelivered, awaiting_reply,",
+        "               overdue) and limit (1..100; default 20). Newest first.",
+        "  pm.message.reply Answer a PM message. Only the agent it was sent to.",
+        "               Required: operation_id, outcome (accepted, refused, completed).",
+        "               refused needs reason. A missing reply blocks nothing.",
+        "  pm.message.cancel Withdraw a message its agent has not taken up (registered PM).",
+        "               Required: operation_id, reason. A delivered message is refused.",
         "  pm.peer.send Send request/reply/notice to another live project's PM.",
         "               Requires this project's registered PM. Params: project (absolute path),",
         "               kind, text, reply_to (required for reply), timeout_seconds (1..86400; default 900).",
@@ -923,12 +1008,16 @@ fn format_pm_help() -> String {
         "  pm.agent.add Register one member in the shared Agent roster.",
         "               Required: name (unique display name), agent_id (coding tool).",
         "               The current project's registered PM receives the new member and its ID.",
-        "               Use issue.monitor.profiles.set to select the member for Issues launches.",
+        "               Use scheduler.profiles.set to select the member for Issues launches.",
         "  pm.plan.status Read the stored typed planning snapshot (read-only, ownerless-safe).",
         "                 Params must be empty; no derived health or WIP projections.",
-        "  pm.plan.apply Upsert one typed planning record (registered PM only).",
+        "                 Returns the 5 newest change receipts; older_audit_receipts says whether more exist.",
+        "  pm.plan.receipts Read the receipts of past planning changes, newest first (read-only).",
+        "                 Params: limit (1..200; default 50), before_revision (next_before_revision of a page).",
+        "  pm.plan.apply Create, replace or delete one typed planning record (registered PM only).",
         "                Required: action {kind, value}, expected_revision, reason, idempotency_key.",
         "                kind: goal|milestone|risk|decision|policy|recurring|link; link uses RoadmapItem.",
+        "                kind=delete takes value {kind, id}; a record that a link still references is refused.",
         "                reason and idempotency_key must be nonempty. Exact retries return the receipt.",
         "                No project_root, path, or actor override; the current PM supplies authority.",
         "  pm.status    Report the per-project PM registration, auto-start setting,",
@@ -945,7 +1034,11 @@ fn format_pm_help() -> String {
         "               Required: original (the latest human message), decision create|update|none|declined.",
         "               create: title, summary (new gwt-theme Issue). update: number, note (comment).",
         "               none/declined: reason (nothing is written to GitHub). Settles the turn's theme gate.",
-        "  pm.theme.list Read the project's themes (number, title, summary, url; read-only).",
+        "  pm.theme.list Read the project's themes and the issues under them (read-only).",
+        "  pm.theme.link Put an existing Issue under a theme (registered PM only).",
+        "               Required: theme, issue. from: the theme it moves out of.",
+        "  pm.theme.unlink Take an Issue out from under a theme (registered PM only).",
+        "               Required: theme, issue. The Issue itself stays as it is.",
         "  pm.stop      Clear a PM registration in this repository and mark its",
         "               Session unrestorable. Only a registered PM of the same",
         "               repository may call it; `session_id` defaults to the",
@@ -1243,15 +1336,7 @@ fn load_remote_pairs(repo_path: &std::path::Path) -> Vec<(String, String)> {
 }
 
 fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
-    if let Some(rest) = url.strip_prefix("git@github.com:") {
-        return parse_owner_repo(rest.trim_end_matches(".git"));
-    }
-    for prefix in ["https://github.com/", "http://github.com/"] {
-        if let Some(rest) = url.strip_prefix(prefix) {
-            return parse_owner_repo(rest.trim_end_matches(".git").trim_end_matches('/'));
-        }
-    }
-    None
+    gwt::issue_monitor_worker::parse_github_remote_url(url)
 }
 
 fn parse_owner_repo(value: &str) -> Option<(String, String)> {
@@ -1267,6 +1352,26 @@ fn parse_owner_repo(value: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_remotes_are_read_in_every_https_and_ssh_form() {
+        for url in [
+            "https://github.com/owner/repo.git",
+            "http://github.com/owner/repo/",
+            "git@github.com:owner/repo.git",
+            "ssh://git@github.com/owner/repo.git",
+        ] {
+            assert_eq!(
+                parse_github_remote_url(url),
+                Some(("owner".to_string(), "repo".to_string())),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            parse_github_remote_url("ssh://git@example.com/owner/repo.git"),
+            None
+        );
+    }
 
     #[test]
     fn search_json_uses_local_env_without_eager_repository_cache_resolution() {
@@ -1688,6 +1793,7 @@ mod tests {
         let help = format_board_help();
         for expected in [
             "resolves",
+            "discussion",
             "事象",
             "原因",
             "依頼",
@@ -1707,6 +1813,8 @@ mod tests {
         for expected in [
             "pm.plan.status",
             "pm.plan.apply",
+            "pm.plan.receipts",
+            "kind=delete",
             "expected_revision",
             "idempotency_key",
             "goal|milestone|risk|decision|policy|recurring|link",
@@ -1738,38 +1846,38 @@ mod tests {
     }
 
     #[test]
-    fn format_issue_help_documents_issue_monitor_queue_operations() {
-        let help = format_issue_help();
+    fn scheduler_help_documents_its_queue_operations() {
+        let help = format_scheduler_help();
         for expected in [
-            "issue.monitor.status",
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
+            "scheduler.status",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
             // SPEC #3914 FR-011: the launch candidate pool.
-            "issue.monitor.profiles",
-            "issue.monitor.profiles.set",
-            "issue.monitor.launch_now",
-            "issue.monitor.stop",
-            "issue.monitor.failover",
+            "scheduler.profiles",
+            "scheduler.profiles.set",
+            "scheduler.launch_now",
+            "scheduler.stop",
+            "scheduler.failover",
             // Issue #3645 / #3628: the only recovery for a row with no live
             // launch. If it is not discoverable here, the operator falls back
             // to hand-editing the state file, which is the bug.
-            "issue.monitor.requeue",
+            "scheduler.requeue",
             // Issue #4084: the manual half of idle-window release.
-            "issue.monitor.release_idle",
+            "scheduler.release_idle",
             // Issue #3844: the only way a waiting agent can tell the monitor it
             // is waiting rather than stuck.
-            "issue.monitor.wait",
+            "scheduler.wait",
             // Issue #4286: the only way the PM can void a wait whose condition
             // its ruling removed, short of waiting out the 3h cap.
-            "issue.monitor.wait.invalidate",
+            "scheduler.wait.invalidate",
             // Issue #3923: the only release for a provider-wide quota hold.
-            "issue.monitor.quota_hold.list",
-            "issue.monitor.quota_hold.clear",
+            "scheduler.quota_hold.list",
+            "scheduler.quota_hold.clear",
             // Issue #3883 AC-6: the only recovery for launches that are still
             // running but no longer tracked. Undiscoverable here means the
             // operator hand-edits the state file, which is the bug.
-            "issue.monitor.reconcile",
+            "scheduler.reconcile",
             // Issue #3923 AC-5: the PM's CLI route off a held provider.
             "launch_agent",
             "project_root",
@@ -1781,7 +1889,7 @@ mod tests {
         ] {
             assert!(
                 help.contains(expected),
-                "issue help must document {expected}. help:\n{help}"
+                "scheduler help must document {expected}. help:\n{help}"
             );
         }
     }

@@ -14,10 +14,12 @@ pub mod custom;
 pub mod detect;
 pub mod environment;
 pub mod launch;
+pub mod model_connection;
 pub mod permission_mode;
 pub mod prepare;
 pub mod presets;
 pub mod runtime_gc;
+pub mod runtime_takeover;
 pub mod session;
 mod session_bridge;
 pub mod session_ledger;
@@ -39,7 +41,8 @@ pub use audit::{
 };
 pub use backend::{AgentBackendProfile, BuiltinAgentId};
 pub use backend_store::{
-    add_backend, delete_backend, load_backends_for_agent, save_backends_for_agent, update_backend,
+    add_backend, delete_backend, edit_backends_for_agent, load_backends_for_agent,
+    save_backends_for_agent, update_backend,
 };
 pub use claude_capabilities::{
     claude_capability_snapshot, claude_ultracode_supported, claude_workflows_enabled,
@@ -57,6 +60,7 @@ pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
     AgentLaunchBuilder, CodexSpeed, ExecutionLaunchIntent, LaunchConfig,
     ManualLaunchRuntimeEvidence, ManualLaunchRuntimeProof, ManualLaunchSuccessorPredecessor,
+    HERMES_INITIAL_PROMPT_ENV,
 };
 pub use permission_mode::{
     decide as decide_permission_mode, provider_key, provider_skip_mapping,
@@ -65,9 +69,10 @@ pub use permission_mode::{
     ProviderSkipMapping,
 };
 pub use prepare::{
-    branch_worktree_path, check_codex_config, hook_forward_url_for_launch_runtime,
-    install_launch_gwt_bin_env, install_launch_gwt_bin_env_with_lookup,
-    is_codex_config_preflight_failure, is_transient_launch_failure, missing_launcher_binary_detail,
+    branch_worktree_path, check_codex_config, check_idle_host_runner_health,
+    docker_bundle_target_arch, hook_forward_url_for_launch_runtime, install_launch_gwt_bin_env,
+    install_launch_gwt_bin_env_with_lookup, is_codex_config_preflight_failure,
+    is_transient_launch_failure, missing_launcher_binary_detail,
     pane_websocket_url_for_launch_runtime, prepare_agent_launch,
     resolve_host_runner_health_checked, resolve_host_runner_health_checked_with_probe,
     resolve_launch_worktree, resolve_launch_worktree_request, resolve_public_gwt_bin_with_lookup,
@@ -107,17 +112,19 @@ pub use session::{
     validate_session_id_path_component, with_session_lease, with_session_lease_wait,
     with_session_path_lease, with_session_path_lease_wait, AccountSwitch, AccountSwitchReason,
     AgentSessionHistoryEntry, DockerRuntimeBinding, ExecutionAccount, ExecutionBindingIdentity,
-    PendingDiscussionResume, Session, SessionActiveLaunchHandshake, SessionActiveLaunchPhase,
-    SessionExecutionBinding, SessionExecutionIdentity, SessionExitReceipt, SessionLaunchOrigin,
-    SessionManualHandoffFence, SessionPathLeases, SessionPathState, SessionRuntimeState,
-    SessionSnapshotUpdateOutcome, ToolRuntimeProvenance, ToolRuntimeResolutionReason,
-    ToolRuntimeRunnerKind, EXECUTION_BINDING_OWNER_MISMATCH, GWT_BIN_PATH_ENV,
-    GWT_CONTINUE_WORK_READY_NONCE_ENV, GWT_HOOK_FORWARD_TOKEN_ENV, GWT_HOOK_FORWARD_URL_ENV,
-    GWT_PANE_WS_URL_ENV, GWT_SESSION_ID_ENV, GWT_SESSION_RUNTIME_PATH_ENV,
+    ModelSubstitution, PendingDiscussionResume, Session, SessionActiveLaunchHandshake,
+    SessionActiveLaunchPhase, SessionExecutionBinding, SessionExecutionIdentity,
+    SessionExitReceipt, SessionLaunchOrigin, SessionManualHandoffFence, SessionPathLeases,
+    SessionPathState, SessionRuntimeState, SessionSnapshotUpdateOutcome, ToolRuntimeProvenance,
+    ToolRuntimeResolutionReason, ToolRuntimeRunnerKind, EXECUTION_BINDING_OWNER_MISMATCH,
+    GWT_BIN_PATH_ENV, GWT_CONTINUE_WORK_READY_NONCE_ENV, GWT_HOOK_FORWARD_TOKEN_ENV,
+    GWT_HOOK_FORWARD_URL_ENV, GWT_PANE_WS_URL_ENV, GWT_SESSION_ID_ENV,
+    GWT_SESSION_RUNTIME_PATH_ENV,
 };
 pub use store::{
-    load_custom_agents_from_path, load_stored_custom_agents_from_path,
-    save_stored_custom_agents_to_path, StoredCustomAgent, DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
+    edit_stored_custom_agents_at_path, load_custom_agents_from_path,
+    load_stored_custom_agents_from_path, save_stored_custom_agents_to_path, StoredCustomAgent,
+    DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
 };
 pub use types::{
     builtin_agent_descriptor_for_command, builtin_agent_descriptors, resolve_agent_id, AgentColor,

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{io, path::Path};
 
+pub(super) mod administration;
 mod delegated;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,15 +218,15 @@ pub(super) fn run<E: CliEnv>(
         || super::pm::ambient_session_id().is_some())
         && !super::pm::caller_is_registered_pm(&repo)
     {
-        return Err(super::io_as_api_error(io::Error::new(io::ErrorKind::PermissionDenied,
+        return Err(SpecOpsError::LocalIo(io::Error::new(io::ErrorKind::PermissionDenied,
             "permission_stage=instruction_or_approval: this operation requires the registered repository PM; implementation agents cannot exercise PM authority")));
     }
     let result = match command {
         PmAuthorizationCommand::Status => {
-            json!({"permission_stage":"instruction_or_approval","approvals":authority::approvals(&repo).map_err(super::io_as_api_error)?,"audit_path":authority::audit_path(&repo)})
+            json!({"permission_stage":"instruction_or_approval","approvals":authority::approvals(&repo).map_err(SpecOpsError::LocalIo)?,"audit_path":authority::audit_path(&repo)})
         }
         PmAuthorizationCommand::Revoke { id } => {
-            authority::revoke(&repo, &id).map_err(super::io_as_api_error)?;
+            authority::revoke(&repo, &id).map_err(SpecOpsError::LocalIo)?;
             json!({"revoked":id})
         }
         PmAuthorizationCommand::Execute {
@@ -235,7 +236,7 @@ pub(super) fn run<E: CliEnv>(
             if delegated::supports(&intent.operation) {
                 return delegated::run(env, &repo, &intent, &authorization, out);
             }
-            execute(env, &repo, &intent, &authorization).map_err(super::io_as_api_error)?
+            execute(env, &repo, &intent, &authorization).map_err(SpecOpsError::LocalIo)?
         }
     };
     out.push_str(&serde_json::to_string(&result).map_err(super::serde_as_api_error)?);
@@ -253,23 +254,7 @@ fn read_board(repo: &Path) -> io::Result<gwt_config::ProjectBoardConfig> {
     }
 }
 fn board_snapshot(config: &gwt_config::ProjectBoardConfig) -> Value {
-    json!({"provider":config.provider.unwrap_or_else(crate::board_provider::current_kind).as_str(),"github_discussion":config.github_discussion})
-}
-
-fn require_local_board(
-    config: &gwt_config::ProjectBoardConfig,
-    switch_to_local: bool,
-) -> io::Result<()> {
-    if !switch_to_local
-        && config
-            .provider
-            .unwrap_or_else(crate::board_provider::current_kind)
-            != gwt_config::board_config::BoardProviderKind::Local
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "GitHub Discussion sync requires Local Board provider; retry discussion.create with sync_board:true,board_provider:local or board.config.set with provider:local under matching scoped authority"));
-    }
-    Ok(())
+    json!({"provider":"local","github_discussion":config.github_discussion})
 }
 
 fn bind_board(
@@ -278,7 +263,6 @@ fn bind_board(
     name: String,
     number: u64,
     category: Option<String>,
-    switch_to_local: bool,
 ) -> io::Result<Value> {
     let work_dir = gwt_core::paths::gwt_repo_local_work_dir(repo);
     let lock_path = gwt_core::paths::gwt_project_dir_for_repo_path(repo)
@@ -287,10 +271,6 @@ fn bind_board(
     std::fs::create_dir_all(&work_dir)?;
     let _lock = gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "Board binding")?;
     let mut config = read_board(repo)?;
-    require_local_board(&config, switch_to_local)?;
-    if switch_to_local {
-        config.provider = Some(gwt_config::board_config::BoardProviderKind::Local);
-    }
     config.github_discussion = Some(gwt_config::board_config::GitHubDiscussionConfig {
         owner,
         repo: name,
@@ -429,6 +409,7 @@ fn execute<E: CliEnv>(
     authorization: &Authorization,
 ) -> io::Result<Value> {
     validate(intent)?;
+    administration::require_delegated(env, intent)?;
     if matches!(
         intent.operation.as_str(),
         "actions.release_policy.add"
@@ -464,21 +445,7 @@ fn execute<E: CliEnv>(
         | "repository.branch_protection.update" => {
             env.pm_settings_snapshot(&intent.operation, &intent.params)?
         }
-        "discussion.create" | "board.config.set" => {
-            let config = read_board(repo)?;
-            if intent.operation == "board.config.set" {
-                require_local_board(
-                    &config,
-                    decode::<BindingInput>(&intent.params)?.provider.is_some(),
-                )?;
-            } else {
-                let p: DiscussionInput = decode(&intent.params)?;
-                if p.sync_board {
-                    require_local_board(&config, p.board_provider.is_some())?;
-                }
-            }
-            board_snapshot(&config)
-        }
+        "discussion.create" | "board.config.set" => board_snapshot(&read_board(repo)?),
         _ => unreachable!(),
     };
     if intent.operation == "pr.auto_merge.enable" {
@@ -501,14 +468,7 @@ fn execute<E: CliEnv>(
         "board.config.set" => {
             let p: BindingInput = decode(&intent.params)?;
             let (owner, name) = coordinates.clone().expect("repo preflight");
-            bind_board(
-                repo,
-                owner,
-                name,
-                p.github_discussion,
-                p.category,
-                p.provider.is_some(),
-            )
+            bind_board(repo, owner, name, p.github_discussion, p.category)
         }
         "discussion.create" => {
             let p: DiscussionInput = decode(&intent.params)?;
@@ -517,14 +477,7 @@ fn execute<E: CliEnv>(
                 json!({"id":discussion.id,"number":discussion.number,"url":discussion.url});
             let binding = if p.sync_board {
                 let (owner, name) = coordinates.clone().expect("repo preflight");
-                match bind_board(
-                    repo,
-                    owner,
-                    name,
-                    discussion.number,
-                    Some(p.category),
-                    p.board_provider.is_some(),
-                ) {
+                match bind_board(repo, owner, name, discussion.number, Some(p.category)) {
                     Ok(binding) => json!({"status":"bound","binding":binding}),
                     Err(error) => {
                         json!({"status":"failed","reason":error.to_string(),"recovery_operation":"board.config.set","github_discussion":discussion.number})
@@ -936,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn board_sync_requires_local_provider_before_creating_a_discussion() {
+    fn a_saved_teams_choice_does_not_stop_the_discussion_sync() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let _env_lock = crate::env_test_lock()
@@ -952,7 +905,7 @@ mod tests {
         )
         .unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        let mut intent = OperationIntent {
+        let intent = OperationIntent {
             operation: "discussion.create".into(),
             params: json!({"title":"Coordination","body":"Board updates","category":"General","sync_board":true}),
         };
@@ -962,20 +915,6 @@ mod tests {
         env.stdin = json!({"operation":intent.operation,"params":{
             "title":"Coordination","body":"Board updates","category":"General","sync_board":true,"approval_id":approval.id
         }}).to_string();
-        assert_ne!(crate::cli::json_envelope::dispatch(&mut env, "gwtd"), 0);
-        assert!(env.discussion_create_call_log.is_empty());
-        intent.params["board_provider"] = "local".into();
-        let approval = pm_authorization::record_approval(
-            &repo,
-            &intent,
-            "Switch project Board to Local",
-            "Restore Teams",
-            false,
-        )
-        .unwrap();
-        let mut params = intent.params.clone();
-        params["approval_id"] = approval.id.into();
-        env.stdin = json!({"operation":intent.operation,"params":params}).to_string();
         assert_eq!(
             crate::cli::json_envelope::dispatch(&mut env, "gwtd"),
             0,
@@ -985,7 +924,8 @@ mod tests {
         let config = gwt_config::ProjectBoardConfig::load_from_work_dir(&work);
         assert_eq!(
             config.provider,
-            Some(gwt_config::board_config::BoardProviderKind::Local)
+            Some(gwt_config::board_config::BoardProviderKind::Teams),
+            "the saved choice stays as it was"
         );
         assert_eq!(config.channel.as_deref(), Some("existing"));
         assert_eq!(config.github_discussion.unwrap().number, 17);
@@ -1093,10 +1033,11 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let _session = registered_pm(&repo);
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        env.required_checks = json!({"strict":false,"checks":[{"context":"Rust","app_id":7},{"context":"Old","app_id":null}]});
+        env.isolated_administration = true;
+        env.required_checks = json!({"strict":false,"checks":[{"context":"Rust","app_id":7}]});
         let intent = OperationIntent {
             operation: "repository.required_checks.update".into(),
-            params: json!({"branch":"develop","add":["Test (Frontend + WebView E2E)"],"remove":["Old"]}),
+            params: json!({"branch":"develop","add":["Test (Frontend + WebView E2E)"]}),
         };
         let approval = pm_authorization::record_approval(
             &repo,
@@ -1130,7 +1071,7 @@ mod tests {
             "Test (Frontend + WebView E2E)"
         );
         let audit = std::fs::read_to_string(pm_authorization::audit_path(&repo)).unwrap();
-        assert!(audit.contains("Old") && audit.contains("Frontend"));
+        assert!(audit.contains("Rust") && audit.contains("Frontend"));
         env.stdin =
             json!({"operation":intent.operation,"params":{"branch":"feature","add":["Other"]}})
                 .to_string();

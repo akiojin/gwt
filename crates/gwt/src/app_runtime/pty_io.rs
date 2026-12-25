@@ -471,6 +471,7 @@ impl AppRuntime {
                     window_id: Some(id.into()),
                     error: Some(error),
                     request_id: *request_id,
+                    message_id: None,
                 },
             )];
         }
@@ -830,6 +831,7 @@ impl AppRuntime {
         } = &kind
         {
             self.settle_decision_answer(*request_id, result.is_ok());
+            self.settle_pm_delivery(*request_id, result.is_ok());
         }
         let observation = match result {
             Err(error) => {
@@ -875,6 +877,7 @@ impl AppRuntime {
                     window_id: Some(id.clone()),
                     error: None,
                     request_id,
+                    message_id: None,
                 },
             )],
             super::RemoteRuntimeCommandKind::Stop => {
@@ -937,6 +940,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some(format!("no pane bound to session {session_id}")),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
@@ -971,6 +975,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some("no pane bound to this project session".into()),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
@@ -1014,6 +1019,11 @@ impl AppRuntime {
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return self.remote_command_refusal(id, &kind, "no remote pane is installed".into());
         };
+        // An ended program can leave the page reporting the pointer. There is
+        // nobody to tell, and nobody typed anything that was lost.
+        if runtime.exit_confirmed && gwt_terminal::pty::is_terminal_report(data.as_bytes()) {
+            return Vec::new();
+        }
         // A scheduling hint only. The project owner rechecks its physical
         // composer before every wake and repairs this cache after input ACK.
         for byte in data.bytes() {

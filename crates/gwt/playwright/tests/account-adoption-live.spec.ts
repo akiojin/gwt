@@ -61,18 +61,15 @@ if (process.argv.includes('--version') || process.argv.includes('-V')) {
 
     const surface = page.locator(".exec-env");
     const openEnvironments = () => page.locator(".project-bar").getByRole("button", { name: "Environments" }).click();
-    const grok = surface.locator('[data-environment="grok"][data-kind="set"]');
+    const grok = surface.locator('[data-environment="grok"]');
     await openEnvironments();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(grok.getByRole("heading", { name: "Grok Build 1" })).toBeVisible();
-    await expect(grok).toContainText("Not on any project's list");
+    await expect(grok.getByRole("button", { name: "Details for Grok Build 1" })).toBeVisible();
     await expect(surface.locator("[data-environment]")).toHaveCount(1);
     await info.attach("adopted Grok execution environment", { body: await surface.screenshot(), contentType: "image/png" });
 
     await surface.getByRole("button", { name: "Add an execution environment" }).click();
-    const accounts = surface.getByRole("combobox", { name: "Account", exact: true });
-    await expect(accounts).toHaveValue("grok");
-    await expect(accounts.locator("option")).toHaveText(["Grok Build 1"]);
+    await expect(surface.getByRole("group", { name: "Tool" }).getByRole("radio", { name: /^Grok Build/ })).toBeVisible();
 
     await page.reload();
     await openEnvironments();

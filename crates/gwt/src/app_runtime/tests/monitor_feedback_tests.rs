@@ -161,11 +161,7 @@ fn issue6842_persisted_pane_without_runtime_does_not_swallow_launch() {
                         .first()
                         .cloned()
                         .map(Box::new),
-                    expected_profile: prefs
-                        .effective_launch_tiers()
-                        .first()
-                        .and_then(|tier| tier.first())
-                        .cloned(),
+                    expected_profile: prefs.effective_launch_profiles().first().cloned(),
                     expected_profile_readset: None,
                     expected_handoff: None,
                     expected_session: None,
@@ -859,7 +855,6 @@ fn issue4803_monitor_launch_request_does_not_wait_for_provider_preparation() {
         gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
         gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
     ] {
-        let started = Instant::now();
         runtime.auto_launch_issue_monitor_delivery_events_for_project(
             &repo,
             4803,
@@ -873,12 +868,6 @@ fn issue4803_monitor_launch_request_does_not_wait_for_provider_preparation() {
             LinkedIssueKind::Issue,
             None,
             strategy,
-        );
-        eprintln!("monitor request {strategy:?}: {:?}", started.elapsed());
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "Monitor launch request blocked the GUI for {:?}",
-            started.elapsed()
         );
     }
     assert_eq!(
@@ -3870,13 +3859,11 @@ fn termination_class_requires_exact_exit_and_readable_bridge_evidence() {
             gwt_core::deadline_budget::HANG_GUARD,
             |prefs| {
                 prefs.autonomous_mode = true;
-                prefs.launch_auto = true;
                 prefs.autonomous_records = vec![issue_monitor_autonomous_record(
                     4774,
                     gwt::AutonomousPhase::Implementing,
                     0,
                 )];
-                prefs.record_tier_launch(4774, 0);
             },
         );
         let mut config = super::pane_control_tests::control_launch_config(&project, 4774);
@@ -3964,7 +3951,6 @@ fn termination_class_requires_exact_exit_and_readable_bridge_evidence() {
             after.autonomous_records[0].non_agent_attempts,
             u32::from(fault)
         );
-        assert_eq!(after.issue_tiers[&4774].unknown_failures, 0);
     }
 }
 

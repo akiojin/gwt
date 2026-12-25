@@ -124,13 +124,13 @@ test.describe("Issue #4249 PM update settings", () => {
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await setPreference(true, enable.id);
         await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", {
-          detail: { section: "system" },
+          detail: { section: "general" },
         })));
         const settings = page.locator('.workspace-window[data-preset="settings"]');
-        const system = settings.locator('[data-settings-panel="system"]');
-        const toggle = system.getByLabel("Auto-apply updates", { exact: true });
-        const status = system.locator("[data-update-settings-status]");
-        await expect(system).toBeVisible();
+        const general = settings.locator('[data-settings-panel="general"]');
+        const toggle = general.getByLabel("Auto-apply updates", { exact: true });
+        const status = general.locator("[data-update-settings-status]");
+        await expect(general).toBeVisible();
         await expect(toggle).toBeEnabled();
         await expect(toggle).toBeChecked();
         await expect(status).toContainText("Saved: On · Effective: On");

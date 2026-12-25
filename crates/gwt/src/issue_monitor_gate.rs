@@ -154,6 +154,26 @@ pub struct AcceptanceSnapshot {
 }
 
 impl AcceptanceSnapshot {
+    /// The snapshot of an Issue whose criteria read `texts`.
+    pub(crate) fn of(texts: &[(String, String)]) -> Self {
+        Self {
+            ids: texts.iter().map(|(id, _)| id.clone()).collect(),
+            criterion_texts: Some(texts.to_vec()),
+            visual_surface: texts.iter().any(|(_, text)| has_tag(text, "visual")),
+        }
+    }
+
+    /// The criteria an independent review of the source can judge: not the
+    /// owner's, and not a measurement.
+    pub(crate) fn reviewed_ids(&self) -> Vec<String> {
+        self.criterion_texts
+            .iter()
+            .flatten()
+            .filter(|(_, text)| criterion_proof(text) == CriterionProof::ChecksAndReview)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Issue #7954: externally verified ids of the launch snapshot. A legacy
     /// snapshot without criterion text defers nothing (fail-closed).
     pub fn external_verification_ids(&self) -> Vec<String> {
@@ -234,7 +254,7 @@ fn external_verification_ids(ids: &[String], texts: &[(String, String)]) -> Vec<
 /// Heading lines (case-insensitive, trimmed of leading `#`/spaces) that open the
 /// structured acceptance-criteria block. Japanese entries are stored in the
 /// okurigana-less spelling `heading_text` normalizes to.
-pub(crate) const ACCEPTANCE_HEADINGS: &[&str] = &[
+const ACCEPTANCE_HEADINGS: &[&str] = &[
     "acceptance criteria",
     "受入基準",
     "受入条件",
@@ -247,7 +267,7 @@ pub(crate) const ACCEPTANCE_HEADINGS: &[&str] = &[
 /// Issue #7359: the matching form folds the okurigana variants of 受け入れ
 /// (`受け入れ` / `受入れ` / `受け入` / `受入`) into `受入`, so `## 受入条件`
 /// opens the block exactly like `## 受け入れ条件`.
-pub(crate) fn heading_text(line: &str) -> Option<(String, String)> {
+fn heading_text(line: &str) -> Option<(String, String)> {
     let trimmed = line.trim_start();
     if !trimmed.starts_with('#') {
         return None;
@@ -259,6 +279,43 @@ pub(crate) fn heading_text(line: &str) -> Option<(String, String)> {
         .replace("受入れ", "受入")
         .replace("受け入", "受入");
     Some((matching, written.to_string()))
+}
+
+/// Whether a line belongs to the acceptance-criteria block. The one place that
+/// knows where the block starts and ends, for every reader of it.
+///
+/// A recognized heading opens the block. A heading below it groups criteria and
+/// stays inside; one on its level or above closes it.
+#[derive(Debug, Default)]
+pub(crate) struct AcceptanceBlock {
+    opened_at: Option<usize>,
+}
+
+impl AcceptanceBlock {
+    pub(crate) fn is_open(&self) -> bool {
+        self.opened_at.is_some()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.opened_at = None;
+    }
+
+    /// Take over a heading. Answers its text as written when it opened the
+    /// block, and `None` for any other line that is not a heading.
+    pub(crate) fn heading(&mut self, line: &str) -> Option<Option<String>> {
+        let (heading, written) = heading_text(line)?;
+        let level = line
+            .trim_start()
+            .bytes()
+            .take_while(|byte| *byte == b'#')
+            .count();
+        if self.opened_at.is_some_and(|opened| level > opened) {
+            return Some(None);
+        }
+        let opens = ACCEPTANCE_HEADINGS.contains(&heading.as_str());
+        self.opened_at = opens.then_some(level);
+        Some(opens.then_some(written))
+    }
 }
 
 /// Split an item's text into its explicit `AC-<id>` (when the item starts with
@@ -279,19 +336,55 @@ pub(crate) fn split_explicit_id(rest: &str) -> (Option<String>, &str) {
     (None, rest)
 }
 
+fn has_tag(text: &str, tag: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains(&format!("({tag})")) || text.contains(&format!("[{tag}]"))
+}
+
+/// What proves one acceptance criterion (issue-completion-settlement FR-011
+/// to FR-013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CriterionProof {
+    /// Required CI and an independent review of the delivered source.
+    ChecksAndReview,
+    /// A measurement on a real machine or release, certified by the PM.
+    Measurement,
+    /// The owner's own word.
+    Owner,
+}
+
+pub fn criterion_proof(criterion_text: &str) -> CriterionProof {
+    if owner_judges(criterion_text) {
+        CriterionProof::Owner
+    } else if has_tag(criterion_text, "measurement")
+        || is_external_verification_text(criterion_text)
+    {
+        CriterionProof::Measurement
+    } else {
+        CriterionProof::ChecksAndReview
+    }
+}
+
+/// Whether the project's owner judges this criterion: it is about how the
+/// product looks (`(visual)`) or what it is meant to be (`(owner)`)
+/// (issue-completion-settlement FR-013).
+fn owner_judges(criterion_text: &str) -> bool {
+    has_tag(criterion_text, "visual") || has_tag(criterion_text, "owner")
+}
+
 /// Deterministically classify the acceptance criteria in an Issue body (or
 /// any other text the Monitor treats as the acceptance source).
 ///
 /// The block is a heading from `ACCEPTANCE_HEADINGS` followed by checklist
 /// items of the form `- [ ] AC-<id>: <text>` (optionally trailing `(visual)`).
-/// Parsing stops at the next heading. Issue #3930: a `- [ ]` item without the
+/// Parsing stops at the next heading that is not below it. Issue #3930: a `- [ ]` item without the
 /// `AC-<id>:` prefix is still a criterion and is numbered by position, unless
 /// the text already carries explicit ids (then only those count, so launch
 /// snapshots of well-formed Issues never drift). A bullet that is neither a
 /// checkbox nor an explicit `AC-<id>:` item is prose, not a criterion. No agent
 /// is invoked; this is coarse machine-checkability only.
 pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
-    let mut in_block = false;
+    let mut block = AcceptanceBlock::default();
     let mut heading_found: Option<String> = None;
     // (explicit id, checked, criterion text) for every checklist / explicit-id
     // item. `checked` is Issue #3917 AC-2 completion evidence.
@@ -305,24 +398,25 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
         let item = line.trim_start();
         if item.starts_with("<!--") && item.contains("artifact:tasks ") {
             in_tasks_section = item.contains(" BEGIN");
-            in_block = false;
+            block.close();
             continue;
         }
-        if let Some((heading, written)) = heading_text(line) {
-            in_block = !in_tasks_section && ACCEPTANCE_HEADINGS.iter().any(|h| heading == *h);
-            if in_block && heading_found.is_none() {
-                heading_found = Some(written);
+        if let Some(opened) = block.heading(line) {
+            if in_tasks_section {
+                block.close();
+            } else if heading_found.is_none() {
+                heading_found = opened;
             }
             continue;
         }
-        if !in_block && !in_tasks_section {
+        if !block.is_open() && !in_tasks_section {
             continue;
         }
         // A gwt-spec section boundary (`<!-- artifact:NAME BEGIN/END -->`)
         // closes the block too: a `tasks` section that follows without a
         // markdown heading must not contribute positional criteria.
         if item.starts_with("<!--") && item.contains("artifact:") {
-            in_block = false;
+            block.close();
             continue;
         }
         // Checklist item: `- [ ] AC-..:` or `- [x] AC-..:` (and `*` bullets).
@@ -365,10 +459,7 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
             })
             .collect()
     };
-    let visual_surface = accepted.iter().any(|(_, _, text)| {
-        let text = text.to_ascii_lowercase();
-        text.contains("(visual)") || text.contains("[visual]")
-    });
+    let visual_surface = accepted.iter().any(|(_, _, text)| has_tag(text, "visual"));
     // Issue #3917 AC-2: an item without a ticked box is outstanding work.
     let unchecked: Vec<String> = items
         .iter()
@@ -555,17 +646,11 @@ pub fn closed_gate_inputs(
             };
             let unpassed: Vec<String> = required_checks
                 .iter()
-                .filter_map(|required| {
-                    let state = items
-                        .iter()
-                        .find(|item| ci_item_name(item) == Some(required.as_str()))
-                        .map(ci_item_state);
-                    match state {
-                        Some(CiItemState::Success) => None,
-                        Some(CiItemState::Failed) => Some(format!("{required} (failed)")),
-                        Some(CiItemState::Pending) => Some(format!("{required} (pending)")),
-                        None => Some(format!("{required} (not reported)")),
-                    }
+                .filter_map(|required| match required_check_state(&items, required) {
+                    Some(CiItemState::Success) => None,
+                    Some(CiItemState::Failed) => Some(format!("{required} (failed)")),
+                    Some(CiItemState::Pending) => Some(format!("{required} (pending)")),
+                    None => Some(format!("{required} (not reported)")),
                 })
                 .collect();
             if !unpassed.is_empty() {
@@ -615,6 +700,7 @@ pub fn unmergeable_reason(
 /// `required_checks` into a [`CiOutcome`] (SPEC #3200 T-073/FR-009). Fail-closed:
 ///
 /// - empty `required_checks` ⇒ `Vacuous` (nothing actually gates),
+/// - several items for one required check ⇒ the worst of them counts,
 /// - any required check absent or not COMPLETED ⇒ `Pending`,
 /// - any required check COMPLETED with a non-success conclusion ⇒ `Failed`,
 /// - an unparseable rollup ⇒ `Pending` (never a pass),
@@ -630,17 +716,11 @@ pub fn classify_ci_rollup(rollup_json: &str, required_checks: &[String]) -> CiOu
 
     let mut passed = Vec::new();
     for required in required_checks {
-        let Some(item) = items
-            .iter()
-            .find(|item| ci_item_name(item) == Some(required.as_str()))
-        else {
-            // Required check has not been reported yet ⇒ still pending.
-            return CiOutcome::Pending;
-        };
-        match ci_item_state(item) {
-            CiItemState::Success => passed.push(required.clone()),
-            CiItemState::Failed => return CiOutcome::Failed,
-            CiItemState::Pending => return CiOutcome::Pending,
+        match required_check_state(&items, required) {
+            Some(CiItemState::Success) => passed.push(required.clone()),
+            Some(CiItemState::Failed) => return CiOutcome::Failed,
+            // Not reported yet ⇒ still pending.
+            Some(CiItemState::Pending) | None => return CiOutcome::Pending,
         }
     }
     CiOutcome::Success {
@@ -652,6 +732,27 @@ enum CiItemState {
     Success,
     Failed,
     Pending,
+}
+
+/// The state of one required check across every rollup item with its name.
+/// GitHub can report several runs of one check for a head, in any order, so a
+/// single failed or unfinished run keeps the check from passing. `None` when
+/// the check has not been reported.
+fn required_check_state(items: &[serde_json::Value], required: &str) -> Option<CiItemState> {
+    let mut state = None;
+    for item in items
+        .iter()
+        .filter(|item| ci_item_name(item) == Some(required))
+    {
+        match ci_item_state(item) {
+            CiItemState::Failed => return Some(CiItemState::Failed),
+            CiItemState::Pending => state = Some(CiItemState::Pending),
+            CiItemState::Success => {
+                state.get_or_insert(CiItemState::Success);
+            }
+        }
+    }
+    state
 }
 
 /// The check name for a rollup item: `name` for a CheckRun, `context` for a
@@ -1067,6 +1168,36 @@ mod tests {
     }
 
     #[test]
+    fn criteria_grouped_under_lower_headings_are_read() {
+        let body = "## 受け入れ基準\n### 画面\n- [ ] AC-1: 一覧が出る (visual)\n\
+                    #### 細部\n- [x] AC-2: 並び順\n### 保存\n- [ ] AC-3: 残る\n\
+                    ## 補足\n### 受け入れ基準の補足\n- [ ] AC-9: 条件ではない\n";
+        let c = classify_acceptance_criteria(body);
+        assert_eq!(c.ids, vec!["AC-1", "AC-2", "AC-3"]);
+        assert_eq!(c.unchecked, vec!["AC-1", "AC-3"]);
+        assert!(c.visual_surface);
+
+        // The block is as deep as its own heading.
+        let nested = classify_acceptance_criteria(
+            "## Spec\n### Acceptance Criteria\n#### Saving\n- [ ] first\n### Notes\n- [ ] other\n",
+        );
+        assert_eq!(nested.ids, vec!["AC-1"]);
+
+        // A lower heading alone is no criterion.
+        let empty = classify_acceptance_criteria("## Acceptance Criteria\n### Saving\ntext\n");
+        assert_eq!(
+            empty.defect,
+            Some(AcceptanceDefect::NoChecklistItems {
+                heading: "Acceptance Criteria".into()
+            })
+        );
+        let tasks = classify_acceptance_criteria(
+            "<!-- artifact:tasks BEGIN -->\n## Acceptance Criteria\n### Phase 1\n- [ ] AC-1: x\n<!-- artifact:tasks END -->\n",
+        );
+        assert_eq!(tasks.defect, Some(AcceptanceDefect::MisplacedInTasks));
+    }
+
+    #[test]
     fn snapshot_captures_ids_and_visual_flag() {
         let body = "## Acceptance Criteria\n- [ ] AC-1: x\n- [ ] AC-2: y (visual)\n";
         let snapshot = classify_acceptance_criteria(body).snapshot();
@@ -1247,6 +1378,56 @@ mod tests {
             assert_eq!(
                 classify_ci_rollup(rollup, &req(&["build"])),
                 CiOutcome::Failed
+            );
+        }
+
+        /// GitHub returns concurrent runs of one check in no fixed order.
+        #[test]
+        fn a_required_check_reported_twice_passes_only_when_every_run_passed() {
+            let run = |status: &str, conclusion: &str| {
+                serde_json::json!({"__typename": "CheckRun", "name": "build",
+                    "status": status, "conclusion": conclusion})
+            };
+            let passed = run("COMPLETED", "SUCCESS");
+            for (other, outcome, closed) in [
+                (
+                    run("COMPLETED", "FAILURE"),
+                    CiOutcome::Failed,
+                    "build (failed)",
+                ),
+                (
+                    run("IN_PROGRESS", ""),
+                    CiOutcome::Pending,
+                    "build (pending)",
+                ),
+            ] {
+                for rollup in [
+                    serde_json::json!([passed, other]),
+                    serde_json::json!([other, passed]),
+                ] {
+                    let rollup = rollup.to_string();
+                    assert_eq!(classify_ci_rollup(&rollup, &req(&["build"])), outcome);
+                    let inputs = AutonomousGateInputs {
+                        branch_protection: BranchProtectionStatus::Verified {
+                            required_checks: req(&["build"]),
+                        },
+                        ..all_pass_inputs()
+                    };
+                    let reasons = closed_gate_inputs(&inputs, &rollup, "develop");
+                    assert!(
+                        reasons.iter().any(|reason| reason.contains(closed)),
+                        "{reasons:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                classify_ci_rollup(
+                    &serde_json::json!([passed, passed]).to_string(),
+                    &req(&["build"])
+                ),
+                CiOutcome::Success {
+                    passed_checks: req(&["build"])
+                }
             );
         }
 

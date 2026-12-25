@@ -25,24 +25,46 @@ function DownloadProgress({ progress }) {
   </>;
 }
 
-function RestartImpact({ impact, busy }) {
+const countOf = (impact, kind) => impact?.blocking.filter(item => item.kind === kind).length ?? 0;
+
+// Agents in a seat host go on while gwt restarts, so they stop nothing.
+function interruption(impact) {
+  const agents = countOf(impact, "active_pane");
+  const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
+  const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
+  const harmless = agents > 0 && continuing === agents && others === 0;
+  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+}
+
+function restartEffect(impact) {
+  const { agents, continuing, others } = interruption(impact);
+  if (!impact.blocking.length) {
+    return "No active agents, pending claims or verification leases were found. Restart now installs the update and restarts gwt.";
+  }
+  const wait = "Apply after all agents finish waits for the host to be quiet.";
+  if (!continuing) return `Restart now stops these agents and interrupts pending claims and verification. ${wait}`;
+  const kept = continuing === agents
+    ? "The agents keep working while gwt restarts, and their windows come back."
+    : `${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
+  return `${kept}${others ? " Pending claims and verification are interrupted." : ""} ${wait}`;
+}
+
+function RestartImpact({ impact }) {
   if (!impact) return <p className="update-modal__hint" role="status">Checking which agents and Issues would be interrupted…</p>;
-  const count = kind => impact.blocking.filter(item => item.kind === kind).length;
+  const count = kind => countOf(impact, kind);
   return <>
     <p className="update-modal__hint">
       Running / Starting agents: {count("active_pane")}. Pending claims: {count("pending_acquire_claim")}. Verification leases: {count("held_verification_lease")}. Active executions: {count("active_execution")}.
     </p>
     <p className="update-modal__hint">Affected Issues: {impact.issue_numbers.map(number => `#${number}`).join(", ") || "none"}.</p>
-    <p className="update-modal__hint">{busy
-      ? "Restart now stops these agents and interrupts pending claims and verification. Apply after all agents finish waits for the host to be quiet."
-      : "No active agents, pending claims or verification leases were found. Restart now installs the update and restarts gwt."}</p>
+    <p className="update-modal__hint">{restartEffect(impact)}</p>
   </>;
 }
 
 export function UpdateModal(props) {
   const { state, version, anyway, impact, submitted, onCancelRestart } = props;
   const dialog = useRef(null);
-  const busy = Boolean(impact?.blocking.length);
+  const busy = interruption(impact).stopsWork;
   const confirming = state === "restart-preview" || state === "restart-confirm";
   useLayoutEffect(() => {
     const panel = dialog.current;
@@ -90,7 +112,7 @@ export function UpdateModal(props) {
     title = busy ? "Restart gwt and stop active work?" : "Restart gwt?";
     body = <>
       <p className="update-modal__version">gwt v{version} is ready to install.</p>
-      <RestartImpact impact={impact} busy={busy} />
+      <RestartImpact impact={impact} />
     </>;
     actions = <>
       <Action name="cancel-restart" disabled={submitted} onClick={onCancelRestart}>Cancel</Action>

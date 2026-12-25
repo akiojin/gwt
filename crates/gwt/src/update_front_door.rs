@@ -128,6 +128,37 @@ impl PollState {
     }
 }
 
+/// Backoff for one version whose automatic download failed. Discovery
+/// publishes each version once, so nothing else starts that download again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticDownloadRetry {
+    version: String,
+    failure_count: usize,
+}
+
+impl AutomaticDownloadRetry {
+    /// Record a failed download. Another version starts from the first wait.
+    pub fn after_failure(previous: Option<&Self>, version: &str) -> Self {
+        let failures = previous
+            .filter(|retry| retry.version == version)
+            .map_or(0, |retry| retry.failure_count);
+        Self {
+            version: version.to_string(),
+            failure_count: failures.saturating_add(1),
+        }
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Wait before the next attempt, capped like the update check.
+    pub fn wait(&self) -> Duration {
+        let idx = self.failure_count.saturating_sub(1);
+        POLL_INTERVAL_LADDER[idx.min(POLL_INTERVAL_LADDER.len() - 1)]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupUpdateAction {
     Publish,
@@ -678,7 +709,7 @@ fn stage_graceful_update_apply_with_ops<T>(
         let _lock = gwt_core::update::pending_update_manifest_lock(
             &gwt_core::update::pending_update_dir(),
         )?;
-        if gwt_core::update::load_update_resume_marker().is_some() {
+        if gwt_core::update::update_awaits_restart(UtcTimestamp::now()) {
             return Err("An update is already awaiting restart.".to_string());
         }
         if respect_defer {
@@ -737,6 +768,7 @@ fn stage_graceful_update_apply_with_ops<T>(
                 recorded_at: UtcTimestamp::now().to_rfc3339(),
                 message: Some(err.clone()),
                 notify_on_gui_startup: false,
+                target_exe: marker.target_exe.clone(),
             };
             if let Err(error) = gwt_core::update::persist_update_apply_result(&result) {
                 gwt_core::update::log_update_event(
@@ -832,6 +864,7 @@ fn apply_pending_manifest_and_exit(
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: gwt_core::update::update_resume_target(),
     };
     stage_graceful_update_apply(manifest, &marker, true, || {
         retirement.retire(|| {}, || false)
@@ -936,11 +969,12 @@ fn permits_pending_manifest_at_bootstrap(
 ) -> bool {
     if gwt_core::update::load_update_resume_marker()
         .is_some_and(|marker| marker.to_version == manifest.version)
+        && gwt_core::update::update_awaits_restart(UtcTimestamp::now())
     {
         // Both manual and automatic attempts must settle before another apply.
         return false;
     }
-    let attempted = gwt_core::update::load_update_apply_result().is_some_and(|result| {
+    let attempted = gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
         result.to_version == manifest.version
             && result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
     });
@@ -972,6 +1006,7 @@ fn should_apply_pending_at_bootstrap(pending_version: &str, current_version: &st
 
 #[cfg(test)]
 mod poll_state_tests {
+    use super::AutomaticDownloadRetry;
     use super::{commit_pending_manifest_with_ops, PollState, UpdateApplyOps, UtcTimestamp};
     use gwt_core::update::{InstallerKind, PendingUpdateManifest, PreparedPayload};
     use std::path::{Path, PathBuf};
@@ -1076,6 +1111,20 @@ mod poll_state_tests {
         let (should, next) = state.on_success_available("9.19.0");
         assert!(should);
         assert_eq!(next, FIVE_MIN);
+    }
+
+    #[test]
+    fn automatic_download_retry_backs_off_per_version() {
+        let mut retry = AutomaticDownloadRetry::after_failure(None, "9.133.0");
+        let mut waits = vec![retry.wait().as_secs() / 60];
+        for _ in 0..4 {
+            retry = AutomaticDownloadRetry::after_failure(Some(&retry), "9.133.0");
+            waits.push(retry.wait().as_secs() / 60);
+        }
+        assert_eq!(waits, [5, 10, 20, 60, 60]);
+        let newer = AutomaticDownloadRetry::after_failure(Some(&retry), "9.134.0");
+        assert_eq!(newer.version(), "9.134.0");
+        assert_eq!(newer.wait().as_secs() / 60, 5);
     }
 
     #[test]
@@ -1459,6 +1508,7 @@ mod poll_state_tests {
             }],
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         }
     }
 

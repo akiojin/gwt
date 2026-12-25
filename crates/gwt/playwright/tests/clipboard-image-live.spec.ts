@@ -7,6 +7,7 @@ import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { gotoLiveGwt, openLiveLaunchWizardForBranch, sendLiveGwtEvent } from './_helpers/live-gwt';
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL!;
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME!;
@@ -82,7 +83,7 @@ async function setup(page: Page, info: TestInfo) {
     await expect.poll(async () => (await receipts()).some(receipt => receipt.kind === 'launch' && receipt.session === pane.session_id), { timeout: 60_000 }).toBe(true);
   }
   const pmElement = page.locator(`.workspace-window[data-id="${pm.id}"]`);
-  await page.locator('.app-head [data-destination=agents]').click();
+  await chooseInNavigation(page, '[data-destination=agents]');
   await page.getByRole('button', { name: 'Open PM terminal', exact: true }).click();
   await expect(pmElement.locator('.terminal-root')).toBeVisible();
   return { errors, theme, pm, agent };

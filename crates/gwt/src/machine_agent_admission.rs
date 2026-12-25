@@ -6,7 +6,9 @@ use gwt_core::operation_deadline::{NamedFileLock, ScopedOperationDeadline};
 
 use crate::{
     issue_monitor::IssueMonitorMaxActiveMode,
-    session_inventory::{MachineSessionInventory, MachineSessionRole},
+    session_inventory::{
+        MachineSessionInventory, MachineSessionRole, SessionObservationUncertainty,
+    },
 };
 
 pub(crate) const AUTO_CAPACITY_HOLD_PREFIX: &str = "Machine Agent Auto capacity hold:";
@@ -24,6 +26,16 @@ const MANUAL_UNVERIFIED_HOLD_PREFIX: &str =
 pub fn is_manual_capacity_hold(detail: &str) -> bool {
     detail.starts_with(MANUAL_LIMIT_HOLD_PREFIX)
         || detail.starts_with(MANUAL_UNVERIFIED_HOLD_PREFIX)
+}
+
+const SHOWN_UNCERTAINTIES: usize = 3;
+
+/// The reason with the record it is about, which is what a person has to look
+/// at when waiting does not help.
+fn uncertainty_label(uncertainty: &SessionObservationUncertainty) -> String {
+    let parts: Vec<_> = uncertainty.runtime_path.iter().collect();
+    let record: std::path::PathBuf = parts[parts.len().saturating_sub(3)..].iter().collect();
+    format!("{}: {}", uncertainty.reason, record.display())
 }
 
 #[derive(Clone, Copy)]
@@ -86,11 +98,17 @@ fn with_inventory<T>(
         let reasons = inventory
             .uncertainties
             .iter()
-            .map(|uncertainty| uncertainty.reason.as_str())
-            .collect::<std::collections::BTreeSet<_>>()
+            .map(uncertainty_label)
+            .collect::<std::collections::BTreeSet<_>>();
+        let more = reasons.len().saturating_sub(SHOWN_UNCERTAINTIES);
+        let mut reasons = reasons
             .into_iter()
+            .take(SHOWN_UNCERTAINTIES)
             .collect::<Vec<_>>()
             .join(", ");
+        if more > 0 {
+            reasons.push_str(&format!(", and {more} more"));
+        }
         let message = if manual {
             format!("{MANUAL_UNVERIFIED_HOLD_PREFIX} ({reasons}). Wait for a fresh live observation or switch to Auto.")
         } else {
@@ -407,11 +425,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         manual(4);
+        let record: PathBuf = ["runtime", "7", "unknown.json"].iter().collect();
         let refusal = with_inventory(
             AdmissionScope::Monitor { unattended: true },
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
-                    runtime_path: PathBuf::from("unknown.json"),
+                    runtime_path: Path::new("sessions").join(&record),
                     session_id: None,
                     reason: "child_identity_missing".into(),
                 }],
@@ -421,7 +440,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            refusal.contains("child_identity_missing") && refusal.contains("Auto"),
+            refusal.contains(&format!("child_identity_missing: {}", record.display()))
+                && refusal.contains("Auto"),
             "{refusal}"
         );
         crate::machine_agent_settings::set(None, IssueMonitorMaxActiveChangeSource::Gui, "now")

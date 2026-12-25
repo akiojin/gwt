@@ -100,7 +100,8 @@ Registration records verifiable criteria. The local launch queue controls unatte
   - Recognized headings: `## Acceptance Criteria`, `## 受け入れ基準`,
     `## 受け入れ条件`. `## 成功基準` is not scanned.
   - Items: `- [ ] AC-N: <text>` checkbox lines directly under that heading
-    (parsing stops at the next heading). A `- [ ]` line without the `AC-N:`
+    (lower headings may group them; parsing stops at the next heading on the
+    same level or above). A `- [ ]` line without the `AC-N:`
     prefix is also accepted and numbered by position (`AC-1`, `AC-2`, …);
     the prefix is recommended, not required, because it keeps ids stable
     across edits.
@@ -120,13 +121,12 @@ Registration records verifiable criteria. The local launch queue controls unatte
     created from a merged spec file, not to the spec file itself.
   - When readiness fails, the `not_ready` exclusion reason names the missing
     element (no recognized heading, or a heading with no checklist items).
-    Fix it with `issue.edit` / `issue.spec.edit`. Check `issue.monitor.status`
-    after the next enabled scan. Use `issue.monitor.requeue` only for an
+    Fix it with `issue.edit` / `issue.spec.edit`. Check `scheduler.status`
+    after the next enabled scan. Use `scheduler.requeue` only for an
     actual hold. A new Issue without a hold returns `not_held`.
-- Leave the Issue unqueued on registration. With autonomous mode ON,
-  only the owner can manually add it to the host's launch queue in the GUI.
-  Registered PMs can push when the mode is OFF. Project settings govern
-  automatic refill.
+- Leave the Issue unqueued on registration. The PM decides who takes it and in
+  what order and adds it to the host's launch queue; a person can also add it in
+  the GUI. Nothing else adds Issues to the queue.
 - Do not add an `auto-merge` label. The repository's CI controls PR merging.
 
 ## Suggested Plain Issue Body Structure

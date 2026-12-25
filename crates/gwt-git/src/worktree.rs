@@ -4,6 +4,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::{mpsc, Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -148,13 +149,20 @@ pub(crate) fn run_git_observing_operation_deadline(
     current_dir: &Path,
 ) -> std::io::Result<GitOutput> {
     if let Some(deadline) = gwt_core::operation_deadline::ensure_remaining("git")? {
+        let mut options =
+            gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
+                .current_dir(current_dir);
+        for (name, value) in
+            gwt_core::github_identity::git_push_environment(args, Some(current_dir))?
+        {
+            options = options.env(name, value);
+        }
         let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
             &gwt_core::process_console::global(),
             gwt_core::process_console::ProcessKind::Git,
             "git",
             args,
-            gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
-                .current_dir(current_dir),
+            options,
             deadline,
         )?;
         return Ok(GitOutput {
@@ -333,35 +341,49 @@ impl WorktreeManager {
         Ok(output.status.success())
     }
 
-    /// Prepare `origin/develop` as the canonical Start Work base.
+    /// Refresh `origin` and return the remote-tracking branch new work starts
+    /// from: `origin/develop`, or the remote default branch without one.
     ///
-    /// Fresh bare clones can lack both `remote.origin.fetch` and
-    /// `refs/remotes/origin/*`. Normalize the refspec first, prune stale
-    /// tracking refs, and create remote `develop` from the remote default
-    /// branch when it is missing.
-    pub fn prepare_start_work_remote_develop(&self) -> Result<()> {
+    /// workspace-initialization FR-060 / FR-061: this writes nothing to the
+    /// remote. In particular it never creates `develop` there. The default
+    /// branch it used is recorded as `origin/HEAD`, so later local reads
+    /// ([`crate::integration_base_branch`]) give the same answer.
+    pub fn prepare_start_work_base(&self) -> Result<String> {
         crate::migration::normalize_fetch_refspec(&self.repo_path)?;
         self.fetch_origin()?;
         if self.remote_branch_exists("origin/develop")? {
-            return Ok(());
+            return Ok("origin/develop".to_string());
         }
 
         let default_branch = self.remote_default_branch()?;
-        let default_remote_ref = format!("origin/{default_branch}");
-        self.fetch_remote_branch_tracking_ref(&default_branch)?;
-        if !self.remote_branch_exists(&default_remote_ref)? {
+        let base = format!("origin/{default_branch}");
+        if !self.remote_branch_exists(&base)? {
+            self.fetch_remote_branch_tracking_ref(&default_branch)?;
+        }
+        if !self.remote_branch_exists(&base)? {
             return Err(GwtError::Git(format!(
-                "remote default branch is not available locally after fetch: {default_remote_ref}"
+                "remote default branch is not available locally after fetch: {base}"
             )));
         }
+        self.record_remote_default_branch(&default_branch)?;
+        Ok(base)
+    }
 
-        self.create_remote_branch_from_base(&default_remote_ref, "develop")?;
-        if !self.remote_branch_exists("origin/develop")? {
-            return Err(GwtError::Git(
-                "failed to create and fetch origin/develop".to_string(),
-            ));
+    fn record_remote_default_branch(&self, branch: &str) -> Result<()> {
+        let target = format!("refs/remotes/origin/{branch}");
+        let output = gwt_core::process::run_git_logged(
+            &["symbolic-ref", "refs/remotes/origin/HEAD", &target],
+            Some(&self.repo_path),
+        )
+        .map_err(|e| GwtError::Git(format!("symbolic-ref origin/HEAD: {e}")))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(GwtError::Git(format!(
+                "failed to record the remote default branch {branch}: {}",
+                command_stderr(&output)
+            )))
         }
-        Ok(())
     }
 
     fn remote_default_branch(&self) -> Result<String> {
@@ -1260,10 +1282,17 @@ impl WorktreeManager {
         let (remote, branch) = normalized
             .split_once('/')
             .ok_or_else(|| GwtError::Git(format!("invalid remote ref: {normalized}")))?;
+        // The upstream may carry another name than the local branch.
+        if crate::is_protected_branch(branch) {
+            return Err(GwtError::Git(format!(
+                "refusing to delete protected remote branch: {branch}"
+            )));
+        }
 
         let mut command = gwt_core::process::hidden_command("git");
         command
             .args(["push", remote, "--delete", branch])
+            .envs(push_environment(&self.repo_path)?)
             .current_dir(&self.repo_path);
         let action = format!("git push {remote} --delete {branch}");
         let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
@@ -1274,6 +1303,73 @@ impl WorktreeManager {
         }
 
         Ok(RemoteDeleteOutcome::Deleted)
+    }
+
+    /// The commit `branch` points to on `origin` now, or `None` when `origin`
+    /// has no such branch. Asks the remote, not the tracking ref, and at the
+    /// address a push goes to, which `remote.origin.pushurl` can set apart.
+    pub fn origin_branch_tip(&self, branch: &str) -> Result<Option<String>> {
+        let refname = format!("refs/heads/{branch}");
+        let push_url = run_git_observing_operation_deadline(
+            &["remote", "get-url", "--push", "origin"],
+            &self.repo_path,
+        )
+        .map_err(|error| GwtError::Git(format!("remote get-url: {error}")))?;
+        if !push_url.success {
+            return Err(GwtError::Git(format!(
+                "remote get-url: {}",
+                String::from_utf8_lossy(&push_url.stderr).trim()
+            )));
+        }
+        let push_url = String::from_utf8_lossy(&push_url.stdout).trim().to_string();
+        let action = format!("git ls-remote origin {refname}");
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args(["ls-remote", "--", &push_url, &refname])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(push_environment(&self.repo_path)?)
+            .current_dir(&self.repo_path);
+        let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(GwtError::Git(format!(
+                "{action}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == refname)
+            .map(|(tip, _)| tip.to_string()))
+    }
+
+    /// Delete `branch` on `origin` only while it still points to `tip`.
+    pub fn delete_origin_branch_at(&self, branch: &str, tip: &str) -> Result<()> {
+        if crate::is_protected_branch(branch) {
+            return Err(GwtError::Git(format!(
+                "refusing to delete protected remote branch: {branch}"
+            )));
+        }
+        let refname = format!("refs/heads/{branch}");
+        let action = format!("git push origin --delete {branch}");
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args([
+                "push",
+                &format!("--force-with-lease={refname}:{tip}"),
+                "origin",
+                &format!(":{refname}"),
+            ])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .current_dir(&self.repo_path);
+        let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(GwtError::Git(format!(
+                "{action}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(())
     }
 
     /// Create a local worktree branch from a remote-tracking branch.
@@ -1438,6 +1534,7 @@ impl WorktreeManager {
 
         self.cleanup_branch_with_resolved_worktree_path(
             branch,
+            None,
             worktree_path.as_deref(),
             force_filesystem_delete,
         )
@@ -1449,9 +1546,14 @@ impl WorktreeManager {
     /// worktree. Revalidating the binding prevents a later inventory lookup
     /// from deleting a rebound worktree whose state was not part of the same
     /// transaction.
+    ///
+    /// `judged_tip` is the commit the caller found disposable. A branch that
+    /// points elsewhere by now is refused; one that moves while the worktree is
+    /// being removed stays, with the commits nobody judged (Issue #9053).
     pub fn cleanup_branch_at_path_with_force_filesystem_delete(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         expected_path: &Path,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
@@ -1479,11 +1581,13 @@ impl WorktreeManager {
             }
             Some(_) => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 Some(expected_path),
                 force_filesystem_delete,
             ),
             None => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 None,
                 force_filesystem_delete,
             ),
@@ -1493,9 +1597,18 @@ impl WorktreeManager {
     fn cleanup_branch_with_resolved_worktree_path(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         worktree_path: Option<&Path>,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
+        let tip = crate::branch::local_branch_tip(&self.repo_path, branch)?;
+        if let (Some(tip), Some(judged)) = (tip.as_deref(), judged_tip) {
+            if tip != judged {
+                return Err(GwtError::Git(format!(
+                    "branch {branch} moved from {judged} to {tip} after it was checked; refusing cleanup"
+                )));
+            }
+        }
         let mut rescue_ref = None;
         if let Some(path) = worktree_path {
             // Issue #3649: fail closed — never force-remove a worktree whose
@@ -1523,8 +1636,15 @@ impl WorktreeManager {
             }
         }
 
-        crate::branch::delete_local_branch(&self.repo_path, branch, true)?;
-        Ok(rescue_ref)
+        let Some(tip) = tip else {
+            return Ok(rescue_ref);
+        };
+        match crate::branch::delete_local_branch_at(&self.repo_path, branch, &tip)? {
+            crate::BranchDeletion::Deleted => Ok(rescue_ref),
+            crate::BranchDeletion::Kept(reason) => Err(GwtError::Git(format!(
+                "the branch {branch} stays: {reason}"
+            ))),
+        }
     }
 
     /// Snapshot the uncommitted work of the worktree at `path` (tracked
@@ -1598,6 +1718,12 @@ impl WorktreeManager {
         );
         Ok(Some(rescue_ref))
     }
+}
+
+/// Who a push that is built by hand is made as.
+fn push_environment(repo_path: &Path) -> Result<Vec<(String, String)>> {
+    gwt_core::github_identity::git_push_environment(&["push"], Some(repo_path))
+        .map_err(|error| GwtError::Git(error.to_string()))
 }
 
 fn push_args_with_github_token_helper(push_refspec: &str) -> Vec<String> {
@@ -1716,16 +1842,22 @@ fn run_command_with_timeout(
                     .wait()
                     .map_err(|error| GwtError::Git(format!("{action}: {error}")))?;
                 tree.release();
+                let read = |reader: Option<PipeReader>, stream| {
+                    reader.map_or(Ok(Vec::new()), |reader| {
+                        reader.finish().map_err(|error| {
+                            GwtError::Git(format!("{action} read {stream}: {error}"))
+                        })
+                    })
+                };
                 return Ok(Output {
                     status,
-                    stdout: join_pipe_reader(stdout.take(), action, "stdout")?,
-                    stderr: join_pipe_reader(stderr.take(), action, "stderr")?,
+                    stdout: read(stdout.take(), "stdout")?,
+                    stderr: read(stderr.take(), "stderr")?,
                 });
             }
             Ok(None) if started.elapsed() >= timeout => {
                 tree.terminate(&mut child);
                 let _ = child.wait();
-                abandon_pipe_readers(stdout.take(), stderr.take());
                 return Err(GwtError::Git(format!(
                     "{action} timed out after {}ms",
                     timeout.as_millis()
@@ -1735,7 +1867,6 @@ fn run_command_with_timeout(
             Err(error) => {
                 tree.terminate(&mut child);
                 let _ = child.wait();
-                abandon_pipe_readers(stdout.take(), stderr.take());
                 return Err(GwtError::Git(format!("{action}: {error}")));
             }
         }
@@ -1872,43 +2003,82 @@ impl TimeoutProcessTree {
     }
 }
 
-fn spawn_pipe_reader<T>(mut pipe: T) -> JoinHandle<std::io::Result<Vec<u8>>>
+/// How long an exited command's output may stay silent before it counts as
+/// complete, and how long it may go on in all.
+const PIPE_QUIET_AFTER_EXIT: Duration = Duration::from_millis(500);
+const PIPE_LIMIT_AFTER_EXIT: Duration = Duration::from_secs(10);
+
+/// Reads one output pipe on its own thread. Dropping it detaches the thread,
+/// which finishes once the last write end closes: a descendant outside the
+/// terminated tree may still hold one, so nothing here waits for that.
+struct PipeReader {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+}
+
+fn spawn_pipe_reader<T>(mut pipe: T) -> PipeReader
 where
     T: Read + Send + 'static,
 {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (sender, done) = mpsc::channel();
+    let shared = Arc::clone(&bytes);
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        pipe.read_to_end(&mut bytes).map(|_| bytes)
-    })
+        let mut chunk = [0_u8; 8192];
+        let result = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(read) => shared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        let _ = sender.send(result);
+    });
+    PipeReader { bytes, done }
 }
 
-fn join_pipe_reader(
-    reader: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-    action: &str,
-    stream: &str,
-) -> Result<Vec<u8>> {
-    let Some(reader) = reader else {
-        return Ok(Vec::new());
-    };
-    match reader.join() {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(error)) => Err(GwtError::Git(format!("{action} read {stream}: {error}"))),
-        Err(_) => Err(GwtError::Git(format!(
-            "{action} read {stream}: reader thread panicked"
-        ))),
+impl PipeReader {
+    /// The output of a command that has exited. A helper it left behind, such
+    /// as a credential daemon, can keep the pipe open for good, so a pipe that
+    /// has gone quiet is taken as read to the end.
+    fn finish(self) -> std::io::Result<Vec<u8>> {
+        let started = Instant::now();
+        let mut seen = self.len();
+        loop {
+            match self.done.recv_timeout(PIPE_QUIET_AFTER_EXIT) {
+                Ok(result) => {
+                    result?;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(std::io::Error::other("reader thread panicked"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if self.len() == seen => break,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if started.elapsed() >= PIPE_LIMIT_AFTER_EXIT =>
+                {
+                    return Err(std::io::Error::other(
+                        "output did not end after the command exited",
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => seen = self.len(),
+            }
+        }
+        Ok(std::mem::take(
+            &mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner),
+        ))
     }
-}
 
-/// The failure paths discard captured output, so they must not block on the
-/// readers: a descendant outside the terminated tree may still hold the write
-/// ends. Dropping the handles detaches the threads, which finish on their own
-/// once the last write end closes.
-fn abandon_pipe_readers(
-    stdout: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-    stderr: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-) {
-    drop(stdout);
-    drop(stderr);
+    fn len(&self) -> usize {
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
 }
 
 fn parse_ls_remote_head_symref(stdout: &[u8]) -> Option<String> {
@@ -3973,6 +4143,7 @@ prunable gitdir file points to non-existent location
         let error = manager
             .cleanup_branch_at_path_with_force_filesystem_delete(
                 "feature/rebound",
+                None,
                 &stale_path,
                 false,
             )
@@ -3990,6 +4161,54 @@ prunable gitdir file points to non-existent location
         assert!(branches
             .iter()
             .any(|branch| branch.is_local && branch.name == "feature/rebound"));
+    }
+
+    /// Issue #9053: the branch was judged at one commit and has another now.
+    #[test]
+    fn cleanup_branch_at_path_refuses_a_branch_that_moved_since_it_was_judged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        let manager = WorktreeManager::new(&repo_path);
+        let path = sibling_worktree_path(&repo_path, "work/moved");
+        manager
+            .create_from_base("main", "work/moved", &path)
+            .or_else(|_| manager.create_from_base("master", "work/moved", &path))
+            .unwrap();
+        let tip = || {
+            crate::branch::local_branch_tip(&repo_path, "work/moved")
+                .unwrap()
+                .unwrap()
+        };
+        let judged = tip();
+        git_commit_allow_empty(&path, "after the check");
+
+        let error = manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .expect_err("nobody judged the new commit");
+        assert!(error.to_string().contains("refusing cleanup"), "{error}");
+        assert!(path.exists());
+
+        let judged = tip();
+        manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .unwrap();
+        assert!(!path.exists());
+        assert!(crate::branch::local_branch_tip(&repo_path, "work/moved")
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -4160,6 +4379,43 @@ prunable gitdir file points to non-existent location
         assert!(manager.remote_branch_exists("origin/develop").unwrap());
     }
 
+    /// `git worktree add -b work/x origin/develop` makes `origin/develop` the
+    /// upstream of `work/x`.
+    #[test]
+    fn delete_remote_branch_refuses_a_protected_upstream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        let remote_path = tmp.path().join("origin.git");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        init_bare_git_repo(&remote_path);
+        git_add_remote(&repo_path, "origin", &remote_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        git_checkout_new_branch(&repo_path, "develop");
+        git_push_branch(&repo_path, "develop");
+
+        let manager = WorktreeManager::new(&repo_path);
+        manager.fetch_origin().unwrap();
+
+        assert!(manager
+            .delete_remote_branch("work/issue-1", Some("origin/develop"))
+            .is_err());
+        assert!(manager.origin_branch_tip("develop").unwrap().is_some());
+        assert_eq!(manager.origin_branch_tip("work/issue-1").unwrap(), None);
+
+        // The branch is deleted by a push, so the push address is asked.
+        let push_path = tmp.path().join("push.git");
+        init_bare_git_repo(&push_path);
+        let set_push_url = gwt_core::process::hidden_command("git")
+            .args(["config", "remote.origin.pushurl"])
+            .arg(&push_path)
+            .current_dir(&repo_path)
+            .status()
+            .unwrap();
+        assert!(set_push_url.success());
+        assert_eq!(manager.origin_branch_tip("develop").unwrap(), None);
+    }
+
     #[test]
     fn delete_remote_branch_skips_when_tracking_ref_is_missing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4241,6 +4497,40 @@ prunable gitdir file points to non-existent location
         );
     }
 
+    /// A command can exit and leave a helper that keeps its output open. Its
+    /// own result has to come back, not wait for that helper.
+    #[test]
+    fn run_command_with_timeout_returns_what_an_exited_command_printed() {
+        let secs = LINGERING_DESCENDANT_SECS;
+        let mut command = if cfg!(windows) {
+            let mut command = gwt_core::process::hidden_command("powershell");
+            command.args([
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                format!(
+                    "$psi = [Diagnostics.ProcessStartInfo]::new('powershell'); $psi.Arguments = '-NoProfile -Command Start-Sleep -Seconds {secs}'; $psi.UseShellExecute = $false; [Diagnostics.Process]::Start($psi) | Out-Null; [Console]::Out.Write('printed')"
+                ),
+            ]);
+            command
+        } else {
+            let mut command = gwt_core::process::hidden_command("sh");
+            command.args(["-c".to_string(), format!("sleep {secs} & printf printed")]);
+            command
+        };
+        let started = Instant::now();
+        let output =
+            run_command_with_timeout(&mut command, "exited parent", Duration::from_secs(secs))
+                .expect("the command itself succeeded");
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"printed");
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a path that waits for the pipe handles cannot return before the descendant's 60s; no event exposes which happened.
+            started.elapsed() < Duration::from_secs(secs),
+            "the result waited for the descendant"
+        );
+    }
+
     #[cfg(windows)]
     fn windows_process_alive(pid: u32) -> bool {
         let output = gwt_core::process::hidden_command("tasklist")
@@ -4289,14 +4579,9 @@ prunable gitdir file points to non-existent location
             .trim()
             .parse()
             .expect("descendant pid");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while windows_process_alive(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        assert!(
-            !windows_process_alive(pid),
-            "descendant {pid} survived the fallback timeout tree kill"
-        );
+        gwt_core::test_support::wait_until("the fallback tree kill ends the descendant", || {
+            !windows_process_alive(pid)
+        });
     }
 
     #[test]

@@ -54,7 +54,7 @@ test("Issue #5287 real backend journals Issue load and render causes in errors.l
   const loadNotice = page.locator(`[data-error-key="issue-window:${id}:load"]`);
   await expect(loadNotice).toBeFocused();
   await expect(loadNotice).toContainText(`Issue #5287 ${theme} load acceptance cause`);
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await page.evaluate(theme => {
     const original = Element.prototype.appendChild;
     Element.prototype.appendChild = function <T extends Node>(child: T): T {

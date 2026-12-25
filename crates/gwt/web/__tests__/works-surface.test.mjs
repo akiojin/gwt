@@ -17,7 +17,7 @@ const windows = [
 const live = windows.slice(0, 2).map((w, i) => ({ window_id: w.id, session_id: w.session_id, runtime_incarnation: i + 1, is_pm: !!w.is_pm, issue_number: w.is_pm ? null : 4777,
   current_task: w.is_pm ? "Coordinate the current project work" : null }));
 function catalog(wins, version = 1) { return { version, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: wins } }] } }; }
-async function fixture(telemetry = null, initialCatalog = catalog(windows), previewAvailable = () => true, observed = false, initialActivity = { agents: live, count: 2 }) {
+async function fixture(telemetry = null, initialCatalog = catalog(windows), previewAvailable = () => true, observed = false, initialActivity = { agents: live, count: 2 }, surfaceOptions = {}) {
   const { createWorksSurface } = await import(moduleUrl);
   const { document, window } = parseHTML("<main></main>");
   const frames = new Set();
@@ -32,7 +32,7 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   const systemSettingsModel = createUiStateStore({ worksPreviewLines: 3 }, options);
   const summaryModel = createUiStateStore({ running: 0, block: 0, idle: 0, error: 0 }, options);
   const workProjectionModel = createUiStateStore({ projection: { active_works: [] } }, options);
-  const surface = createWorksSurface({ workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
+  const surface = createWorksSurface({ ...surfaceOptions, workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
     windowDisplayTitle: w => `${w.agent_name || w.title || "Agent"}${w.dynamic_title ? ` — ${w.dynamic_title}` : ""}`,
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
@@ -51,6 +51,32 @@ function activitySnapshot(agents, tick = 0, host_id = "host") {
 function projectCatalog(wins = windows, version = 1) {
   const value = catalog(wins, version); value.appState.tabs[0].project_key = "project"; return value;
 }
+
+test("A work asked for before its live activity arrives opens once it does, unless the list was asked for", async () => {
+  const empty = { agents: [], count: null };
+  for (const leave of [false, true]) {
+    const f = await fixture(null, catalog(windows), undefined, false, empty);
+    const full = f.surface.element.querySelector(".works-full");
+    assert.equal(f.surface.openWork("one", { wait: true }), false);
+    assert.equal(full.hidden, true);
+    if (leave) f.surface.showList();
+    f.activityModel.update(() => ({ agents: live, count: 2 })); f.flush();
+    assert.equal(full.hidden, leave);
+    if (!leave) assert.match(full.querySelector(".works-full-name").textContent, /One/);
+  }
+  // The surface may still be hidden when the activity arrives.
+  const hidden = await fixture(null, catalog(windows), undefined, false, empty);
+  hidden.surface.element.hidden = true;
+  hidden.surface.openWork("one", { wait: true });
+  hidden.activityModel.update(() => ({ agents: live, count: 2 })); hidden.flush();
+  assert.equal(hidden.surface.element.querySelector(".works-full").hidden, true);
+  hidden.surface.element.hidden = false; hidden.surface.sync();
+  assert.equal(hidden.surface.element.querySelector(".works-full").hidden, false);
+  const plain = await fixture(null, catalog(windows), undefined, false, empty);
+  plain.surface.openWork("one");
+  plain.activityModel.update(() => ({ agents: live, count: 2 })); plain.flush();
+  assert.equal(plain.surface.element.querySelector(".works-full").hidden, true, "an ordinary open does not wait");
+});
 
 test("Works preserves same-identity full presentation across unavailable activity and clear, revoking input before render", async () => {
   const f = await fixture(null, projectCatalog(), undefined, true);
@@ -379,7 +405,7 @@ test("Works full view reuses one runtime, preserves Esc and returns to the list 
   surface.element.querySelector('[data-action="next"]').click();
   assert.equal(surface.isVisible("one"), true);
   assert.ok(mounts.filter(mount => mount.id === "one").every(mount => mount.root === nativeRoot), "one native root survives list/full/previous/next");
-  assert.equal(surface.element.querySelector('[aria-label*="Stop"], [aria-label*="Close"]'), null);
+  assert.equal(surface.element.querySelector('[aria-label*="Close"]'), null);
 });
 
 test("Works batches bursts, resolves synchronous navigation and rejects ended or rebound assignments", async () => {
@@ -529,6 +555,18 @@ test("Works opens a fresh retained STOP snapshot until its canonical window is r
   assert.equal(f.surface.contains("one"), false);
   assert.equal(f.surface.element.querySelectorAll(".work-row").length, 0);
   assert.equal(f.surface.element.querySelector(".works-full").hidden, true);
+  f.surface.dispose();
+});
+
+test("#9052: a work names the model that stands in with the requested one", async () => {
+  const telemetry = { by_window: { one: { model: "claude-opus-5-6", substituted_for: "fable" } } };
+  const f = await fixture(telemetry);
+  const shown = () => [...f.surface.element.querySelectorAll(".work-model")].map(node => node.textContent);
+  assert.ok(shown().includes("claude-opus-5-6 (instead of fable)"), shown().join());
+  telemetry.by_window.one = { substituted_for: "astra" }; f.surface.sync();
+  assert.ok(shown().includes("Tool default (instead of astra)"));
+  telemetry.by_window.one = { model: "claude-fable-5-2", substituted_for: null }; f.surface.sync();
+  assert.ok(shown().every(text => !text.includes("instead of")));
   f.surface.dispose();
 });
 
@@ -828,7 +866,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop,
     clearKnowledgeBridgeState: noop, workspaceOverviewSurface: { deleteState: noop }, clearBranchCleanupForWindow: noop,
     agentKanbanSurface: { dispose: noop },
-    pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
+    pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, disposeTerminalBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
     cleanupTextPreviews: noop, resumeKnowledgeEventRefresh: noop, attachTerminalContainerBindings: (_id, _root, _terminal, options) => { events.push(options.readOnly ? "readonly" : "interactive"); return noop; },
     scheduleInitialFitHandshake: noop, requestAnimationFrame: callback => frames.push(callback), scheduleTerminalFit: noop,
     dismissOperatorBriefing: noop, mergeProjectCatalog: state => state, splitSurfaces: { close: noop }, connectSocket: noop,
@@ -838,10 +876,10 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     window: {}, requestSocketSnapshots: () => events.push("resync"), workspaceWindowById: () => windows[0],
     Terminal: NativeTerminal, FitAddon: class {}, resolveTerminalTheme: () => ({}), resolveTerminalFontFamily: () => "mono", isBlinkBrowser: () => false,
     installTerminalViewportRefreshHandlers: () => noop, createTerminalSnapshotWriteCoordinator: () => ({}),
-    // app.js imports this gate. The eval of createTerminalRuntime does not see imports.
-    createTerminalInputCommitGate,
+    // app.js imports these. The eval of createTerminalRuntime does not see imports.
+    createTerminalInputCommitGate, installServerWidths: noop,
   };
-  for (const name of ["renderedTerminalPackets", "decoderMap", "deferredTerminalSessions", "windowRuntimeStateMap", "windowRuntimeStateSinceMap", "renderedWindowElementKeys", "renderedRuntimeStatusKeys", "renderedAgentKanbanBodyKeys", "renderedIssuePreviewBodyKeys", "renderedIssueWindowHeaderKeys", "pendingSnapshotMap", "branchListStateMap", "boardStateMap", "logStateMap"]) env[name] = new Map();
+  for (const name of ["renderedTerminalPackets", "decoderMap", "deferredTerminalSessions", "windowRuntimeStateMap", "windowRuntimeStateSinceMap", "renderedWindowElementKeys", "renderedRuntimeStatusKeys", "renderedAgentKanbanBodyKeys", "renderedIssuePreviewBodyKeys", "renderedIssueWindowHeaderKeys", "pendingSnapshotMap", "boardStateMap", "logStateMap"]) env[name] = new Map();
   const factory = new Function(...Object.keys(env), Object.values(definitions).join("\n") + `\nreturn { adapters: {${Object.entries(adapters).map(([key,value]) => `${key}:${value}`).join(",")}}, bind(surface){worksSurface=surface;}, workspace(next){appState=next;return renderWorkspace(next.tabs[0].workspace);}, create:createTerminalRuntime, leave(){setWorksHost(null);}, enter(){setWorksHost(document.querySelector("main"));} };`);
   const api = factory(...Object.values(env));
   const surface = createWorksSurface({ document, projectKey: "project", windowCatalogModel: catalog, activityModel: activity.model,
@@ -1039,4 +1077,233 @@ test("Works removed shell without a native clears old queued bytes before same-i
   batcher.flushNow();
   assert.deepEqual(writes, [], "the new Session cannot receive the old id-keyed batch");
   f.dispose();
+});
+
+test("mock v4: a row says why its agent is not moving, and a working one does not", async () => {
+  const wins = [{ ...windows[0], status: "waiting" }, { ...windows[1], status: "running" }];
+  const state = { ...catalog(wins), waitingDetails: { one: "Allow the command to run?", pm: "ignored while running" } };
+  const f = await fixture(null, state, undefined, false, undefined, { issueReason: number => `Issue ${number} waits for a decision` });
+  const reason = id => f.surface.element.querySelector(`.works-list .work-row[data-window-id="${id}"] .work-reason`)?.textContent;
+  assert.equal(reason("one"), "Allow the command to run?");
+  assert.equal(reason("pm"), undefined);
+  f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails: {}, version: 2 } })); f.flush();
+  assert.equal(reason("one"), "Issue 4777 waits for a decision", "the issue's own reason is used when the runtime gave none");
+  f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, runtimeStates: { one: "error" }, haltDetails: { one: "Exited with code 1" }, version: 3 } })); f.flush();
+  assert.equal(reason("one"), "Exited with code 1");
+});
+
+test("mock v4: the open terminal stops its agent after one confirmation and resumes a stopped one", async () => {
+  const stopped = [], resumed = [];
+  const f = await fixture(null, projectCatalog(), undefined, true, undefined, { onStop: id => stopped.push(id), onResume: id => resumed.push(id) });
+  const act = action => f.surface.element.querySelector(`.works-full-header [data-action="${action}"]`);
+  const click = async action => { act(action).click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
+  assert.equal(f.surface.element.querySelector('.works-list [data-action="stop"]'), null, "the list has no one-click stop");
+  f.surface.openWork(live[0]);
+  await click("stop");
+  assert.deepEqual(stopped, [], "one click only asks");
+  assert.match(f.surface.element.querySelector(".works-full-confirm").textContent, /Stop One\?/);
+  await click("stop-cancel");
+  assert.equal(f.surface.element.querySelector(".works-full-confirm"), null);
+  await click("stop"); await click("stop-confirm");
+  assert.deepEqual(stopped, ["one"]);
+  f.surface.openWork(live[1]);
+  assert.equal(act("stop").disabled, true);
+  assert.match(act("stop").title, /Project Manager/);
+  const ended = projectCatalog([{ ...windows[0], persist: false, status: "stopped" }], 2);
+  f.surface.showList();
+  f.activity.applyAgentActivitySnapshot(activitySnapshot([live[1]], 1));
+  f.windowCatalogModel.update(() => ({ catalog: ended })); f.flush();
+  assert.equal(f.surface.openWork("one"), true);
+  assert.equal(act("stop"), null);
+  await click("resume");
+  assert.deepEqual(resumed, ["one"]);
+});
+
+test("mock v4: the project is started and stopped where its agents are listed", async () => {
+  const { document } = parseHTML("<main></main>");
+  const control = document.createElement("span"); control.className = "project-autonomy";
+  const opened = [];
+  const f = await fixture(null, catalog([]), undefined, false, { agents: [], count: 0 }, { autonomyControl: control, onOpenIssues: () => opened.push(true) });
+  assert.ok(f.surface.element.querySelector(".works-controls").contains(control));
+  assert.match(f.surface.element.querySelector(".works-empty").textContent, /No local agents are active\./);
+  f.surface.element.querySelector('.works-empty-host [data-action="open-issues"]').click();
+  assert.deepEqual(opened, [true]);
+});
+
+const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
+const crew = ["one", "two", "three", "four", "five"].map((id, index) => ({ id, preset: "codex", agent_id: "codex", agent_name: `Agent ${id}`,
+  dynamic_title: `Work ${id}`, session_id: `s-${id}`, status: "running", linked_issue_number: index < 2 ? 40 : 40 + index }));
+const crewLive = wins => wins.map((w, i) => ({ window_id: w.id, session_id: w.session_id, runtime_incarnation: i + 1, is_pm: false, issue_number: w.linked_issue_number }));
+const crewFixture = (options = {}, telemetry = null) => fixture(telemetry, catalog(crew), undefined, false, { agents: crewLive(crew), count: crew.length }, options);
+
+test("Monitor: agents on one issue stand together under its number, and the detail follows the chosen row", async () => {
+  const order = [crew[0], crew[2], crew[1]];
+  const telemetry = { by_window: { three: { kind: "bug_fix", level: "level_2", reasoning: "medium", branch: "work/42", ahead_of_develop: 2 } } };
+  const opened = [];
+  const f = await fixture(telemetry, catalog(order), undefined, false, { agents: crewLive(order), count: 3 },
+    { issueTitle: number => `Title ${number}`, onOpenIssue: number => opened.push(number) });
+  const all = selector => [...f.surface.element.querySelectorAll(selector)];
+  assert.deepEqual(all(".works-list .work-row").map(row => row.dataset.windowId), ["one", "two", "three"]);
+  assert.deepEqual(all(".works-list .works-group").map(node => node.textContent), ["#40Title 402 agents"]);
+  const detail = f.surface.element.querySelector(".works-detail");
+  assert.match(detail.querySelector(".works-detail-heading").textContent, /Agent one/);
+  detail.getClientRects = () => [{}];
+  f.surface.element.querySelector('.work-row[data-window-id="three"] .work-purpose').click(); await settle();
+  assert.match(detail.querySelector(".works-detail-heading").textContent, /Agent three/);
+  assert.equal(f.surface.element.querySelector(".works-full").hidden, true, "choosing a row beside the detail does not open its terminal");
+  const fact = label => detail.querySelector(`[data-fact="${label}"] dd`)?.textContent;
+  assert.deepEqual(["Kind", "Level", "Reasoning", "Branch"].map(fact), ["Bug fix", "Level 2", "Medium", "work/42 · 2 ahead of develop"]);
+  assert.equal(fact("Verification"), undefined, "an unrecorded fact is left out");
+  detail.querySelector('[data-action="open-issue"]').click();
+  assert.deepEqual(opened, [42]);
+  detail.getClientRects = () => [];
+  f.surface.element.querySelector('.work-row[data-window-id="one"] .work-purpose').click();
+  assert.equal(f.surface.element.querySelector(".works-full").hidden, false, "without room for the detail a row opens its terminal");
+  f.surface.dispose();
+});
+
+test("Monitor: side by side shows up to four real terminals and gives each back", async () => {
+  const f = await crewFixture();
+  const view = name => f.surface.element.querySelector(`.works-views [data-view="${name}"]`);
+  const panes = () => [...f.surface.element.querySelectorAll(".works-split-pane")].map(node => node.dataset.windowId);
+  const toggle = async id => { f.surface.element.querySelector(`[data-split-choice="${id}"]`).click(); await settle(); };
+  const root = id => f.surface.element.querySelector(`.works-terminal[data-window-id="${id}"]`);
+  view("split").click(); await settle();
+  assert.equal(view("split").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(panes(), ["one", "two"]);
+  assert.ok(root("one").closest(".works-split-host"), "the pane holds the agent's own terminal");
+  assert.equal(f.mounts.filter(mount => mount.id === "one").at(-1).readOnly, false);
+  await toggle("three"); await toggle("four"); await toggle("five");
+  assert.deepEqual(panes(), ["one", "two", "three", "four"]);
+  assert.match(f.surface.element.querySelector(".works-split-note").textContent, /Up to 4/);
+  await toggle("one");
+  assert.deepEqual(panes(), ["two", "three", "four"]);
+  assert.ok(root("one").closest(".work-runtime-cache"), "a hidden terminal returns to its cache");
+  assert.equal(f.mounts.filter(mount => mount.id === "one").at(-1).readOnly, true);
+  f.surface.element.querySelector('.works-split-pane[data-window-id="two"] [data-action="open-session"]').click(); await settle();
+  assert.ok(root("two").closest(".works-terminal-host"));
+  f.surface.element.querySelector('[data-action="back"]').click(); await settle();
+  assert.ok(root("two").closest(".works-split-host"), "going back returns to the same terminals");
+  view("now").click(); await settle();
+  assert.equal(f.surface.element.querySelectorAll(".works-split-host .works-terminal").length, 0);
+  assert.ok(crew.every(({ id }) => root(id).closest(".work-runtime-cache")));
+  f.surface.dispose();
+});
+
+test("Monitor: a session that ends leaves its pane", async () => {
+  const f = await crewFixture();
+  f.surface.element.querySelector('.works-views [data-view="split"]').click(); await settle();
+  const rest = crew.slice(1);
+  f.activityModel.update(() => ({ agents: crewLive(crew).slice(1), count: 4 }));
+  f.windowCatalogModel.update(() => ({ catalog: catalog(rest, 2) })); f.flush(); await settle();
+  assert.deepEqual([...f.surface.element.querySelectorAll(".works-split-pane")].map(node => node.dataset.windowId), ["two"]);
+  assert.equal(f.surface.element.querySelector('.works-terminal[data-window-id="one"]'), null);
+  f.surface.dispose();
+});
+
+test("Monitor: results stay out of the switch while nothing can read them", async () => {
+  const f = await crewFixture();
+  assert.deepEqual([...f.surface.element.querySelectorAll(".works-views [data-view]")].map(node => node.dataset.view), ["now", "split", "history"]);
+  f.surface.dispose();
+});
+
+test("Monitor: results are read on opening, sorted by kind and level, and a failure keeps the last ones", async () => {
+  const requests = []; let connected = true;
+  const f = await crewFixture({ onLoadResults: id => { requests.push(id); return connected; } });
+  const results = () => f.surface.element.querySelector(".monitor-results");
+  const click = async selector => { f.surface.element.querySelector(selector).click(); await settle(); };
+  assert.deepEqual(requests, [], "nothing is asked before the view opens");
+  await click('.works-views [data-view="results"]');
+  assert.equal(requests.length, 1);
+  assert.match(results().textContent, /Reading results/);
+  const row = (kind, level, done) => ({ kind, level, tool: "codex", model: "m", done, first_try: done, sent_back: 0, raised: 0, gave_up: 0, median_minutes: 65 });
+  assert.equal(f.surface.applyResults({ request_id: requests[0] + 9, rows: [row("design", "level_3", 1)] }), false, "a stale reply changes nothing");
+  f.surface.applyResults({ request_id: requests[0], rows: [row("implementation", "level_1", 4), row("implementation", "level_2", 2), row("design", "level_3", 1)] }); await settle();
+  assert.deepEqual([...results().querySelectorAll("tbody tr td:first-child")].map(node => node.textContent), ["DesignLevel 3", "ImplementationLevel 2", "ImplementationLevel 1"]);
+  assert.match(results().querySelector("tbody").textContent, /1h 5m/);
+  await click('[data-action="reload-results"]');
+  f.surface.applyResults({ request_id: requests[1], rows: [], error: "The records could not be read." }); await settle();
+  assert.equal(results().querySelector('[role="alert"]').textContent, "The records could not be read.");
+  connected = false;
+  await click('[data-action="reload-results"]');
+  assert.match(results().querySelector('[role="alert"]').textContent, /Not connected/);
+  f.surface.dispose();
+});
+
+test("Monitor: agent history shows now, before and next without inventing a plan", async () => {
+  const plan = createUiStateStore({ snapshot: null });
+  let asked = 0;
+  const f = await crewFixture({ scheduleModel: plan, onOpenHistory: () => { asked += 1; } });
+  f.rosterModel.update(() => ({ revision: 3, members: [{ member_id: "m1", name: "Aster", assignment: { session_id: "s-one" },
+    history: [{ session_id: "s-one", issue_number: 40 }, { session_id: "old", issue_number: 9, title: "Earlier work", result: "landed", started_at: "2026-10-20T00:00:00Z" }] }] })); f.flush();
+  f.surface.element.querySelector('.works-views [data-view="history"]').click(); await settle();
+  assert.equal(asked, 1);
+  const card = () => f.surface.element.querySelector('.monitor-history-card[data-member-id="m1"]');
+  assert.match(card().textContent, /Now.*#40.*Before.*#9.*Earlier work.*Landed.*Next.*The plan is not available\./s);
+  plan.update(() => ({ snapshot: { roster_revision: 3, members: [{ agent_member_id: "m1", issues: [{ issue_number: 50 }] }] } }));
+  f.surface.sync(false); await settle();
+  assert.match(card().textContent, /Next#50/);
+  f.surface.dispose();
+});
+
+test("Monitor: holds, failures, ended agents and the queue show what waits and why", async () => {
+  const resumed = [];
+  const wins = [crew[0], { ...crew[1], status: "error" }, { ...crew[2], status: "stopped", persist: false }];
+  const states = { ...catalog(wins), haltDetails: { two: "The process ended with code 137" } };
+  const f = await fixture(null, states, undefined, false, { agents: crewLive([crew[0]]), count: 1 }, { onResume: id => resumed.push(id), onOpenIssues() {},
+    issueRecord: () => ({ attempts: 2 }), getIssuePanels: () => ({ holds: [{ key: "github:core", title: "GitHub limit reached", detail: "Burst.", resume: "Reads continue at 14:30.", limit: true }],
+      failures: [{ number: 8, title: "Eight", reason: "No window" }], next: [{ number: 9, title: "Nine", reason: "Waits for #8" }], waiting: 3 }) });
+  const text = selector => f.surface.element.querySelector(selector)?.textContent || "";
+  assert.match(text(".works-holds"), /GitHub limit reached.*Reads continue at 14:30/s);
+  assert.match(text('[aria-label="Could not start"]'), /#8Eight.*No window/s);
+  assert.match(text('[aria-label="Next to start"]'), /See all 3.*#9Nine.*Waits for #8/s);
+  const ended = f.surface.element.querySelector('[aria-label="Agents that ended"]');
+  assert.deepEqual([...ended.querySelectorAll("li")].map(node => node.dataset.windowId), ["two"], "a deliberately stopped agent keeps its row instead");
+  assert.match(ended.textContent, /code 137.*Tried 2 times/s);
+  ended.querySelector('[data-action="resume-ended"]').click();
+  assert.deepEqual(resumed, ["two"]);
+  f.surface.dispose();
+});
+
+test("Session: the header names its record, steps through agents, answers and stops without a restart", async () => {
+  const stops = [], keys = [], copied = [], attached = [];
+  let answered = 0;
+  const telemetry = { by_window: { one: { kind: "design", level: "level_3", reasoning: "high" } } };
+  const f = await crewFixture({ onStop: (id, options) => stops.push([id, options]), onTerminalKey: (id, data) => keys.push([id, data]),
+    onCopyOutput: id => copied.push(id), onAttachFiles: id => attached.push(id), onAnswer: () => { answered += 1; },
+    issueQuestion: number => number === 40 ? "Version or summary?" : "" }, telemetry);
+  const header = f.surface.element.querySelector(".works-full-header");
+  const act = async action => { header.querySelector(`[data-action="${action}"]`).click(); await settle(); };
+  f.surface.openWork("one"); await settle();
+  assert.match(header.textContent, /#40 · Work one.*Design · Level 3 · High reasoning/s);
+  assert.equal(header.querySelector(".works-full-position").textContent, "1 / 5");
+  assert.deepEqual([...header.querySelectorAll("[data-sibling]")].map(node => node.dataset.sibling), ["one", "two"]);
+  assert.equal(f.surface.element.querySelector(".works-full-question").textContent, "", "a working agent's issue does not interrupt it");
+  await act("copy-output"); await act("attach-files");
+  assert.deepEqual([copied, attached], [["one"], ["one"]]);
+  [...f.surface.element.querySelectorAll(".works-full-keys button")][0].click();
+  assert.deepEqual(keys, [["one", "\u001b"]]);
+  await act("details");
+  assert.equal(f.surface.element.querySelector(".works-full-details").hidden, false);
+  assert.match(f.surface.element.querySelector(".works-full-details").textContent, /KindDesign/);
+  await act("stop"); await act("stop-confirm");
+  assert.deepEqual(stops.pop(), ["one", { holdIssue: 40 }], "a stopped issue leaves the queue unless the person keeps it");
+  f.windowCatalogModel.update(({ catalog: value }) => ({ catalog: { ...value, runtimeStates: { one: "waiting" }, version: 2 } })); f.flush(); await settle();
+  assert.match(f.surface.element.querySelector(".works-full-question").textContent, /Version or summary\?/);
+  f.surface.element.querySelector('.works-full-question [data-action="answer"]').click();
+  assert.equal(answered, 1);
+  f.surface.dispose();
+});
+
+test("Session: details say what the record still lacks", async () => {
+  const f = await fixture(null, projectCatalog(), undefined, true, undefined, { issueRecord: () => ({ attempts: 3, gate: "Checks are running", review: "" }) });
+  f.workProjectionModel.update(() => ({ projection: { local_agent_activity: { project_key: "project" }, active_works: [{ id: "row", progress_summary: "Half of the tests pass",
+    managed_hook_health: { status: "degraded", issues: ["No recent event"] }, agents: [], works: [{ id: "w", agents: [{ session_id: "s1", window_id: "one", current_focus: "Writing the test" }],
+      execution_diagnosis: { blocked_reason: "Evidence is old", missing_verification: "full matrix", verification_state: "stale_fingerprint", binding_state: "bound" } }] }] } })); f.flush();
+  f.surface.openWork(live[0]); f.surface.element.querySelector('[data-action="details"]').click(); await settle();
+  const aside = f.surface.element.querySelector(".works-full-details"), fact = label => aside.querySelector(`[data-fact="${label}"] dd`)?.textContent;
+  assert.deepEqual(["Blocked by", "Missing check", "Verification state", "Merge waits for", "Hooks", "Working on", "Progress", "Tries"].map(fact),
+    ["Evidence is old", "full matrix", "Stale fingerprint", "Checks are running", "Degraded: No recent event", "Writing the test", "Half of the tests pass", "3 automatic tries"]);
+  assert.equal(fact("Work record"), undefined);
+  f.surface.dispose(); f.activityModel.dispose();
 });

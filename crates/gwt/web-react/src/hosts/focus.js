@@ -19,6 +19,11 @@ export function focusWithoutScroll(element) {
   }
 }
 
+// Bring a block into view without moving the keyboard focus.
+export function revealBlock(element) {
+  element?.scrollIntoView?.({ block: "nearest" });
+}
+
 export function revealNotification(entry) {
   entry.setAttribute("tabindex", "-1");
   entry.scrollIntoView?.({ block: "nearest" });

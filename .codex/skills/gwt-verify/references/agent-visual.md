@@ -20,10 +20,11 @@ and put the following acknowledgement on its own line.
 
 `Agent Visual Check: pass (headed CI <run-id>/<attempt>, <PR-head-SHA>)`
 
-The WebView check waits up to 12 minutes for that exact acknowledgement from
-the PR author. If review times out, use `actions.rerun` for the failed job and
-review the new attempt's artifact. Repair any defect before acknowledging a
-new head. After the check passes, update the PR body to `Agent Visual Check: pass`
+`<attempt>` is the one that produced the artifact. The WebView check waits up to
+an hour for that exact acknowledgement from the PR author. If the review comes
+later, record it for the same artifact and use `actions.rerun` for the failed
+job: only the review job runs again, and the browsers do not. Repair any defect
+before acknowledging a new head. After the check passes, update the PR body to `Agent Visual Check: pass`
 and keep `Headed Evidence: CI` for subsequent pushes.
 
 Check that the relevant tests run in the `Measure headed WebView E2E` step

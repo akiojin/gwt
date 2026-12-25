@@ -113,9 +113,11 @@ fn home_answers_and_defers_through_the_queue_without_a_pm() {
                 question: Some("Which storage should the queue use?".into()),
                 materials: Some("Both options pass the existing tests.".into()),
                 options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+                option_effects: Vec::new(),
                 recommendation: Some("Keep JSON".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap()
@@ -256,9 +258,11 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
                 question: Some(format!("Which {target}?")),
                 materials: Some("Both options work.".into()),
                 options: vec!["Keep".into(), "Change".into()],
+                option_effects: Vec::new(),
                 recommendation: Some("Keep".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap();

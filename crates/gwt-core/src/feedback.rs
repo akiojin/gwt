@@ -68,6 +68,22 @@ pub enum FeedbackState {
     Withheld,
 }
 
+/// Who wrote the free text of a report. Receipts without it are agents'.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackAuthor {
+    #[default]
+    Agent,
+    /// The person at the GUI, who read the public text before sending it.
+    User,
+}
+
+impl FeedbackAuthor {
+    fn is_agent(&self) -> bool {
+        *self == Self::Agent
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedbackRecord {
     pub id: String,
@@ -78,9 +94,36 @@ pub struct FeedbackRecord {
     pub issue_number: Option<u64>,
     pub issue_url: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "FeedbackAuthor::is_agent")]
+    pub author: FeedbackAuthor,
 }
 
 impl FeedbackRecord {
+    /// A report whose one free text is `input.reproduction`, written at the
+    /// GUI. Its title is the first line of the masked text (SPEC
+    /// bug-report-sheet FR-003), never of the raw one: cutting the raw line
+    /// could leave the start of a secret that no mask recognizes any more.
+    pub fn written_by_user(
+        id: String,
+        input: FeedbackInput,
+        context: FeedbackContext,
+        created_at: UtcTimestamp,
+    ) -> Self {
+        let mut record = Self {
+            id,
+            created_at,
+            input,
+            context,
+            state: FeedbackState::Queued,
+            issue_number: None,
+            issue_url: None,
+            error: None,
+            author: FeedbackAuthor::User,
+        };
+        record.input.title = record.public_snapshot().input.title;
+        record
+    }
+
     pub fn marker(&self) -> String {
         format!("<!-- gwt-feedback:{} -->", self.id)
     }
@@ -101,6 +144,9 @@ impl FeedbackRecord {
         {
             *text = privacy.text(text);
         }
+        if self.author == FeedbackAuthor::User {
+            input.title = headline(&input.reproduction);
+        }
         // These local fields have no role in the upstream diagnostic contract.
         // Never serialize the raw context, arbitrary body, labels or ledger id.
         input.body.clear();
@@ -112,6 +158,7 @@ impl FeedbackRecord {
             gwt_version: self.context.gwt_version.clone(),
             gwtd_version: self.context.gwtd_version.clone(),
             os: self.context.os.clone(),
+            author: self.author,
             removed: privacy.removed.into_iter().collect(),
         }
     }
@@ -119,6 +166,27 @@ impl FeedbackRecord {
     pub fn render_issue(&self) -> String {
         self.public_snapshot().render_issue()
     }
+}
+
+/// The first line that says something, short enough for an Issue title.
+fn headline(masked: &str) -> String {
+    const LIMIT: usize = 100;
+    let line = masked
+        .lines()
+        .map(|line| line.trim().trim_start_matches(['#', '>', '-', '*', ' ']))
+        .find(|line| line.chars().any(char::is_alphanumeric))
+        .unwrap_or("Bug report");
+    if line.chars().count() <= LIMIT {
+        return line.to_owned();
+    }
+    let mut cut: String = line.chars().take(LIMIT - 1).collect();
+    // Never leave half of a mask: it would read as the reporter's own words.
+    if let Some(open) = cut.rfind('[') {
+        if !cut[open..].contains(']') {
+            cut.truncate(open);
+        }
+    }
+    format!("{}…", cut.trim_end())
 }
 
 /// The only payload accepted by the public sender. Source context cannot be
@@ -130,7 +198,19 @@ pub struct PublicFeedback {
     pub gwt_version: String,
     pub gwtd_version: String,
     pub os: String,
+    pub author: FeedbackAuthor,
     pub removed: Vec<&'static str>,
+}
+
+fn fence_for(text: &str) -> String {
+    "`".repeat(
+        text.split(|c| c != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or(0)
+            .max(2)
+            + 1,
+    )
 }
 
 impl PublicFeedback {
@@ -144,16 +224,10 @@ impl PublicFeedback {
             FeedbackKind::Request => "request",
             FeedbackKind::Friction => "friction",
         };
-        let fence = "`".repeat(
-            self.input
-                .refusal
-                .split(|c| c != '`')
-                .map(str::len)
-                .max()
-                .unwrap_or(0)
-                .max(2)
-                + 1,
-        );
+        if self.author == FeedbackAuthor::User {
+            return self.render_user_issue(kind);
+        }
+        let fence = fence_for(&self.input.refusal);
         let details = serde_json::to_string_pretty(&serde_json::json!({
             "kind": self.input.kind, "operation": self.input.operation,
             "environment": {
@@ -169,7 +243,38 @@ impl PublicFeedback {
             self.marker(), details, fence, self.input.refusal, fence)
     }
 
-    pub fn privacy_summary(&self) -> String {
+    fn render_user_issue(&self, kind: &str) -> String {
+        let block = |heading: &str, text: &str| {
+            let fence = fence_for(text);
+            format!("\n## {heading}\n\n{fence}text\n{text}\n{fence}\n")
+        };
+        let environment = serde_json::to_string_pretty(&serde_json::json!({
+            "gwt_version": self.gwt_version,
+            "os": self.os,
+        }))
+        .expect("public feedback metadata serializes");
+        let mut body = format!("{}\n<!-- gwt-feedback-kind:{kind} -->\n", self.marker());
+        body.push_str(&block("What happened", &self.input.reproduction));
+        if !self.input.refusal.trim().is_empty() {
+            body.push_str(&block("Error recorded by gwt", &self.input.refusal));
+        }
+        body.push_str(&format!(
+            "\n## Environment\n\n```json\n{environment}\n```\n"
+        ));
+        body
+    }
+
+    /// Identifies the exact public title and body a person reviewed.
+    pub fn digest(&self) -> String {
+        hex::encode(Sha256::digest(format!(
+            "{}\n\n{}",
+            self.input.title,
+            self.render_issue()
+        )))
+    }
+
+    /// Masked characters and all characters of the diagnostic text.
+    fn mask_counts(&self) -> (usize, usize) {
         let text = format!(
             "{}\n{}\n{}\n{}\n{}",
             self.input.title,
@@ -184,11 +289,25 @@ impl PublicFeedback {
             .find_iter(&text)
             .map(|m| m.as_str().chars().count())
             .sum();
-        let total = text.chars().count().max(1);
-        let percent = masked * 100 / total;
+        (masked, text.chars().count().max(1))
+    }
+
+    /// How much of the diagnostic text the masks replaced, in percent.
+    pub fn masked_percent(&self) -> usize {
+        let (masked, total) = self.mask_counts();
+        masked * 100 / total
+    }
+
+    pub fn may_be_unreadable(&self) -> bool {
+        let (masked, total) = self.mask_counts();
+        masked * 2 > total
+    }
+
+    pub fn privacy_summary(&self) -> String {
+        let percent = self.masked_percent();
         format!("Removed items: local metadata and unstructured context{}\nPrivacy masks: {percent}% of diagnostic text.{}\nUnknown project-specific names may remain; review the complete report before sending.",
             if self.removed.is_empty() { String::new() } else { format!(", {}", self.removed.join(", ")) },
-            if masked * 2 > total { " The report may be unreadable because more than half is masked." } else { "" })
+            if self.may_be_unreadable() { " The report may be unreadable because more than half is masked." } else { "" })
     }
 }
 
@@ -323,6 +442,7 @@ impl PrivacyMasks {
                 .insert("commit hashes, branches and issue references");
         }
         let masked = mask_environment(&masked, &mut self.removed);
+        let masked = mask_personal_values(masked, &mut self.removed);
         static BEARER: OnceLock<Regex> = OnceLock::new();
         let bearer =
             BEARER.get_or_init(|| Regex::new(r"(?i)\bBearer[ \t]+[^\s]+").expect("bearer values"));
@@ -347,6 +467,106 @@ impl PrivacyMasks {
         }
         public
     }
+}
+
+/// Hide credentials and personal values in text that goes to the project's own
+/// GitHub Discussions.
+///
+/// Unlike a feedback report this text stays in the repository it is about, so
+/// Issue numbers, branches, relative paths and source stay readable. What the
+/// repository's readers must not see is masked: credentials, environment
+/// values, mail addresses and paths that carry a person's folder name.
+pub fn mask_shared_text(text: &str, project_root: &Path) -> String {
+    use regex::Regex;
+    static PRIVATE_PATHS: OnceLock<Regex> = OnceLock::new();
+    static ENVIRONMENT: OnceLock<Regex> = OnceLock::new();
+    static BEARER: OnceLock<Regex> = OnceLock::new();
+    let private_paths = PRIVATE_PATHS.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?P<before>^|[^\p{L}\p{N}_./~-])(?:file://)?",
+            r"(?:[A-Za-z]:[\\/]+Users[\\/]+",
+            r"|\\\\[\p{L}\p{N}_.$-]+\\",
+            r"|/(?:Users|home|Volumes|private|root|var/folders)/",
+            r"|~[\p{L}\p{N}_.-]*/)",
+            r#"[^\s<>"'`|)\],;]*"#,
+        ))
+        .expect("private paths")
+    });
+    // `timeout = 30` is a finding, `API_PASS=x` and `password=x` are not.
+    let environment = ENVIRONMENT.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?P<key>\b(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+",
+            r"|(?i:[a-z0-9_.-]*(?:password|passwd|passphrase|secret|token|pwd|api[_-]?key)))",
+            r"[ \t]*=[ \t]*)",
+            r#"(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;`]+)"#,
+        ))
+        .expect("environment values")
+    });
+    let bearer =
+        BEARER.get_or_init(|| Regex::new(r"(?i)\bBearer[ \t]+[^\s]+").expect("bearer values"));
+
+    let mut masked = text.to_string();
+    let root = project_root.to_string_lossy();
+    let root = root.trim_end_matches(['/', '\\']);
+    if !root.is_empty() {
+        masked = masked
+            .replace(&format!("{root}/"), "")
+            .replace(&format!("{root}\\"), "");
+    }
+    let masked = environment.replace_all(&masked, "${key}[REDACTED]");
+    let masked = mask_personal_values(masked.into_owned(), &mut Default::default());
+    let masked = bearer.replace_all(&masked, "[REDACTED]");
+    let masked = crate::error_ledger::redact_credentials(&masked);
+    private_paths
+        .replace_all(&masked, "${before}[REDACTED PATH]")
+        .into_owned()
+}
+
+/// Values that only published text has to hide. Local diagnostics keep them, so
+/// they do not belong to the shared credential redaction.
+fn mask_personal_values(
+    text: String,
+    removed: &mut std::collections::BTreeSet<&'static str>,
+) -> String {
+    use regex::{Captures, Regex};
+    static PRIVATE_KEYS: OnceLock<Regex> = OnceLock::new();
+    static NAMED_SECRETS: OnceLock<Regex> = OnceLock::new();
+    static MAIL: OnceLock<Regex> = OnceLock::new();
+    let private_keys = PRIVATE_KEYS.get_or_init(|| {
+        Regex::new(
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+        )
+        .expect("private key blocks")
+    });
+    let named_secrets = NAMED_SECRETS.get_or_init(|| {
+        Regex::new(r#"(?i)(?P<key>\b[A-Z0-9_.-]*(?:password|passwd|passphrase|secret|token|credentials?|(?:api|access|private)[_-]?key)["']?[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;}\]]+)"#)
+            .expect("named secret values")
+    });
+    let mail = MAIL.get_or_init(|| {
+        Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}\b")
+            .expect("mail addresses")
+    });
+    let mut text = text;
+    if private_keys.is_match(&text) {
+        removed.insert("credentials");
+        text = private_keys
+            .replace_all(&text, |c: &Captures<'_>| {
+                let breaks: String = c[0].chars().filter(|c| matches!(c, '\r' | '\n')).collect();
+                format!("[REDACTED]{breaks}")
+            })
+            .into_owned();
+    }
+    if named_secrets.is_match(&text) {
+        removed.insert("credentials");
+        text = named_secrets
+            .replace_all(&text, "${key}[REDACTED]")
+            .into_owned();
+    }
+    if mail.is_match(&text) {
+        removed.insert("mail addresses");
+        text = mail.replace_all(&text, "[REDACTED MAIL]").into_owned();
+    }
+    text
 }
 
 fn mask_environment(text: &str, removed: &mut std::collections::BTreeSet<&'static str>) -> String {
@@ -465,6 +685,15 @@ pub struct FeedbackStore {
 pub enum StoredFeedback {
     Manual(Box<FeedbackRecord>),
     Auto(AutoFeedbackRecord),
+}
+
+impl StoredFeedback {
+    fn created_at(&self) -> UtcTimestamp {
+        match self {
+            Self::Manual(record) => record.created_at,
+            Self::Auto(record) => record.created_at,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1018,6 +1247,7 @@ impl FeedbackStore {
             issue_number: None,
             issue_url: None,
             error: None,
+            author: FeedbackAuthor::Agent,
         };
         self.save(&record)?;
         durable_write(
@@ -1028,6 +1258,39 @@ impl FeedbackStore {
             })?,
         )?;
         Ok((record, true))
+    }
+
+    /// Store a report its author reviewed. The id was chosen with the review,
+    /// so pressing Send twice finds the first receipt instead of a new one.
+    pub fn submit_reviewed(&self, record: FeedbackRecord) -> io::Result<(FeedbackRecord, bool)> {
+        fs::create_dir_all(&self.root)?;
+        let lock = self.open_lock("intake")?;
+        lock.lock_exclusive()?;
+        if self.path(&record.id)?.exists() {
+            return Ok((self.read(&record.id)?, false));
+        }
+        self.save(&record)?;
+        Ok((record, true))
+    }
+
+    /// The newest receipts first. A receipt that cannot be read is left out:
+    /// it is never deleted, and one damaged file must not hide the others.
+    pub fn list(&self, limit: usize) -> io::Result<Vec<StoredFeedback>> {
+        let files = match fs::read_dir(&self.root) {
+            Ok(files) => files,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut entries: Vec<_> = files
+            .filter_map(Result::ok)
+            .filter_map(|file| {
+                let name = file.file_name();
+                self.read_entry(name.to_str()?.strip_suffix(".json")?).ok()
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_at()));
+        entries.truncate(limit);
+        Ok(entries)
     }
 
     pub fn try_sender_lock(&self, id: &str) -> io::Result<File> {
@@ -1080,4 +1343,43 @@ fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         File::open(parent)?.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod shared_text_tests {
+    use super::mask_shared_text;
+    use std::path::Path;
+
+    #[test]
+    fn shared_text_hides_secrets_and_personal_values_but_stays_readable() {
+        let root = Path::new("/Users/someone/work/app");
+        let github_token = format!("ghp_{}", "a1".repeat(18));
+        for (text, expected) in [
+            (
+                "Fixed #8151 in /Users/someone/work/app/crates/a.rs:10 (branch feat/x)",
+                "Fixed #8151 in crates/a.rs:10 (branch feat/x)",
+            ),
+            (
+                "log at /Users/someone/Library/x.log, home ~/notes and C:\\Users\\me\\a",
+                "log at [REDACTED PATH], home [REDACTED PATH] and [REDACTED PATH]",
+            ),
+            (
+                "API_PASS=hunter2 timeout = 30",
+                "API_PASS=[REDACTED] timeout = 30",
+            ),
+            ("password=hunter2 count=3", "password=[REDACTED] count=3"),
+            ("mail a.b@example.com now", "mail [REDACTED MAIL] now"),
+            ("GET /api/users returns 200", "GET /api/users returns 200"),
+            (
+                "Authorization uses Bearer abc.def",
+                "Authorization uses [REDACTED]",
+            ),
+        ] {
+            assert_eq!(mask_shared_text(text, root), expected);
+        }
+        let masked = mask_shared_text(&format!("used {github_token} here"), root);
+        assert!(!masked.contains(&github_token), "{masked}");
+        let key = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+        assert!(!mask_shared_text(key, root).contains("abc"));
+    }
 }

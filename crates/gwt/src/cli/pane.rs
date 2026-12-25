@@ -24,6 +24,7 @@ use tokio_tungstenite::{
 
 use crate::{
     persistence::{PersistedWindowState, WindowState},
+    pm_registry,
     preset::WindowPreset,
 };
 
@@ -270,8 +271,16 @@ pub(super) fn run<E: CliEnv>(
         .build()
         .map_err(|err| config_error(format!("failed to create pane runtime: {err}")))?;
 
+    // Only the registered PM keeps a message log. The server refuses every
+    // other caller, so there is nothing to follow up.
+    let message_log = super::pm::registered_pm_message_log(env.repo_path());
     let output = runtime
-        .block_on(run_async(&ws_url, &project_root, command))
+        .block_on(run_async(
+            &ws_url,
+            &project_root,
+            message_log.as_deref(),
+            command,
+        ))
         .map_err(config_error)?;
     out.push_str(&output);
     Ok(0)
@@ -539,6 +548,7 @@ pub(super) fn notify_verification_resume(
 async fn run_async(
     ws_url: &str,
     project_root: &str,
+    message_log: Option<&Path>,
     command: PaneCommand,
 ) -> Result<String, String> {
     match command {
@@ -565,6 +575,8 @@ async fn run_async(
             id,
             text,
             operation_id,
+            reply_timeout_secs,
+            replaces,
         } => {
             send_pm_pane_input(
                 ws_url,
@@ -572,6 +584,11 @@ async fn run_async(
                 &id,
                 &text,
                 operation_id.as_deref(),
+                message_log.map(|receipt_path| PmMessageTracking {
+                    receipt_path,
+                    reply_timeout_secs,
+                    replaces: replaces.as_deref(),
+                }),
             )
             .await
         }
@@ -609,6 +626,13 @@ async fn name_pane(ws_url: &str, candidate: &str) -> Result<String, String> {
     })?
 }
 
+/// How the PM follows up one message, and where that is recorded (#9152).
+struct PmMessageTracking<'a> {
+    receipt_path: &'a Path,
+    reply_timeout_secs: Option<u64>,
+    replaces: Option<&'a str>,
+}
+
 /// SPEC-3431 FR-111 (T-206): PM-privileged delivery into another agent pane
 /// of the same project. Not a loosened `pane.send`: the SPEC-3050 self-only
 /// contract stays intact for every ordinary agent, and this path exists only
@@ -621,17 +645,20 @@ async fn send_pm_pane_input(
     requested_id: &str,
     text: &str,
     requested_operation_id: Option<&str>,
+    tracking: Option<PmMessageTracking<'_>>,
 ) -> Result<String, String> {
     let operation_id = requested_operation_id
         .map(str::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
     // PM delivery uses CR as its transport terminator. A trailing LF belongs
     // to the prompt body, just like any other embedded line break.
-    let payload = if text.ends_with('\r') {
-        text.to_string()
-    } else {
-        format!("{text}\r")
-    };
+    let instruction = tracking
+        .as_ref()
+        .and_then(|tracking| tracking.reply_timeout_secs)
+        .map(|seconds| pm_registry::messages::pm_message_reply_instruction(&operation_id, seconds))
+        .unwrap_or_default();
+    let payload = format!("{}{instruction}\r", text.strip_suffix('\r').unwrap_or(text));
+    let mut recorded = false;
     let mut expected_window_id = None::<String>;
     let result = tokio::time::timeout(PM_MESSAGE_SEND_DEADLINE, async {
         let mut response_loss = None::<String>;
@@ -662,6 +689,23 @@ async fn send_pm_pane_input(
                 );
             }
             expected_window_id.get_or_insert_with(|| window_id.clone());
+            // Recorded before the pane sees it, so no crash can leave a
+            // delivered message that nobody follows up.
+            if let Some(tracking) = tracking.as_ref().filter(|_| !recorded) {
+                pm_registry::messages::record_pm_message(
+                    tracking.receipt_path,
+                    &pm_registry::messages::PmMessageRequest {
+                        operation_id: operation_id.clone(),
+                        target_window_id: window_id.clone(),
+                        text: text.to_string(),
+                        reply_timeout_secs: tracking.reply_timeout_secs,
+                        replaces: tracking.replaces.map(str::to_string),
+                    },
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                )
+                .map_err(|error| format!("pm.message.send refused: {error}"))?;
+                recorded = true;
+            }
             if let Err(error) = send_frontend_event(
                 &mut socket,
                 json!({
@@ -742,6 +786,16 @@ async fn send_pm_pane_input(
             PM_MESSAGE_SEND_DEADLINE.as_secs()
         ))
     });
+    if let (Err(error), true, Some(tracking)) = (&result, recorded, &tracking) {
+        if let Err(error) = pm_registry::messages::record_pm_message_failure(
+            tracking.receipt_path,
+            &operation_id,
+            error,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        ) {
+            tracing::warn!(%error, operation_id, "failed PM message was not recorded");
+        }
+    }
     result
         .map(|output| format!("{output} (operation {operation_id})\n"))
         .map_err(|error| {
@@ -782,6 +836,12 @@ async fn send_pane_input_guarded(
                 "{GWT_SESSION_ID_ENV} is not set; pane.send injects only into the calling agent's own pane"
             )
         })?;
+
+    // What is typed into the overall PM's pane counts as the owner's words and
+    // may be passed on to every project (#8152).
+    if crate::overall_pm::session_is_overall_pm(&session_id).unwrap_or(false) {
+        return Err("the overall PM cannot type into its own pane".into());
+    }
 
     let windows = request_window_list(ws_url, project_root).await?;
     let window_id = resolve_send_target(&windows, requested_id, &session_id)?;
@@ -5304,6 +5364,7 @@ mod tests {
                 "codex-1",
                 "same operation\nbody\n",
                 None,
+                None,
             )
             .await;
             let mutations = server.await.expect("PM replay mock task");
@@ -5386,6 +5447,7 @@ mod tests {
                     "codex-1",
                     "one outcome body",
                     None,
+                None,
                 )
                 .await;
                 let operation_id = server.await.expect("PM outcome mock task");
@@ -5451,6 +5513,7 @@ mod tests {
                 "codex-1",
                 "status",
                 None,
+                None,
             ))
             .expect_err("unreachable transport must not report a delivery");
         let operation_id = error
@@ -5484,6 +5547,7 @@ mod tests {
                 None,
                 "codex-1",
                 "status",
+                None,
                 None,
             )
             .await
@@ -5537,7 +5601,7 @@ mod tests {
                         "reason": if status == "lost" { Some("original target is gone") } else { None },
                     }).to_string().into())).await.unwrap();
                 });
-                let result = run_async(&format!("ws://{address}/internal/pane-ws"), "/repo/pm", command).await;
+                let result = run_async(&format!("ws://{address}/internal/pane-ws"), "/repo/pm", None, command).await;
                 let output = if status == "delivered" {
                     result.expect("verified receipt is readable after target teardown")
                 } else {

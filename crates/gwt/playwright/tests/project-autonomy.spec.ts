@@ -105,5 +105,21 @@ test("Issue #7728 the Hub list stops and starts a project through the shared con
   await row.getByRole("button", { name: "Start" }).click();
   await expect(dialog).toHaveCount(0);
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", project_key: project.project_key, running: true });
+
+  // The first Start of a project from before automatic work was on says so.
+  await page.evaluate(() => (window as any).__setAutonomy({
+    monitor_enabled: false, pm_paused: true, active_agents: 0, start_notice: true,
+  }));
+  await expect(async () => {
+    await row.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByRole("dialog", { name: "Start automatic work?" })).toBeVisible({ timeout: 500 });
+  }).toPass();
+  const notice = page.getByRole("dialog", { name: "Start automatic work?" });
+  await expect(notice).toContainText("without asking you first");
+  await notice.getByRole("button", { name: "Start" }).click();
+  await expect(notice).toHaveCount(0);
+  expect((await sent()).at(-1)).toEqual({
+    kind: "set_project_autonomy", project_key: project.project_key, running: true, automatic: true,
+  });
   expect(errors).toEqual([]);
 });

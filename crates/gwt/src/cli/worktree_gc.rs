@@ -18,6 +18,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::verification_lease::admission::attribute_worktree;
 use super::CliEnv;
+use crate::worktree::removal;
 
 /// Command model for the `worktree.*` family.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,8 +190,8 @@ fn keep_reason(
 }
 
 /// Why a worktree may not be removed at all (Issue #7324), or `None` when it
-/// is merged, idle and a gwt work branch. Uncommitted changes are checked by
-/// the caller, which only probes the worktrees that pass this filter.
+/// is merged, idle and a gwt work branch. Its content is judged by the caller,
+/// which only reads the worktrees that pass this filter.
 pub(crate) fn removal_keep_reason(
     probe: &WorktreeProbe,
     base: &str,
@@ -254,9 +255,8 @@ pub(super) fn run<E: CliEnv>(
             include_unmerged,
             include_protected_workspaces,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_gc(
                 &repo_path,
                 &base,
@@ -277,9 +277,8 @@ pub(super) fn run<E: CliEnv>(
             base,
             branches,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_remove_merged(&repo_path, &base, &branches, dry_run)?;
             out.push_str(
                 &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
@@ -295,6 +294,12 @@ pub(super) fn run<E: CliEnv>(
 pub(crate) struct RemovalEntry {
     pub worktree: PathBuf,
     pub branch: Option<String>,
+    /// Local records (`tasks/`, `.gwt/`) a removal copies out first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub local_records: Vec<PathBuf>,
+    /// Where a removal copied them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<PathBuf>,
 }
 
 /// A worktree `worktree.remove_merged` keeps or failed to remove, with why.
@@ -317,10 +322,9 @@ pub(crate) struct RemoveMergedReport {
     pub not_found: Vec<String>,
 }
 
-/// Remove merged, idle, clean `work/*` worktrees (Issue #7324). Uses the same
-/// worktree + local-branch cleanup and Codex trust revocation as the GUI
-/// cleanup, and rechecks processes, launches and uncommitted changes
-/// immediately before each removal.
+/// Remove merged, idle, clean `work/*` worktrees (Issue #7324). What keeps a
+/// worktree and how one is removed is [`removal`]'s, shared with the removal
+/// that follows a completed task.
 pub(crate) fn run_remove_merged(
     repo_path: &Path,
     base: &str,
@@ -328,7 +332,6 @@ pub(crate) fn run_remove_merged(
     dry_run: bool,
 ) -> Result<RemoveMergedReport, SpecOpsError> {
     let survey = survey_worktrees(repo_path, base)?;
-    let manager = gwt_git::WorktreeManager::new(&survey.git_root);
     let mut report = RemoveMergedReport {
         dry_run,
         base: base.to_string(),
@@ -356,69 +359,52 @@ pub(crate) fn run_remove_merged(
         {
             continue;
         }
-        let entry = RemovalEntry {
+        let mut entry = RemovalEntry {
             worktree: probe.root.clone(),
             branch: probe.branch.clone(),
+            local_records: Vec::new(),
+            archive: None,
         };
-        let reason = removal_keep_reason(&probe, base, &survey.protected)
-            .or_else(|| uncommitted_reason(&probe.root));
-        if let Some(reason) = reason {
-            report.kept.push(RemovalKept {
-                worktree: entry.worktree,
-                branch: entry.branch,
-                reason,
-            });
+        let keep = |entry: RemovalEntry, reason: String| RemovalKept {
+            worktree: entry.worktree,
+            branch: entry.branch,
+            reason,
+        };
+        if let Some(reason) = removal_keep_reason(&probe, base, &survey.protected) {
+            report.kept.push(keep(entry, reason));
             continue;
         }
-        if !dry_run {
-            let system = process_table().map_err(unexpected)?;
-            let roots = std::slice::from_ref(&probe.root);
-            let processes = scan_processes(&system, roots);
-            let hosts = live_gwt_hosts(&system);
-            let tracked = scan_tracked_launches(&gwt_core::paths::gwt_sessions_dir(), &hosts);
-            let reason = processes
-                .get(&probe.root)
-                .map(|names| format!("active process: {}", names.join(", ")))
-                .or_else(|| {
-                    tracked
-                        .get(&probe.root)
-                        .map(|sessions| format!("tracked launch: {}", sessions.join(", ")))
-                })
-                .or_else(|| uncommitted_reason(&probe.root));
-            if let Some(reason) = reason {
-                report.kept.push(RemovalKept {
-                    worktree: entry.worktree,
-                    branch: entry.branch,
-                    reason,
-                });
-                continue;
-            }
-            let branch = probe.branch.as_deref().expect("work/ branch checked");
-            let listed_path = survey
+        let target = removal::Target {
+            project_root: repo_path,
+            git_root: &survey.git_root,
+            root: &probe.root,
+            listed_path: survey
                 .listed_paths
                 .get(&probe.root)
-                .cloned()
-                .unwrap_or_else(|| probe.root.clone());
-            let result = crate::managed_assets::cleanup_worktree_with_codex_project_trust(
-                &listed_path,
-                || {
-                    manager
-                        .cleanup_branch_at_path_with_force_filesystem_delete(
-                            branch,
-                            &listed_path,
-                            false,
-                        )
-                        .map_err(|error| std::io::Error::other(error.to_string()))
-                },
-            );
-            match result {
-                Ok(_) => report.removed.push(entry.clone()),
-                Err(error) => {
-                    report.failed.push(RemovalKept {
-                        worktree: entry.worktree.clone(),
-                        branch: entry.branch.clone(),
-                        reason: error.to_string(),
-                    });
+                .map_or(probe.root.as_path(), PathBuf::as_path),
+            branch: probe.branch.as_deref().expect("work/ branch checked"),
+            base,
+            force_filesystem_delete: false,
+        };
+        match removal::judge_content(&target) {
+            Ok(records) => entry.local_records = records.into_iter().collect(),
+            Err(reason) => {
+                report.kept.push(keep(entry, reason));
+                continue;
+            }
+        }
+        if !dry_run {
+            match removal::remove(&target, &|| Ok(())) {
+                removal::Outcome::Removed { archive } => {
+                    entry.archive = archive;
+                    report.removed.push(entry.clone());
+                }
+                removal::Outcome::Kept(reason) => {
+                    report.kept.push(keep(entry, reason));
+                    continue;
+                }
+                removal::Outcome::Failed(reason) => {
+                    report.failed.push(keep(entry, reason));
                     continue;
                 }
             }
@@ -428,17 +414,20 @@ pub(crate) fn run_remove_merged(
     Ok(report)
 }
 
-/// `Some(reason)` when the worktree has uncommitted or untracked changes, or
-/// when its state cannot be read: removal would lose that work.
-fn uncommitted_reason(worktree: &Path) -> Option<String> {
-    match git_stdout(
-        worktree,
-        &["status", "--porcelain", "--untracked-files=normal"],
-    ) {
-        Ok(status) if status.trim().is_empty() => None,
-        Ok(_) => Some("uncommitted changes".to_string()),
-        Err(error) => Some(format!("worktree state unknown: {error}")),
+/// What is using the worktree at `root` right now: a process under it or a
+/// live launch. Reads the host afresh.
+pub(crate) fn live_use(root: &Path) -> Result<Option<String>, String> {
+    let root = root.to_path_buf();
+    let system = process_table()?;
+    let processes = scan_processes(&system, std::slice::from_ref(&root));
+    if let Some(names) = processes.get(&root) {
+        return Ok(Some(format!("active process: {}", names.join(", "))));
     }
+    let hosts = live_gwt_hosts(&system);
+    let tracked = scan_tracked_launches(&gwt_core::paths::gwt_sessions_dir(), &hosts);
+    Ok(tracked
+        .get(&root)
+        .map(|sessions| format!("tracked launch: {}", sessions.join(", "))))
 }
 
 /// Every listed worktree probed against the same process snapshot.
@@ -478,7 +467,9 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         .enumerate()
         .map(|(index, (root, branch))| WorktreeProbe {
             root: root.clone(),
-            is_base_branch_workspace: branch.as_deref().is_some_and(gwt_git::is_protected_branch),
+            is_base_branch_workspace: branch
+                .as_deref()
+                .is_some_and(|branch| branch == base || gwt_git::is_protected_branch(branch)),
             branch: branch.clone(),
             is_main: index == 0,
             has_build_artifacts: root.join(BUILD_ARTIFACT_DIR).is_dir(),
@@ -756,19 +747,19 @@ pub(crate) fn unreclaimed_reasons(
     reasons
 }
 
-struct GcArtifactGuard {
+pub(crate) struct GcArtifactGuard {
     _barrier: std::fs::File,
     _target: super::verification_lease::BuildArtifactGuard,
 }
 
-enum GcArtifactAccess {
+pub(crate) enum GcArtifactAccess {
     Available(GcArtifactGuard),
     Busy(String),
 }
 
 /// Legacy/unknown verification owns the root exclusively; pooled verification
 /// owns its exact target. Neither may overlap the target deletion interval.
-fn try_lock_gc_build_artifacts(target: &Path) -> std::io::Result<GcArtifactAccess> {
+pub(crate) fn try_lock_gc_build_artifacts(target: &Path) -> std::io::Result<GcArtifactAccess> {
     let root = gwt_core::index_coordinator::verification_coordinator_root();
     std::fs::create_dir_all(&root)?;
     let barrier = std::fs::OpenOptions::new()
@@ -839,7 +830,7 @@ fn try_lock_gc_build_artifacts(target: &Path) -> std::io::Result<GcArtifactAcces
 /// A path that already is a repository is used unchanged: that is the CLI's
 /// working path, and redirecting it to the shared git directory would change
 /// nothing but the ways it can go wrong.
-fn git_root_for(repo_path: &Path) -> PathBuf {
+pub(crate) fn git_root_for(repo_path: &Path) -> PathBuf {
     if is_repository(repo_path) {
         return repo_path.to_path_buf();
     }
@@ -855,7 +846,7 @@ fn is_repository(path: &Path) -> bool {
 
 /// The calling worktree and the worktree whose `target/` hosts the running
 /// `gwtd`: deleting either would pull the floor from under this very call.
-fn protected_roots(repo_path: &Path, roots: &[PathBuf]) -> Vec<ProtectedRoot> {
+pub(crate) fn protected_roots(repo_path: &Path, roots: &[PathBuf]) -> Vec<ProtectedRoot> {
     let mut protected = vec![ProtectedRoot {
         root: repo_path.to_path_buf(),
         reason: "current worktree".to_string(),
@@ -879,15 +870,29 @@ fn protected_roots(repo_path: &Path, roots: &[PathBuf]) -> Vec<ProtectedRoot> {
 /// main repository so every worktree is judged against the same refs. No
 /// fetch: a stale `origin/<base>` can only under-report merges, which keeps
 /// a worktree rather than deleting one.
-fn head_is_merged_into(repo_path: &Path, worktree: &Path, base: &str) -> Result<bool, String> {
+pub(crate) fn head_is_merged_into(
+    repo_path: &Path,
+    worktree: &Path,
+    base: &str,
+) -> Result<bool, String> {
     let head = git_stdout(worktree, &["rev-parse", "--verify", "HEAD"])?;
+    commit_is_merged_into(repo_path, head.trim(), base)
+}
+
+/// Whether `commit` is an ancestor of `origin/<base>`.
+pub(crate) fn commit_is_merged_into(
+    repo_path: &Path,
+    commit: &str,
+    base: &str,
+) -> Result<bool, String> {
     let mut command = gwt_core::process::hidden_command("git");
     command
         .args([
             "merge-base",
             "--is-ancestor",
-            head.trim(),
-            &format!("origin/{base}"),
+            commit,
+            // In full: a local branch or a tag may be named `origin/<base>`.
+            &format!("refs/remotes/origin/{base}"),
         ])
         .current_dir(repo_path);
     gwt_core::process::scrub_git_env(&mut command);
@@ -904,7 +909,7 @@ fn head_is_merged_into(repo_path: &Path, worktree: &Path, base: &str) -> Result<
     }
 }
 
-fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = gwt_core::process::hidden_command("git");
     command.args(args).current_dir(cwd);
     gwt_core::process::scrub_git_env(&mut command);
@@ -1851,6 +1856,7 @@ mod tests {
         git(&repo, &["config", "user.email", "t@example.com"]);
         git(&repo, &["config", "user.name", "t"]);
         std::fs::write(repo.join("README.md"), "x").expect("write");
+        std::fs::write(repo.join(".gitignore"), "*.local\n").expect("write");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "init"]);
         git(
@@ -1879,6 +1885,9 @@ mod tests {
         std::fs::write(unmerged.join("feature.txt"), "y").expect("write");
         git(&unmerged, &["add", "."]);
         git(&unmerged, &["commit", "-q", "-m", "feature"]);
+        // Issue #5767: `git status` alone does not show an ignored file.
+        let ignored = add("issue-4");
+        std::fs::write(ignored.join("results.local"), "only here").expect("ignored file");
 
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let mut out = String::new();
@@ -1911,6 +1920,7 @@ mod tests {
             "{out}"
         );
         assert!(reason("work/issue-3").contains("not merged"), "{out}");
+        assert!(reason("work/issue-4").contains("results.local"), "{out}");
         assert!(merged.is_dir(), "dry run must not delete");
 
         // Scoping to a branch that is not a candidate removes nothing.
@@ -1952,6 +1962,7 @@ mod tests {
         assert!(!merged.exists(), "{out}");
         assert!(dirty.join("notes.txt").is_file());
         assert!(unmerged.is_dir());
+        assert!(ignored.join("results.local").is_file());
         let branches = git(&repo, &["branch", "--list", "work/*"]);
         assert!(!branches.contains("work/issue-1"), "{branches}");
         assert!(branches.contains("work/issue-2") && branches.contains("work/issue-3"));

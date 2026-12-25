@@ -548,8 +548,9 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             issue_updated_at: None,
             reopened_after_close: false,
         }]
+        .into()
     } else {
-        vec![]
+        vec![].into()
     };
     gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
     // The real owner publishes its first census on the five-second cadence.
@@ -849,7 +850,8 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
                 evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
                 issue_updated_at: None,
                 reopened_after_close: false,
-            }],
+            }]
+            .into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -927,7 +929,7 @@ fn app_runtime_startup_auto_resume_refuses_closed_issue_window_and_disables_rest
         &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
         &gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: vec![42],
+            merged_issues: vec![42].into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -1653,6 +1655,39 @@ fn bootstrap_records_failed_update_resume_when_version_mismatches() {
     );
 }
 
+// Issue #8211: another gwt install shares `~/.gwt`. Its update is not this
+// launch's to settle, and one it abandoned must not keep the project held.
+#[test]
+fn bootstrap_leaves_the_update_of_another_install_until_it_is_abandoned() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-other-install");
+    let mut marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        target_exe: Some(home.path().join("other/gwt")),
+        ..update_resume_marker_for(&worktree, env!("CARGO_PKG_VERSION"))
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(update_drain_is_raised(&worktree));
+    assert_eq!(
+        gwt_core::update::load_update_resume_marker(),
+        Some(marker.clone())
+    );
+
+    marker.started_at = "2026-09-07T00:00:00Z".into();
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].0, "info", "not a failure of this install");
+}
+
 #[test]
 fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
     let home = tempdir().unwrap();
@@ -1666,6 +1701,7 @@ fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     };
     gwt_core::update::persist_update_resume_marker(&marker).unwrap();
     let cli_result = gwt_core::update::settle_cli_update_resume_marker(
@@ -1964,6 +2000,34 @@ fn startup_restore_refuses_landed_worktree_before_launch() {
     owner_fixture_block_on(owner.shutdown());
 }
 
+// agent-interruption-lifecycle AC-049: HEAD on the base says nothing about
+// work that was never committed.
+#[test]
+fn landed_restore_refusal_spares_a_worktree_with_uncommitted_work() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let session = gwt_agent::Session::new(&repo, "work/landed", gwt_agent::AgentId::Codex);
+    let refusal =
+        || gwt::project_runtime::installation::landed_restore_refusal(&session, &repo, false);
+    assert_eq!(refusal(), Some("landed_worktree"));
+
+    fs::create_dir_all(repo.join(".gwt/work/events")).unwrap();
+    fs::write(repo.join(".gwt/work/events/record.jsonl"), "{}\n").unwrap();
+    assert_eq!(
+        refusal(),
+        Some("landed_worktree"),
+        "gwt's own records are not uncommitted work"
+    );
+
+    fs::write(repo.join("draft.md"), "draft\n").unwrap();
+    assert_eq!(refusal(), None, "an untracked file is uncommitted work");
+    fs::remove_file(repo.join("draft.md")).unwrap();
+    fs::write(repo.join("README.md"), "edited\n").unwrap();
+    assert_eq!(refusal(), None, "an edited file is uncommitted work");
+}
+
 #[test]
 fn startup_restore_removes_empty_unlinked_landed_windows_but_keeps_diagnostics() {
     let temp = tempdir().expect("tempdir");
@@ -2162,8 +2226,10 @@ fn open_project_empty_landed_cleanup_preserves_same_session_diagnostic_window() 
     owner_fixture_block_on(owner.shutdown());
 }
 
+/// execution-gate-removal FR-006: two agents a person started in one worktree
+/// both come back, each conversation once.
 #[test]
-fn startup_restore_queues_only_one_session_per_worktree() {
+fn startup_restore_brings_back_both_agents_a_person_started_in_one_worktree() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2200,55 +2266,51 @@ fn startup_restore_queues_only_one_session_per_worktree() {
     assert_eq!(
         runtime.pending_startup_auto_resume_sessions.len(),
         2,
-        "source routing drafts do not grant a second physical owner"
+        "each saved conversation waits for its own restore"
     );
     // Opening the same project while startup restore is queued must not
-    // start a second process for that worktree.
+    // restore either conversation a second time.
     runtime.restore_open_project_windows("tab-duplicate");
     assert!(runtime.pending_auto_resume_sources.is_empty());
     drain_startup_auto_resume(&mut runtime);
     drain_queued_blocking_tasks(&tasks);
-    let mut installed = 0;
-    let mut refused = 0;
     for _ in 0..2 {
         let completion = take_remote_owner_launch_completion(&recorded);
-        match &completion.result {
-            Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..)) => installed += 1,
-            Err(_)
-                if completion
-                    .restore_refusal
-                    .as_ref()
-                    .is_some_and(|refusal| refusal.code == "worktree_already_restoring") =>
-            {
-                refused += 1
-            }
-            _ => panic!(
-                "actual same-worktree restore outcome: error={:?}; refusal={:?}",
-                completion.result.as_ref().err(),
-                completion.restore_refusal
+        assert!(
+            matches!(
+                completion.result,
+                Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..))
             ),
-        }
+            "error={:?}; refusal={:?}",
+            completion.result.as_ref().err(),
+            completion.restore_refusal
+        );
         runtime.handle_remote_owner_launch_complete(completion);
     }
-    assert_eq!((installed, refused), (1, 1));
     let actual = owner_fixture_block_on(
         owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes),
     )
     .unwrap();
-    assert_eq!(
-        actual["panes"].as_array().unwrap().len(),
-        1,
-        "the physical owner admits exactly one saved conversation: {actual}"
-    );
+    assert_eq!(actual["panes"].as_array().unwrap().len(), 2, "{actual}");
     assert!(actual["pending"].as_array().unwrap().is_empty());
-    assert_eq!(runtime.runtimes.len(), 1);
-    let id = runtime.runtimes.keys().next().unwrap().clone();
-    let projection = &runtime.runtimes[&id];
-    let pane =
-        owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
-            .unwrap();
-    assert!(pane.pty.try_wait().unwrap().is_none());
-    close_test_owner_runtime(&mut runtime, &id);
-    assert!(pane.pty.tree_exit_confirmed());
+    let ids = runtime.runtimes.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    let mut conversations = std::collections::BTreeSet::new();
+    for id in ids {
+        let projection = &runtime.runtimes[&id];
+        let pane =
+            owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
+                .unwrap();
+        assert!(pane.pty.try_wait().unwrap().is_none());
+        conversations.insert(
+            pane.session
+                .as_ref()
+                .and_then(|session| session.exact_resume_session_id())
+                .map(str::to_string),
+        );
+        close_test_owner_runtime(&mut runtime, &id);
+        assert!(pane.pty.tree_exit_confirmed());
+    }
+    assert_eq!(conversations.len(), 2, "{conversations:?}");
     owner_fixture_block_on(owner.shutdown());
 }

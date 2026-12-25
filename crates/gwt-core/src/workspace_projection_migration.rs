@@ -91,13 +91,14 @@ pub fn migrate_workspace_projection_path(
             let mut changed = false;
 
             // FR-143: summary <- title when None. Skip if title is the
-            // hard-coded default ("Workspace") so we do not inject the
-            // placeholder into legitimately untitled Workspaces.
+            // hard-coded default so we do not inject the placeholder into
+            // legitimately untitled Works. Loading already renamed the older
+            // default ("Workspace") to the current one ("Work").
             if projection
                 .summary
                 .as_deref()
                 .is_none_or(|s| s.trim().is_empty())
-                && projection.title.trim() != "Workspace"
+                && projection.title.trim() != "Work"
                 && !projection.title.trim().is_empty()
             {
                 projection.summary = Some(projection.title.clone());
@@ -365,6 +366,29 @@ mod tests {
             marker_path.exists(),
             "marker must be written even when no fields changed"
         );
+    }
+
+    #[test]
+    fn migration_leaves_an_untitled_work_without_a_summary() {
+        for title in ["Work", "Workspace"] {
+            let temp = tempdir().expect("tempdir");
+            let projection_path = temp.path().join("current.json");
+            let mut untitled = WorkspaceProjection::default_for_project("/repo");
+            untitled.title = title.to_string();
+            untitled.summary = None;
+            fs::write(
+                &projection_path,
+                serde_json::to_string(&untitled).expect("json"),
+            )
+            .expect("write untitled");
+
+            migrate_workspace_projection_path(&projection_path).expect("migrate");
+
+            let migrated = load_workspace_projection_from_path(&projection_path)
+                .expect("load")
+                .expect("projection");
+            assert_eq!(migrated.summary, None, "{title}");
+        }
     }
 
     #[test]

@@ -150,8 +150,6 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
         plan.assignees[0].status,
         "Claude Code is not installed on this machine."
     );
-    assert_eq!(plan.assignees[1].reasoning, "High");
-    assert_eq!(plan.assignees[1].speed, "Fast");
     assert_eq!(
         plan.assignees[1].personality.as_deref(),
         Some("Implementation first.")
@@ -168,9 +166,10 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
         planned.issue_plan.and_then(|plan| plan.stage).as_deref(),
         Some("assignee")
     );
-    // The agent's traits decide the tool's tuning (Issue #7647).
+    // The Issue decides the reasoning, whatever is saved with the agent
+    // (Issue #9052).
     assert_eq!(planned.selected_agent_id, "codex");
-    assert_eq!(planned.selected_reasoning, "high");
+    assert_eq!(planned.selected_reasoning, "medium");
     assert_eq!(planned.codex_speed, gwt_agent::CodexSpeed::Fast);
     let assignee = |runtime: &AppRuntime| {
         runtime
@@ -274,6 +273,7 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
                 assert_eq!(view.selected_agent_id, "codex");
                 assert_eq!(view.issue_plan.is_some(), issue.is_some());
                 assert_eq!(view.selected_runtime_target, "host");
+                assert_eq!(view.selected_docker_service, None);
                 (
                     view.selected_model == "gpt-5.5",
                     view.skip_permissions,
@@ -285,7 +285,8 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
     };
 
     for saved_skip in [true, false] {
-        assert_eq!(configured(saved_skip, Some(42)), (true, true, true));
+        // The Issue's level chooses the model, never a saved one (Issue #9052).
+        assert_eq!(configured(saved_skip, Some(42)), (false, true, true));
         assert_eq!(configured(saved_skip, None), (false, true, false));
     }
 }

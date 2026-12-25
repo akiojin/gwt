@@ -49,6 +49,19 @@ fn read(relative: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
+/// A second start overwrites the PID that cleanup stops, so the first process
+/// would outlive the script.
+#[test]
+fn browser_check_scripts_start_one_keepalive_connection() {
+    for script in [
+        "scripts/verify-issue-3287.sh",
+        "scripts/verify-issue-5023.sh",
+    ] {
+        let starts = read(script).matches("CHECK_KEEPALIVE_PID=$!").count();
+        assert_eq!(starts, 1, "{script} must own exactly one connection");
+    }
+}
+
 fn test_workflow() -> Value {
     serde_yaml::from_str(&read(TEST_WORKFLOW)).expect("test.yml must be valid YAML")
 }
@@ -362,7 +375,7 @@ fn windows_core_stability_runs_the_complete_suite_five_times_at_default_parallel
     assert_eq!(producer["needs"].as_str(), Some("source-sync"));
     assert_eq!(
         producer["if"].as_str(),
-        Some("${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let producer_steps = run_steps(&producer);
     let build_steps = producer["steps"].as_sequence().unwrap();
@@ -585,7 +598,7 @@ fn the_required_windows_check_requires_successful_core_stability() {
     assert_eq!(regressions["needs"].as_str(), Some("source-sync"));
     assert_eq!(
         regressions.get("if").and_then(Value::as_str),
-        Some("${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let windows = job(&doc, "test-windows-required");
     assert_eq!(
@@ -621,7 +634,7 @@ fn the_required_windows_check_requires_successful_core_stability() {
     assert_eq!(
         windows.get("if").and_then(Value::as_str),
         // Issue #5170: a specs-only change is the one case that skips it.
-        Some("${{ always() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ always() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let guard = &windows.get("steps").and_then(Value::as_sequence).unwrap()[0];
     assert_eq!(guard.get("shell").and_then(Value::as_str), Some("bash"));

@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 2
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -1368,9 +1368,9 @@ Scope: crates/gwt/src/cli/hook/workflow_policy.rs and its embedded tests. No UI,
 
 ### Issue #4624: Relaunch base freshness
 
-Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. Existing same-name remote-branch synchronization is unchanged. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
+Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. The same inspection also covers the branch's own published ref `origin/<branch>`, which may have moved on GitHub alone (for example by `pr.update_branch`): when it is ahead of HEAD, a clean checkout without a live holder fast-forwards to it before the base is compared, and a checkout that has local commits, uncommitted agent work or a live holder is preserved. Either way the report names the ref, ahead/behind, its SHA and the reason. An unpublished branch, or one that is not behind its published ref, adds nothing to the report. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
 
-Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch.
+Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch. A branch that moved on GitHub alone must be brought up before the launch, and a dirty checkout must be preserved with the lag reported.
 
 ### Issue #4669: Delivery-generated PR shard settlement
 
@@ -1818,7 +1818,7 @@ Acceptance scenarios:
 
 - **FR-351**: サイドバーから `Active Works` セクションを撤去し、Work の正本一覧は Canvas の Work surface に集約する。サイドバーは Layers / Quick を維持する。
 
-- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。
+- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】
 
 - **FR-353**: Work 永続コア（FR-353 列挙のフィールド）は repo-local（`.gwt/` 配下）に git 追跡で保存し、揮発ランタイム（focus / next / runtime / live window / usage）は home 配下に非追跡で保存しなければならない。
 
@@ -1902,7 +1902,7 @@ Acceptance scenarios:
 
 - **FR-385**: 過去の home 側 event log（`~/.gwt/projects/<hash>/project-state/work-events.jsonl` 等）からの一括 backfill は行わない。過去作業の参照は branch / PR 履歴を正とする。
 
-- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。
+- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
 
 - **FR-392**（2026-06-10 ユーザー検証指摘）: 統合サーフェスのユーザー向け表記は「Workspace」を正としなければならない。サイドバー QUICK の「Work」ラベルを「Workspace」へ変更し、3 層モデル（Workspace = 場 / Work = launch / Session = 会話）の用語と一致させる。
 
@@ -2139,7 +2139,7 @@ Acceptance scenarios:
 
 - **FR-463**: 手動Done / DiscardはPaused Workに対する補助操作とし、live Workではbackend-owned reasonにより無効化しなければならない。
 
-- **FR-464**: Work closeはWork履歴だけを変更し、worktree、local branch、remote branch、PRを削除してはならない。
+- **FR-464**: Work closeはWork履歴だけを変更し、worktree、local branch、remote branch、PRを削除してはならない。【注記（v2 r2）：タスク（Issue）の完了を契機とする片付けは Work close ではない。specs/workspace/worktree-cleanup.md が正本】
 
 - **FR-465**: worktree cleanupはWork closeと分離し、対象pathを明示して既存cleanup eligibilityを通過した場合のみ実行しなければならない。
 
@@ -2200,7 +2200,7 @@ Acceptance scenarios:
 
 - **FR-481**: Session attach conflict判定はincoming eventにgit identityがある場合、そのincoming execution containerを判定対象の正本としなければならない。既存target Workの過去containerとの一致によってincoming event自身のconflicting branch/worktreeを隠してはならない。incoming eventにidentityがない場合だけ既存target containerをfallbackとして使用してよい。
 
-- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。
+- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。（注：既定の取り込み方式では、元を読み直さず、取り込み済みの出来事の控えから再構築する。正本は specs/workspace/work-history-intake.md FR-015。）
 
 - **FR-483**: Source-context fingerprintはexecution containerの有無に関係なくfold semantics versionを含まなければならない。detached worktreeやcontainerを導出できないrefもversion更新時に一度だけ再評価する。
 
@@ -2670,7 +2670,7 @@ Acceptance scenarios:
 
 - FR-3447-1: Workspace cleanup-readiness must ignore normal .gwt runtime bookkeeping and the canonical agent work log tasks/todo.md when the local work branch is merged or change-free against origin/develop (or the existing canonical base). Enumerate untracked files individually so other files in tasks/ still block cleanup. This narrow interpretation preserves projects that place production code in tasks/.
 
-- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.
+- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.【注記（v3 r1）：2026-12-24 のオーナー発言により、利用者が `auto` を選んだプロジェクトでは、完了したタスクの worktree を自動で片付ける。specs/workspace/worktree-cleanup.md が正本】
 
 ### Issue #8111: close proof base store (history-independent publication)
 
@@ -3624,3 +3624,8 @@ Acceptance scenarios:
 
 - v1 r1（2026-12-07、#8149）：Issue #2359 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-12-05）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。基底（US-1〜US-50、2026-05-06 のコメント）は転記していない。現行との食い違い 4 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
+- v2 r2（2026-12-24、#5767）：FR-352・FR-464・FR-3447-2 に、完了したタスクの worktree の片付けの正本が specs/workspace/worktree-cleanup.md であることを注記した。条文は変えていない。
+- v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
+- v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
+- v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
+- v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。

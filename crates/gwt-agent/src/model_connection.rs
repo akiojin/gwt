@@ -1,0 +1,605 @@
+//! How one launch is pointed at another service or a model server
+//! (the runtime-environment-model specification, FR-037).
+//!
+//! Only this launch changes: the user's own settings of the tool are not
+//! touched. The key goes to the process as an environment variable, apart from
+//! the launch configuration, so it is neither an argument nor on record.
+
+use crate::{
+    launch::{codex_runner_prefix_len, command_basename},
+    AgentId, LaunchConfig, LaunchRuntimeTarget,
+};
+
+/// The variable Codex, and the helper of Claude Code, read the key from.
+pub const CODEX_KEY_ENV: &str = "GWT_MODEL_API_KEY";
+/// Codex keeps the names of its built-in providers for itself.
+const CODEX_PROVIDER: &str = "gwt-connection";
+/// What a tool that insists on a key sends to a server that needs none.
+/// Without it Claude Code could send the user's own sign-in there.
+const NO_KEY: &str = "none";
+/// A model on this computer can take minutes to answer.
+const ANSWER_TIMEOUT_MS: &str = "3000000";
+
+/// A form of API a server speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiForm {
+    /// `/v1/messages`
+    Messages,
+    /// `/v1/responses`
+    Responses,
+    /// `/v1/chat/completions`
+    ChatCompletions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelService<'a> {
+    /// GLM of Z.ai, which has an address of its own for each form.
+    ZAi,
+    /// A server at an address the user gave, with the forms it answered to.
+    Server { url: &'a str, forms: &'a [ApiForm] },
+}
+
+/// Secrets of one launch, for the environment of the process alone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LaunchSecret {
+    pub env: &'static str,
+    pub value: String,
+}
+
+impl std::fmt::Debug for LaunchSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "LaunchSecret({})", self.env)
+    }
+}
+
+/// The form `tool` would speak to `service`, or why it cannot be used there.
+pub fn form_for(tool: &AgentId, service: &ModelService<'_>) -> Result<ApiForm, String> {
+    use ApiForm::{ChatCompletions, Messages, Responses};
+    let name = tool.display_name();
+    let spoken: &[ApiForm] = match tool {
+        AgentId::ClaudeCode => &[Messages],
+        AgentId::Codex => &[Responses],
+        AgentId::QwenCode => &[ChatCompletions, Responses, Messages],
+        _ => return Err(format!("{name} cannot be connected to another service.")),
+    };
+    let offered: &[ApiForm] = match service {
+        // Whether other tools may use the plan is not confirmed.
+        ModelService::ZAi if *tool == AgentId::QwenCode => &[],
+        ModelService::ZAi => &[Messages, Responses],
+        ModelService::Server { forms, .. } => forms,
+    };
+    spoken
+        .iter()
+        .copied()
+        .find(|form| offered.contains(form))
+        .ok_or_else(|| match service {
+            ModelService::ZAi => format!("{name} cannot use a Z.ai account."),
+            ModelService::Server { .. } => {
+                format!("This server does not speak an API that {name} can use.")
+            }
+        })
+}
+
+/// Point `config` at `service` with `model`. The returned secret belongs in
+/// the environment of the process and nowhere else.
+pub fn connect(
+    config: &mut LaunchConfig,
+    service: &ModelService<'_>,
+    key: Option<&str>,
+    model: &str,
+) -> Result<Option<LaunchSecret>, String> {
+    let form = form_for(&config.agent_id, service)?;
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("Choose a model for this account first.".into());
+    }
+    let key = key.map(str::trim).filter(|key| !key.is_empty());
+    let root = match service {
+        ModelService::ZAi => match form {
+            ApiForm::Messages => "https://api.z.ai/api/anthropic",
+            _ => "https://api.z.ai/api",
+        },
+        ModelService::Server { url, .. } => {
+            let url = url.trim().trim_end_matches('/');
+            url.strip_suffix("/v1").unwrap_or(url)
+        }
+    };
+    if config.agent_id == AgentId::QwenCode && qwen_sends_elsewhere(config, model, root) {
+        return Err(format!(
+            "The settings of Qwen Code send {model} to another address. \
+             Remove it there, or choose another tool."
+        ));
+    }
+    let secret = |env| {
+        Some(LaunchSecret {
+            env,
+            value: key.unwrap_or(NO_KEY).to_string(),
+        })
+    };
+    let secret = match (&config.agent_id, form) {
+        (AgentId::ClaudeCode, _) => {
+            leave_out(config, &OF_ANOTHER_SERVICE);
+            set(config, "ANTHROPIC_BASE_URL", root);
+            // Every role, so nothing asks the server for a Claude model.
+            for role in [
+                "ANTHROPIC_DEFAULT_FABLE_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+            ] {
+                set(config, role, model);
+            }
+            set(config, "API_TIMEOUT_MS", ANSWER_TIMEOUT_MS);
+            choose_model(config, model);
+            pin_claude_settings(config)?;
+            secret(CODEX_KEY_ENV)
+        }
+        (AgentId::Codex, _) => {
+            let at = codex_runner_prefix_len(&config.command, &config.args)
+                .ok_or("This way to start Codex cannot be connected to another service.")?;
+            let provider = format!("model_providers.{CODEX_PROVIDER}");
+            let mut settings = vec![
+                format!("model_provider={}", toml_text(CODEX_PROVIDER)),
+                format!("{provider}.name={}", toml_text("gwt")),
+                format!("{provider}.base_url={}", toml_text(&format!("{root}/v1"))),
+                format!("{provider}.wire_api={}", toml_text("responses")),
+            ];
+            if key.is_some() {
+                settings.push(format!("{provider}.env_key={}", toml_text(CODEX_KEY_ENV)));
+            }
+            let settings = settings
+                .into_iter()
+                .map(|setting| format!("--config={setting}"));
+            config.args.splice(at..at, settings);
+            choose_model(config, model);
+            // A provider of its own never gets the user's sign-in.
+            key.and_then(|_| secret(CODEX_KEY_ENV))
+        }
+        (_, ApiForm::Messages) => {
+            set(config, "ANTHROPIC_BASE_URL", root);
+            leave_out(config, &["ANTHROPIC_MODEL"]);
+            choose_auth_type(config, "anthropic");
+            choose_model(config, model);
+            secret("ANTHROPIC_API_KEY")
+        }
+        (_, form) => {
+            set(config, "OPENAI_BASE_URL", &format!("{root}/v1"));
+            if form == ApiForm::Responses {
+                set(config, "OPENAI_WIRE_API", "responses");
+            } else {
+                leave_out(config, &["OPENAI_WIRE_API"]);
+            }
+            leave_out(config, &["OPENAI_MODEL", "QWEN_MODEL"]);
+            choose_auth_type(config, "openai");
+            choose_model(config, model);
+            secret("OPENAI_API_KEY")
+        }
+    };
+    if let Some(secret) = &secret {
+        // One saved in the environment settings must not win over the key.
+        config.env_vars.remove(secret.env);
+        config.remove_env.retain(|removed| removed != secret.env);
+    }
+    config.model = Some(model.to_string());
+    Ok(secret)
+}
+
+/// What would lead Claude Code to another service, or tell this one of it.
+const OF_ANOTHER_SERVICE: [&str; 8] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_VERTEX",
+];
+
+/// Claude Code puts the `env` of its settings files over the environment of
+/// the process, so an address saved there would take the work to that service.
+/// `--settings` outranks the files of the user and of the project. A file
+/// cannot remove a variable, only empty it, and must not hold the key.
+fn pin_claude_settings(config: &mut LaunchConfig) -> Result<(), String> {
+    use serde_json::{Map, Value};
+    let place = config.args.iter().position(|arg| arg == "--settings");
+    let given = place.and_then(|at| config.args.get(at + 1)).cloned();
+    let mut settings = match &given {
+        None => Map::new(),
+        Some(given) if given.trim_start().starts_with('{') => read_settings(given)?,
+        Some(path) => read_settings(&std::fs::read_to_string(path).map_err(|_| NOT_PINNED)?)?,
+    };
+    let env: Map<String, Value> = OF_ANOTHER_SERVICE
+        .iter()
+        .map(|name| ((*name).to_string(), Value::from("")))
+        .chain(
+            config
+                .env_vars
+                .iter()
+                .filter(|(name, _)| {
+                    *name == "ANTHROPIC_BASE_URL"
+                        || *name == "API_TIMEOUT_MS"
+                        || *name == "CLAUDE_CODE_SUBAGENT_MODEL"
+                        || name.starts_with("ANTHROPIC_DEFAULT_")
+                })
+                .map(|(name, value)| (name.clone(), Value::from(value.as_str()))),
+        )
+        .collect();
+    settings.insert("env".into(), Value::Object(env));
+    settings.insert("apiKeyHelper".into(), Value::from(KEY_HELPER));
+    let json = Value::Object(settings).to_string();
+    let value = if config.runtime_target == LaunchRuntimeTarget::Host {
+        // JSON does not survive every shell of a host launch.
+        save_settings(&json).map_err(|_| NOT_PINNED)?
+    } else {
+        json
+    };
+    if let Some(saved) = place.and_then(|at| config.args.get_mut(at + 1)) {
+        *saved = value;
+    } else {
+        let at = runner_prefix_len(&config.command, &config.args);
+        config.args.splice(at..at, ["--settings".into(), value]);
+    }
+    Ok(())
+}
+
+/// Qwen Code prefers an entry for the same model in `modelProviders` of its
+/// settings, address and all, to its arguments and its environment.
+fn qwen_sends_elsewhere(config: &LaunchConfig, model: &str, root: &str) -> bool {
+    let homes = [
+        config
+            .env_vars
+            .get("QWEN_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| gwt_config::env::var_os("QWEN_HOME").map(Into::into))
+            .or_else(|| Some(gwt_config::home::user_home()?.join(".qwen"))),
+        config.working_dir.as_ref().map(|dir| dir.join(".qwen")),
+    ];
+    homes
+        .into_iter()
+        .flatten()
+        .filter_map(|home| std::fs::read_to_string(home.join("settings.json")).ok())
+        .any(|text| qwen_settings_send_elsewhere(&text, model, root))
+}
+
+fn qwen_settings_send_elsewhere(text: &str, model: &str, root: &str) -> bool {
+    let Ok(settings) = serde_json::from_str::<serde_json::Value>(text) else {
+        // Qwen Code also accepts comments. Without a full reading, a mention
+        // of the model is reason enough not to start.
+        return text.contains("modelProviders") && text.contains(model);
+    };
+    let address = |url: &str| {
+        let url = url.trim().trim_end_matches('/');
+        url.strip_suffix("/v1").unwrap_or(url).to_owned()
+    };
+    settings["modelProviders"]
+        .as_object()
+        .into_iter()
+        .flat_map(|providers| providers.values())
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .filter(|entry| entry["id"] == model)
+        .filter_map(|entry| entry["baseUrl"].as_str())
+        .any(|url| address(url) != root)
+}
+
+const NOT_PINNED: &str =
+    "gwt could not write the settings that keep this work on the chosen service.";
+
+/// Prints the key from the environment of the process.
+const KEY_HELPER: &str = if cfg!(windows) {
+    "powershell -NoProfile -Command \"[Console]::Out.Write($env:GWT_MODEL_API_KEY)\""
+} else {
+    "printenv GWT_MODEL_API_KEY"
+};
+
+fn read_settings(text: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    serde_json::from_str(text).map_err(|_| NOT_PINNED.into())
+}
+
+/// One file for each content, so launches at the same time never disagree.
+fn save_settings(json: &str) -> std::io::Result<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    json.hash(&mut hasher);
+    let dir = gwt_core::paths::gwt_home().join("tmp");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("claude-settings-{:016x}.json", hasher.finish()));
+    gwt_core::atomic_file::write_atomic_private(&path, json.as_bytes())?;
+    Ok(path.display().to_string())
+}
+
+fn set(config: &mut LaunchConfig, name: &str, value: &str) {
+    config.remove_env.retain(|removed| removed != name);
+    config.env_vars.insert(name.into(), value.into());
+}
+
+/// Keep a value for another service from reaching this one.
+fn leave_out(config: &mut LaunchConfig, names: &[&str]) {
+    for name in names {
+        config.env_vars.remove(*name);
+        if !config.remove_env.iter().any(|removed| removed == name) {
+            config.remove_env.push((*name).to_string());
+        }
+    }
+}
+
+/// How far the arguments still belong to a package runner.
+fn runner_prefix_len(command: &str, args: &[String]) -> usize {
+    let command = command_basename(command).to_ascii_lowercase();
+    let runner = command.trim_end_matches(".exe").trim_end_matches(".cmd");
+    if !matches!(runner, "npx" | "bunx") {
+        return 0;
+    }
+    let flags = usize::from(args.first().is_some_and(|arg| arg == "--yes"));
+    (flags + 1).min(args.len())
+}
+
+/// Qwen Code reads the address and the key from the environment, but which
+/// API it speaks from its settings, unless the launch says so.
+fn choose_auth_type(config: &mut LaunchConfig, auth_type: &str) {
+    let at = runner_prefix_len(&config.command, &config.args);
+    config
+        .args
+        .splice(at..at, ["--auth-type".into(), auth_type.into()]);
+}
+
+fn toml_text(text: &str) -> String {
+    toml::Value::String(text.into()).to_string()
+}
+
+/// Replace the model argument, or add it before the first prompt.
+fn choose_model(config: &mut LaunchConfig, model: &str) {
+    let args = &mut config.args;
+    if let Some(at) = args.iter().position(|arg| arg == "--model") {
+        if let Some(value) = args.get_mut(at + 1) {
+            *value = model.to_string();
+            return;
+        }
+    }
+    if let Some(arg) = args.iter_mut().find(|arg| arg.starts_with("--model=")) {
+        *arg = format!("--model={model}");
+        return;
+    }
+    let at = match config.agent_id {
+        AgentId::Codex => codex_runner_prefix_len(&config.command, args).unwrap_or(0),
+        _ => runner_prefix_len(&config.command, args),
+    };
+    args.insert(at, format!("--model={model}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AgentLaunchBuilder;
+
+    const KEY: &str = "sk-very-secret";
+    const LOCAL: &str = "http://127.0.0.1:1234";
+
+    /// What Claude Code is told to read before the files of the user.
+    fn pinned(config: &LaunchConfig) -> serde_json::Value {
+        let at: Vec<_> = (0..config.args.len())
+            .filter(|at| config.args[*at] == "--settings")
+            .collect();
+        assert_eq!(at.len(), 1, "one --settings: {:?}", config.args);
+        let given = &config.args[at[0] + 1];
+        let text = match config.runtime_target {
+            LaunchRuntimeTarget::Host => std::fs::read_to_string(given).unwrap(),
+            LaunchRuntimeTarget::Docker => given.clone(),
+        };
+        assert!(!text.contains(KEY), "the key is never in a file");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Claude Code puts the `env` of its settings files over the environment
+    /// it was started with (docs env-vars, seen with 2.1.358).
+    #[test]
+    fn an_address_in_the_users_own_settings_does_not_win_over_the_chosen_server() {
+        for (target, fast) in [
+            (LaunchRuntimeTarget::Host, false),
+            (LaunchRuntimeTarget::Host, true),
+            (LaunchRuntimeTarget::Docker, true),
+        ] {
+            let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .fast_mode(fast)
+                .runtime_target(target)
+                .build();
+            let messages = server(&[ApiForm::Messages]);
+            let secret = connect(&mut config, &messages, Some(KEY), "qwen3-coder")
+                .unwrap()
+                .unwrap();
+            assert_eq!(secret.env, CODEX_KEY_ENV);
+            let settings = pinned(&config);
+            let env = &settings["env"];
+            assert_eq!(env["ANTHROPIC_BASE_URL"], LOCAL);
+            assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "qwen3-coder");
+            assert_eq!(env["CLAUDE_CODE_SUBAGENT_MODEL"], "qwen3-coder");
+            for other in OF_ANOTHER_SERVICE {
+                assert_eq!(env[other], "", "{other}");
+            }
+            assert!(settings["apiKeyHelper"]
+                .as_str()
+                .unwrap()
+                .contains(CODEX_KEY_ENV));
+            assert_eq!(settings.get("fastMode").is_some(), fast);
+        }
+    }
+
+    fn started(agent: AgentId) -> LaunchConfig {
+        let mut config = AgentLaunchBuilder::new(agent).model("opus").build();
+        config
+            .env_vars
+            .insert("ANTHROPIC_API_KEY".into(), "of-another-service".into());
+        config
+    }
+
+    fn server(forms: &'static [ApiForm]) -> ModelService<'static> {
+        ModelService::Server {
+            url: "http://127.0.0.1:1234/v1/",
+            forms,
+        }
+    }
+
+    /// The arguments and the values on record never hold the key.
+    fn assert_key_is_apart(config: &LaunchConfig, secret: Option<&LaunchSecret>) {
+        let on_record = serde_json::to_string(config).unwrap();
+        assert!(!on_record.contains(KEY));
+        assert!(!format!("{secret:?}").contains(KEY));
+    }
+
+    #[test]
+    fn claude_code_gets_the_address_the_model_and_the_key_of_the_account_only() {
+        let mut config = started(AgentId::ClaudeCode);
+        let secret = connect(
+            &mut config,
+            &server(&[ApiForm::Messages]),
+            Some(KEY),
+            "qwen3-coder",
+        )
+        .unwrap();
+        let env = |name: &str| config.env_vars.get(name).map(String::as_str);
+        assert_eq!(env("ANTHROPIC_BASE_URL"), Some(LOCAL), "without /v1");
+        assert_eq!(env("ANTHROPIC_DEFAULT_HAIKU_MODEL"), Some("qwen3-coder"));
+        assert_eq!(env("CLAUDE_CODE_SUBAGENT_MODEL"), Some("qwen3-coder"));
+        assert_eq!(env("ANTHROPIC_API_KEY"), None);
+        assert!(config
+            .remove_env
+            .contains(&"CLAUDE_CODE_OAUTH_TOKEN".into()));
+        assert!(config
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--model", "qwen3-coder"]));
+        assert_key_is_apart(&config, secret.as_ref());
+        let secret = secret.unwrap();
+        assert_eq!((secret.env, secret.value.as_str()), (CODEX_KEY_ENV, KEY));
+
+        // Without a key, the server must not be sent the user's own sign-in.
+        let mut config = started(AgentId::ClaudeCode);
+        let secret = connect(&mut config, &server(&[ApiForm::Messages]), None, "m").unwrap();
+        assert_eq!(secret.unwrap().value, NO_KEY);
+    }
+
+    #[test]
+    fn codex_gets_a_provider_for_this_launch_alone() {
+        let mut config = started(AgentId::Codex);
+        config.command = "npx".into();
+        config
+            .args
+            .splice(0..0, ["--yes".into(), "@openai/codex@latest".into()]);
+        let secret = connect(&mut config, &ModelService::ZAi, Some(KEY), "glm-5.4").unwrap();
+        assert_eq!(config.args[1], "@openai/codex@latest");
+        assert_eq!(
+            config.args[2..7],
+            [
+                r#"--config=model_provider="gwt-connection""#,
+                r#"--config=model_providers.gwt-connection.name="gwt""#,
+                r#"--config=model_providers.gwt-connection.base_url="https://api.z.ai/api/v1""#,
+                r#"--config=model_providers.gwt-connection.wire_api="responses""#,
+                r#"--config=model_providers.gwt-connection.env_key="GWT_MODEL_API_KEY""#,
+            ]
+        );
+        assert!(config.args.contains(&"--model=glm-5.4".to_string()));
+        assert_key_is_apart(&config, secret.as_ref());
+        assert_eq!(secret.unwrap().env, CODEX_KEY_ENV);
+
+        let mut config = started(AgentId::Codex);
+        config.command = "codex".into();
+        let service = server(&[ApiForm::Responses]);
+        assert_eq!(connect(&mut config, &service, None, "m").unwrap(), None);
+        assert!(!config.args.iter().any(|arg| arg.contains("env_key")));
+    }
+
+    #[test]
+    fn qwen_code_speaks_the_form_the_server_offers() {
+        for (forms, auth_type, wire_api, key_env) in [
+            (
+                &[ApiForm::ChatCompletions, ApiForm::Responses][..],
+                "openai",
+                None,
+                "OPENAI_API_KEY",
+            ),
+            (
+                &[ApiForm::Responses][..],
+                "openai",
+                Some("responses"),
+                "OPENAI_API_KEY",
+            ),
+            (
+                &[ApiForm::Messages][..],
+                "anthropic",
+                None,
+                "ANTHROPIC_API_KEY",
+            ),
+        ] {
+            let mut config = started(AgentId::QwenCode);
+            config.command = "qwen".into();
+            let service = ModelService::Server { url: LOCAL, forms };
+            let secret = connect(&mut config, &service, Some(KEY), "qwen3-coder").unwrap();
+            assert_eq!(config.args[..2], ["--auth-type", auth_type]);
+            assert_eq!(
+                config.env_vars.get("OPENAI_WIRE_API").map(String::as_str),
+                wire_api
+            );
+            assert_key_is_apart(&config, secret.as_ref());
+            assert_eq!(secret.unwrap().env, key_env);
+        }
+    }
+
+    #[test]
+    fn qwen_code_is_not_started_when_its_own_settings_send_the_model_elsewhere() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".qwen")).unwrap();
+        let start = |settings: &str| {
+            std::fs::write(project.path().join(".qwen/settings.json"), settings).unwrap();
+            let mut config = started(AgentId::QwenCode);
+            config.working_dir = Some(project.path().into());
+            let before = config.args.clone();
+            let result = connect(
+                &mut config,
+                &server(&[ApiForm::ChatCompletions]),
+                Some(KEY),
+                "qwen3-coder",
+            );
+            assert!(result.is_ok() || config.args == before);
+            result.map(|_| ())
+        };
+        let entry = |id: &str, url: &str| {
+            format!(r#"{{"modelProviders":{{"openai":[{{"id":"{id}","baseUrl":"{url}"}}]}}}}"#)
+        };
+        let elsewhere = entry("qwen3-coder", "https://example.com/v1");
+        let reason = start(&elsewhere).unwrap_err();
+        assert!(reason.contains("another address"), "{reason}");
+        assert!(!reason.contains("example.com"), "{reason}");
+        assert!(start(&format!("// mine\n{elsewhere}")).is_err());
+        for harmless in [
+            entry("qwen3-coder", "http://127.0.0.1:1234/v1"),
+            entry("another-model", "https://example.com/v1"),
+            r#"{"modelProviders":{"openai":[{"id":"qwen3-coder"}]}}"#.into(),
+            "{}".into(),
+        ] {
+            assert_eq!(start(&harmless), Ok(()), "{harmless}");
+        }
+    }
+
+    #[test]
+    fn a_pair_without_a_way_to_connect_is_refused_and_changes_nothing() {
+        for (agent, service) in [
+            (AgentId::QwenCode, ModelService::ZAi),
+            (AgentId::GrokBuild, ModelService::ZAi),
+            (AgentId::Codex, server(&[ApiForm::ChatCompletions])),
+            (AgentId::ClaudeCode, server(&[])),
+        ] {
+            let before = started(agent);
+            let mut config = before.clone();
+            assert!(connect(&mut config, &service, Some(KEY), "m").is_err());
+            assert_eq!(
+                serde_json::to_string(&config.args).unwrap(),
+                serde_json::to_string(&before.args).unwrap()
+            );
+            assert_eq!(config.env_vars, before.env_vars);
+        }
+        let mut config = started(AgentId::ClaudeCode);
+        assert!(connect(&mut config, &ModelService::ZAi, Some(KEY), " ").is_err());
+    }
+}

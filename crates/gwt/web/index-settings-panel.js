@@ -58,9 +58,10 @@ export function buildIndexHealthSummary(status) {
   return summary;
 }
 
-export function renderIndexSettingsPanel({ panel, status, projectRoot, send }) {
-  if (!panel) return;
-  const props = {
+// The health table is drawn by Settings (its own island) and inside the search
+// window.
+export function indexSettingsProps({ status, projectRoot, send }) {
+  return {
     key: projectRoot, projectRoot, status, summary: buildIndexHealthSummary(status),
     shared: REPO_SHARED_SCOPES, perWorktree: PER_WORKTREE_SCOPES,
     refresh: () => send?.({ kind: "refresh_index_status", project_root: projectRoot }),
@@ -70,6 +71,11 @@ export function renderIndexSettingsPanel({ panel, status, projectRoot, send }) {
       send(message);
     },
   };
+}
+
+export function renderIndexSettingsPanel({ panel, status, projectRoot, send }) {
+  if (!panel) return;
+  const props = indexSettingsProps({ status, projectRoot, send });
   const island = islands.get(panel);
   if (island) island.update(props);
   else islands.set(panel, mountIsland("index-settings", panel, props));

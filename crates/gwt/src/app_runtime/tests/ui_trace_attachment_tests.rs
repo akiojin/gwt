@@ -46,6 +46,7 @@ fn app_runtime_post_board_entry_persists_reply_topics_and_owners() {
             body: "I will take the next slice".to_string(),
             title: None,
             target_workspace: None,
+            discussion: None,
             broadcast: false,
             parent_id: Some(parent.id.clone()),
             topics: vec!["coordination".to_string(), "phase-1b".to_string()],
@@ -149,6 +150,7 @@ fn app_runtime_post_board_entry_accepts_reply_to_history_parent() {
             body: "Reply to older context".to_string(),
             title: None,
             target_workspace: None,
+            discussion: None,
             broadcast: false,
             parent_id: Some(parent_id.clone()),
             topics: vec![],
@@ -200,6 +202,7 @@ fn app_runtime_post_board_entry_without_origin_remains_board_only() {
             body: "Run final verification".to_string(),
             title: None,
             target_workspace: None,
+            discussion: None,
             broadcast: false,
             parent_id: None,
             topics: vec!["start-work".to_string()],
@@ -1030,7 +1033,7 @@ fn app_runtime_issue_monitor_enable_reports_missing_origin_detail() {
 }
 
 #[test]
-fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
+fn app_runtime_issue_monitor_enables_with_a_saved_profile() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1044,7 +1047,7 @@ fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
     gwt::save_issue_monitor_prefs(
         &prefs_path,
         &gwt::IssueMonitorPrefs {
-            launch_auto: true,
+            launch_profiles: vec![codex_issue_monitor_launch_profile()],
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -1073,7 +1076,7 @@ fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
             .expect("project state")
             .launch_wizard
             .is_none(),
-        "auto settings must enable directly without a manual profile wizard"
+        "a saved profile enables directly without the wizard"
     );
     let status = events.iter().find_map(|event| match &event.event {
         BackendEvent::IssueMonitorStatus { status } => Some(status),
@@ -1298,11 +1301,15 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..gwt::IssueMonitorPrefs::default()

@@ -62,17 +62,17 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
 
       const rail = page.locator("#op-rail");
       const entry = (surface: string) => rail.locator(`[data-surface="${surface}"]`);
-      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agent history", "Board", "Index"]);
+      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications", "Search"]);
       await page.locator('#app-tools [data-surface="settings"]').click();
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });
-      await settings.getByRole("tab", { name: "System", exact: true }).click();
-      await expect(settings.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(settings.locator('[data-settings-panel="system"]')).toBeVisible();
+      await settings.getByRole("tab", { name: "General", exact: true }).click();
+      await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(settings.locator('[data-settings-panel="general"]')).toBeVisible();
       await expect(settings.getByLabel("Output Language", { exact: true })).toBeEnabled({ timeout: 30_000 });
       await info.attach(`${phase}-settings-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-      await settings.getByRole("tab", { name: "Issues execution settings", exact: true }).click();
-      await expect(settings.getByRole("tab", { name: "Issues execution settings", exact: true })).toHaveAttribute("aria-selected", "true");
+      await settings.getByRole("tab", { name: "This project", exact: true }).click();
+      await expect(settings.getByRole("tab", { name: "This project", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(settings.locator('[data-settings-panel="issues"]')).toBeVisible();
       await entry("agents").click();
       await expect(entry("agents")).toHaveAttribute("aria-pressed", "true");

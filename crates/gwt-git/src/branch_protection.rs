@@ -61,17 +61,7 @@ pub fn parse_branch_protection(json: &str) -> BranchProtectionStatus {
     };
 
     // (1) at least one required status check context must exist (vacuous-green guard).
-    let required_checks: Vec<String> = value
-        .get("required_status_checks")
-        .and_then(|rsc| rsc.get("contexts"))
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.as_str().map(str::to_string))
-                .filter(|c| !c.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let required_checks = required_check_contexts(&value);
 
     // (2) force pushes are disabled: the reviewed SHA cannot be silently
     // rewritten out from under the gate.
@@ -88,6 +78,20 @@ pub fn parse_branch_protection(json: &str) -> BranchProtectionStatus {
         // Protection exists but does not structurally back autonomous merge.
         BranchProtectionStatus::Absent
     }
+}
+
+/// The checks a branch protection response requires, whatever else it allows.
+pub fn required_check_contexts(protection: &serde_json::Value) -> Vec<String> {
+    protection
+        .get("required_status_checks")
+        .and_then(|required| required.get("contexts"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|context| !context.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Classify the outcome of a `gh api .../branches/{branch}/protection` call
@@ -116,6 +120,14 @@ pub fn try_classify_branch_protection_fetch(
 ) -> gwt_core::Result<BranchProtectionStatus> {
     if success {
         return Ok(parse_branch_protection(stdout));
+    }
+    // GitHub refuses over-quota reads with 403 too. That says nothing about
+    // the branch, so it stays an error and the scan is taken again.
+    if gwt_core::github_quota::is_rate_limit_stderr(stderr) {
+        return Err(gwt_core::GwtError::Git(format!(
+            "gh branch protection: {}",
+            stderr.trim()
+        )));
     }
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("404") || lower.contains("not found") {
@@ -174,6 +186,20 @@ pub fn try_fetch_branch_protection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_checks_are_read_whatever_the_branch_allows() {
+        let protection = serde_json::json!({
+            "required_status_checks": {"contexts": ["build", " "]},
+            "allow_force_pushes": {"enabled": true},
+        });
+        assert_eq!(required_check_contexts(&protection), ["build"]);
+        assert_eq!(
+            parse_branch_protection(&protection.to_string()),
+            BranchProtectionStatus::Absent
+        );
+        assert!(required_check_contexts(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn fully_protected_branch_is_verified() {
@@ -289,6 +315,18 @@ mod tests {
         // as Absent — fail closed to Unreadable so the gate stays unavailable.
         let status = classify_branch_protection_fetch(false, "", "could not resolve host");
         assert!(matches!(status, BranchProtectionStatus::Unreadable(_)));
+    }
+
+    /// Over quota GitHub answers 403 as well. Read as "not readable", it held
+    /// back a merge until someone looked, though the next scan could read it.
+    #[test]
+    fn checked_fetch_classifier_keeps_a_rate_limit_apart_from_a_403() {
+        for stderr in [
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+        ] {
+            try_classify_branch_protection_fetch(false, "", stderr).expect_err(stderr);
+        }
     }
 
     #[test]

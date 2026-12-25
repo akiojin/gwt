@@ -24,23 +24,35 @@
 
 // - getActiveWorkProjection(): read accessor for the active Work
 //   projection (app.js owns the let).
+// - boardAvatars(): the face of an agent by session or name, as
+//   { version, find(entry) }; `version` changes when a face does.
+// - askProjectManager(text): start a Home message with a quote (FR-044).
+// - openIssue(number): show one issue's detail.
+// - copyText(text): put text on the clipboard; resolves to whether it did.
 import {
   applyBoardMentionNotificationFocus,
-  boardEntryAudienceLabels,
+  BOARD_POST_TYPES,
+  boardConsultText,
   boardEntryAuthorLabel,
   boardEntryMentionsSelf,
   boardEntryOriginActionLabel,
   boardEntryOriginLabel,
   boardEntryOriginSessionId,
   boardEntryPreview,
+  boardEntryRecipients,
+  boardPostType,
+  boardWorkName,
+  boardWorks,
   findBoardEntry,
-  groupBoardLanes,
   GENERAL_LANE_KEY,
+  groupBoardThreads,
   mentionsForBoardSubmit,
-  visibleBoardEntries,
+  visibleBoardThreads,
 } from "/board-surface.js";
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
-import { mountIsland } from "/react/islands.js";
+import {
+  focusElement, focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop,
+} from "/react/islands.js";
 
 export function createBoardLogsSurface({
   send,
@@ -55,6 +67,10 @@ export function createBoardLogsSurface({
   activeProjectTab,
   projectWindowContextById,
   getActiveWorkProjection,
+  boardAvatars = () => null,
+  askProjectManager,
+  openIssue,
+  copyText,
   scheduleFrame = defaultScheduleFrame,
 }) {
       const boardStateMap = new Map();
@@ -90,15 +106,14 @@ export function createBoardLogsSurface({
           state.unreadAlerts = state.readsAlerts ? 0 : state.unreadAlerts + recovered;
           state.readsAlerts = false;
           state.loaded = true;
+          const open = state.entries.find((entry) => entry.id === state.selectedEntryId);
           state.entries = entries;
           state.error = "";
           // Snapshot ids differ from live ids; the jump falls back to the
           // latest alert.
           state.unreadEntryId = null;
-          if (!state.selectedEntryId || !state.entries.some((entry) => entry.id === state.selectedEntryId)) {
-            state.selectedEntryId =
-              state.entries.length > 0 ? state.entries[state.entries.length - 1].id : null;
-          }
+          state.selectedEntryId = (open && (entries.find((entry) => entry.id === open.id)
+            || entries.find((entry) => entry.timestamp === open.timestamp && entry.message === open.message)))?.id ?? null;
         }
         if (state.gapPending) recoverLogGap(response.windowId);
         renderLogs(response.windowId);
@@ -137,10 +152,8 @@ export function createBoardLogsSurface({
         state.focusEntryId = null;
         state.pendingFocusScroll = false;
         state.boardWork = boardWork;
-        state.audienceFilter = "selected_work";
-        if (!state.composerBody && !state.composerTitle && !state.replyParentId) {
-          state.composerTarget = boardWork.ids[0];
-        }
+        Object.assign(state, { audienceFilter: "selected_work", typeFilter: "", laneKey: null });
+        if (!state.composerBody && !state.composerTitle) state.composerTarget = boardWork.ids[0];
         requestBoard(windowId, true);
         renderBoard(windowId);
       }
@@ -155,7 +168,7 @@ export function createBoardLogsSurface({
           const state = ensureBoardState(windowId);
           state.focusEntryId = entryId;
           state.pendingFocusScroll = true;
-          state.audienceFilter = "all";
+          Object.assign(state, { audienceFilter: "all", typeFilter: "", laneKey: null });
           if (
             !state.entries.some((entry) => entry.id === entryId) &&
             state.hasNewerEntries
@@ -196,6 +209,7 @@ export function createBoardLogsSurface({
             // summary events (target = "gwt.process.summary").
             processKind: "",
             selectedEntryId: null,
+            copyResult: null,
             unreadAlerts: 0,
             unreadEntryId: null,
           });
@@ -211,7 +225,9 @@ export function createBoardLogsSurface({
             submitting: false,
             error: "",
             replyParentId: null,
-            composerKind: "status",
+            // One unsent reply for each post it answers.
+            replyDrafts: new Map(),
+            composerType: "question",
             composerTitle: "",
             composerBody: "",
             pendingSubmit: null,
@@ -225,8 +241,15 @@ export function createBoardLogsSurface({
             newEntriesAvailable: false,
             focusEntryId: null,
             pendingFocusScroll: false,
-            audienceFilter: "workspace",
-            currentWorkspaceId: "",
+            // FR-040/041: the view is one scope of posts, and within "all"
+            // either one post type or one Work (`laneKey`).
+            audienceFilter: "all",
+            typeFilter: "",
+            laneKey: null,
+            // FR-043: posts that arrived off screen. true still counts as
+            // unread; false was seen and keeps its mark until the view changes.
+            unread: new Map(),
+            loaded: false,
             forYouUnread: 0,
             lastNotifiedMentionEntryId: null,
             currentWorkspaceId: currentProjectWorkspaceId,
@@ -246,221 +269,30 @@ export function createBoardLogsSurface({
           boardModel.update(() => ({ windowId, entries: ensureBoardState(windowId).entries }));
         }
       });
-      let activeDestinationPopover = null;
 
-      function boardDestinationLabel(config) {
-        if (!config || !config.resolvedProvider) return "Board: …";
-        if (config.resolvedProvider === "local") return "Board: Local";
-        const name =
-          config.resolvedProvider === "slack"
-            ? "Slack"
-            : config.resolvedProvider === "teams"
-              ? "Teams"
-              : config.resolvedProvider;
-        const channel = config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
-        const warn = config.signedIn ? "" : " ⚠";
-        return `Board: ${name}${channel}${warn}`;
+      // Slack and Teams are no longer offered. A project that is still kept in
+      // one of them names it, so that it can be brought back to this computer.
+      const RETIRED_BOARD_PLACES = { slack: "Slack", teams: "Teams" };
+
+      function boardDestination(config) {
+        const provider = config?.resolvedProvider || "";
+        const retired = RETIRED_BOARD_PLACES[provider] || "";
+        const channel = retired && config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
+        return {
+          text: !provider ? "Not set" : provider === "local" ? "Local"
+            : `${retired || provider}${channel}${config.signedIn ? "" : " ⚠"}`,
+          provider,
+          retired,
+          message: config?.message || "",
+          signedIn: config && provider !== "local" ? String(!!config.signedIn) : "",
+          discussion: config?.discussion || null,
+        };
       }
 
-      // Short destination text for the chip (no "Board:" prefix; the gear icon
-      // already signals this is the Board destination control).
-      function boardDestinationText(config) {
-        if (!config || !config.resolvedProvider) return "Not set";
-        if (config.resolvedProvider === "local") return "Local";
-        const name =
-          config.resolvedProvider === "slack"
-            ? "Slack"
-            : config.resolvedProvider === "teams"
-              ? "Teams"
-              : config.resolvedProvider;
-        const channel = config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
-        const warn = config.signedIn ? " ⚠" : "";
-        return `${name}${channel}${warn}`;
-      }
-
-      function boardDestinationTitle(config) {
-        const base = "Click to configure this project's Board destination.";
-        if (!config || !config.resolvedProvider) return base;
-        const source =
-          config.resolvedSource === "project"
-            ? "from this project's board.toml"
-            : "inherited from global settings";
-        const signedIn =
-          config.resolvedProvider !== "local"
-            ? config.signedIn
-              ? " · signed in"
-              : " · not signed in"
-            : "";
-        return `${boardDestinationLabel(config)} (${source})${signedIn}\n${base}`;
-      }
-
-      function closeBoardDestinationPopover() {
-        if (activeDestinationPopover) {
-          document.removeEventListener(
-            "mousedown",
-            activeDestinationPopover._onOutside,
-            true,
-          );
-          document.removeEventListener(
-            "keydown",
-            activeDestinationPopover._onEsc,
-            true,
-          );
-          activeDestinationPopover.remove();
-          activeDestinationPopover = null;
-        }
-      }
-
-      function openBoardDestinationPopover(anchorButton) {
-        closeBoardDestinationPopover();
+      // The saved channel and tenant are left out, so they stay as they are.
+      function keepBoardOnThisComputer() {
         const projectRoot = activeProjectTab()?.project_root || "";
-        if (!projectRoot) return;
-        const config = boardConfigModel.read()[projectRoot] || {};
-
-        const pop = createNode("div", "board-destination-popover");
-
-        const header = createNode("div", "board-destination-popover-header");
-        const heads = createNode("div", "board-destination-popover-heads");
-        heads.appendChild(
-          createNode("div", "board-destination-popover-title", "Board destination"),
-        );
-        heads.appendChild(
-          createNode(
-            "div",
-            "board-destination-popover-sub",
-            "Where this project's Board posts go",
-          ),
-        );
-        header.appendChild(heads);
-        const closeBtn = createNode("button", "board-destination-popover-close", "✕");
-        closeBtn.type = "button";
-        closeBtn.setAttribute("aria-label", "Close");
-        closeBtn.addEventListener("click", () => closeBoardDestinationPopover());
-        header.appendChild(closeBtn);
-        pop.appendChild(header);
-
-        const labelWrap = (text, control, hint) => {
-          const field = createNode("div", "board-destination-field");
-          field.appendChild(createNode("label", "settings-label", text));
-          field.appendChild(control);
-          if (hint) field.appendChild(createNode("div", "settings-help", hint));
-          pop.appendChild(field);
-          return field;
-        };
-
-        const provSelect = document.createElement("select");
-        provSelect.className = "settings-select";
-        for (const [value, text] of [
-          ["", "Inherit global"],
-          ["local", "Local (offline)"],
-          ["slack", "Slack"],
-          ["teams", "Teams"],
-        ]) {
-          const option = document.createElement("option");
-          option.value = value;
-          option.textContent = text;
-          provSelect.appendChild(option);
-        }
-        provSelect.value = config.provider || "";
-        labelWrap(
-          "Provider",
-          provSelect,
-          "Local keeps the Board offline. Slack and Teams share it with your team.",
-        );
-
-        const channelInput = document.createElement("input");
-        channelInput.className = "settings-input";
-        channelInput.type = "text";
-        channelInput.value = config.channel || "";
-        channelInput.placeholder = "Slack C0123… / Teams team_id/channel_id";
-        const channelField = labelWrap("Channel", channelInput);
-
-        const tenantInput = document.createElement("input");
-        tenantInput.className = "settings-input";
-        tenantInput.type = "text";
-        tenantInput.value = config.tenant || "";
-        tenantInput.placeholder = "team_id / tenant_id (optional)";
-        const tenantField = labelWrap("Tenant", tenantInput);
-
-        // SPEC-2963 FR-030: Channel / Tenant only apply to a remote provider.
-        // Switching to Local hides them (and they are cleared on Save), so the
-        // form reflects the selected provider.
-        const syncProviderFields = () => {
-          const remote = provSelect.value !== "local";
-          channelField.style.display = remote ? "" : "none";
-          tenantField.style.display = remote ? "" : "none";
-        };
-        provSelect.addEventListener("change", syncProviderFields);
-        syncProviderFields();
-
-        if (config.resolvedProvider) {
-          const sourceText =
-            config.resolvedSource === "project"
-              ? "set for this project"
-              : "from the global default";
-          pop.appendChild(
-            createNode(
-              "div",
-              "board-destination-popover-status",
-              `Currently: ${boardDestinationText(config)} (${sourceText})`,
-            ),
-          );
-        }
-        if (config.message) {
-          pop.appendChild(
-            createNode("div", "board-destination-popover-hint", config.message),
-          );
-        }
-
-        const actions = createNode("div", "board-destination-popover-actions");
-        const cancelBtn = createNode("button", "text-button", "Cancel");
-        cancelBtn.type = "button";
-        cancelBtn.addEventListener("click", () => closeBoardDestinationPopover());
-        const saveBtn = createNode("button", "wizard-button primary", "Save");
-        saveBtn.type = "button";
-        saveBtn.addEventListener("click", () => {
-          // Local has no channel/tenant — clear them so they don't persist.
-          const isLocal = provSelect.value === "local";
-          send({
-            kind: "update_project_board_config",
-            project_root: projectRoot,
-            provider: provSelect.value,
-            channel: isLocal ? "" : channelInput.value.trim(),
-            tenant: isLocal ? "" : tenantInput.value.trim(),
-          });
-          closeBoardDestinationPopover();
-        });
-        actions.appendChild(cancelBtn);
-        actions.appendChild(saveBtn);
-        pop.appendChild(actions);
-        pop.appendChild(
-          createNode(
-            "div",
-            "board-destination-popover-foot",
-            "Saved to this repo's .gwt/work/board.toml — shared with your team.",
-          ),
-        );
-
-        const rect = anchorButton.getBoundingClientRect();
-        pop.style.position = "fixed";
-        pop.style.top = `${Math.round(rect.bottom + 4)}px`;
-        pop.style.left = `${Math.round(rect.left)}px`;
-        pop.addEventListener("mousedown", (event) => event.stopPropagation());
-
-        pop._onOutside = (event) => {
-          if (!pop.contains(event.target) && event.target !== anchorButton) {
-            closeBoardDestinationPopover();
-          }
-        };
-        pop._onEsc = (event) => {
-          if (event.key === "Escape") closeBoardDestinationPopover();
-        };
-        document.body.appendChild(pop);
-        activeDestinationPopover = pop;
-        setTimeout(() => {
-          document.addEventListener("mousedown", pop._onOutside, true);
-          document.addEventListener("keydown", pop._onEsc, true);
-        }, 0);
+        if (projectRoot) send({ kind: "update_project_board_config", project_root: projectRoot, provider: "local" });
       }
 
       // SPEC-2963 FR-030: apply a `project_board_config` backend event to the
@@ -476,6 +308,7 @@ export function createBoardLogsSurface({
           resolvedChannel: event.resolved_channel || "",
           signedIn: event.signed_in === true,
           message: event.message || "",
+          discussion: event.discussion || null,
         } }));
       }
 
@@ -579,7 +412,7 @@ export function createBoardLogsSurface({
         send({
           kind: "load_board",
           id: windowId,
-          all: state.audienceFilter === "all" || state.audienceFilter === "selected_work",
+          all: state.audienceFilter !== "workspace",
         });
       }
 
@@ -687,7 +520,7 @@ export function createBoardLogsSurface({
           id: windowId,
           before_entry_id: beforeEntryId,
           limit: 50,
-          all: state.audienceFilter === "all" || state.audienceFilter === "selected_work",
+          all: state.audienceFilter !== "workspace",
         });
       }
 
@@ -794,15 +627,14 @@ export function createBoardLogsSurface({
         );
       }
 
-      function filteredLogEntries(state) {
-        const minimumRank = logSeverityRank(state.severity);
+      // Everything but the level, which also counts what each level would show.
+      function matchingLogEntries(state) {
         const query = String(state.query || "").trim().toLowerCase();
         const processKind = String(state.processKind || "");
         return (state.entries || [])
           .filter(
             (entry) =>
               logMatchesScope(entry, state) &&
-              logSeverityRank(entry.severity) >= minimumRank &&
               logMatchesQuery(entry, query) &&
               logMatchesProcessKind(entry, processKind),
           )
@@ -862,6 +694,10 @@ export function createBoardLogsSurface({
         });
       }
 
+      function clearLogFilters(state) {
+        Object.assign(state, { severity: "debug", processKind: "", query: "" });
+      }
+
       function jumpToUnreadLogs(windowId) {
         const state = ensureLogState(windowId);
         const unreadEntry =
@@ -872,6 +708,9 @@ export function createBoardLogsSurface({
             .find((entry) => logSeverityRank(entry.severity) >= logSeverityRank("warn"));
         if (unreadEntry) {
           state.selectedEntryId = unreadEntry.id;
+          state.revealSelected = true;
+          if (!matchingLogEntries(state).includes(unreadEntry)
+            || logSeverityRank(unreadEntry.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
         }
         state.unreadAlerts = 0;
         state.unreadEntryId = null;
@@ -881,16 +720,12 @@ export function createBoardLogsSurface({
       function renderLogs(windowId, mountBody) {
         const state = logStateMap.get(windowId);
         if (!state || (!state.logsIsland && !mountBody)) return;
-        const filteredEntries = filteredLogEntries(state);
-        const selectedEntry =
-          state.entries.find((entry) => entry.id === state.selectedEntryId) ||
-          filteredEntries[0] ||
-          null;
-        if (selectedEntry) {
-          state.selectedEntryId = selectedEntry.id;
-        } else {
-          state.selectedEntryId = null;
-        }
+        const matchingEntries = matchingLogEntries(state);
+        const entries = matchingEntries.filter(
+          (entry) => logSeverityRank(entry.severity) >= logSeverityRank(state.severity));
+        // FR-015: the open record stays where it is while newer ones arrive.
+        const openRow = () => windowMap.get(windowId)?.querySelector(".logs-entry.selected");
+        const openTop = state.logsIsland && openRow()?.getBoundingClientRect().top;
 
         const props = {
           ...state.controls,
@@ -899,16 +734,26 @@ export function createBoardLogsSurface({
           unreadAlerts: state.unreadAlerts,
           scope: state.scope,
           severity: state.severity,
+          levelCounts: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
+            matchingEntries.filter((entry) => logSeverityRank(entry.severity) >= logSeverityRank(level)).length])),
           processKind: state.processKind,
           query: state.query,
-          entries: filteredEntries,
-          selectedEntry,
+          entries,
+          selectedEntryId: state.selectedEntryId,
+          copyResult: state.copyResult,
           loading: state.loading,
           normalizeSeverity: normalizeLogSeverity,
-          timestampLabel: boardTimestampLabel,
         };
         if (state.logsIsland) state.logsIsland.update(props);
         else state.logsIsland = mountIsland("logs-window", mountBody, props);
+        const row = openRow();
+        if (row && state.revealSelected) {
+          scrollIntoCenter(row);
+          focusWithoutScroll(row.querySelector(".logs-entry-main"));
+        } else if (row && openTop != null) {
+          restoreScrollAnchor(row.closest(".logs-timeline"), row, openTop);
+        }
+        state.revealSelected = false;
       }
 
       // SPEC-2959: the known Work lanes available to the Board, derived from
@@ -937,10 +782,22 @@ export function createBoardLogsSurface({
             titleSummary,
             title: String(work?.title || "").trim(),
             branch,
-            lifecycle: String(work?.lifecycle_stage || "").trim(),
+            issueNumbers: Array.isArray(work?.linked_issue_numbers) ? work.linked_issue_numbers : [],
+            lifecycle: String(work?.lifecycle_stage || work?.lifecycle_state || "").trim(),
           });
         }
         return result;
+      }
+
+      // Names, issues and live agents of the Works arrive after the posts and
+      // change on their own. Draw the Board again only when one of them did.
+      let boardWorksKey = "";
+      function refreshBoardWorks() {
+        const key = JSON.stringify([boardLaneWorkspaces({}),
+          boardOriginActiveAgents().map((agent) => [agent?.session_id, Boolean(agent?.window_id)])]);
+        if (key === boardWorksKey) return;
+        boardWorksKey = key;
+        for (const [windowId, state] of boardStateMap) if (state.toolbarIsland) renderBoard(windowId);
       }
 
       // SPEC-2959 FR-018: resolve the composer "To:" value. An explicit, still
@@ -956,58 +813,78 @@ export function createBoardLogsSurface({
         return active || GENERAL_LANE_KEY;
       }
 
-      function submitBoardEntry(windowId) {
+      // FR-042: a reply goes to the same Work as the post it answers.
+      function submitBoardEntry(windowId, reply = false) {
         const state = ensureBoardState(windowId);
-        const body = state.composerBody.trim();
-        if (!body) {
-          state.error = "Entry body is required.";
-          renderBoard(windowId);
-          return;
-        }
+        if (state.submitting) return;
+        const parentId = reply ? state.replyParentId : null;
+        const parent = reply ? findBoardEntry(state, parentId) : null;
+        const body = (reply ? state.replyDrafts.get(parentId) || "" : state.composerBody).trim();
+        if (!body || (reply && !parent)) return;
         // SPEC-2963: optional post title/subject.
-        const title = (state.composerTitle || "").trim();
-        const mentions = mentionsForBoardSubmit(state);
+        const title = reply ? "" : (state.composerTitle || "").trim();
         state.loading = true;
         state.submitting = true;
         state.error = "";
-        const parentId = state.replyParentId || null;
         state.pendingSubmit = {
           body,
           title,
           parentId,
           existingEntryIds: new Set(state.entries.map((entry) => entry.id)),
         };
-        // SPEC-2959 FR-018..021: resolve the composer "To:" selection into the
-        // post's lane. General → broadcast (empty audience); a Work id pins the
-        // post to that lane; an empty selection lets the backend use the active
-        // workspace default.
-        const target = boardComposerTarget(state);
+        // SPEC-2959 FR-018..021: Everyone → broadcast (empty audience); a Work
+        // id pins the post to that Work.
+        const target = reply ? parent.audience?.[0] || GENERAL_LANE_KEY : boardComposerTarget(state);
         const broadcast = target === GENERAL_LANE_KEY;
-        const targetWorkspace =
-          !broadcast && target && target !== "__default__" ? target : null;
         send({
           kind: "post_board_entry",
           id: windowId,
-          entry_kind: state.composerKind,
+          entry_kind: reply ? "status" : BOARD_POST_TYPES.find((type) => type.id === state.composerType).kind,
           body,
           title: title || null,
           parent_id: parentId,
           topics: [],
           owners: [],
-          mentions,
-          target_workspace: targetWorkspace,
+          mentions: reply ? mentionsForBoardSubmit(state) : [],
+          target_workspace: broadcast ? null : target,
           broadcast,
         });
         renderBoard(windowId);
       }
 
-      function forceBoardScrollToBottom(scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
+      // Keep only what the view needs from the server: the active Works are the
+      // one narrower read. The newest post is shown, and seen marks go away.
+      function setBoardView(windowId, view) {
+        const state = ensureBoardState(windowId);
+        const readAll = state.audienceFilter !== "workspace";
+        Object.assign(state, { audienceFilter: "all", typeFilter: "", laneKey: null, focusEntryId: null }, view);
+        for (const [id, isNew] of state.unread) if (!isNew) state.unread.delete(id);
+        state.pendingBottomScroll = true;
+        if (readAll !== (state.audienceFilter !== "workspace")) {
+          state.error = "";
+          requestBoard(windowId);
+        }
+        renderBoard(windowId);
+      }
+
+      // FR-043: posts that are on the screen are read. Returns whether any was.
+      function readVisibleBoardPosts(state, timeline, scroller) {
+        if (document.visibilityState === "hidden" || ![...state.unread.values()].includes(true)) return false;
+        const view = scroller.getBoundingClientRect();
+        let read = false;
+        for (const card of timeline.querySelectorAll('[data-unread="new"]')) {
+          const { top, bottom, height } = card.querySelector(".board-message-meta").getBoundingClientRect();
+          if (height > 0 && bottom > view.top && top < view.bottom) {
+            state.unread.set(card.dataset.boardEntryId, false);
+            read = true;
+          }
+        }
+        return read;
       }
 
       function preserveBoardScrollPosition(scroller, previousScrollTop, previousScrollHeight) {
         const delta = scroller.scrollHeight - previousScrollHeight;
-        scroller.scrollTop = previousScrollTop + Math.max(0, delta);
+        setScrollTop(scroller, previousScrollTop + Math.max(0, delta));
       }
 
       function mergeBoardEntries(existingEntries, incomingEntries) {
@@ -1084,10 +961,11 @@ export function createBoardLogsSurface({
       }
 
       const timelineLabels = {
-        author: boardEntryAuthorLabel, audience: boardEntryAudienceLabels,
+        author: boardEntryAuthorLabel, recipients: boardEntryRecipients,
         mentionsSelf: boardEntryMentionsSelf, preview: boardEntryPreview,
-        origin: boardEntryOriginLabel, originAction: boardEntryOriginActionLabel,
-        time: boardTimestampLabel,
+        origin: boardEntryOriginLabel, time: boardTimestampLabel, type: boardPostType,
+        avatar: (entry) => boardAvatars()?.find(entry)
+          || { glyph: Array.from(boardEntryAuthorLabel(entry).trim() || "?")[0] },
       };
 
       function renderBoard(windowId) {
@@ -1100,56 +978,72 @@ export function createBoardLogsSurface({
           return;
         }
         const state = ensureBoardState(windowId);
-        const toolbar = body.querySelector(".workspace-toolbar");
+        const toolbar = body.querySelector(".board-toolbar");
+        const worksPane = body.querySelector(".board-works");
         const timeline = body.querySelector(".board-timeline");
         const composer = body.querySelector(".board-composer-pane");
-        if (!toolbar || !timeline || !composer) return;
+        if (!toolbar || !worksPane || !timeline || !composer) return;
         if (pendingBoardEntryFocusId && !state.focusEntryId) {
           state.focusEntryId = pendingBoardEntryFocusId;
           state.pendingFocusScroll = true;
         }
         state.currentWorkspaceId = currentProjectWorkspaceId;
 
-        const visibleEntries = visibleBoardEntries(state);
-        const count = state.audienceFilter === "selected_work" ? visibleEntries.length : state.entries.length;
+        const workspaces = boardLaneWorkspaces(state);
+        const known = new Set(state.entries.map((entry) => entry.id));
+        for (const id of state.unread.keys()) if (!known.has(id)) state.unread.delete(id);
+        state.threads = groupBoardThreads(state.entries, state.threads);
+        const works = boardWorks(state.threads, { workspaces, unread: state.unread });
+        const threads = visibleBoardThreads(state.threads, state, { works });
         const config = boardConfigModel.read()[activeProjectTab()?.project_root || ""];
-        function refresh() {
-          state.error = "";
-          requestBoard(windowId);
-          renderBoard(windowId);
-        }
         const toolbarProps = {
           status: {
-            count, error: state.error, loading: state.loading, submitting: state.submitting,
-            loadingOlder: state.loadingOlder, newEntriesAvailable: state.newEntriesAvailable,
+            error: state.error, loading: state.loading, submitting: state.submitting,
+            loadingOlder: state.loadingOlder,
           },
-          destination: {
-            text: boardDestinationText(config),
-            title: boardDestinationTitle(config),
-            provider: config?.resolvedProvider || "",
-            signedIn: config && config.resolvedProvider !== "local" ? String(!!config.signedIn) : "",
-          },
+          types: BOARD_POST_TYPES,
           filter: state.audienceFilter,
-          workTitle: state.boardWork?.title,
+          typeFilter: state.typeFilter,
+          narrowed: state.audienceFilter !== "all" || Boolean(state.laneKey),
+          count: `${state.entries.length}${state.hasMoreBefore || state.hasNewerEntries ? "+" : ""}`,
           unread: state.forYouUnread,
-          onDestination: openBoardDestinationPopover,
-          onRefresh: refresh,
-          onForYou() {
-            state.audienceFilter = state.audienceFilter === "for_you" ? "workspace" : "for_you";
-            if (state.audienceFilter === "for_you") state.forYouUnread = 0;
+          onRefresh() {
+            state.error = "";
+            requestBoard(windowId);
+            const projectRoot = activeProjectTab()?.project_root;
+            if (projectRoot) send({ kind: "get_project_board_config", project_root: projectRoot });
             renderBoard(windowId);
           },
-          onAll() {
-            state.audienceFilter = state.audienceFilter === "all" ? "workspace" : "all";
-            refresh();
+          onForYou() {
+            state.forYouUnread = 0;
+            setBoardView(windowId, { audienceFilter: "for_you" });
           },
-          onWork() {
-            state.audienceFilter = state.audienceFilter === "workspace" ? "all" : "workspace";
-            refresh();
-          },
+          onAll: () => setBoardView(windowId, {}),
+          onType: (typeFilter) => setBoardView(windowId, { typeFilter }),
         };
         if (state.toolbarIsland) state.toolbarIsland.update(toolbarProps);
         else state.toolbarIsland = mountIsland("board-toolbar", toolbar, toolbarProps);
+
+        const worksProps = {
+          works: works.map(({ threads: own, ...work }) => ({ ...work, name: boardWorkName(work) })),
+          selected: state.laneKey || (state.audienceFilter === "workspace" ? "active"
+            : state.audienceFilter === "selected_work" ? "selected_work" : "all"),
+          selectedTitle: state.boardWork?.title || "This work",
+          destination: boardDestination(config),
+          onKeepHere: keepBoardOnThisComputer,
+          onSelect(key) {
+            if (key === "active") setBoardView(windowId, { audienceFilter: "workspace" });
+            else if (key === "selected_work") setBoardView(windowId, { audienceFilter: "selected_work" });
+            else {
+              const lane = key === "all" || key === state.laneKey ? null : key;
+              // A post written while one Work is shown goes to that Work.
+              if (lane && !state.composerBody && !state.composerTitle) state.composerTarget = lane;
+              setBoardView(windowId, { laneKey: lane });
+            }
+          },
+        };
+        if (state.worksIsland) state.worksIsland.update(worksProps);
+        else state.worksIsland = mountIsland("board-works", worksPane, worksProps);
 
         // The actual scroll viewport is `.board-timeline-scroll`, the
         // parent wrapper that has `overflow: auto`. Reading scrollTop /
@@ -1162,8 +1056,10 @@ export function createBoardLogsSurface({
         const previousScrollMax = scroller
           ? scroller.scrollHeight - scroller.clientHeight
           : 0;
-        const shouldFollowBoardBottom =
-          !scroller ||
+        // While another screen covers the Board it keeps what it followed.
+        const shouldFollowBoardBottom = scroller && !scroller.clientHeight
+          ? state.shouldFollowBoardBottom
+          : !scroller ||
           previousScrollMax <= 0 ||
           previousScrollMax - previousScrollTop <= stickyBottomThreshold;
         state.shouldFollowBoardBottom = shouldFollowBoardBottom;
@@ -1173,8 +1069,8 @@ export function createBoardLogsSurface({
           )
           : null;
         const anchorTop = scrollAnchor?.getBoundingClientRect().top;
-        if (scroller && scroller.dataset.boardScrollBound !== "true") {
-          scroller.dataset.boardScrollBound = "true";
+        if (scroller && state.boundScroller !== scroller) {
+          state.boundScroller = scroller;
           scroller.addEventListener("scroll", () => {
             const scrollMax = scroller.scrollHeight - scroller.clientHeight;
             const isNearBottom =
@@ -1186,43 +1082,14 @@ export function createBoardLogsSurface({
             if (scroller.scrollTop <= 48) {
               requestOlderBoardEntries(windowId);
             }
+            if (readVisibleBoardPosts(state, timeline, scroller)) renderBoard(windowId);
           });
-        }
-
-        const entriesById = new Map(state.entries.map((entry) => [entry.id, entry]));
-        // SPEC-2959: group the visible entries into Work lanes and render each
-        // lane with a collapsible header. Active/recent lanes are expanded;
-        // Done/Archived lanes default to collapsed (FR-009/012/013/014).
-        if (!state.collapsedLanes) state.collapsedLanes = {};
-        if (!state.laneSeen) state.laneSeen = {};
-        const lanes = groupBoardLanes(visibleEntries, {
-          workspaces: boardLaneWorkspaces(state),
-          entriesSorted: true,
-        });
-        const retainedLaneKeys = new Set(groupBoardLanes(state.entries, {
-          workspaces: boardLaneWorkspaces(state), entriesSorted: true,
-        }).map((lane) => lane.key));
-        for (const key of Object.keys(state.laneSeen)) {
-          if (!retainedLaneKeys.has(key)) {
-            delete state.collapsedLanes[key];
-            delete state.laneSeen[key];
-          }
-        }
-        for (const lane of lanes) {
-          const explicit = state.collapsedLanes[lane.key];
-          const collapsed = explicit === true || explicit === false ? explicit : lane.isDone;
-          if (state.laneSeen[lane.key] === undefined) {
-            state.laneSeen[lane.key] = new Set(lane.entries.map((entry) => entry.id));
-          }
-          const unread = collapsed
-            ? lane.entries.filter((entry) => !state.laneSeen[lane.key].has(entry.id)).length
-            : 0;
-          if (!collapsed) {
-            state.laneSeen[lane.key] = new Set(lane.entries.map((entry) => entry.id));
-          }
-
-          lane.collapsed = collapsed;
-          lane.unread = unread;
+          // Coming back to the Board shows, and so reads, what arrived meanwhile.
+          if (globalThis.IntersectionObserver) new IntersectionObserver((changes) => {
+            if (!changes.at(-1).isIntersecting) return;
+            if (state.shouldFollowBoardBottom) scrollToEnd(scroller);
+            if (readVisibleBoardPosts(state, timeline, scroller)) renderBoard(windowId);
+          }).observe(scroller);
         }
 
         if (state.renderedTimeline !== timeline) {
@@ -1240,18 +1107,45 @@ export function createBoardLogsSurface({
             reply(id) {
               state.replyParentId = id;
               renderBoard(windowId);
-              body.querySelector(".board-textarea")?.focus();
+              focusElement(body.querySelector(".board-reply-textarea"));
             },
-            collapse(key, collapsed) {
-              state.collapsedLanes[key] = collapsed;
+            replyDraft: (id, text) => state.replyDrafts.set(id, text),
+            submitReply: () => submitBoardEntry(windowId, true),
+            showAll: () => setBoardView(windowId, {}),
+            // FR-043: the first post that arrived while you read older ones.
+            showNew() {
+              const card = timeline.querySelector('[data-unread="new"]');
+              if (card) {
+                state.focusEntryId = card.dataset.boardEntryId;
+                state.pendingFocusScroll = true;
+              } else {
+                // Posts that came while older ones were read are not loaded yet.
+                if (state.hasNewerEntries) requestBoard(windowId, true);
+                state.pendingBottomScroll = true;
+              }
+              state.newEntriesAvailable = false;
               renderBoard(windowId);
             },
+            ...(askProjectManager && { consult: entry => askProjectManager(boardConsultText(entry)) }),
+            ...(openIssue && { openIssue }),
           };
         }
+        const agents = boardOriginActiveAgents();
+        const workOf = new Map(works.flatMap((work) => work.threads.map((thread) => [thread.id, work])));
         const props = {
-          lanes, entriesById, agents: boardOriginActiveAgents(), focusId: state.focusEntryId,
-          loading: state.loading, loadingOlder: state.loadingOlder, filter: state.audienceFilter,
+          threads: threads.map((thread) => ({ thread, work: workOf.get(thread.id) })),
+          unread: state.unread,
+          originActions: new Map(threads.map(({ root }) => [root.id, boardEntryOriginActionLabel(root, agents)])),
+          avatarVersion: boardAvatars()?.version,
+          focusId: state.focusEntryId,
+          replyTo: state.replyParentId ? findBoardEntry(state, state.replyParentId) : null,
+          replyDraft: state.replyDrafts.get(state.replyParentId) || "",
+          submitting: state.submitting,
+          loading: state.loading, loadingOlder: state.loadingOlder,
+          empty: state.entries.length === 0 ? "board"
+            : state.audienceFilter === "for_you" ? "for_you" : state.typeFilter ? "type" : "work",
           hasMoreBefore: state.hasMoreBefore, hasNewerEntries: state.hasNewerEntries,
+          newEntriesAvailable: state.newEntriesAvailable,
           actions: state.timelineActions, labels: timelineLabels,
         };
         if (state.timelineIsland) state.timelineIsland.update(props);
@@ -1260,25 +1154,26 @@ export function createBoardLogsSurface({
         const focusTarget = state.pendingFocusScroll && timeline.querySelector(".focus-target");
         if (scroller) {
           if (focusTarget && state.pendingFocusScroll) {
-            focusTarget.scrollIntoView({ block: "center" });
-            focusTarget.focus({ preventScroll: true });
+            scrollIntoCenter(focusTarget);
+            focusWithoutScroll(focusTarget);
             state.pendingFocusScroll = false;
             pendingBoardEntryFocusId = null;
-          } else if (state.pendingSelfPostScroll) {
-            forceBoardScrollToBottom(scroller);
+          } else if (state.pendingSelfPostScroll || state.pendingBottomScroll) {
+            scrollToEnd(scroller);
             state.pendingSelfPostScroll = false;
+            state.pendingBottomScroll = false;
             state.newEntriesAvailable = false;
           } else if (scrollAnchor?.isConnected) {
-            scroller.scrollTop += scrollAnchor.getBoundingClientRect().top - anchorTop;
+            restoreScrollAnchor(scroller, scrollAnchor, anchorTop);
             state.preserveBoardScrollPosition = false;
           } else if (state.preserveBoardScrollPosition) {
             preserveBoardScrollPosition(scroller, previousScrollTop, previousScrollHeight);
             state.preserveBoardScrollPosition = false;
           } else if (shouldFollowBoardBottom) {
-            forceBoardScrollToBottom(scroller);
+            scrollToEnd(scroller);
             state.newEntriesAvailable = false;
           } else {
-            scroller.scrollTop = previousScrollTop;
+            setScrollTop(scroller, previousScrollTop);
           }
         }
 
@@ -1287,18 +1182,12 @@ export function createBoardLogsSurface({
           state.composerIsland = null;
           state.renderedComposer = composer;
         }
-        const parent = state.replyParentId && findBoardEntry(state, state.replyParentId);
-
         const composerProps = {
-          reply: parent
-            ? `Replying to ${boardEntryAuthorLabel(parent)} - ${boardEntryPreview(parent)}`
-            : state.replyParentId ? "Replying to earlier Board entry" : null,
-          onJump: () => focusBoardEntry(state.replyParentId),
-          onCancel: () => {
-            state.replyParentId = null;
-            renderBoard(windowId);
-          },
-          works: boardLaneWorkspaces(state),
+          types: BOARD_POST_TYPES,
+          works: workspaces.map((work) => ({ id: work.id, label: [
+            ...work.issueNumbers.map((number) => `#${number}`),
+            work.titleSummary || work.title || work.branch || work.id,
+          ].join(" ") })),
           generalKey: GENERAL_LANE_KEY,
           target: boardComposerTarget(state),
           submitting: state.submitting,
@@ -1307,6 +1196,7 @@ export function createBoardLogsSurface({
             state.composerTarget = value;
             renderComposer();
           },
+          onType: value => { state.composerType = value; renderComposer(); },
           onTitle: value => { state.composerTitle = value; renderComposer(); },
           onBody: value => { state.composerBody = value; renderComposer(); },
           onSubmit: () => submitBoardEntry(windowId),
@@ -1315,6 +1205,7 @@ export function createBoardLogsSurface({
         function renderComposer() {
           const next = {
             ...composerProps,
+            type: state.composerType,
             title: state.composerTitle || "",
             body: state.composerBody,
           };
@@ -1322,24 +1213,16 @@ export function createBoardLogsSurface({
           else state.composerIsland = mountIsland("board-composer", composer, next);
         }
         renderComposer();
+        if (scroller && readVisibleBoardPosts(state, timeline, scroller)) renderBoard(windowId);
       }
       function mountBoardWindow(windowData, body) {
           const state = ensureBoardState(windowData.id);
-          state.toolbarIsland?.unmount();
-          state.toolbarIsland = null;
-          body.innerHTML = `
-            <div class="board-root">
-              <div class="workspace-toolbar is-stacked"></div>
-              <div class="board-chat-shell">
-                <div class="board-timeline-scroll board-scroll-surface workspace-scroll">
-                  <div class="board-timeline"></div>
-                </div>
-                <div class="board-composer-bar">
-                  <div class="board-composer-pane"></div>
-                </div>
-              </div>
-            </div>
-          `;
+          // The parts first: they are drawn inside the frame.
+          for (const island of ["toolbarIsland", "worksIsland", "timelineIsland", "composerIsland", "frameIsland"]) {
+            state[island]?.unmount();
+            state[island] = null;
+          }
+          state.frameIsland = mountIsland("board-frame", body);
           body.addEventListener("mousedown", () => {
             focusWindowLocally(windowData.id);
             sendWindowFocus(windowData.id);
@@ -1393,8 +1276,16 @@ export function createBoardLogsSurface({
             state.query = query;
             renderLogs(id);
           },
+          onClearFilters() {
+            clearLogFilters(state);
+            renderLogs(id);
+          },
+          onCopy: copyText && (async (entry, text) => {
+            state.copyResult = { id: entry.id, done: await copyText(text) };
+            renderLogs(id);
+          }),
           onSelect(entry) {
-            state.selectedEntryId = entry.id;
+            state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
               state.unreadAlerts = 0;
               state.unreadEntryId = null;
@@ -1431,9 +1322,10 @@ export function createBoardLogsSurface({
                 !existingEntryIds.has(entry.id) &&
                 boardEntryMentionsSelf(entry),
             );
+            const newestAt = String(state.entries.at(-1)?.created_at || "");
             const pendingSubmit = state.pendingSubmit;
-            const completedSubmit = Boolean(pendingSubmit)
-              && incomingEntries.some((entry) => {
+            const postedEntry = pendingSubmit
+              && incomingEntries.find((entry) => {
                 const parentId = entry.parent_id || null;
                 return Boolean(entry.id)
                   && !pendingSubmit.existingEntryIds.has(entry.id)
@@ -1441,6 +1333,7 @@ export function createBoardLogsSurface({
                   && String(entry.author_kind || "").toLowerCase() === "user"
                   && String(entry.body || "").trim() === pendingSubmit.body;
               });
+            const completedSubmit = Boolean(postedEntry);
             const unconfirmedSubmit = pendingSubmit?.recovering && !completedSubmit;
             // Preserve the requested cursor until its page arrives. Evicting it
             // for a live push would leave a hole between history and this window.
@@ -1456,6 +1349,18 @@ export function createBoardLogsSurface({
               : Boolean(event.has_more_before));
             if (state.resetToLatest) state.hasNewerEntries = false;
             state.resetToLatest = false;
+            // FR-043: news is what came after the newest post this window had.
+            // A new thread at the bottom that is being followed is on screen.
+            const onScreen = globalThis.document?.visibilityState !== "hidden"
+              && windowMap.get(event.id)?.querySelector(".board-timeline-scroll")?.clientHeight > 0;
+            for (const entry of state.loaded ? incomingEntries : []) {
+              if (!entry.id || existingEntryIds.has(entry.id) || !(String(entry.created_at || "") > newestAt)
+                || String(entry.author_kind || "").toLowerCase() === "user") continue;
+              const followed = onScreen && state.shouldFollowBoardBottom && !entry.parent_id
+                && visibleBoardThreads([{ id: entry.id, root: entry, replies: [] }], state).length > 0;
+              if (!followed) state.unread.set(entry.id, true);
+            }
+            state.loaded = true;
             state.oldestEntryId = state.entries[0]?.id || null;
             if (
               state.replyParentId &&
@@ -1464,16 +1369,31 @@ export function createBoardLogsSurface({
               state.replyParentId = null;
             }
             if (completedSubmit) {
-              if (state.composerBody.trim() === pendingSubmit.body) {
-                state.composerBody = "";
+              if (pendingSubmit.parentId) {
+                if ((state.replyDrafts.get(pendingSubmit.parentId) || "").trim() === pendingSubmit.body) {
+                  state.replyDrafts.delete(pendingSubmit.parentId);
+                  if (state.replyParentId === pendingSubmit.parentId) state.replyParentId = null;
+                }
+                state.focusEntryId = postedEntry.id;
+                state.pendingFocusScroll = true;
+              } else {
+                if (state.composerBody.trim() === pendingSubmit.body) {
+                  state.composerBody = "";
+                }
+                if ((state.composerTitle || "").trim() === (pendingSubmit.title || "")) {
+                  state.composerTitle = "";
+                }
+                state.pendingSelfPostScroll = true;
+                // The post must not disappear into a view that hides it.
+                if (visibleBoardThreads([{ id: postedEntry.id, root: postedEntry, replies: [] }], state).length === 0
+                  && !(state.laneKey && postedEntry.audience?.includes(state.laneKey))) {
+                  // The active Works were read alone: read the rest too.
+                  if (state.audienceFilter === "workspace") state.pendingLatestReload = true;
+                  Object.assign(state, { audienceFilter: "all", typeFilter: "", laneKey: null });
+                }
               }
-              if ((state.composerTitle || "").trim() === (pendingSubmit.title || "")) {
-                state.composerTitle = "";
-              }
-              state.replyParentId = null;
               state.pendingSubmit = null;
               state.submitting = false;
-              state.pendingSelfPostScroll = true;
             } else if (unconfirmedSubmit) {
               state.pendingSubmit = null;
               state.submitting = false;
@@ -1592,6 +1512,7 @@ export function createBoardLogsSurface({
         deriveCurrentProjectWorkspaceIds,
         syncCurrentProjectWorkspaceIds,
         refreshBoardCurrentWorkspaceId,
+        refreshBoardWorks,
         mountBoardWindow,
         mountLogsWindow,
         applyBoardLogsReceiveEvent,

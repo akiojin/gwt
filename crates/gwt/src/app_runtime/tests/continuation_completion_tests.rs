@@ -280,7 +280,7 @@ fn launch_complete_registers_monitor_runtime_from_worker_snapshot() {
         .expect("existing persistent named member");
     let mut predecessor = named.clone();
     predecessor.id = "previous-named-session".into();
-    predecessor.agent_name = Some("ハヤテ".into());
+    predecessor.display_name = "Codex".into();
     predecessor.agent_member_id = None;
     predecessor.save(&sessions_dir).expect("exact predecessor");
     let client = Arc::new(FakeIssueClient::new());
@@ -391,8 +391,8 @@ fn launch_complete_registers_monitor_runtime_from_worker_snapshot() {
         client
             .comments(IssueNumber(5187))
             .iter()
-            .any(|comment| comment.body.contains("ハヤテ から ミオ に引き継ぎ")),
-        "successful launch must record the prepared name and exact predecessor"
+            .any(|comment| comment.body.contains("Codex から ")),
+        "successful launch must record the prepared session and exact predecessor"
     );
 }
 
@@ -627,11 +627,14 @@ fn assert_owner_continue_cancellation(
         let selected_work = work_id.clone();
         let launch = tokio::spawn(async move {
             client
-                .command(OwnerCommand::ContinueWork {
-                    client_id: "client-1".into(),
-                    operation_id: "owner-cancel-operation".into(),
-                    work_id: selected_work,
-                })
+                .command(
+                    OwnerCommand::ContinueWork {
+                        client_id: "client-1".into(),
+                        operation_id: "owner-cancel-operation".into(),
+                        work_id: selected_work,
+                    }
+                    .with_first_message(Some("Also cover the empty list.".into())),
+                )
                 .await
         });
         // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner preparation checkpoint; the checkpoint establishes ordering
@@ -639,6 +642,14 @@ fn assert_owner_continue_cancellation(
             .await
             .expect("actual candidate prepared");
         let session = captured.session.as_ref().expect("actual candidate Session");
+        // SPEC #3340 FR-013: the written words follow the handoff of a new
+        // conversation in the one prompt a tool takes.
+        let prompt = session.launch_args.last().expect("actual first prompt");
+        assert!(
+            prompt.ends_with("\n\nAlso cover the empty list."),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&work_id), "{prompt}");
         let binding = session
             .execution_binding
             .clone()
@@ -1964,16 +1975,16 @@ fn managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one
             .set_times(fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
             .unwrap();
     }
-    let started = std::time::Instant::now();
+    let started = gwt_core::test_support::thread_cpu_time();
     project();
-    let elapsed = started.elapsed();
+    let used = gwt_core::test_support::thread_cpu_time() - started;
     eprintln!(
-        "Work hook health: 140 rows, unchanged runtime JSON, {}ms",
-        elapsed.as_millis()
+        "Work hook health: 140 rows, unchanged runtime JSON, {}ms of CPU",
+        used.as_millis()
     );
     assert!(
-        elapsed <= std::time::Duration::from_secs(1),
-        "140 rows took {elapsed:?}"
+        used <= std::time::Duration::from_secs(1),
+        "140 rows used {used:?} of CPU"
     );
 }
 

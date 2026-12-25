@@ -411,6 +411,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
     // While the heavy lease is held elsewhere the rebuild must not spawn the
     // runner Python (FR-379 host-wide exclusion).
     let held_window = Instant::now();
+    // test-hygiene: allow-wall-clock-deadline A runner that must not start has no event to await.
     while held_window.elapsed() < Duration::from_millis(500) {
         assert!(
             !runner_log.exists()
@@ -425,14 +426,6 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
     drop(heavy);
     drop(holder);
 
-    let join_deadline = Instant::now();
-    while !rebuild.is_finished() {
-        assert!(
-            join_deadline.elapsed() < Duration::from_secs(20),
-            "rebuild did not proceed after the heavy lease was released"
-        );
-        std::thread::sleep(POLL);
-    }
     rebuild
         .join()
         .expect("join rebuild thread")
@@ -453,7 +446,6 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
 fn default_rebuild_runner_propagates_structured_file_failure_to_joiner() {
     use gwt_core::index_coordinator::{IndexCoordinator, TargetKey};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
 
     let _env_lock = env_lock()
         .lock()
@@ -503,14 +495,7 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             None,
         )
     });
-    let started_deadline = Instant::now() + Duration::from_secs(10);
-    while !runner_started.exists() {
-        assert!(
-            Instant::now() < started_deadline,
-            "owner runner never started"
-        );
-        std::thread::sleep(POLL);
-    }
+    gwt_core::test_support::wait_until("the owner runner started", || runner_started.exists());
 
     let joiner_repo = repo.clone();
     let joiner_env = gwt_core::env::overrides();
@@ -522,18 +507,10 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             None,
         )
     });
-    let waiter_deadline = Instant::now() + Duration::from_secs(10);
-    while fs::read_dir(coordinator.target_waiters_dir(&key))
-        .map(|entries| entries.flatten().count())
-        .unwrap_or(0)
-        == 0
-    {
-        assert!(
-            Instant::now() < waiter_deadline,
-            "equivalent rebuild never joined the owner"
-        );
-        std::thread::sleep(POLL);
-    }
+    gwt_core::test_support::wait_until("the equivalent rebuild joined the owner", || {
+        fs::read_dir(coordinator.target_waiters_dir(&key))
+            .is_ok_and(|entries| entries.flatten().count() > 0)
+    });
     fs::write(&runner_release, b"release").expect("release fake runner");
 
     let owner_error = owner

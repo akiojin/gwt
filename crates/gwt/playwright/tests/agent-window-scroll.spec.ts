@@ -276,53 +276,55 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     viewport: { width: 390, height: 844 },
   });
 
-  // SPEC #6476 T-005r (AC-1): the Command Rail groups wrapped separately into
-  // three rows on a phone (213px at 390px) and left the agent terminal 312px.
-  // Every entry must stay visible without scrolling (#4777) as a 44px tap
-  // target, in at most two rows at 390px and three at 320px.
-  test("command rail stays compact on a phone and leaves the screen to the terminal", async ({ page }, info) => {
+  // SPEC #6476 T-005r (AC-1): on a phone the navigation is a sheet behind the
+  // More tab, so the terminal keeps the screen. In the sheet every entry stays
+  // reachable (#4777) as a 44px tap target.
+  test("the navigation is a sheet on a phone and leaves the screen to the terminal", async ({ page }, info) => {
     const errors = await openAgentsFixture(page, info.project.name);
-    for (const [width, rows] of [[320, 3], [390, 2]] as const) {
+    const sheet = page.locator(".workspace-tools");
+    const more = page.locator('[data-destination="tab-more"]');
+    for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      const rail = (await page.locator(".workspace-tools").boundingBox())!;
+      await expect(sheet).toBeHidden();
       const bar = (await page.locator(".project-bar").boundingBox())!;
-      expect(rail.height, `rail height at ${width}px`).toBeLessThanOrEqual(rows * 48);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-        "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      expect(await page.locator(".workspace-tools").evaluate(element => element.scrollWidth - element.clientWidth),
-        "the rail must not hide entries behind a sideways scroll").toBeLessThanOrEqual(0);
+      const surface = (await page.locator(".surface-area").boundingBox())!;
+      expect(surface.y, "the surface starts right below the header").toBe(bar.y + bar.height);
+      if (width === 390) {
+        await releaseTouchKeys(page);
+        await expect.poll(() => screenHeight(page, "agent-1"), "the terminal keeps the rows a rail across the top took")
+          .toBeGreaterThanOrEqual(412);
+      }
+      await more.tap();
       const items = page.locator(".op-rail__item:visible");
       // #8519 removed the PM entry. Check each remaining action, not just the count.
       const actions = await items.evaluateAll(nodes => nodes.map(node =>
         node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
       expect(actions.sort()).toEqual([
-        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes",
+        "agents", "board", "branches", "issues", "notifications", "open-index", "open-logs", "open-profile", "settings", "specs", "themes", "works",
       ]);
+      expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
       for (const item of await items.all()) {
+        await item.scrollIntoViewIfNeeded();
         await expect(item).toBeInViewport({ ratio: 1 });
         const box = (await item.boundingBox())!;
         expect(box.width, await item.innerText()).toBeGreaterThanOrEqual(44);
         expect(box.height, await item.innerText()).toBeGreaterThanOrEqual(44);
-        expect(box.y + box.height).toBeLessThanOrEqual(rail.y + rail.height + 1);
         expect(await item.evaluate(element => {
           const r = element.getBoundingClientRect();
           return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-        }), "rail entry must be tappable").toBe(true);
+        }), "navigation entry must be tappable").toBe(true);
       }
-      const surface = (await page.locator(".surface-area").boundingBox())!;
-      expect(surface.y, "the surface starts right below the rail").toBeLessThanOrEqual(bar.y + bar.height + rows * 48 + 1);
-      if (width === 390) {
-        const screen = (await agentTile(page, "agent-1").locator(".xterm-screen").boundingBox())!;
-        expect(screen.height, "the terminal gains the rows the wrapped rail took (312px before)").toBeGreaterThanOrEqual(412);
-      }
-      await page.screenshot({ path: info.outputPath(`mobile-rail-${width}.png`) });
+      await page.screenshot({ path: info.outputPath(`mobile-navigation-${width}.png`) });
+      await more.tap();
     }
+    await more.tap();
     await page.getByRole("button", { name: "Logs", exact: true }).tap();
+    await expect(sheet, "choosing a screen closes the sheet").toBeHidden();
     await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();
     await page.setViewportSize({ width: 1360, height: 900 });
-    const desktop = (await page.locator(".workspace-tools").boundingBox())!;
-    expect(desktop.height, "desktop rail remains a vertical column").toBeGreaterThan(desktop.width);
+    const desktop = (await sheet.boundingBox())!;
+    expect(desktop.height, "desktop navigation is a vertical column").toBeGreaterThan(desktop.width);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -374,8 +376,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       }
       await page.screenshot({ path: info.outputPath(`works-header-${width}.png`) });
     }
-    const screen = (await agentTile(page, "agent-1").locator(".xterm-screen").boundingBox())!;
-    expect(screen.height, "the terminal gains the header rows (412px before)").toBeGreaterThanOrEqual(460);
+    await releaseTouchKeys(page);
+    await expect.poll(() => screenHeight(page, "agent-1"), "the terminal gains the header rows (412px before)")
+      .toBeGreaterThanOrEqual(460);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -410,8 +413,12 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await page.setViewportSize({ width: 390, height: 520 });
     await expect.poll(async () => (await gridRows()).at(-1), "the shrunken layout refits the PTY grid")
       .toBeLessThan(rowsBefore);
-    const screen = (await tile.locator(".xterm-screen").boundingBox())!;
-    expect(screen.y + screen.height, "the input row stays above the keyboard").toBeLessThanOrEqual(520);
+    // Opening the key row on focus also sends a smaller grid, so that one alone
+    // does not say that the shrunken layout has reached the screen.
+    await expect.poll(async () => {
+      const screen = (await tile.locator(".xterm-screen").boundingBox())!;
+      return screen.y + screen.height;
+    }, "the input row stays above the keyboard").toBeLessThanOrEqual(520);
     await expect(focused, "the keyboard stays up").toHaveCount(1);
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await terminalInputs(page, "agent-1")).slice(before)).toEqual(["日本", "\r"]);
@@ -429,8 +436,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     // The shared header also has an Agent roster entry (Issue #7740); this is the rail's.
     const rail = page.locator(".op-rail");
     for (const name of ["Agent history", "Board"]) {
+      await page.locator('[data-destination="tab-more"]').tap();
       await rail.getByRole("button", { name, exact: true }).tap();
-      await expect(rail.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(rail.getByRole("button", { name, exact: true, includeHidden: true })).toHaveAttribute("aria-pressed", "true");
       await page.waitForTimeout(300);
       await expect(explanation, `no explanation after tapping ${name}`).toBeHidden();
     }
@@ -606,6 +614,18 @@ async function expectDragCopiesRenderedRows(page: Page, info: TestInfo, phase: s
 function agentTile(page: Page, windowId: string) {
   if (windowId === "shell-1") return page.locator('.workspace-window[data-id="shell-1"]');
   return page.locator(`.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${windowId}']`);
+}
+
+/// Esc, Tab, the arrows and Ctrl+C take a row below a focused terminal on a
+/// touch screen, where they stand on top of the software keyboard. Without the
+/// keyboard the terminal has that row.
+async function releaseTouchKeys(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await expect(page.locator(".works-full-keys:visible")).toHaveCount(0);
+}
+
+async function screenHeight(page: Page, windowId: string): Promise<number> {
+  return (await agentTile(page, windowId).locator(".xterm-screen").boundingBox())!.height;
 }
 
 async function openAgentsFixture(page: Page, projectName: string): Promise<string[]> {

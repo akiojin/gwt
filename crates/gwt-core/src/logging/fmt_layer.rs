@@ -3,7 +3,6 @@
 use std::cell::Cell;
 
 use time::{OffsetDateTime, UtcOffset};
-use tracing_appender::non_blocking::NonBlocking;
 use tracing_subscriber::fmt;
 
 use crate::timestamp::UtcTimestamp;
@@ -69,7 +68,9 @@ pub(crate) fn write_log_timestamp(
 /// Each event is serialised as a single JSON object per line with:
 /// `timestamp` (RFC3339 local), `level`, `target`, `message`, and any
 /// structured fields captured from the `tracing` call site.
-pub fn build<S>(writer: NonBlocking) -> impl tracing_subscriber::Layer<S>
+pub fn build<S>(
+    writer: impl for<'w> fmt::MakeWriter<'w> + 'static,
+) -> impl tracing_subscriber::Layer<S>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
 {

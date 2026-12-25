@@ -11099,6 +11099,126 @@ fn retroactive_auto_done_scan_is_idempotent_across_invocations() {
     assert_eq!(done_lines, 1);
 }
 
+// work-session-continuation FR-386: a merge that was recorded before the Work
+// was reopened must not close it again on the next startup.
+#[test]
+fn retroactive_auto_done_scan_keeps_work_resumed_after_its_merge() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let current_path = temp.path().join("project-state/current.json");
+    let work_items_path = temp.path().join("project-state/works.json");
+    let events_path = temp.path().join("workspace/work_events.jsonl");
+    let at = |hour: u32| {
+        format!("2026-05-13T{hour:02}:00:00Z")
+            .parse::<UtcTimestamp>()
+            .unwrap()
+    };
+    let project_root = temp.path().join("repo");
+    std::fs::create_dir_all(&project_root).expect("create repo");
+    let mut current = WorkspaceProjection::default_for_project(&project_root);
+    current.id = "wi-reopened-after-merge".to_string();
+    current.git_details = Some(GitDetails {
+        branch: Some("work/20260513-0100".to_string()),
+        worktree_path: None,
+        base_branch: None,
+        pr_number: Some(1),
+        pr_state: Some("MERGED".to_string()),
+        pr_url: None,
+        pr_created_at: None,
+        created_by_start_work: true,
+        created_at: at(1),
+    });
+    save_workspace_projection_to_path(&current_path, &current).expect("save current");
+
+    let mut start = WorkEvent::new(WorkEventKind::Start, "wi-reopened-after-merge", at(1));
+    start.status_category = Some(WorkspaceStatusCategory::Active);
+    start.execution_container = Some(WorkspaceExecutionContainerRef {
+        branch: Some("work/20260513-0100".to_string()),
+        worktree_path: None,
+        pr_number: Some(1),
+        pr_url: None,
+        pr_state: Some("MERGED".to_string()),
+    });
+    let mut done = WorkEvent::new(WorkEventKind::Done, "wi-reopened-after-merge", at(2));
+    done.status_category = Some(WorkspaceStatusCategory::Done);
+    let mut resume = WorkEvent::new(WorkEventKind::Resume, "wi-reopened-after-merge", at(3));
+    resume.status_category = Some(WorkspaceStatusCategory::Active);
+    for event in [start, done, resume] {
+        record_workspace_work_event_paths(&work_items_path, &events_path, event)
+            .expect("record event");
+    }
+
+    let count =
+        retroactive_auto_done_scan_paths(&current_path, &work_items_path, &events_path, at(9))
+            .expect("scan");
+
+    assert_eq!(count, 0, "neither source may close the reopened Work");
+    let works = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load")
+        .expect("work items");
+    assert_eq!(
+        works.work_items[0].status_category,
+        WorkspaceStatusCategory::Active
+    );
+}
+
+// The shared current projection can hold Work B's id next to Work A's branch.
+#[test]
+fn auto_done_ignores_git_details_that_belong_to_another_work() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let current_path = temp.path().join("project-state/current.json");
+    let work_items_path = temp.path().join("project-state/works.json");
+    let events_path = temp.path().join("workspace/work_events.jsonl");
+    let started_at = "2026-05-13T01:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let now = "2026-05-13T09:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let project_root = temp.path().join("repo");
+    std::fs::create_dir_all(&project_root).expect("create repo");
+    let mut current = WorkspaceProjection::default_for_project(&project_root);
+    current.id = "wi-b".to_string();
+    current.git_details = Some(GitDetails {
+        branch: Some("work/a".to_string()),
+        worktree_path: None,
+        base_branch: None,
+        pr_number: Some(1),
+        pr_state: Some("MERGED".to_string()),
+        pr_url: None,
+        pr_created_at: None,
+        created_by_start_work: true,
+        created_at: started_at,
+    });
+    save_workspace_projection_to_path(&current_path, &current).expect("save current");
+    let mut start = WorkEvent::new(WorkEventKind::Start, "wi-b", started_at);
+    start.status_category = Some(WorkspaceStatusCategory::Active);
+    start.execution_container = Some(WorkspaceExecutionContainerRef {
+        branch: Some("work/b".to_string()),
+        worktree_path: None,
+        pr_number: None,
+        pr_url: None,
+        pr_state: None,
+    });
+    record_workspace_work_event_paths(&work_items_path, &events_path, start).expect("seed start");
+
+    let scanned =
+        retroactive_auto_done_scan_paths(&current_path, &work_items_path, &events_path, now)
+            .expect("scan");
+    let cleaned = emit_workspace_done_event_for_branch_paths(
+        &current_path,
+        &work_items_path,
+        &events_path,
+        "work/a",
+        now,
+    )
+    .expect("cleanup");
+
+    assert_eq!((scanned, cleaned), (0, false));
+    let works = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load")
+        .expect("work items");
+    assert_eq!(
+        works.work_items[0].status_category,
+        WorkspaceStatusCategory::Active
+    );
+}
+
 // SPEC-2359 US-37 / T-241: cleanup hook auto-done by branch match.
 
 #[test]
@@ -11662,6 +11782,59 @@ fn apply_prune_plan_refuses_corrupt_state_after_planning() {
         assert!(matches!(error, GwtError::WorkspaceStateLoad(error) if error.path == works));
         assert_eq!(std::fs::read(&current).unwrap(), before);
         assert_eq!(std::fs::read(&works).unwrap(), broken);
+    }
+}
+
+#[test]
+fn apply_prune_plan_deletes_the_projection_and_keeps_every_other_record() {
+    for works in [
+        Vec::new(),
+        vec![seeded_work_item(
+            "work-kept",
+            None,
+            WorkspaceStatusCategory::Active,
+            false,
+            UtcTimestamp::now(),
+        )],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project");
+        let state_dir = project_dir.join("project-state");
+        write_projection_at(
+            &state_dir,
+            &WorkspaceProjection::default_for_project(&project_dir),
+        );
+        let has_works = !works.is_empty();
+        let works_path = state_dir.join("works.json");
+        std::fs::write(
+            &works_path,
+            serde_json::to_vec(&WorkItemsProjection {
+                updated_at: UtcTimestamp::now(),
+                work_items: works,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let others = ["issue-monitor.json", "agents.json", "work-events.jsonl"];
+        for name in others {
+            std::fs::write(state_dir.join(name), name).unwrap();
+        }
+        let plan = classify_workspace_projections(
+            tmp.path(),
+            &WorkspaceRetentionConfig::default(),
+            UtcTimestamp::now(),
+            |_| false,
+        )
+        .unwrap();
+
+        let summary = apply_prune_plan(&plan, false).expect("apply prune");
+
+        assert_eq!(summary.deleted, 1);
+        assert!(!state_dir.join("current.json").exists());
+        assert_eq!(works_path.exists(), has_works, "recorded Works survive");
+        for name in others {
+            assert_eq!(std::fs::read_to_string(state_dir.join(name)).unwrap(), name);
+        }
     }
 }
 
@@ -14754,6 +14927,32 @@ fn legacy_event(
     event
 }
 
+/// Dropping a field that this version writes itself would lose, on the next
+/// read, who recorded an event and what a recovery undid.
+#[test]
+fn decoding_keeps_every_field_this_version_writes() {
+    let mut event = WorkEvent::new(
+        WorkEventKind::Resume,
+        "work-provenance",
+        UtcTimestamp::from_unix_seconds(50_000).unwrap(),
+    );
+    event.source_operation = Some("workspace.recover".to_string());
+    event.authority_class = Some(WorkAuthorityClass::PrimaryAgent);
+    event.execution_generation = Some("generation-1".to_string());
+    event.recovery = Some(WorkRecoveryLink {
+        terminal_event_id: "event-terminal".to_string(),
+        reason: "closed by mistake".to_string(),
+    });
+    let line = serde_json::to_vec(&event).expect("encode");
+
+    let DecodedWorkspaceWorkEvent::Known(decoded) =
+        decode_workspace_work_event_line(&line).expect("decode")
+    else {
+        panic!("a known kind stays readable");
+    };
+    assert_eq!(*decoded, event);
+}
+
 /// SPEC-2359 Phase W-16 (FR-393): a legacy mega-item whose events span
 /// multiple branches is decomposed into canonical branch-keyed items.
 /// Titles/agents follow each branch's events; the legacy item disappears;
@@ -14840,6 +15039,58 @@ fn legacy_multi_branch_work_item_is_decomposed_per_branch() {
         second, 0,
         "idempotent: canonical items are not re-decomposed"
     );
+}
+
+/// A completion records no branch. Only the legacy shell mixes unrelated
+/// Works, so a Work keyed by its own branch or Session keeps its completion.
+#[test]
+fn decomposition_keeps_the_branchless_completion_of_an_own_work() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let foo_id = canonical_work_id(&project_root, Some("work/foo"), None).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+
+    for (name, item_id, done_id) in [
+        ("branch", foo_id.as_str(), foo_id.as_str()),
+        ("session", "work-session-abc", bar_id.as_str()),
+    ] {
+        let work_items_path = temp.path().join(format!("{name}.json"));
+        let mut projection = WorkItemsProjection::empty(at(0));
+        for (minute, branch) in [(0, "work/foo"), (1, "work/bar")] {
+            projection.apply_event(legacy_event(
+                item_id,
+                Some(branch),
+                Some(branch),
+                Some("sess-abc"),
+                at(minute),
+            ));
+        }
+        projection.apply_event(WorkEvent::new(WorkEventKind::Done, item_id, at(2)));
+        save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+            .expect("seed works");
+
+        assert_eq!(
+            decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+                .expect("decompose"),
+            1,
+            "{name}"
+        );
+        let reloaded = load_workspace_work_items_from_path(&work_items_path)
+            .expect("load works")
+            .expect("projection exists");
+        let completed = reloaded
+            .work_items
+            .iter()
+            .filter(|item| {
+                item.events
+                    .iter()
+                    .any(|event| event.kind == WorkEventKind::Done)
+            })
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(completed, [done_id], "{name}");
+    }
 }
 
 /// SPEC-2359 Phase W-16 (FR-393): single-branch items (the normal
@@ -15855,6 +16106,55 @@ fn repair_resume_owner_bleed_keeps_legitimate_duplicates_below_threshold() {
             .all(|item| item.owner.as_deref() == Some("SPEC-2359")),
         "below-threshold duplicates keep their owner"
     );
+}
+
+/// A second and third start of one Issue get their own branches. The branch
+/// names prove that the shared owner is real, so nothing leaked between them.
+#[test]
+fn repair_resume_owner_bleed_keeps_repeated_starts_of_one_issue() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("works.json");
+    let current_path = temp.path().join("current.json");
+    let now = UtcTimestamp::from_unix_seconds(31_500).unwrap();
+
+    let mut projection = WorkItemsProjection::empty(now);
+    for (index, branch) in ["work/issue-42", "work/issue-42-2", "work/issue-42-followup"]
+        .iter()
+        .enumerate()
+    {
+        let work_id = format!("work-{}-0000000{index}", branch.replace('/', "-"));
+        projection.apply_event(bleed_backfill_event(&work_id, branch, index as i64));
+        let mut resume = bleed_resume_event(&work_id, index as i64);
+        resume.owner = Some("Issue #42".to_string());
+        projection.apply_event(resume);
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 0);
+    let kept = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    assert!(kept
+        .work_items
+        .iter()
+        .all(|item| item.owner.as_deref() == Some("Issue #42")));
+
+    // The same stamp under another Issue's owner is still a leak.
+    for item in &mut projection.work_items {
+        for event in &mut item.events {
+            if event.owner.is_some() {
+                event.owner = Some("Issue #4".to_string());
+            }
+        }
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 3);
 }
 
 #[test]

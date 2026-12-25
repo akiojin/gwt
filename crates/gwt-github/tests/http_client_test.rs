@@ -2908,6 +2908,31 @@ fn pm_bounded_settings_reject_unscoped_fields_and_wrong_types_before_transport()
     }
 }
 
+/// The PM asked for this change, so a refusal says what GitHub said.
+#[test]
+fn pm_settings_read_failures_keep_the_reason_github_gave() {
+    for (status, body, expected) in [
+        (404, r#"{"message":"Not Found"}"#, "not found"),
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+            "not accessible by integration",
+        ),
+    ] {
+        let transport = FakeTransport::new();
+        transport.enqueue(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+        });
+        let error = client_with(transport)
+            .pm_settings_snapshot("pr.reopen", &serde_json::json!({"number":7}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.to_lowercase().contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn pm_bounded_settings_refuse_foreign_snapshots_and_unconfirmed_mutations() {
     use serde_json::json;
@@ -3269,6 +3294,157 @@ fn list_themes_stops_at_the_page_limit_and_says_so() {
 
     assert!(listing.truncated);
     assert_eq!(client.transport().recorded().len(), 10);
+}
+
+fn rest_ok(status: u16, body: serde_json::Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.to_string(),
+    }
+}
+
+// SPEC gui/theme-management FR-012 and FR-015: GitHub's sub-issue writes name
+// the Issue by its id, not by its number.
+#[test]
+fn a_sub_issue_is_added_moved_and_removed_by_its_id() {
+    let transport = FakeTransport::new();
+    for (status, reply) in [(201, "added"), (201, "moved"), (200, "removed")] {
+        transport.enqueue(rest_ok(200, serde_json::json!({ "id": 9001, "number": 8 })));
+        transport.enqueue(rest_ok(status, serde_json::json!({ "title": reply })));
+    }
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    client
+        .add_sub_issue(IssueNumber(7), IssueNumber(8), false)
+        .unwrap();
+    client
+        .add_sub_issue(IssueNumber(9), IssueNumber(8), true)
+        .unwrap();
+    client
+        .remove_sub_issue(IssueNumber(9), IssueNumber(8))
+        .unwrap();
+
+    let requests = client.transport().recorded();
+    let sent: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            let path = request.url.split("/repos/").nth(1).unwrap();
+            let body = request
+                .body
+                .as_deref()
+                .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap());
+            (request.method, path, body)
+        })
+        .collect();
+    let id = (HttpMethod::Get, "o/r/issues/8", None);
+    assert_eq!(
+        sent,
+        vec![
+            id.clone(),
+            (
+                HttpMethod::Post,
+                "o/r/issues/7/sub_issues",
+                Some(serde_json::json!({ "sub_issue_id": 9001, "replace_parent": false }))
+            ),
+            id.clone(),
+            (
+                HttpMethod::Post,
+                "o/r/issues/9/sub_issues",
+                Some(serde_json::json!({ "sub_issue_id": 9001, "replace_parent": true }))
+            ),
+            id,
+            (
+                HttpMethod::Delete,
+                "o/r/issues/9/sub_issue",
+                Some(serde_json::json!({ "sub_issue_id": 9001 }))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_sub_issue_write_keeps_the_reason() {
+    let transport = FakeTransport::new();
+    transport.enqueue(rest_ok(200, serde_json::json!({ "id": 9001, "number": 8 })));
+    transport.enqueue(rest_ok(
+        422,
+        serde_json::json!({ "message": "Sub issue may only have one parent" }),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let error = client
+        .add_sub_issue(IssueNumber(7), IssueNumber(8), false)
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("only have one parent"),
+        "{error}"
+    );
+}
+
+#[test]
+fn issue_placement_reads_the_parent_and_whether_it_is_a_theme() {
+    let transport = FakeTransport::new();
+    transport.enqueue(graphql_ok(serde_json::json!({ "repository": { "issue": {
+        "number": 8, "state": "OPEN", "labels": { "nodes": [] },
+        "subIssuesSummary": { "total": 0 },
+        "parent": { "number": 7, "repository": { "nameWithOwner": "O/R" } }
+    }}})));
+    transport.enqueue(graphql_ok(serde_json::json!({ "repository": { "issue": {
+        "number": 7, "state": "CLOSED", "labels": { "nodes": [ { "name": "gwt-theme" } ] },
+        "subIssuesSummary": { "total": 0 }, "parent": null
+    }}})));
+    transport.enqueue(rest_ok(
+        200,
+        serde_json::json!({ "data": { "repository": { "issue": null } }, "errors": [
+            { "type": "NOT_FOUND", "path": ["repository", "issue"], "message": "Could not resolve" }
+        ]}),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let issue = client.fetch_issue_placement(IssueNumber(8)).unwrap();
+    assert!(!issue.is_theme());
+    let parent = issue.parent.unwrap();
+    assert_eq!(
+        (parent.number, parent.in_repository),
+        (IssueNumber(7), true)
+    );
+
+    let theme = client.fetch_issue_placement(IssueNumber(7)).unwrap();
+    assert!(theme.is_theme());
+    assert_eq!((theme.state, theme.parent), (IssueState::Closed, None));
+
+    assert_eq!(
+        client.fetch_issue_placement(IssueNumber(99)),
+        Err(ApiError::NotFound(IssueNumber(99)))
+    );
+}
+
+#[test]
+fn recent_open_issues_leave_out_pull_requests() {
+    let transport = FakeTransport::new();
+    transport.enqueue(rest_ok(
+        200,
+        serde_json::json!([
+            { "number": 12, "title": "A pull request", "state": "open", "pull_request": {} },
+            { "number": 11, "title": "Work", "body": "Do it.", "state": "open",
+              "labels": [ { "name": "bug" } ], "updated_at": "2026-12-24T00:00:00Z" }
+        ]),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let issues = client.list_recent_open_issues().unwrap();
+
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        (issues[0].number, issues[0].body.as_str()),
+        (IssueNumber(11), "Do it.")
+    );
+    let request = &client.transport().recorded()[0];
+    assert!(request
+        .url
+        .contains("state=open&sort=created&direction=desc"));
 }
 
 // Issue #7644: a theme the PM recorded from the conversation carries the

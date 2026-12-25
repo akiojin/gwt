@@ -483,6 +483,17 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
     assert_eq!(out, "pulled all SPEC issues\n");
 
     out.clear();
+    env.client
+        .fail_next_fetch(gwt_github::ApiError::Network("reset".into()));
+    let pull_all = IssueCommand::SpecPull {
+        all: true,
+        numbers: Vec::new(),
+    };
+    assert_eq!(run(&mut env, pull_all, &mut out).unwrap(), 1);
+    assert!(out.contains("these failed:\n#"), "{out}");
+    assert!(out.contains("network error: reset"), "{out}");
+
+    out.clear();
     assert_eq!(
         run(
             &mut env,
@@ -696,6 +707,7 @@ fn issue_8630_spec_creation_ignores_legacy_label() {
             title: "SPEC: Demo".to_string(),
             body: "# SPEC: Demo\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
             labels: vec!["auto-merge".to_string()],
+            theme_check: None,
         },
         &mut out,
     )
@@ -708,6 +720,7 @@ fn issue_8630_spec_creation_ignores_legacy_label() {
             title: "SPEC: Demo".to_string(),
             body: "# SPEC: Demo\n\n## 受け入れ基準\n\n- [ ] AC-1: readable\n".to_string(),
             labels: vec!["auto-merge".to_string()],
+            theme_check: None,
         },
         &mut out,
     )
@@ -919,7 +932,7 @@ fn spec_lint_reports_missing_references_and_orphan_parts() {
     snapshot.comments = vec![CommentSnapshot {
         id: CommentId(333),
         body: "<!-- artifact:tasks BEGIN part=1/2 -->\nrecovered task\n<!-- artifact:tasks END part=1/2 -->".into(),
-        updated_at: UpdatedAt::new("orphan"),
+        updated_at: UpdatedAt::new("orphan"), origin: None,
     }];
     fixture.env.client.seed(snapshot);
 
@@ -1100,6 +1113,7 @@ fn spec_create_plain_body_is_stored_as_spec_section_with_receipt() {
             title: "SPEC: Plain".to_string(),
             body: body.to_string(),
             labels: Vec::new(),
+            theme_check: None,
         },
         &mut out,
     )

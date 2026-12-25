@@ -26,19 +26,30 @@ export const HUB_PROJECTS_URL = `${ORIGIN_URL}?view=projects`;
 const ROOT_MODULES = new Set([
   "app.js",
   "pm-chat.js",
+  // Monitor: why work does not start, and addresses in terminal output.
+  "monitor-issues.js",
+  "terminal-links.js",
+  "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
+  "home-quote.js",
   "home-tasks.js",
   "home-tasks-model.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
+  "agent-editor-model.js",
+  "crew-settings.js",
+  "initial-setup.js",
+  "open-project.js",
   "project-execution-environments.js",
+  "project-specs.js",
   "project-themes.js",
+  "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
   // Issue #4538 — route bootstrap, route helpers, and the Hub picker.
@@ -55,19 +66,23 @@ const ROOT_MODULES = new Set([
   "toast-host.js",
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
+  "notification-settings.js",
+  "project-agents.js",
+  "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "board-logs-surface.js",
   "board-surface.js",
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect
   // self-heal / last-known retention / stale-load guard.
-  "branch-list-state.js",
   // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface.
   "branches-cleanup-surface.js",
   // SPEC-2013 FR-012 — confirm modal shown when closing a project tab
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
+  "phone-connection.js",
   "project-autonomy.js",
+  "qr-code.js",
   "project-execution-policy-model.js",
   "time-format.js",
   // Issue #2704 — terminal-focus guard for modal-friendly workspace renders.
@@ -119,6 +134,8 @@ const ROOT_MODULES = new Set([
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
+  "bug-report.js",
+  "developer-mode.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
@@ -153,6 +170,12 @@ const ROOT_MODULES = new Set([
 export async function installEmbeddedRoutes(page: any): Promise<void> {
   await page.route(`${ORIGIN_URL}**`, async (route: any) => {
     const url = new URL(route.request().url());
+    // Settings > System asks for the phone connection when it opens. This
+    // stands in for a build that has none; a test of its own registers more.
+    if (url.pathname === "/internal/mobile/panel") {
+      await route.fulfill({ json: { available: false, pairing: { stage: "none" } } });
+      return;
+    }
     const assetPath = resolveAssetPath(url.pathname);
     if (!assetPath) {
       await route.fulfill({

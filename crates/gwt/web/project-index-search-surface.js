@@ -1,911 +1,744 @@
-// SPEC-3064 Phase 3 (E3) — Project Index window surface extracted from
-// app.js: the per-project index status map (setIndexStatus), the Index
-// window search state/render/search/open helpers, and the Index window
-// mount (Search + Health tabs). Pure movement from app.js: behavior, DOM
-// output, and the WS protocol (search_project_index /
-// project_index_search_results / project_index_search_error /
-// refresh_index_status) are unchanged; the moved code keeps its original
-// app.js indentation.
-import {
-  buildIndexHealthSummary,
-  renderIndexSettingsPanel,
-} from "/index-settings-panel.js";
+// The search window of a project (specs/gui/search-window.md): the index
+// status of every project, what each open window is searching for, and the
+// view that the React surface SearchWindow draws. The wire protocol is
+// search_project_index / project_index_search_results /
+// project_index_search_error / rebuild_index_cell / refresh_index_status.
+import { buildIndexHealthSummary, indexSettingsProps } from "/index-settings-panel.js";
+import { mountIsland } from "/react/islands.js";
 import { createUiStateStore } from "/ui-state-store.js";
+
+// Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
+// of INDEX_SCOPE_IDS, which the health summary counts over.
+const INDEX_SEARCH_SCOPES = Object.freeze([
+  { id: "issues", label: "Issues" },
+  { id: "specs", label: "SPECs" },
+  { id: "board", label: "Board" },
+  { id: "discussions", label: "Discussions" },
+  // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable
+  // so similar prior work can be found before starting duplicate work.
+  { id: "works", label: "Work" },
+  { id: "reports", label: "Reports" },
+  { id: "memory", label: "Memory" },
+  { id: "files", label: "Files" },
+  { id: "files-docs", label: "Docs" },
+]);
+const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
+  "issues",
+  "specs",
+  "board",
+  "discussions",
+  "works",
+  "reports",
+  "memory",
+]);
+const FILE_SCOPES = Object.freeze(["files", "files-docs"]);
+const RECENT_LIMIT = 6;
+const EMPTY_RESPONSE = Object.freeze({
+  searching: false, answered: "", worktree: "", results: [], suggestions: [], unavailable: [], error: "",
+});
+
+const rebuildKey = (scope, hash) => hash ? `${scope}:${hash}` : scope;
+const isFileScope = scope => FILE_SCOPES.includes(scope);
 
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
-// - sendWindowFocus(id): send the focus_window event for a window (wraps
-//   the app.js socketTransport, which is constructed after this factory).
-// - focusWindowLocally(id): local focus bookkeeping owned by app.js.
+// - sendWindowFocus(id) / focusWindowLocally(id): window focus, owned by app.js.
 // - activeProjectTab(): active project tab lookup owned by app.js.
-// - makeEl / clearChildren: DOM helpers owned by app.js.
 // - focusOrSpawnPreset / knowledgeKindForPreset / requestKnowledgeDetail:
-//   knowledge-window integration owned by app.js.
-// - openReports(): focus the PM's existing Reports view.
-// - renderIndexPanelInAllSettingsWindows / refreshProjectTabStateCues: status
-//   fan-out hooks owned by app.js (Settings panel + project tab state cues).
-// - requestFullIndexStatusRefresh(): Health tab refresh request owned by
-//   app.js (also used by Settings).
+//   opening an Issue, owned by app.js.
+// - focusBoardEntry(id): open the Board at one post.
+// - openSpec(id): open the Specs screen at one specification.
+// - showFile({ worktree, branch, path }): show a file of one worktree.
+// - renderIndexPanelInAllSettingsWindows: status fan-out hook of Settings.
+// - requestFullIndexStatusRefresh(): read the status of every worktree.
+// - notify({ id, level, title, message }): one short notice.
+// - storage(): where recent searches stay between visits.
 export function createProjectIndexSearchSurface({
   send,
   sendWindowFocus,
   focusWindowLocally,
   activeProjectTab,
-  makeEl,
-  clearChildren,
   focusOrSpawnPreset,
-  openReports,
+  focusBoardEntry,
+  openSpec,
+  showFile,
   knowledgeKindForPreset,
   requestKnowledgeDetail,
   renderIndexPanelInAllSettingsWindows,
   requestFullIndexStatusRefresh,
+  notify = () => {},
+  storage = () => null,
   scheduleFrame,
 }) {
-      const indexSearchStateMap = new Map();
-      const indexSearchModel = createUiStateStore({}, { scheduleFrame });
-      const renderedSearchResponses = new WeakMap();
-      let indexSearchRequestId = 0;
-      const pendingIndexOpenTargetsByPreset = new Map();
-      const indexStatusModel = createUiStateStore({
-        byProjectRoot: {}, lastChangedProjectRoot: null, renderProjectRoot: null,
-      }, { scheduleFrame });
-      function getIndexStatus(projectRoot) {
-        const statuses = indexStatusModel.read().byProjectRoot;
-        return Object.hasOwn(statuses, projectRoot) ? statuses[projectRoot] : null;
-      }
-      // Classify receipts synchronously; only presentation waits for a frame.
-      indexStatusModel.subscribe(snapshot => snapshot.byProjectRoot, () => {
-        const snapshot = indexStatusModel.read();
-        const activeRoot = activeProjectTab()?.project_root;
-        const renderProjectRoot = snapshot.lastChangedProjectRoot === activeRoot
-          ? activeRoot : snapshot.renderProjectRoot === activeRoot ? activeRoot : null;
-        if (renderProjectRoot !== snapshot.renderProjectRoot) {
-          indexStatusModel.update(current => ({ ...current, renderProjectRoot }));
-        }
-      });
-      // Independent subscriptions keep both surfaces on the committed snapshot,
-      // even if one renderer fails. Initial null avoids late-bound Settings calls.
-      const selectActiveIndexStatus = snapshot => snapshot.renderProjectRoot === activeProjectTab()?.project_root
-        ? snapshot.byProjectRoot[snapshot.renderProjectRoot] : null;
-      indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
-        if (status) renderIndexPanelInAllSettingsWindows();
-      });
-      indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
-        if (status) renderProjectIndexWindows();
-      });
+  const indexSearchStateMap = new Map();
+  const indexSearchModel = createUiStateStore({}, { scheduleFrame });
+  let indexSearchRequestId = 0;
+  const pendingIndexOpenTargetsByPreset = new Map();
+  // Rebuilds this client asked for: only those end with a notice.
+  const requestedRebuilds = new Set();
+  const indexStatusModel = createUiStateStore({
+    byProjectRoot: {}, lastChangedProjectRoot: null, renderProjectRoot: null, finished: [],
+  }, { scheduleFrame });
 
-      // SPEC-1939 Phase 13: project-bar Index badge withdrawn. The
-      // aggregated payload now feeds only the Index Health tab and the
-      // Settings.Index panel; the project-bar surface no longer renders an
-      // Index summary because repo-shared (issues/specs) and per-worktree
-      // (files/files-docs) scopes were being collapsed into a single state.
-      function setIndexStatus(projectRoot, status) {
-        if (!projectRoot) {
-          return;
-        }
-        indexStatusModel.update(snapshot => ({
-          ...snapshot,
-          lastChangedProjectRoot: projectRoot,
-          byProjectRoot: { ...snapshot.byProjectRoot, [projectRoot]: {
-            state: status?.state || "",
-            detail: status?.detail || "",
-            repair_started_at: status?.repair_started_at || null,
-            progress: status?.progress || null,
-            scopes: status?.scopes || {},
-            worktrees: status?.worktrees || {},
-          } },
-        }));
-      }
+  function getIndexStatus(projectRoot) {
+    const statuses = indexStatusModel.read().byProjectRoot;
+    return Object.hasOwn(statuses, projectRoot) ? statuses[projectRoot] : null;
+  }
+  // Classify receipts synchronously; only presentation waits for a frame.
+  indexStatusModel.subscribe(snapshot => snapshot.byProjectRoot, () => {
+    const snapshot = indexStatusModel.read();
+    const activeRoot = activeProjectTab()?.project_root;
+    const renderProjectRoot = snapshot.lastChangedProjectRoot === activeRoot
+      ? activeRoot : snapshot.renderProjectRoot === activeRoot ? activeRoot : null;
+    if (renderProjectRoot !== snapshot.renderProjectRoot) {
+      indexStatusModel.update(current => ({ ...current, renderProjectRoot }));
+    }
+  });
+  // Independent subscriptions keep both surfaces on the committed snapshot,
+  // even if one renderer fails. Initial null avoids late-bound Settings calls.
+  const selectActiveIndexStatus = snapshot => snapshot.renderProjectRoot === activeProjectTab()?.project_root
+    ? snapshot.byProjectRoot[snapshot.renderProjectRoot] : null;
+  indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
+    if (status) renderIndexPanelInAllSettingsWindows();
+  });
+  indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
+    if (status) renderProjectIndexWindows();
+  });
+  indexStatusModel.subscribeFrame(snapshot => snapshot.finished, finished => {
+    if (!finished.length) return;
+    indexStatusModel.update(snapshot => ({ ...snapshot, finished: [] }));
+    for (const { projectRoot, key } of finished) {
+      if (!requestedRebuilds.delete(`${projectRoot}\n${key}`)) continue;
+      const scope = key.split(":")[0];
+      const label = INDEX_SEARCH_SCOPES.find(entry => entry.id === scope)?.label || scope;
+      notify({ id: `index-ready-${key}`, level: "info", title: "Index ready", message: `${label} can be searched now.` });
+      if (projectRoot === activeProjectTab()?.project_root) searchAgainAfterRebuild(scope);
+    }
+  });
 
-      // Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
-      // of INDEX_SCOPE_IDS, which the health summary counts over.
-      const INDEX_SEARCH_SCOPES = Object.freeze([
-        { id: "issues", label: "Issues" },
-        { id: "specs", label: "SPECs" },
-        { id: "board", label: "Board" },
-        { id: "discussions", label: "Discussions" },
-        // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable
-        // so similar prior work can be found before starting duplicate work.
-        { id: "works", label: "Work" },
-        { id: "reports", label: "Reports" },
-        { id: "memory", label: "Memory" },
-        { id: "files", label: "Files" },
-        { id: "files-docs", label: "Docs" },
-      ]);
-      const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
-        "issues",
-        "specs",
-        "board",
-        "discussions",
-        "works",
-        "reports",
-        "memory",
-      ]);
-      function ensureIndexSearchState(windowId) {
-        if (!indexSearchStateMap.has(windowId)) {
-          indexSearchStateMap.set(windowId, {
-            windowId,
-            activeTab: "search",
-            query: "",
-            matchMode: "semantic",
-            selectedScopes: new Set(INDEX_SEARCH_DEFAULT_SCOPES),
-            selectedWorktreeHash: "",
-            searchTimer: 0,
-            requestId: 0,
-            inFlightRequestId: 0,
-            inFlightSignature: "",
-            selectedResultIndex: -1,
-            statusRefreshProjectRoot: "",
-          });
-          indexSearchModel.update(snapshot => ({ ...snapshot, [windowId]: {
-            searching: false, results: [], suggestions: [], error: "",
-          } }));
-          indexSearchStateMap.get(windowId).unsubscribe = indexSearchModel.subscribeFrame(
-            snapshot => snapshot[windowId],
-            response => { if (response) renderProjectIndexSearch(windowId, true); },
-          );
-        }
-        return indexSearchStateMap.get(windowId);
-      }
-
-      function invalidateProjectIndexSearchRequest(state) {
-        state.requestId = ++indexSearchRequestId;
-        state.inFlightRequestId = 0;
-        state.inFlightSignature = "";
-      }
-
-      function updateIndexSearchResponse(state, patch) {
-        indexSearchModel.update(snapshot => ({ ...snapshot,
-          [state.windowId]: { ...snapshot[state.windowId], ...patch },
-        }));
-      }
-
-      function disposeIndexSearchWindow(windowId) {
-        const state = indexSearchStateMap.get(windowId);
-        if (!state) return;
-        if (state.searchTimer) clearTimeout(state.searchTimer);
-        state.unsubscribe();
-        indexSearchStateMap.delete(windowId);
-        indexSearchModel.update(snapshot => {
-          const next = { ...snapshot };
-          delete next[windowId];
-          return next;
-        });
-      }
-
-      function clearProjectIndexSearchState(state) {
-        if (state.searchTimer) {
-          clearTimeout(state.searchTimer);
-          state.searchTimer = 0;
-        }
-        invalidateProjectIndexSearchRequest(state);
-        state.selectedResultIndex = -1;
-        updateIndexSearchResponse(state, { results: [], suggestions: [], searching: false, error: "" });
-      }
-
-      function markProjectIndexSearchPending(state) {
-        invalidateProjectIndexSearchRequest(state);
-        updateIndexSearchResponse(state, { error: "" });
-      }
-
-      function activeIndexStatus() {
-        const activeProjectRoot = activeProjectTab()?.project_root || "";
-        return getIndexStatus(activeProjectRoot);
-      }
-
-      function ensureIndexStatusRefresh(state, status) {
-        const activeProjectRoot = activeProjectTab()?.project_root || "";
-        if (!activeProjectRoot) {
-          state.statusRefreshProjectRoot = "";
-          return false;
-        }
-        if (status) {
-          if (state.statusRefreshProjectRoot === activeProjectRoot) {
-            state.statusRefreshProjectRoot = "";
-          }
-          return false;
-        }
-        if (state.statusRefreshProjectRoot !== activeProjectRoot) {
-          state.statusRefreshProjectRoot = activeProjectRoot;
-          requestFullIndexStatusRefresh();
-        }
-        return true;
-      }
-
-      function indexWorktreeEntries(status) {
-        const worktrees = status?.worktrees || {};
-        return Object.entries(worktrees)
-          .map(([hash, meta]) => ({
-            hash,
-            branch: meta?.branch || "",
-            path: meta?.path || "",
-            label: meta?.branch || meta?.path || hash,
-          }))
-          .sort((left, right) => left.label.localeCompare(right.label));
-      }
-
-      function activeWorktreeHashForIndex(status) {
-        const activeProjectRoot = activeProjectTab()?.project_root || "";
-        const entries = indexWorktreeEntries(status);
-        return (
-          entries.find((entry) => entry.path === activeProjectRoot)?.hash
-          || entries[0]?.hash
-          || ""
-        );
-      }
-
-      function selectedIndexWorktreeHash(state, status) {
-        const entries = indexWorktreeEntries(status);
-        if (state.selectedWorktreeHash && entries.some((entry) => entry.hash === state.selectedWorktreeHash)) {
-          return state.selectedWorktreeHash;
-        }
-        return activeWorktreeHashForIndex(status);
-      }
-
-      function indexFileScopesSelected(state) {
-        return state.selectedScopes.has("files") || state.selectedScopes.has("files-docs");
-      }
-
-      function selectedIndexScopeLabels(state) {
-        return INDEX_SEARCH_SCOPES
-          .filter((scope) => state.selectedScopes.has(scope.id))
-          .map((scope) => scope.label);
-      }
-
-      function formatIndexSearchMatch(distance) {
-        if (!Number.isFinite(distance)) return "";
-        const score = Math.max(0, Math.min(1, 1 - distance));
-        return `${Math.round(score * 100)}% match`;
-      }
-
-      function indexSearchVisibleResults(state, response = indexSearchModel.read()[state.windowId]) {
-        return [
-          ...response.results.map((result) => ({ result, suggestion: false })),
-          ...response.suggestions.map((result) => ({ result, suggestion: true })),
-        ];
-      }
-
-      function selectedIndexSearchItem(state) {
-        const visible = indexSearchVisibleResults(state);
-        return visible[state.selectedResultIndex] || visible[0] || null;
-      }
-
-      function renderedIndexSearchItem(windowId, selectedIndex) {
-        const root = document.querySelector(`[data-id='${CSS.escape(windowId)}'] .index-search-root`);
-        const rendered = renderedSearchResponses.get(root);
-        if (!rendered) return null;
-        const visible = indexSearchVisibleResults({ windowId }, rendered.response);
-        return visible[selectedIndex ?? rendered.selectedResultIndex] || visible[0] || null;
-      }
-
-      function formatIndexSearchEvidence(result, includeMissing = false) {
-        const matched = Array.isArray(result?.matched_terms) ? result.matched_terms : [];
-        const missing = Array.isArray(result?.missing_terms) ? result.missing_terms : [];
-        const parts = [];
-        if (matched.length > 0) {
-          parts.push(`Matched: ${matched.join(", ")}`);
-        }
-        if (includeMissing && missing.length > 0) {
-          parts.push(`Missing: ${missing.join(", ")}`);
-        }
-        return parts.join(" · ");
-      }
-
-      function indexSearchLoadingLabel(state) {
-        return state.matchMode === "all_terms" ? "Searching all terms" : "Searching semantic index";
-      }
-
-      function indexSearchPlaceholder(state) {
-        return state.matchMode === "all_terms"
-          ? "All terms required, e.g. Work discussion"
-          : "Search by meaning, e.g. work lifecycle";
-      }
-
-      function scheduleProjectIndexSearch(windowId) {
-        const state = ensureIndexSearchState(windowId);
-        if (state.searchTimer) {
-          clearTimeout(state.searchTimer);
-        }
-        state.searchTimer = setTimeout(() => {
-          state.searchTimer = 0;
-          sendProjectIndexSearch(windowId);
-        }, 250);
-      }
-
-      function sendProjectIndexSearch(windowId) {
-        const state = ensureIndexSearchState(windowId);
-        const query = state.query.trim();
-        if (!query) {
-          clearProjectIndexSearchState(state);
-          renderProjectIndexSearch(windowId);
-          return;
-        }
-        const scopes = Array.from(state.selectedScopes);
-        if (scopes.length === 0) {
-          invalidateProjectIndexSearchRequest(state);
-          updateIndexSearchResponse(state, { error: "Select at least one scope.", searching: false });
-          renderProjectIndexSearch(windowId);
-          return;
-        }
-        const status = activeIndexStatus();
-        const worktreeHash = indexFileScopesSelected(state)
-          ? selectedIndexWorktreeHash(state, status)
-          : "";
-        const matchMode = state.matchMode || "semantic";
-        const searchSignature = JSON.stringify({ query, scopes, worktreeHash, matchMode });
-        if (indexSearchModel.read()[windowId].searching && state.inFlightSignature === searchSignature) {
-          renderProjectIndexSearch(windowId);
-          return;
-        }
-        const requestId = ++indexSearchRequestId;
-        state.requestId = requestId;
-        state.inFlightRequestId = requestId;
-        state.inFlightSignature = searchSignature;
-        updateIndexSearchResponse(state, { searching: true, error: "" });
-        renderProjectIndexSearch(windowId);
-        send({
-          kind: "search_project_index",
-          id: windowId,
-          query,
-          request_id: requestId,
-          scopes,
-          match_mode: state.matchMode,
-          worktree_hash: worktreeHash || null,
-        });
-      }
-
-      function resyncProjectIndexSearch(windowIds) {
-        for (const windowId of windowIds) {
-          const state = indexSearchStateMap.get(windowId);
-          if (!state) continue;
-          if (state.searchTimer) clearTimeout(state.searchTimer);
-          state.searchTimer = 0;
-          invalidateProjectIndexSearchRequest(state);
-          sendProjectIndexSearch(windowId);
-        }
-      }
-
-      function renderProjectIndexSearch(windowId, fromFrame = false) {
-        const local = ensureIndexSearchState(windowId);
-        const response = indexSearchModel.read()[windowId];
-        const state = { ...local, ...response };
-        const root = document.querySelector(
-          `[data-id='${CSS.escape(windowId)}'] .index-search-root`,
-        );
-        if (!root) return;
-        // Local operations and remounts hydrate immediately. A pending receipt
-        // must not replace their DOM again with the same committed response.
-        if (fromFrame && renderedSearchResponses.get(root)?.response === response) return;
-        const status = activeIndexStatus();
-        const statusRefreshPending = ensureIndexStatusRefresh(local, status);
-        const searchPanel = root.querySelector("[data-index-panel='search']");
-        const healthPanel = root.querySelector("[data-index-panel='health']");
-        const healthTable = root.querySelector(".index-health-table");
-        const tabs = root.querySelectorAll("[data-index-tab]");
-        tabs.forEach((tab) => {
-          const active = tab.dataset.indexTab === state.activeTab;
-          tab.classList.toggle("active", active);
-          tab.setAttribute("aria-selected", String(active));
-        });
-        if (searchPanel) {
-          searchPanel.hidden = state.activeTab !== "search";
-        }
-        if (healthPanel) {
-          healthPanel.hidden = state.activeTab !== "health";
-        }
-        renderProjectIndexSearchControls(root, state, status, statusRefreshPending);
-        renderProjectIndexSearchResults(root, state);
-        if (healthTable) {
-          renderIndexSettingsPanel({
-            panel: healthTable,
-            status,
-            projectRoot: activeProjectTab()?.project_root || "",
-            send,
-          });
-        }
-        renderedSearchResponses.set(root, { response, selectedResultIndex: state.selectedResultIndex });
-      }
-
-      function renderProjectIndexSearchControls(root, state, status, statusRefreshPending = false) {
-        renderIndexSearchHealthSummary(root, status, statusRefreshPending);
-        const scopes = root.querySelector(".index-scope-list");
-        if (scopes) {
-          clearChildren(scopes);
-          for (const scope of INDEX_SEARCH_SCOPES) {
-            const button = makeEl("button", {
-              className: "index-scope-button",
-              attrs: {
-                type: "button",
-                "aria-pressed": String(state.selectedScopes.has(scope.id)),
-              },
-              dataset: { scope: scope.id },
-              text: scope.label,
-            });
-            scopes.appendChild(button);
-          }
-        }
-        const matchModes = root.querySelectorAll("[data-match-mode]");
-        matchModes.forEach((button) => {
-          const active = button.dataset.matchMode === state.matchMode;
-          button.classList.toggle("active", active);
-          button.setAttribute("aria-pressed", String(active));
-        });
-        const runButton = root.querySelector(".index-run-button");
-        if (runButton) {
-          runButton.disabled = !state.query.trim() || state.searching;
-          runButton.textContent = state.searching ? "Searching" : "Search";
-        }
-        const input = root.querySelector(".index-search-input");
-        if (input) {
-          input.placeholder = indexSearchPlaceholder(state);
-        }
-        const fileWorktreeField = root.querySelector(".index-worktree-field");
-        if (fileWorktreeField) {
-          fileWorktreeField.hidden = !indexFileScopesSelected(state);
-        }
-        const select = root.querySelector(".index-worktree-select");
-        if (select) {
-          clearChildren(select);
-          select.disabled = !indexFileScopesSelected(state);
-          const entries = indexWorktreeEntries(status);
-          const selectedHash = selectedIndexWorktreeHash(state, status);
-          if (entries.length === 0) {
-            select.appendChild(makeEl("option", { attrs: { value: "" }, text: "Current workspace" }));
-          } else {
-            for (const entry of entries) {
-              select.appendChild(
-                makeEl("option", {
-                  attrs: { value: entry.hash },
-                  text: entry.label,
-                }),
-              );
-            }
-          }
-          select.value = selectedHash;
-        }
-        const statusNode = root.querySelector(".index-search-status");
-        if (statusNode) {
-          const scopeSummary = selectedIndexScopeLabels(state).join(", ");
-          if (state.searching) {
-            statusNode.textContent = state.results.length > 0
-              ? `Updating results · ${scopeSummary}`
-              : `${indexSearchLoadingLabel(state)} · ${scopeSummary}`;
-          } else if (state.error) {
-            statusNode.textContent = state.error;
-          } else if (state.query.trim() && indexSearchVisibleResults(state).length > 0) {
-            statusNode.textContent = state.matchMode === "all_terms"
-              ? `${state.results.length} strict results · ${state.suggestions.length} semantic suggestions · ${scopeSummary}`
-              : `${state.results.length} results · ${scopeSummary}`;
-          } else if (state.query.trim()) {
-            statusNode.textContent = "No indexed results";
-          } else {
-            statusNode.textContent = `Ready · ${scopeSummary}`;
-          }
-          statusNode.dataset.kind = state.error ? "error" : "";
-        }
-      }
-
-      function renderIndexSearchHealthSummary(root, status, statusRefreshPending = false) {
-        const summaryNode = root.querySelector("[data-role='index-search-health-summary']");
-        if (!summaryNode) return;
-        clearChildren(summaryNode);
-        const summary = buildIndexHealthSummary(status);
-        const attentionScopes = summary.available ? summary.attentionScopes : [];
-        summaryNode.classList.toggle("is-degraded", attentionScopes.length > 0);
-        summaryNode.classList.toggle("is-unavailable", !summary.available);
-        summaryNode.classList.toggle("is-refreshing", !summary.available && statusRefreshPending);
-        summaryNode.classList.toggle("is-ready", summary.available && attentionScopes.length === 0);
-
-        const inline = makeEl("div", { className: "index-search-health-inline" });
-        inline.appendChild(makeEl("strong", {
-          text: summary.available
-            ? `Ready ${summary.scopeReadyCount}/${summary.scopeTotal}`
-            : statusRefreshPending
-              ? "Refreshing status"
-              : "Status unavailable",
-        }));
-        if (!summary.available) {
-          inline.appendChild(makeEl("span", {
-            text: statusRefreshPending
-              ? "Health will update automatically."
-              : "Open Health to refresh status.",
-          }));
-          inline.appendChild(makeEl("button", {
-            className: "index-health-cta",
-            attrs: { type: "button", "data-action": "open-index-health" },
-            text: "Health",
-          }));
-          summaryNode.appendChild(inline);
-          return;
-        }
-        if (attentionScopes.length === 0) {
-          inline.appendChild(makeEl("span", { text: "All search scopes are indexed" }));
-          summaryNode.appendChild(inline);
-          return;
-        }
-
-        inline.appendChild(makeEl("span", {
-          text: `${summary.scopeTotal - summary.scopeReadyCount} need attention`,
-        }));
-        inline.appendChild(makeEl("span", {
-          className: "index-search-health-scopes",
-          text: attentionScopes.map((scope) => scope.label).join(", "),
-        }));
-        inline.appendChild(makeEl("button", {
-          className: "index-health-cta",
-          attrs: { type: "button", "data-action": "open-index-health" },
-          text: "Health",
-        }));
-        summaryNode.appendChild(inline);
-      }
-
-      function renderProjectIndexSearchResults(root, state) {
-        const layout = root.querySelector(".index-search-layout");
-        const list = root.querySelector(".index-result-list");
-        const detail = root.querySelector(".index-result-detail");
-        if (!list || !detail) return;
-        const visibleResults = indexSearchVisibleResults(state);
-        clearChildren(list);
-        clearChildren(detail);
-        layout?.classList.toggle("is-empty", visibleResults.length === 0);
-        if (layout) {
-          layout.setAttribute("aria-busy", String(Boolean(state.searching)));
-        }
-        if (!state.query.trim()) {
-          list.appendChild(makeEl("div", { className: "workspace-empty-state", text: "Search indexed content." }));
-        } else if (state.searching && state.results.length === 0) {
-          list.appendChild(makeIndexSearchLoadingState(indexSearchLoadingLabel(state)));
-        } else if (state.error) {
-          list.appendChild(makeEl("div", { className: "workspace-empty-state", text: state.error }));
-        } else if (visibleResults.length === 0) {
-          list.appendChild(makeEl("div", { className: "workspace-empty-state", text: "No indexed results" }));
-        } else {
-          if (state.searching) {
-            list.appendChild(makeIndexSearchLoadingState("Updating results"));
-          }
-          let rowIndex = 0;
-          const appendResultGroup = (label, items, suggestion) => {
-            if (items.length === 0) return;
-            if (state.matchMode === "all_terms") {
-              list.appendChild(makeEl("div", { className: "index-result-group-label", text: label }));
-            }
-            items.forEach((result) => {
-              const index = rowIndex;
-              rowIndex += 1;
-              const row = makeEl("button", {
-                className: `index-result-row${suggestion ? " is-suggestion" : ""}`,
-                attrs: {
-                  type: "button",
-                  "aria-selected": String(index === state.selectedResultIndex),
-                },
-                dataset: { resultIndex: String(index) },
-              });
-              row.appendChild(makeEl("span", { className: "index-result-scope", text: result.scope || "" }));
-              row.appendChild(makeEl("strong", { text: result.title || "Untitled" }));
-              row.appendChild(makeEl("span", {
-                className: "index-result-subtitle",
-                text: [result.subtitle || "", formatIndexSearchMatch(result.distance)].filter(Boolean).join(" · "),
-              }));
-              const evidence = formatIndexSearchEvidence(result);
-              if (evidence) {
-                row.appendChild(makeEl("span", { className: "index-result-evidence", text: evidence }));
-              }
-              list.appendChild(row);
-            });
-          };
-          appendResultGroup("Strict results", state.results, false);
-          appendResultGroup("Semantic suggestions", state.suggestions, true);
-        }
-
-        const selectedItem = selectedIndexSearchItem(state);
-        if (!selectedItem) {
-          detail.appendChild(makeEl("div", { className: "workspace-empty-state", text: "Select a result" }));
-          return;
-        }
-        const selected = selectedItem.result;
-        detail.appendChild(makeEl("h3", { className: "index-detail-title", text: selected.title || "Untitled" }));
-        detail.appendChild(makeEl("div", { className: "index-detail-subtitle", text: selected.subtitle || selected.scope || "" }));
-        const match = formatIndexSearchMatch(selected.distance);
-        if (match) {
-          detail.appendChild(makeEl("div", { className: "index-detail-meta", text: match }));
-        }
-        const evidence = formatIndexSearchEvidence(selected, true);
-        if (evidence) {
-          detail.appendChild(makeEl("div", { className: "index-detail-meta", text: evidence }));
-        }
-        detail.appendChild(makeEl("p", { className: "index-detail-preview", text: selected.preview || "No preview available" }));
-        if (selected.target?.kind !== "file") {
-          detail.appendChild(makeEl("button", {
-            className: "wizard-button primary",
-            attrs: { type: "button" },
-            dataset: { action: "open-index-result" },
-            text: "Open",
-          }));
-        }
-      }
-
-      function makeIndexSearchLoadingState(label = "Searching semantic index") {
-        const node = makeEl("div", {
-          className: "index-search-loading",
-          attrs: { role: "status", "aria-live": "polite" },
-        });
-        const dots = makeEl("span", {
-          className: "index-search-loading-dots",
-          attrs: { "aria-hidden": "true" },
-        });
-        for (let i = 0; i < 3; i += 1) {
-          dots.appendChild(makeEl("span", { className: "index-search-loading-dot" }));
-        }
-        node.appendChild(dots);
-        node.appendChild(makeEl("span", { className: "index-search-loading-label", text: label }));
-        return node;
-      }
-
-      function handleProjectIndexSearchResults(event) {
-        const state = indexSearchStateMap.get(event.id);
-        if (!state || event.request_id !== state.inFlightRequestId) {
-          return;
-        }
-        state.inFlightRequestId = 0;
-        state.inFlightSignature = "";
-        const results = Array.isArray(event.results) ? event.results : [];
-        const suggestions = Array.isArray(event.suggestions) ? event.suggestions : [];
-        state.selectedResultIndex = results.length + suggestions.length > 0 ? 0 : -1;
-        updateIndexSearchResponse(state, { searching: false, error: "", results, suggestions });
-      }
-
-      function handleProjectIndexSearchError(event) {
-        const state = indexSearchStateMap.get(event.id);
-        if (!state || event.request_id !== state.inFlightRequestId) {
-          return;
-        }
-        state.inFlightRequestId = 0;
-        state.inFlightSignature = "";
-        updateIndexSearchResponse(state, { searching: false, error: event.message || "Project index search failed." });
-      }
-
-      function renderProjectIndexWindows() {
-        for (const windowId of indexSearchStateMap.keys()) {
-          renderProjectIndexSearch(windowId);
-        }
-      }
-
-      function moveIndexResultSelection(windowId, delta) {
-        const state = ensureIndexSearchState(windowId);
-        const visibleResults = indexSearchVisibleResults(state);
-        if (visibleResults.length === 0) return;
-        const current = Math.max(0, state.selectedResultIndex);
-        state.selectedResultIndex = Math.max(0, Math.min(visibleResults.length - 1, current + delta));
-        renderProjectIndexSearch(windowId);
-        document
-          .querySelector(`[data-id='${CSS.escape(windowId)}'] [data-result-index='${state.selectedResultIndex}']`)
-          ?.focus();
-      }
-
-      function openIndexResultTarget(result) {
-        const target = result?.target || {};
-        switch (target.kind) {
-          case "issue":
-            openKnowledgeIndexResultTarget("issue", target);
-            return;
-          case "spec":
-            openKnowledgeIndexResultTarget("spec", target);
-            return;
-          case "board":
-            focusOrSpawnPreset("board");
-            return;
-          case "report":
-            openReports();
-            return;
-          case "memory":
-          case "discussion":
-            focusOrSpawnPreset("index");
-            return;
-          default:
-            return;
-        }
-      }
-
-      function indexResultTargetNumber(target) {
-        const rawNumber = target?.number ?? target?.spec_id ?? target?.id;
-        const number = Number(rawNumber);
-        if (!Number.isInteger(number) || number <= 0) {
-          return null;
-        }
-        return number;
-      }
-
-      function openKnowledgeIndexResultTarget(preset, target) {
-        const knowledgeKind = knowledgeKindForPreset(preset);
-        const number = indexResultTargetNumber(target);
-        const windowId = focusOrSpawnPreset(preset);
-        if (!knowledgeKind || number === null) {
-          return;
-        }
-        if (windowId) {
-          requestKnowledgeDetail(windowId, knowledgeKind, number);
-          return;
-        }
-        pendingIndexOpenTargetsByPreset.set(knowledgeKind === "issue" ? "issue" : preset, { knowledgeKind, number });
-      }
-
-      // SPEC-3064 Phase 3 (E3): the Index window mount moved here from the
-      // app.js mountWindowBody (surface === "index") branch.
-      function mountProjectIndexSurface(body, windowData) {
-          body.innerHTML = `
-            <div class="index-search-root">
-              <div class="index-window-header">
-                <div class="index-window-title">
-                  <div class="knowledge-heading">Index</div>
-                  <div class="index-window-subtitle">Search indexed project content</div>
-                </div>
-                <div class="workspace-toolbar-actions index-window-tabs">
-                  <button class="settings-tab active" type="button" role="tab" aria-selected="true" data-index-tab="search">Search</button>
-                  <button class="settings-tab" type="button" role="tab" aria-selected="false" data-index-tab="health">Health</button>
-                </div>
-              </div>
-              <section class="index-search-panel" data-index-panel="search">
-                <div class="index-search-toolbar">
-                  <form class="index-search-box" role="search">
-                    <input class="index-search-input" type="search" placeholder="Search by meaning, e.g. workspace lifecycle" aria-label="Search indexed content" />
-                    <button class="index-run-button" type="submit">Search</button>
-                  </form>
-                  <div class="index-filter-bar">
-                    <div class="index-match-mode-list" role="group" aria-label="Search mode">
-                      <button class="index-match-mode-button active" type="button" aria-pressed="true" data-match-mode="semantic">Semantic</button>
-                      <button class="index-match-mode-button" type="button" aria-pressed="false" data-match-mode="all_terms">All terms</button>
-                    </div>
-                    <div class="index-scope-list" role="group" aria-label="Search scopes"></div>
-                    <label class="index-worktree-field">
-                      <span>File worktree</span>
-                      <select class="index-worktree-select" aria-label="Files and Docs worktree"></select>
-                    </label>
-                  </div>
-                </div>
-                <div class="index-search-health-summary" data-role="index-search-health-summary"></div>
-                <div class="index-search-status"></div>
-                <div class="index-search-layout workspace-split">
-                  <div class="index-result-list workspace-scroll"></div>
-                  <div class="index-result-detail workspace-scroll"></div>
-                </div>
-              </section>
-              <section class="index-health-panel" data-index-panel="health" hidden>
-                <div class="index-health-toolbar">
-                  <div>
-                    <div class="index-health-title">Project index health</div>
-                    <div class="index-health-subtitle">Repair indexed sources without leaving this window.</div>
-                  </div>
-                  <button class="icon-button" data-action="refresh-index-status" aria-label="Refresh index status">↻</button>
-                </div>
-                <div class="index-health-table workspace-scroll"></div>
-              </section>
-            </div>
-          `;
-          body.addEventListener("mousedown", () => {
-            focusWindowLocally(windowData.id);
-            sendWindowFocus(windowData.id);
-          });
-          const state = ensureIndexSearchState(windowData.id);
-          const input = body.querySelector(".index-search-input");
-          input.value = state.query;
-          input.addEventListener("input", () => {
-            state.query = input.value;
-            if (!state.query.trim()) {
-              clearProjectIndexSearchState(state);
-              renderProjectIndexSearch(windowData.id);
-              return;
-            }
-            markProjectIndexSearchPending(state);
-            renderProjectIndexSearch(windowData.id);
-            scheduleProjectIndexSearch(windowData.id);
-          });
-          body.querySelector(".index-search-box").addEventListener("submit", (event) => {
-            event.preventDefault();
-            if (state.searchTimer) {
-              clearTimeout(state.searchTimer);
-              state.searchTimer = 0;
-            }
-            sendProjectIndexSearch(windowData.id);
-          });
-          body.querySelector(".index-scope-list").addEventListener("click", (event) => {
-            const button = event.target.closest("[data-scope]");
-            if (!button) return;
-            const scope = button.dataset.scope;
-            if (state.selectedScopes.has(scope)) {
-              state.selectedScopes.delete(scope);
-            } else {
-              state.selectedScopes.add(scope);
-            }
-            if (state.query.trim()) {
-              markProjectIndexSearchPending(state);
-            }
-            renderProjectIndexSearch(windowData.id);
-            scheduleProjectIndexSearch(windowData.id);
-          });
-          body.querySelector(".index-match-mode-list").addEventListener("click", (event) => {
-            const button = event.target.closest("[data-match-mode]");
-            if (!button) return;
-            state.matchMode = button.dataset.matchMode || "semantic";
-            if (state.query.trim()) {
-              markProjectIndexSearchPending(state);
-            }
-            renderProjectIndexSearch(windowData.id);
-            scheduleProjectIndexSearch(windowData.id);
-          });
-          body.querySelector(".index-worktree-select").addEventListener("change", (event) => {
-            state.selectedWorktreeHash = event.target.value || "";
-            if (state.query.trim()) {
-              markProjectIndexSearchPending(state);
-              renderProjectIndexSearch(windowData.id);
-            }
-            scheduleProjectIndexSearch(windowData.id);
-          });
-          for (const tab of body.querySelectorAll("[data-index-tab]")) {
-            tab.addEventListener("click", () => {
-              state.activeTab = tab.dataset.indexTab || "search";
-              if (state.activeTab === "health") {
-                requestFullIndexStatusRefresh();
-              }
-              renderProjectIndexSearch(windowData.id);
-            });
-          }
-          body
-            .querySelector("[data-role='index-search-health-summary']")
-            .addEventListener("click", (event) => {
-              if (!event.target.closest("[data-action=\"open-index-health\"]")) return;
-              event.stopPropagation();
-              state.activeTab = "health";
-              requestFullIndexStatusRefresh();
-              renderProjectIndexSearch(windowData.id);
-            });
-          body
-            .querySelector("[data-action='refresh-index-status']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              requestFullIndexStatusRefresh();
-            });
-          body.querySelector(".index-result-list").addEventListener("click", (event) => {
-            const row = event.target.closest("[data-result-index]");
-            if (!row) return;
-            state.selectedResultIndex = Number(row.dataset.resultIndex || 0);
-            renderProjectIndexSearch(windowData.id);
-          });
-          body.querySelector(".index-result-list").addEventListener("dblclick", (event) => {
-            const row = event.target.closest("[data-result-index]");
-            if (!row) return;
-            const result = renderedIndexSearchItem(windowData.id, Number(row.dataset.resultIndex || 0))?.result;
-            openIndexResultTarget(result);
-          });
-          body.querySelector(".index-result-list").addEventListener("keydown", (event) => {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              moveIndexResultSelection(windowData.id, 1);
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              moveIndexResultSelection(windowData.id, -1);
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              const result = renderedIndexSearchItem(windowData.id)?.result;
-              openIndexResultTarget(result);
-            }
-          });
-          body.querySelector(".index-result-detail").addEventListener("click", (event) => {
-            if (!event.target.closest("[data-action='open-index-result']")) return;
-            const result = renderedIndexSearchItem(windowData.id)?.result;
-            openIndexResultTarget(result);
-          });
-          renderProjectIndexSearch(windowData.id);
-      }
-
-      return {
-        setIndexStatus,
-        handleProjectIndexSearchResults,
-        handleProjectIndexSearchError,
-        resyncProjectIndexSearch,
-        mountProjectIndexSurface,
-        disposeIndexSearchWindow,
-        indexSearchStateMap,
-        pendingIndexOpenTargetsByPreset,
-        getIndexStatus,
+  // SPEC-1939 Phase 13: the project bar shows no index state; this payload
+  // feeds the search window and Settings.
+  //
+  // The events of a rebuild, and a failed repair, carry no table. The table
+  // read before stays, and only the rebuilt cell changes (FR-013).
+  function setIndexStatus(projectRoot, status) {
+    if (!projectRoot) {
+      return;
+    }
+    indexStatusModel.update(snapshot => {
+      const previous = Object.hasOwn(snapshot.byProjectRoot, projectRoot) ? snapshot.byProjectRoot[projectRoot] : null;
+      const scopes = status?.scopes || {};
+      const bare = Object.keys(scopes).length === 0 && ["repairing", "error"].includes(status?.state);
+      const next = {
+        state: status?.state || "",
+        detail: status?.detail || "",
+        repair_started_at: status?.repair_started_at || null,
+        progress: status?.progress || null,
+        scopes: bare && previous ? previous.scopes : scopes,
+        worktrees: bare && previous ? previous.worktrees : status?.worktrees || {},
+        rebuilds: { ...previous?.rebuilds },
+        rebuildErrors: { ...previous?.rebuildErrors },
       };
+      const cell = status?.rebuild;
+      if (cell) {
+        const key = rebuildKey(cell.scope, cell.worktree_hash);
+        if (cell.state === "done") delete next.rebuilds[key];
+        else next.rebuilds[key] = cell.state;
+        delete next.rebuildErrors[key];
+        if (cell.state === "failed") next.rebuildErrors[key] = next.detail;
+      }
+      // A repair that was already running answers a rebuild with the table.
+      if (!bare) for (const key of Object.keys(next.rebuilds)) {
+        if (cell || !indexCellReady(next, ...key.split(":"))) continue;
+        delete next.rebuilds[key];
+        delete next.rebuildErrors[key];
+      }
+      const finished = Object.keys(previous?.rebuilds || {})
+        .filter(key => previous.rebuilds[key] === "running" && !next.rebuilds[key])
+        .map(key => ({ projectRoot, key }));
+      return {
+        ...snapshot,
+        lastChangedProjectRoot: projectRoot,
+        byProjectRoot: { ...snapshot.byProjectRoot, [projectRoot]: next },
+        finished: finished.length ? [...snapshot.finished, ...finished] : snapshot.finished,
+      };
+    });
+  }
+
+  function indexCellView(status, scope, hash) {
+    const reported = status?.scopes?.[scope];
+    return (isFileScope(scope) ? reported?.[hash] : reported) || null;
+  }
+
+  function indexCellReady(status, scope, hash) {
+    const view = indexCellView(status, scope, hash);
+    return Boolean(view && view.healthy === true && !view.repair_required);
+  }
+
+  function ensureIndexSearchState(windowId) {
+    if (!indexSearchStateMap.has(windowId)) {
+      indexSearchStateMap.set(windowId, {
+        windowId,
+        activeTab: "search",
+        query: "",
+        matchMode: "all_terms",
+        selectedScopes: new Set(INDEX_SEARCH_DEFAULT_SCOPES),
+        selectedWorktreeHash: "",
+        searchTimer: 0,
+        requestId: 0,
+        inFlightRequestId: 0,
+        inFlightSignature: "",
+        answeredSignature: "",
+        selectedResultIndex: -1,
+        expandedResultIndex: -1,
+        move: null,
+        statusRefreshProjectRoot: "",
+        shown: [],
+        shownWorktree: "",
+        body: null,
+        island: null,
+      });
+      indexSearchModel.update(snapshot => ({ ...snapshot, [windowId]: EMPTY_RESPONSE }));
+      indexSearchStateMap.get(windowId).unsubscribe = indexSearchModel.subscribeFrame(
+        snapshot => snapshot[windowId],
+        response => { if (response) renderProjectIndexSearch(windowId); },
+      );
+    }
+    return indexSearchStateMap.get(windowId);
+  }
+
+  function invalidateProjectIndexSearchRequest(state) {
+    state.requestId = ++indexSearchRequestId;
+    state.inFlightRequestId = 0;
+    state.inFlightSignature = "";
+  }
+
+  function updateIndexSearchResponse(state, patch) {
+    indexSearchModel.update(snapshot => ({ ...snapshot,
+      [state.windowId]: { ...snapshot[state.windowId], ...patch },
+    }));
+  }
+
+  function disposeIndexSearchWindow(windowId) {
+    const state = indexSearchStateMap.get(windowId);
+    if (!state) return;
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    state.unsubscribe();
+    state.island?.unmount();
+    indexSearchStateMap.delete(windowId);
+    indexSearchModel.update(snapshot => {
+      const next = { ...snapshot };
+      delete next[windowId];
+      return next;
+    });
+  }
+
+  function clearProjectIndexSearchState(state) {
+    cancelScheduledSearch(state);
+    invalidateProjectIndexSearchRequest(state);
+    state.answeredSignature = "";
+    state.selectedResultIndex = -1;
+    state.expandedResultIndex = -1;
+    updateIndexSearchResponse(state, EMPTY_RESPONSE);
+  }
+
+  function cancelScheduledSearch(state) {
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    state.searchTimer = 0;
+  }
+
+  function activeIndexStatus() {
+    return getIndexStatus(activeProjectTab()?.project_root || "");
+  }
+
+  function ensureIndexStatusRefresh(state, status) {
+    const activeProjectRoot = activeProjectTab()?.project_root || "";
+    if (!activeProjectRoot) {
+      state.statusRefreshProjectRoot = "";
+      return false;
+    }
+    if (status) {
+      if (state.statusRefreshProjectRoot === activeProjectRoot) {
+        state.statusRefreshProjectRoot = "";
+      }
+      return false;
+    }
+    if (state.statusRefreshProjectRoot !== activeProjectRoot) {
+      state.statusRefreshProjectRoot = activeProjectRoot;
+      requestFullIndexStatusRefresh();
+    }
+    return true;
+  }
+
+  function indexWorktreeEntries(status) {
+    const worktrees = status?.worktrees || {};
+    return Object.entries(worktrees)
+      .map(([hash, meta]) => ({
+        hash,
+        path: meta?.path || "",
+        branch: meta?.branch || "",
+        label: meta?.branch || meta?.path || hash,
+      }))
+      .sort((left, right) => left.label.localeCompare(right.label));
+  }
+
+  function selectedIndexWorktreeHash(state, status) {
+    const entries = indexWorktreeEntries(status);
+    if (entries.some(entry => entry.hash === state.selectedWorktreeHash)) {
+      return state.selectedWorktreeHash;
+    }
+    const activeProjectRoot = activeProjectTab()?.project_root || "";
+    return entries.find(entry => entry.path === activeProjectRoot)?.hash || entries[0]?.hash || "";
+  }
+
+  function indexFileScopesSelected(state) {
+    return FILE_SCOPES.some(scope => state.selectedScopes.has(scope));
+  }
+
+  function visibleResults(windowId) {
+    const response = indexSearchModel.read()[windowId];
+    return response ? [...response.results, ...response.suggestions] : [];
+  }
+
+  // --- Recent searches: the words a person searched for or opened from.
+
+  const recentKey = () => `gwt:recent-searches:${activeProjectTab()?.project_root || ""}`;
+
+  function recentSearches() {
+    try {
+      const saved = JSON.parse(storage()?.getItem(recentKey()) || "[]");
+      return Array.isArray(saved) ? saved.filter(words => typeof words === "string").slice(0, RECENT_LIMIT) : [];
+    } catch { return []; }
+  }
+
+  function rememberSearch(query) {
+    const words = query.trim();
+    if (!words) return;
+    try {
+      storage()?.setItem(recentKey(),
+        JSON.stringify([words, ...recentSearches().filter(other => other !== words)].slice(0, RECENT_LIMIT)));
+    } catch { /* Storage can be full or unavailable; the search itself goes on. */ }
+  }
+
+  // --- Searching
+
+  function searchRequest(state) {
+    const scopes = INDEX_SEARCH_SCOPES.map(scope => scope.id).filter(scope => state.selectedScopes.has(scope));
+    const query = state.query.trim();
+    const matchMode = state.matchMode;
+    const worktreeHash = indexFileScopesSelected(state) ? selectedIndexWorktreeHash(state, activeIndexStatus()) : "";
+    return { query, scopes, worktreeHash, matchMode,
+      signature: JSON.stringify({ query, scopes, worktreeHash, matchMode }) };
+  }
+
+  function scheduleProjectIndexSearch(windowId) {
+    const state = ensureIndexSearchState(windowId);
+    cancelScheduledSearch(state);
+    state.searchTimer = setTimeout(() => {
+      state.searchTimer = 0;
+      sendProjectIndexSearch(windowId);
+    }, 250);
+  }
+
+  function sendProjectIndexSearch(windowId) {
+    const state = ensureIndexSearchState(windowId);
+    cancelScheduledSearch(state);
+    const { query, scopes, worktreeHash, matchMode, signature } = searchRequest(state);
+    if (!query || scopes.length === 0) {
+      clearProjectIndexSearchState(state);
+      renderProjectIndexSearch(windowId);
+      return;
+    }
+    if (indexSearchModel.read()[windowId].searching && state.inFlightSignature === signature) {
+      renderProjectIndexSearch(windowId);
+      return;
+    }
+    const requestId = ++indexSearchRequestId;
+    state.requestId = requestId;
+    state.inFlightRequestId = requestId;
+    state.inFlightSignature = signature;
+    updateIndexSearchResponse(state, { searching: true, error: "" });
+    renderProjectIndexSearch(windowId);
+    send({
+      kind: "search_project_index",
+      id: windowId,
+      query,
+      request_id: requestId,
+      scopes,
+      match_mode: matchMode,
+      worktree_hash: worktreeHash || null,
+    });
+  }
+
+  function resyncProjectIndexSearch(windowIds) {
+    for (const windowId of windowIds) {
+      const state = indexSearchStateMap.get(windowId);
+      if (!state) continue;
+      invalidateProjectIndexSearchRequest(state);
+      sendProjectIndexSearch(windowId);
+    }
+  }
+
+  function searchAgainAfterRebuild(scope) {
+    for (const [windowId, state] of indexSearchStateMap) {
+      if (state.query.trim() && state.selectedScopes.has(scope)) sendProjectIndexSearch(windowId);
+    }
+  }
+
+  function handleProjectIndexSearchResults(event) {
+    const state = indexSearchStateMap.get(event.id);
+    if (!state || event.request_id !== state.inFlightRequestId) {
+      return;
+    }
+    const { query: answered, worktreeHash: worktree } = JSON.parse(state.inFlightSignature);
+    state.inFlightRequestId = 0;
+    state.answeredSignature = state.inFlightSignature;
+    state.inFlightSignature = "";
+    const results = Array.isArray(event.results) ? event.results : [];
+    const suggestions = Array.isArray(event.suggestions) ? event.suggestions : [];
+    state.selectedResultIndex = results.length + suggestions.length > 0 ? 0 : -1;
+    state.expandedResultIndex = -1;
+    updateIndexSearchResponse(state, {
+      searching: false, answered, worktree, error: "", results, suggestions,
+      unavailable: event.unavailable_scopes || [],
+    });
+  }
+
+  function handleProjectIndexSearchError(event) {
+    const state = indexSearchStateMap.get(event.id);
+    if (!state || event.request_id !== state.inFlightRequestId) {
+      return;
+    }
+    state.inFlightRequestId = 0;
+    state.inFlightSignature = "";
+    state.selectedResultIndex = -1;
+    const unavailable = event.unavailable_scopes || [];
+    updateIndexSearchResponse(state, {
+      searching: false, answered: "", results: [], suggestions: [], unavailable,
+      // Scopes without an index are named by the window itself.
+      error: unavailable.length ? "" : event.message || "The search failed.",
+    });
+  }
+
+  // --- View
+
+  function resultView(result, query, matchMode) {
+    const matched = result.matched_terms || [];
+    const score = Number.isFinite(result.distance)
+      ? `${Math.round(Math.max(0, Math.min(1, 1 - result.distance)) * 100)}% match` : "";
+    return {
+      scope: result.scope || "",
+      title: result.title || "Untitled",
+      subtitle: result.subtitle || "",
+      match: score,
+      text: result.excerpt || result.preview || "",
+      words: matchMode === "all_terms" ? matched : query.split(/\s+/),
+      matched,
+      missing: result.missing_terms || [],
+      openable: resultOpens(result.target),
+    };
+  }
+
+  function scopeView(scope, state, status, response) {
+    const hash = isFileScope(scope.id) ? selectedIndexWorktreeHash(state, status) : "";
+    const cell = indexCellView(status, scope.id, hash);
+    const key = [rebuildKey(scope.id, hash), scope.id].find(entry => status?.rebuilds?.[entry]);
+    const rebuild = status?.rebuilds?.[key];
+    const healthy = cell?.healthy === true;
+    return {
+      ...scope,
+      selected: state.selectedScopes.has(scope.id),
+      hash,
+      count: cell?.document_count ?? 0,
+      // Without a status, the search itself answers which scopes it could read.
+      searchable: healthy || !cell,
+      buildable: !isFileScope(scope.id) || Boolean(hash),
+      failure: rebuild === "failed" ? status.rebuildErrors?.[key] || "" : "",
+      hits: response.answered && !response.searching && state.selectedScopes.has(scope.id)
+        && !response.unavailable.includes(scope.id)
+        ? response.results.filter(result => result.scope === scope.id).length : null,
+      state: rebuild === "running" ? "building"
+        : rebuild === "failed" ? "failed"
+          : indexCellReady(status, scope.id, hash) ? "ready"
+            : healthy ? "stale"
+              // A repair works through every scope that has no usable index.
+              : cell && status.state === "repairing" ? "building" : "missing",
+    };
+  }
+
+  function searchWindowView(state) {
+    const response = indexSearchModel.read()[state.windowId];
+    const status = activeIndexStatus();
+    const summary = buildIndexHealthSummary(status);
+    const checking = ensureIndexStatusRefresh(state, status);
+    const scopes = INDEX_SEARCH_SCOPES.map(scope => scopeView(scope, state, status, response));
+    const answered = view => view.map(result => resultView(result, response.answered, state.matchMode));
+    const searched = Boolean(state.query.trim());
+    return {
+      tab: state.activeTab,
+      query: state.query,
+      matchMode: state.matchMode,
+      scopes,
+      selectedCount: state.selectedScopes.size,
+      worktrees: indexFileScopesSelected(state) && indexWorktreeEntries(status).length
+        ? { options: indexWorktreeEntries(status), selected: selectedIndexWorktreeHash(state, status) } : null,
+      ...response,
+      results: answered(response.results),
+      suggestions: answered(response.suggestions),
+      unavailable: scopes.filter(scope => scope.selected
+        && (!scope.searchable || (searched && response.unavailable.includes(scope.id)))),
+      selected: state.selectedResultIndex,
+      expanded: state.expandedResultIndex,
+      move: state.move,
+      recent: searched ? [] : recentSearches(),
+      index: {
+        known: summary.available, checking, ready: summary.scopeReadyCount, total: summary.scopeTotal,
+        progress: status?.state === "repairing" && status.progress?.scopes_total > 1
+          ? { done: status.progress.scopes_done, total: status.progress.scopes_total } : null,
+      },
+    };
+  }
+
+  function renderProjectIndexSearch(windowId) {
+    const state = indexSearchStateMap.get(windowId);
+    if (!state?.body) return;
+    // A person acts on the results on screen, so a response that still waits
+    // for its frame never swaps the target under a press.
+    state.shown = visibleResults(windowId);
+    state.shownWorktree = indexSearchModel.read()[windowId].worktree;
+    const props = {
+      view: searchWindowView(state),
+      actions: state.actions,
+      health: indexSettingsProps({
+        status: activeIndexStatus(), projectRoot: activeProjectTab()?.project_root || "", send,
+      }),
+    };
+    if (state.island) state.island.update(props);
+    else state.island = mountIsland("search-window", state.body, props);
+  }
+
+  function renderProjectIndexWindows() {
+    for (const windowId of indexSearchStateMap.keys()) {
+      renderProjectIndexSearch(windowId);
+    }
+  }
+
+  // --- Opening a result
+
+  function resultOpens(target) {
+    switch (target?.kind) {
+      case "issue":
+      case "spec":
+        return indexResultTargetNumber(target) !== null;
+      case "spec_file":
+        return Boolean(target.id);
+      case "file":
+        return Boolean(target.path);
+      case "work":
+        return Number(target.issue_number) > 0;
+      case "board":
+        return Boolean(target.entry_id);
+      case "report":
+        return Boolean(target.board_entry_id);
+      default:
+        return false;
+    }
+  }
+
+  // A file opens in the worktree it was searched in.
+  function showFileOfWorktree(path, hash) {
+    const projectRoot = activeProjectTab()?.project_root || "";
+    const found = indexWorktreeEntries(activeIndexStatus())
+      .find(entry => hash ? entry.hash === hash : entry.path === projectRoot);
+    // A searched worktree that is gone is reported there, not replaced.
+    showFile({ worktree: found?.path || (hash ? "" : projectRoot), branch: found?.branch || "", path });
+  }
+
+  function openIndexResultTarget(result, worktreeHash) {
+    const target = result?.target || {};
+    if (!resultOpens(target)) return false;
+    switch (target.kind) {
+      case "issue":
+        openKnowledgeIndexResultTarget("issue", target);
+        break;
+      case "spec":
+        openKnowledgeIndexResultTarget("spec", target);
+        break;
+      case "spec_file":
+        openSpec(target.id);
+        break;
+      case "file":
+        showFileOfWorktree(target.path, worktreeHash);
+        break;
+      case "work":
+        openKnowledgeIndexResultTarget("issue", { number: target.issue_number });
+        break;
+      default:
+        focusBoardEntry(target.kind === "board" ? target.entry_id : target.board_entry_id);
+    }
+    return true;
+  }
+
+  function indexResultTargetNumber(target) {
+    const rawNumber = target?.number ?? target?.spec_id ?? target?.id;
+    const number = Number(rawNumber);
+    if (!Number.isInteger(number) || number <= 0) {
+      return null;
+    }
+    return number;
+  }
+
+  function openKnowledgeIndexResultTarget(preset, target) {
+    const knowledgeKind = knowledgeKindForPreset(preset);
+    const number = indexResultTargetNumber(target);
+    const windowId = focusOrSpawnPreset(preset);
+    if (!knowledgeKind || number === null) {
+      return;
+    }
+    if (windowId) {
+      requestKnowledgeDetail(windowId, knowledgeKind, number);
+      return;
+    }
+    pendingIndexOpenTargetsByPreset.set(knowledgeKind === "issue" ? "issue" : preset, { knowledgeKind, number });
+  }
+
+  // --- What a person does in one window
+
+  function windowActions(windowId) {
+    const state = indexSearchStateMap.get(windowId);
+    const render = () => renderProjectIndexSearch(windowId);
+    function changeSearch(change) {
+      change();
+      if (state.query.trim() && state.selectedScopes.size) {
+        invalidateProjectIndexSearchRequest(state);
+        updateIndexSearchResponse(state, { searching: true, error: "" });
+        render();
+        scheduleProjectIndexSearch(windowId);
+      } else {
+        clearProjectIndexSearchState(state);
+        render();
+      }
+    }
+    function open(index) {
+      if (!openIndexResultTarget(state.shown[index], state.shownWorktree)) return false;
+      rememberSearch(state.query);
+      return true;
+    }
+    // One press chooses a result; a press on the chosen one opens it. In one
+    // column nothing shows beside the list, so one press opens, or unfolds
+    // the text of a result that has no screen.
+    function pick(index, narrow, openNow = false) {
+      const chosen = state.selectedResultIndex === index;
+      state.selectedResultIndex = index;
+      const opened = (openNow || narrow || chosen) && open(index);
+      if (narrow && !opened) state.expandedResultIndex = state.expandedResultIndex === index ? -1 : index;
+      render();
+    }
+    return {
+      type(value, composing) {
+        if (value === state.query && !composing && state.composing !== true) return;
+        state.composing = composing;
+        // Half-converted input is shown but not searched for.
+        if (composing) { state.query = value; cancelScheduledSearch(state); render(); return; }
+        changeSearch(() => { state.query = value; });
+      },
+      scope: id => changeSearch(() => {
+        if (!state.selectedScopes.delete(id)) state.selectedScopes.add(id);
+      }),
+      allScopes: selected => changeSearch(() => {
+        state.selectedScopes = new Set(selected ? INDEX_SEARCH_SCOPES.map(scope => scope.id) : []);
+      }),
+      matchMode: mode => changeSearch(() => { state.matchMode = mode; }),
+      worktree: hash => changeSearch(() => { state.selectedWorktreeHash = hash; }),
+      searchAgain(words) {
+        state.query = words;
+        rememberSearch(words);
+        sendProjectIndexSearch(windowId);
+      },
+      retry: () => sendProjectIndexSearch(windowId),
+      submit(narrow) {
+        if (!state.query.trim()) return;
+        const { signature } = searchRequest(state);
+        if (state.answeredSignature === signature && !indexSearchModel.read()[windowId].searching) {
+          pick(state.selectedResultIndex, narrow, true);
+          return;
+        }
+        rememberSearch(state.query);
+        sendProjectIndexSearch(windowId);
+      },
+      pick,
+      move(delta, focus) {
+        const last = state.shown.length - 1;
+        if (last < 0) return;
+        state.selectedResultIndex = Math.max(0, Math.min(last, Math.max(0, state.selectedResultIndex) + delta));
+        state.move = { focus };
+        render();
+      },
+      open,
+      build(scope) {
+        const projectRoot = activeProjectTab()?.project_root || "";
+        const hash = isFileScope(scope) ? selectedIndexWorktreeHash(state, activeIndexStatus()) : "";
+        if (!projectRoot || (isFileScope(scope) && !hash)) return;
+        const key = rebuildKey(scope, hash);
+        requestedRebuilds.add(`${projectRoot}\n${key}`);
+        // A rebuild that already runs answers nothing, so show it at once.
+        const status = getIndexStatus(projectRoot);
+        if (status) indexStatusModel.update(snapshot => ({
+          ...snapshot,
+          byProjectRoot: { ...snapshot.byProjectRoot,
+            [projectRoot]: { ...status, rebuilds: { ...status.rebuilds, [key]: "running" } } },
+        }));
+        render();
+        const message = { kind: "rebuild_index_cell", project_root: projectRoot, scope };
+        if (hash) message.worktree_hash = hash;
+        send(message);
+      },
+      openHealth() {
+        state.activeTab = "health";
+        requestFullIndexStatusRefresh();
+        render();
+      },
+      closeHealth() {
+        state.activeTab = "search";
+        render();
+      },
+      refresh: () => requestFullIndexStatusRefresh(),
+      rebuildAll() {
+        const projectRoot = activeProjectTab()?.project_root || "";
+        if (!projectRoot) return;
+        const worktrees = indexWorktreeEntries(activeIndexStatus());
+        for (const { id: scope } of INDEX_SEARCH_SCOPES) {
+          if (!isFileScope(scope)) send({ kind: "rebuild_index_cell", project_root: projectRoot, scope });
+          else for (const { hash } of worktrees) {
+            send({ kind: "rebuild_index_cell", project_root: projectRoot, scope, worktree_hash: hash });
+          }
+        }
+      },
+      focusWindow() {
+        focusWindowLocally(windowId);
+        sendWindowFocus(windowId);
+      },
+    };
+  }
+
+  function mountProjectIndexSurface(body, windowData) {
+    const state = ensureIndexSearchState(windowData.id);
+    state.island?.unmount();
+    state.island = null;
+    state.body = body;
+    state.actions = windowActions(windowData.id);
+    renderProjectIndexSearch(windowData.id);
+  }
+
+  return {
+    setIndexStatus,
+    handleProjectIndexSearchResults,
+    handleProjectIndexSearchError,
+    resyncProjectIndexSearch,
+    mountProjectIndexSurface,
+    disposeIndexSearchWindow,
+    indexSearchStateMap,
+    pendingIndexOpenTargetsByPreset,
+    getIndexStatus,
+  };
 }

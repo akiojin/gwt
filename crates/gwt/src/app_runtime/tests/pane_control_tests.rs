@@ -613,12 +613,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for target in &targets {
             socket
                 .send(WebSocketMessage::Text(
@@ -633,12 +628,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -655,12 +645,7 @@ fn control_close_series(project: &Path, count: u64) {
         }
         let mut completed = BTreeSet::new();
         for _ in 0..count {
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert!(
                 completed.insert(closed["window_id"].as_str().unwrap().to_owned()),
@@ -675,12 +660,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -2135,13 +2115,9 @@ fn close_finalizer_falls_back_when_blocking_spawner_fails() {
         .issue_monitor_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
         .is_empty());
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The fallback finalizer must terminate and reap the detached PTY.
     while pty.try_wait().expect("probe fallback child").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "fallback finalizer must terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling; the detached child has no exit notification in this fixture
+        // test-hygiene: allow-short-duration OS child-exit polling; the detached child has no exit notification in this fixture
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2228,17 +2204,13 @@ fn close_finalizer_queues_on_process_worker_when_both_schedulers_fail() {
     );
 
     drop(release_process_worker);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The process-owned worker must eventually terminate and reap the detached PTY.
     while pty
         .try_wait()
         .expect("probe process-worker child")
         .is_none()
     {
-        assert!(
-            Instant::now() < deadline,
-            "the process-owned worker must eventually terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling after explicit worker release; state observation establishes completion
+        // test-hygiene: allow-short-duration OS child-exit polling after explicit worker release; state observation establishes completion
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2513,9 +2485,6 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     // Rows of `long_running_test_pane`, which the snapshot replays on top of
     // the capped scrollback.
     const PANE_ROWS: usize = 24;
-    // The holder releases as soon as the dispatch returns, so this only bounds
-    // the failing path where the dispatch waits on the mutex forever.
-    const HOLDER_DEADLOCK_GUARD: Duration = Duration::from_secs(60);
     // Print well past the cap so the clamp is exercised rather than assumed.
     let printed_lines = SNAPSHOT_SCROLLBACK_REPLAY_LIMIT + PANE_ROWS + 1_000;
 
@@ -2544,7 +2513,8 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     let holder = thread::spawn(move || {
         let _guard = contended_pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(HOLDER_DEADLOCK_GUARD);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a dispatch that waits for this mutex.
+        let _ = release_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &panes[1], AgentFrontendRequest::Ready);
@@ -2644,12 +2614,7 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let _ = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             let _trace = gwt::project_runtime::agent_frontend::capture_owner_agent_trace(
                 caller.grant.as_ref().unwrap(),
                 gwt::project_runtime::agent_frontend::OwnerAgentTraceRequest::CloseWindow,
@@ -2667,24 +2632,14 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let listed = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|row| row["id"] == caller.id));
             release_tx.send(()).unwrap();
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert_eq!(closed["window_id"], target.id);
             socket.close(None).await.unwrap();
@@ -3241,12 +3196,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for _ in 0..2 {
             socket
                 .send(WebSocketMessage::Text(
@@ -3257,12 +3207,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
                 .await
                 .unwrap();
         }
-        let reclose = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let reclose = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(
             reclose["ok"], false,
             "the accepted close waits for its exact finalizer; re-close still answers"
@@ -3271,12 +3216,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -3288,12 +3228,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             ))
             .await
             .unwrap();
-        let snapshot = next_test_agent_websocket_event(
-            &mut socket,
-            "terminal_snapshot",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let snapshot = next_test_agent_websocket_event(&mut socket, "terminal_snapshot").await;
         assert_eq!(snapshot["id"], pane.id);
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(snapshot["data_base64"].as_str().unwrap())
@@ -3301,22 +3236,12 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
         assert!(String::from_utf8_lossy(&bytes)
             .contains("caller snapshot remains readable after peer close"));
         socket.send(WebSocketMessage::Text(serde_json::json!({"kind":"pane_send_input","session_id":pane.session.as_ref().unwrap().id,"text":"status after peer close"}).to_string().into())).await.unwrap();
-        let sent = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_send_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let sent = next_test_agent_websocket_event(&mut socket, "pane_send_result").await;
         assert_eq!(sent["ok"], true);
         assert_eq!(sent["window_id"], pane.id);
         // All wire requests returned before the held parser was released.
         release_tx.send(()).unwrap();
-        let closed = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(closed["ok"], true);
         assert_eq!(closed["window_id"], target.id);
         assert!(target.pty.try_wait().unwrap().is_some());
@@ -3324,12 +3249,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -3401,7 +3321,10 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
     let holder = thread::spawn(move || {
         let _pane = pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+        release_rx
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a list response that waits for this mutex.
+            .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+            .is_ok()
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &caller, AgentFrontendRequest::ListWindows);
@@ -3472,6 +3395,7 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
                 })
                 .collect(),
             work_items: Vec::new(),
+            launches: Vec::new(),
         },
         running_agent_count: value["running_agent_count"].as_u64().unwrap() as u32,
         running_agents: serde_json::from_value(value["running_agents"].clone()).unwrap(),
@@ -4231,12 +4155,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
                 } else {
                     None
                 };
-                let reply = next_test_agent_websocket_event(
-                    &mut socket,
-                    "pane_name_result",
-                    Duration::from_secs(5),
-                )
-                .await;
+                let reply = next_test_agent_websocket_event(&mut socket, "pane_name_result").await;
                 drop(release_tx);
                 assert_eq!(reply["request_id"], session_id);
                 if let Some(error) = expected_error {

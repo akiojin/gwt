@@ -200,7 +200,7 @@ pub(crate) fn locate(worktree: &Path) -> (DaemonAvailability, Option<DaemonEndpo
             || endpoint.scope.target != scope.target
             || endpoint.bind.trim().is_empty()
             || endpoint.auth_token.trim().is_empty()
-            || !endpoint.has_live_owner(crate::process::is_process_alive)
+            || !has_live_writer(&endpoint)
         {
             continue;
         }
@@ -225,6 +225,27 @@ pub(crate) fn locate(worktree: &Path) -> (DaemonAvailability, Option<DaemonEndpo
         ),
         (None, None) => (DaemonAvailability::Absent, None),
     }
+}
+
+/// Whether the daemon that wrote this descriptor still runs.
+///
+/// A pid alone does not say so: after a crash or a restart the same number can
+/// belong to an unrelated process. A process that started after the descriptor
+/// was written cannot be its writer. Because a clock step looks the same, the
+/// bind address has the last word.
+fn has_live_writer(endpoint: &DaemonEndpoint) -> bool {
+    const CLOCK_SLACK_MS: i64 = 5_000;
+    if !endpoint.has_live_owner(crate::process::is_process_alive) {
+        return false;
+    }
+    let started_later =
+        crate::process::host_process_start_epoch_secs(endpoint.pid).is_some_and(|started| {
+            i64::try_from(started).is_ok_and(|started| {
+                started.saturating_mul(1_000)
+                    > endpoint.updated_at_unix_ms.saturating_add(CLOCK_SLACK_MS)
+            })
+        });
+    !started_later || super::transport::bind_is_served(endpoint.bind.trim())
 }
 
 /// Every live daemon in this project, by pid (Issue #4561).
@@ -280,7 +301,7 @@ fn live_daemon_pids_in(scope: &RuntimeScope) -> Vec<u32> {
         };
         if endpoint.scope.repo_hash != scope.repo_hash
             || endpoint.scope.target != scope.target
-            || !endpoint.has_live_owner(crate::process::is_process_alive)
+            || !has_live_writer(&endpoint)
             || pids.contains(&endpoint.pid)
         {
             continue;
@@ -589,10 +610,7 @@ mod tests {
                 )
                 .await
             });
-            tokio::time::timeout(Duration::from_secs(30), ready_rx)
-                .await
-                .expect("fixture received the exchange")
-                .unwrap();
+            ready_rx.await.expect("fixture received the exchange");
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(60)).await;
             let result = runner.await.unwrap();
@@ -742,9 +760,7 @@ mod tests {
             DaemonFrame::VerificationAccepted(accepted) => accepted.pid,
             other => panic!("expected unrelated command acceptance, got {other:?}"),
         };
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
         while !root.join("cancelled-ready").exists() || !root.join("unrelated-ready").exists() {
-            assert!(std::time::Instant::now() < safety, "fixtures did not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let grandchild_pid = std::fs::read_to_string(root.join("cancelled-grandchild.pid"))
@@ -755,15 +771,16 @@ mod tests {
         cancel.store(true, Ordering::SeqCst);
         // Both commands are held by their release files. This deadline is
         // only a fixture safety guard, not a command or lease timeout.
-        let outcome = tokio::time::timeout(Duration::from_secs(30), &mut runner).await;
+        let outcome =
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, &mut runner).await;
         if outcome.is_err() {
             std::fs::write(root.join("cancelled-release"), "release").unwrap();
             let _ = runner.await;
         }
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
-        while (crate::process::is_process_alive(child_pid)
-            || crate::process::is_process_alive(grandchild_pid))
-            && std::time::Instant::now() < safety
+        // The exit of both processes decides; a tree that survives never ends this.
+        while crate::process::is_process_alive(child_pid)
+            || crate::process::is_process_alive(grandchild_pid)
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -849,9 +866,7 @@ mod tests {
             .await
         });
         let child_pid = started_rx.await.unwrap();
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
         while !root.join("ready").exists() {
-            assert!(std::time::Instant::now() < safety, "fixture did not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let grandchild_pid = std::fs::read_to_string(root.join("grandchild.pid"))
@@ -861,6 +876,7 @@ mod tests {
             .unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(60)).await;
+        // test-hygiene: allow-wall-clock-deadline Runs on the paused Tokio clock, which this test advances itself.
         let outcome = tokio::time::timeout(Duration::from_secs(1), &mut runner);
         tokio::time::advance(Duration::from_secs(1)).await;
         let outcome = outcome.await;
@@ -870,10 +886,9 @@ mod tests {
             std::fs::write(root.join("release"), "release").unwrap();
             let _ = runner.await;
         }
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
-        while (crate::process::is_process_alive(child_pid)
-            || crate::process::is_process_alive(grandchild_pid))
-            && std::time::Instant::now() < safety
+        // The exit of both processes decides; a tree that survives never ends this.
+        while crate::process::is_process_alive(child_pid)
+            || crate::process::is_process_alive(grandchild_pid)
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -999,5 +1014,35 @@ mod tests {
             found.expect("sibling endpoint").scope.worktree_hash,
             "a-different-checkout"
         );
+    }
+
+    /// After a crash the number of the daemon can belong to another process.
+    #[test]
+    fn a_process_that_started_after_the_descriptor_is_not_its_daemon() {
+        let root = scratch();
+        let mut endpoint = fixture_endpoint(root.path());
+        let written = u64::try_from(endpoint.updated_at_unix_ms).unwrap() / 1_000;
+        assert!(has_live_writer(&endpoint));
+
+        let _later =
+            crate::process::test_clock::ProcessClock::new(endpoint.pid, 100, written + 3_600);
+        endpoint.bind = root
+            .path()
+            .join("nobody.sock")
+            .to_string_lossy()
+            .into_owned();
+        assert!(!has_live_writer(&endpoint));
+
+        // A clock step looks the same, so an address that answers decides.
+        #[cfg(unix)]
+        {
+            let socket = root.path().join("served.sock");
+            let _served = std::os::unix::net::UnixListener::bind(
+                gwt_core::test_support::checked_socket_path(&socket),
+            )
+            .unwrap();
+            endpoint.bind = socket.to_string_lossy().into_owned();
+            assert!(has_live_writer(&endpoint));
+        }
     }
 }

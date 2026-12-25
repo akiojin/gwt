@@ -321,8 +321,9 @@ pub fn session_lineage(repo: &Path, session: &gwt_agent::Session) -> Vec<String>
                 .ok()
             });
     }
-    if let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) {
-        for work in works.work_items {
+    if let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    {
+        for work in &works.work_items {
             if work
                 .agents
                 .iter()
@@ -463,10 +464,19 @@ pub fn monitor_agent_permitted(
 /// This predicate only supplies the Project policy prerequisite. Existing
 /// singleton, claim, execution, provider and permission gates still run.
 pub fn admission(repo: &Path, lineage: &[String]) -> Result<(), String> {
-    if actual_open(repo).unwrap_or(false) {
-        return Ok(());
-    }
-    admission_without_actual_view(repo, lineage)
+    let unobserved = match actual_open(repo) {
+        Ok(true) => return Ok(()),
+        Ok(false) => None,
+        Err(error) => Some(error),
+    };
+    // A failed look is not an open grant, but it is not a closed project
+    // either: say so, or the refusal asks for a Project that is open already.
+    admission_without_actual_view(repo, lineage).map_err(|refusal| match unobserved {
+        Some(error) => format!(
+            "{refusal}; whether the Project is open could not be read, so it may be open already: {error}"
+        ),
+        None => refusal,
+    })
 }
 
 /// Restricts admission after a failed observation; this never creates an open grant.
@@ -651,7 +661,8 @@ pub fn record_derived_owner(
 }
 
 fn work_has_continued_lineage(repo: &Path, work_id: &str, policy: &store::Policy) -> bool {
-    let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) else {
+    let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    else {
         return false;
     };
     let mut pending = vec![work_id];
@@ -1005,6 +1016,19 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(observation(&repo).is_err());
         assert!(admission(&repo, &["issue:999".into()]).is_err());
+    }
+
+    #[test]
+    fn a_failed_look_at_the_open_project_is_named_in_the_refusal() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        write_observation(&repo, &accepted_observation(&repo)).unwrap();
+        assert_eq!(admission(&repo, &[]), Ok(()));
+        std::fs::write(observation_path(&repo), b"{").unwrap();
+        let refusal = admission(&repo, &[]).unwrap_err();
+        assert!(refusal.contains("could not be read"), "{refusal}");
     }
 
     #[test]

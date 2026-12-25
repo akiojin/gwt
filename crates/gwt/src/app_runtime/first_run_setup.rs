@@ -4,21 +4,37 @@
 
 use super::*;
 use gwt::first_run_setup::{self as setup, SetupMemberView, SetupToolView};
+use gwt::project_inspection::{inspect, ProjectSource};
+use gwt::setup_checks as checks;
+
+/// What the setup screen asked to save.
+pub(super) enum SetupSave {
+    /// The earlier setup: `(member id, new name)`.
+    ProjectManager(Option<String>, Option<String>),
+    /// The setup in two steps: everyone at once.
+    Crew(Box<setup::SetupCrew>),
+    /// One change to the crew of a machine that is in use.
+    Change(Box<setup::CrewChange>),
+}
 
 impl AppRuntime {
-    /// Answer with the setup view, after saving `save` when the screen sent a
-    /// designation: `(member id, new name)`.
+    /// Answer with the setup view, after saving `save` when the screen sent
+    /// one.
     pub(super) fn first_run_setup_events(
         &self,
         client_id: ClientId,
-        save: Option<(Option<String>, Option<String>)>,
+        save: Option<SetupSave>,
     ) -> Vec<OutboundEvent> {
         let installed = self.installed_tools();
-        let has_projects = !self.tabs.is_empty() || !self.recent_projects.is_empty();
+        let has_projects = self.knows_a_project();
+        let starting = matches!(save, Some(SetupSave::Crew(_)));
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
         match self.blocking_tasks.try_spawn(move || {
             let event = Self::first_run_setup_event(&installed, has_projects, save);
+            if starting && matches!(event, BackendEvent::FirstRunSetup { .. }) {
+                super::overall_pm::send_observation(&proxy);
+            }
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to, event,
             )]));
@@ -33,10 +49,138 @@ impl AppRuntime {
         }
     }
 
+    /// Whether the person has used a project on this machine.
+    pub(super) fn knows_a_project(&self) -> bool {
+        self.listed_tabs().next().is_some() || !self.recent_projects.is_empty()
+    }
+
+    /// Answer with what this machine has and lacks, after saving `identity`
+    /// (name, email address) for Git when the screen sent one.
+    pub(super) fn setup_check_events(
+        &self,
+        client_id: ClientId,
+        identity: Option<(String, String)>,
+    ) -> Vec<OutboundEvent> {
+        let refuse = |message: String| {
+            vec![OutboundEvent::reply(
+                client_id.clone(),
+                BackendEvent::FirstRunSetupError { message },
+            )]
+        };
+        let identity = match identity
+            .map(|(name, email)| checks::GitIdentity::checked(&name, &email))
+            .transpose()
+        {
+            Ok(identity) => identity,
+            Err(reason) => return refuse(reason.to_owned()),
+        };
+        let config = match self.profile_config_path() {
+            Ok(path) => path,
+            Err(message) => return refuse(message),
+        };
+        let installed = self.installed_tools();
+        let proxy = self.proxy.clone();
+        let reply_to = client_id.clone();
+        match self.blocking_tasks.try_spawn(move || {
+            let event = Self::setup_checks_event(&installed, &config, identity.as_ref())
+                .unwrap_or_else(|message| BackendEvent::FirstRunSetupError { message });
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to, event,
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => refuse(error.to_string()),
+        }
+    }
+
+    /// Read a project the person is about to open. Nothing changes.
+    pub(super) fn project_inspection_events(
+        &self,
+        client_id: ClientId,
+        request_id: String,
+        repository: Option<String>,
+        path: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        // Next to the project used last, or in the home folder.
+        let clone_parent = self
+            .recent_projects
+            .iter()
+            .find_map(|project| project.path.parent().map(Path::to_path_buf))
+            .or_else(gwt_config::home::user_home);
+        // A folder of the same name is already there.
+        let clone_exists = repository
+            .as_deref()
+            .and_then(|repository| repository.rsplit('/').next())
+            .zip(clone_parent.as_ref())
+            .is_some_and(|(name, parent)| !name.is_empty() && parent.join(name).exists());
+        let clone_parent = clone_parent.map(|path| path.display().to_string());
+        let answer = move |request_id: String, result: Result<_, String>, environments_chosen| {
+            let (inspection, error) = match result {
+                Ok(inspection) => (Some(Box::new(inspection)), None),
+                Err(message) => (None, Some(message)),
+            };
+            BackendEvent::ProjectInspected {
+                request_id,
+                environments_chosen,
+                inspection,
+                error,
+                clone_parent: clone_parent.clone(),
+                clone_exists,
+            }
+        };
+        let config = self.profile_config_path();
+        let proxy = self.proxy.clone();
+        let refuse = answer.clone();
+        let (reply_to, id) = (client_id.clone(), request_id.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let result = ProjectSource::from_request(repository, path).and_then(|source| {
+                let home = gwt_config::home::user_home()
+                    .ok_or("Could not find your home folder. Check the HOME setting.")?;
+                inspect(&source, &checks::host_probe(&config?, &home)?)
+                    .map(|found| (found, environments_chosen(&source)))
+            });
+            let (result, chosen) = match result {
+                Ok((found, chosen)) => (Ok(found), chosen),
+                Err(message) => (Err(message), false),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to,
+                answer(id, result, chosen),
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                refuse(request_id, Err(error.to_string()), false),
+            )],
+        }
+    }
+
+    fn setup_checks_event(
+        installed: &[String],
+        config: &Path,
+        identity: Option<&checks::GitIdentity>,
+    ) -> Result<BackendEvent, String> {
+        let home = gwt_config::home::user_home()
+            .ok_or("Could not find your home folder. Check the HOME setting, then try again.")?;
+        let probe = checks::host_probe(config, &home)?;
+        if let Some(identity) = identity {
+            identity.save(probe.as_ref())?;
+        }
+        let known = checks::ThisMachine {
+            installed: installed.to_vec(),
+        };
+        let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
+        Ok(BackendEvent::SetupChecks {
+            can_continue: checks::can_continue(&found),
+            checks: found,
+        })
+    }
+
     fn first_run_setup_event(
         installed: &[String],
         has_projects: bool,
-        save: Option<(Option<String>, Option<String>)>,
+        save: Option<SetupSave>,
     ) -> BackendEvent {
         match Self::first_run_setup_view(installed, has_projects, save) {
             Ok(view) => BackendEvent::FirstRunSetup {
@@ -49,7 +193,7 @@ impl AppRuntime {
     fn first_run_setup_view(
         installed: &[String],
         has_projects: bool,
-        save: Option<(Option<String>, Option<String>)>,
+        save: Option<SetupSave>,
     ) -> Result<setup::FirstRunSetupView, String> {
         let store = if save.is_some() {
             gwt::execution_environments::load()
@@ -89,11 +233,16 @@ impl AppRuntime {
                 });
             }
         }
-        if let Some(request) = save {
-            let (None, Some(name)) = request else {
+        match save {
+            None => {}
+            Some(SetupSave::ProjectManager(None, Some(name))) => {
+                setup::initialize_team(&tools, &name)?;
+            }
+            Some(SetupSave::ProjectManager(..)) => {
                 return Err("The Project Manager has a dedicated role.".into());
-            };
-            setup::initialize_team(&tools, &name)?;
+            }
+            Some(SetupSave::Crew(crew)) => setup::start(&tools, *crew)?,
+            Some(SetupSave::Change(change)) => setup::change(*change)?,
         }
         let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()
             .map_err(|error| format!("Could not read the agent ledger: {error}"))?;
@@ -106,8 +255,26 @@ impl AppRuntime {
             member_id: Some(member.agent_member_id.clone()),
             name: member.name.clone(),
         });
-        Ok(setup::view(tools, members, pm, has_projects))
+        let crew = gwt::overall_pm::enabled()
+            .then(|| setup::SetupCrewView::read(&snapshot))
+            .flatten();
+        Ok(setup::FirstRunSetupView {
+            crew,
+            ..setup::view(tools, members, pm, has_projects)
+        })
     }
+}
+
+/// Whether the project already has its own choice of execution environments.
+fn environments_chosen(source: &ProjectSource) -> bool {
+    let path = match source {
+        ProjectSource::Github(repository) => gwt_core::paths::gwt_project_dir(
+            &gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/{repository}")),
+        )
+        .join("project-state/issue-monitor.json"),
+        ProjectSource::Folder(path) => gwt::issue_monitor_prefs_path_for_repo_path(path),
+    };
+    super::execution_environments::environments_chosen(&path)
 }
 
 #[cfg(test)]
@@ -119,9 +286,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let tools = ["codex".to_string()];
-        let saved =
-            AppRuntime::first_run_setup_view(&tools, false, Some((None, Some("Aoi".into()))))
-                .unwrap();
+        let saved = AppRuntime::first_run_setup_view(
+            &tools,
+            false,
+            Some(SetupSave::ProjectManager(None, Some("Aoi".into()))),
+        )
+        .unwrap();
         assert_eq!(saved.members.len(), 5);
         let pm = saved.pm.unwrap();
         assert_eq!(pm.member_id.as_ref(), Some(&saved.members[0].member_id));
@@ -175,7 +345,10 @@ mod tests {
         assert!(AppRuntime::first_run_setup_view(
             &tools,
             true,
-            Some((Some(saved.members[1].member_id.clone()), None)),
+            Some(SetupSave::ProjectManager(
+                Some(saved.members[1].member_id.clone()),
+                None,
+            )),
         )
         .is_err());
     }

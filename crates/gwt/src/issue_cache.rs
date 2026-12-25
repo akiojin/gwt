@@ -535,6 +535,9 @@ fn sync_issue_cache_from_remote_with_page_cache(
 ) -> Result<(), String> {
     gwt_core::operation_deadline::ensure_remaining("Issue cache refresh")
         .map_err(|error| error.to_string())?;
+    let _sync_time = crate::perf::path_budget::OperationTimer::start(
+        crate::perf::path_budget::GITHUB_SYNC_OPERATION,
+    );
     let (snapshots, fetched_at) = fetch_issue_list_snapshots(
         repo_path,
         reuse_pages
@@ -553,64 +556,87 @@ fn sync_issue_cache_from_remote_with_page_cache(
         .iter()
         .map(|summary| (summary.number, summary.body.as_str()))
         .collect::<BTreeMap<_, _>>();
-    for listed_snapshot in &snapshots {
+    // A row another process keeps rewriting must not cost the others theirs.
+    // It is reported at the end, so the freshness mark still does not move.
+    let mut contested = None;
+    'listed: for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
         if listed_snapshot_needs_no_write(&cache, &cached_bodies, listed_snapshot, reuse_pages) {
             continue;
         }
-        // A targeted read may be newer than a page retained by a failed scan.
-        // Bind the comparison to this generation so a concurrent writer wins.
-        let generation = cache
-            .current_generation(listed_snapshot.number)
-            .map_err(|error| error.to_string())?;
-        let cached = cache.load_entry(listed_snapshot.number);
-        if cached.as_ref().is_some_and(|entry| {
-            UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
-                .ok()
-                .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
-                .is_some_and(|(cached, listed)| cached > listed)
-        }) {
-            continue;
-        }
-        let snapshot = if is_spec_issue(listed_snapshot) {
-            if cached.is_some_and(|entry| {
-                entry.snapshot.updated_at == listed_snapshot.updated_at
-                    && entry.snapshot.author_login.is_some()
+        for _ in 0..CONTESTED_WRITE_ATTEMPTS {
+            // A targeted read may be newer than a page retained by a failed scan.
+            // Bind the comparison to this generation so a concurrent writer wins.
+            let generation = cache
+                .current_generation(listed_snapshot.number)
+                .map_err(|error| error.to_string())?;
+            let cached = cache.load_entry(listed_snapshot.number);
+            if cached.as_ref().is_some_and(|entry| {
+                UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+                    .ok()
+                    .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
+                    .is_some_and(|(cached, listed)| cached > listed)
             }) {
-                continue;
+                continue 'listed;
             }
-            if let Some(delay) =
-                ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
-            {
-                if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
-                    .map_err(|error| error.to_string())?
-                    .is_some_and(|deadline| {
-                        delay >= deadline.saturating_duration_since(std::time::Instant::now())
-                    })
-                {
-                    return Err("operation deadline expired during issue cache pacing".into());
+            let snapshot = if is_spec_issue(listed_snapshot) {
+                if cached.is_some_and(|entry| {
+                    entry.snapshot.updated_at == listed_snapshot.updated_at
+                        && entry.snapshot.author_login.is_some()
+                }) {
+                    continue 'listed;
                 }
-                wait(delay);
-                gwt_core::operation_deadline::ensure_remaining("Issue cache quota wait")
-                    .map_err(|error| error.to_string())?;
+                if let Some(delay) =
+                    ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
+                {
+                    if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
+                        .map_err(|error| error.to_string())?
+                        .is_some_and(|deadline| {
+                            delay >= deadline.saturating_duration_since(std::time::Instant::now())
+                        })
+                    {
+                        return Err("operation deadline expired during issue cache pacing".into());
+                    }
+                    wait(delay);
+                    gwt_core::operation_deadline::ensure_remaining("Issue cache quota wait")
+                        .map_err(|error| error.to_string())?;
+                }
+                fetch_issue_snapshot(repo_path, listed_snapshot.number)?
+            } else {
+                // The listing carries no comments. That says nothing about them,
+                // so the ones a targeted read left here stay: a starting agent
+                // reads the history of its Issue from this cache.
+                let mut snapshot = listed_snapshot.clone();
+                snapshot.comments = cached
+                    .as_ref()
+                    .map(|entry| entry.snapshot.comments.clone())
+                    .unwrap_or_default();
+                if reuse_pages
+                    && generation.is_some()
+                    && cached.is_some_and(|entry| entry.snapshot == snapshot)
+                {
+                    // The monitor may revisit the same page. An identical plain
+                    // Issue needs no new generation or durable writes. The queue
+                    // census and the original page freshness still apply below.
+                    continue 'listed;
+                }
+                snapshot
+            };
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|err| format!("write issue cache: {err}"))?
+                .is_some()
+            {
+                continue 'listed;
             }
-            fetch_issue_snapshot(repo_path, listed_snapshot.number)?
-        } else if reuse_pages
-            && generation.is_some()
-            && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot)
-        {
-            // The monitor may revisit the same page. An identical plain Issue
-            // needs no new generation or durable writes. The queue census and
-            // the original page freshness still apply below.
-            continue;
-        } else {
-            listed_snapshot.clone()
-        };
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|err| format!("write issue cache: {err}"))?
-            .ok_or_else(|| format!("cached Issue #{} changed during refresh", snapshot.number.0))?;
+        }
+        contested.get_or_insert_with(|| {
+            format!(
+                "cached Issue #{} changed during refresh",
+                listed_snapshot.number.0
+            )
+        });
     }
     // The complete queue census also synchronizes cached membership, including
     // generation-matched SPECs skipped above. Queue rows are open by contract.
@@ -627,7 +653,7 @@ fn sync_issue_cache_from_remote_with_page_cache(
         .map(|snapshot| snapshot.number)
         .collect::<BTreeSet<_>>();
     // The census reads state and labels only, so the summary list suffices.
-    for entry in cache
+    'queued: for entry in cache
         .list_summaries()
         .map_err(|err| err.to_string())?
         .iter()
@@ -645,53 +671,67 @@ fn sync_issue_cache_from_remote_with_page_cache(
         } else if entry.state != IssueState::Open || !queue_labeled {
             continue;
         }
-        // Read generation before reloading the entry. A writer between either
-        // read and the conditional write must never lose its other labels.
-        let generation = cache
-            .current_generation(number)
-            .map_err(|err| err.to_string())?;
-        let mut snapshot = cache
-            .load_entry(number)
-            .ok_or_else(|| format!("read cached queue membership #{number}", number = number.0))?
-            .snapshot;
-        let queue_labeled = snapshot
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
-        if queued {
-            if snapshot.state == IssueState::Open && queue_labeled {
-                continue;
-            }
-            snapshot.state = IssueState::Open;
-            if !queue_labeled {
-                snapshot.labels.push("gwt-queued".into());
-            }
-        } else {
-            if snapshot.state != IssueState::Open || !queue_labeled {
-                continue;
-            }
-            snapshot
+        for _ in 0..CONTESTED_WRITE_ATTEMPTS {
+            // Read generation before reloading the entry. A writer between either
+            // read and the conditional write must never lose its other labels.
+            let generation = cache
+                .current_generation(number)
+                .map_err(|err| err.to_string())?;
+            let mut snapshot = cache
+                .load_entry(number)
+                .ok_or_else(|| {
+                    format!("read cached queue membership #{number}", number = number.0)
+                })?
+                .snapshot;
+            let queue_labeled = snapshot
                 .labels
-                .retain(|label| !label.eq_ignore_ascii_case("gwt-queued"));
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
+            if queued {
+                if snapshot.state == IssueState::Open && queue_labeled {
+                    continue 'queued;
+                }
+                snapshot.state = IssueState::Open;
+                if !queue_labeled {
+                    snapshot.labels.push("gwt-queued".into());
+                }
+            } else {
+                if snapshot.state != IssueState::Open || !queue_labeled {
+                    continue 'queued;
+                }
+                snapshot
+                    .labels
+                    .retain(|label| !label.eq_ignore_ascii_case("gwt-queued"));
+            }
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|err| {
+                    format!(
+                        "write cached queue membership #{number}: {err}",
+                        number = number.0
+                    )
+                })?
+                .is_some()
+            {
+                continue 'queued;
+            }
         }
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|err| {
-                format!(
-                    "write cached queue membership #{number}: {err}",
-                    number = number.0
-                )
-            })?
-            .ok_or_else(|| {
-                format!(
-                    "cached queue membership #{number} changed during refresh",
-                    number = number.0
-                )
-            })?;
+        contested.get_or_insert_with(|| {
+            format!(
+                "cached queue membership #{number} changed during refresh",
+                number = number.0
+            )
+        });
+    }
+    if let Some(error) = contested {
+        return Err(error);
     }
     write_issue_cache_refresh_meta_at(cache_root, ISSUE_CACHE_TTL, fetched_at)?;
     Ok(())
 }
+
+/// How often one row is read again after another process wrote it meanwhile.
+pub(crate) const CONTESTED_WRITE_ATTEMPTS: usize = 3;
 
 /// Whether the refresh loop would leave this listed Issue untouched. Every
 /// `true` mirrors one of the loop's own `continue` decisions; `false` falls
@@ -723,8 +763,6 @@ fn listed_snapshot_needs_no_write(
     }
     reuse_pages
         && meta.generation.is_some()
-        && meta.comment_ids.is_empty()
-        && listed.comments.is_empty()
         && meta.number == listed.number.0
         && meta.author_login == listed.author_login
         && meta.title == listed.title
@@ -898,6 +936,30 @@ fn run_gh_issue_command_with_gate(
     args: &[&str],
     label: &str,
 ) -> Result<String, String> {
+    let reply = match args {
+        // SPEC #4093 FR-003: a list page that did not change costs nothing.
+        ["api", path, "--include"] => gwt_core::github_conditional::read_if_changed(
+            &gwt_core::github_conditional::store_dir(),
+            &gh_repo_cwd(repo_path).to_string_lossy(),
+            path,
+            |args| run_gh_issue_reply(gate, repo_path, args, label),
+        )?,
+        _ => run_gh_issue_reply(gate, repo_path, args, label)?,
+    };
+    if reply.success {
+        Ok(reply.stdout)
+    } else {
+        Err(format!("{label}: {}", reply.stderr))
+    }
+}
+
+/// One counted `gh` run. `stderr` of a failure is the detail to show.
+fn run_gh_issue_reply(
+    gate: &gwt_core::github_quota::QuotaGate,
+    repo_path: &Path,
+    args: &[&str],
+    label: &str,
+) -> Result<gwt_core::github_conditional::GhReply, String> {
     // Issue #3675 AC-2: deny unsandboxed gh before caller-owned quota
     // accounting, so a refusal never depends on (or pollutes) quota state.
     if let Some(detail) = gwt_core::process_console::unsandboxed_gh_denial(label) {
@@ -923,8 +985,8 @@ fn run_gh_issue_command_with_gate(
     } else {
         "issue-cache.issue"
     };
-    ledger.record_spawn_from(
-        quota,
+    ledger.record_gh_spawn(
+        args,
         &gwt_core::github_budget::spawn_source_for_caller(args, caller),
         now,
     );
@@ -940,7 +1002,11 @@ fn run_gh_issue_command_with_gate(
     if output.success() {
         gate.record_success(quota);
         ledger.clear_block(quota);
-        return Ok(output.stdout);
+        return Ok(gwt_core::github_conditional::GhReply {
+            success: true,
+            stdout: output.stdout,
+            stderr: String::new(),
+        });
     }
 
     let stderr = output.stderr;
@@ -949,7 +1015,11 @@ fn run_gh_issue_command_with_gate(
             probe_rate_limit_payload(&cwd)
         })
         .unwrap_or_else(|| stderr.trim().to_string());
-    Err(format!("{label}: {detail}"))
+    Ok(gwt_core::github_conditional::GhReply {
+        success: false,
+        stdout: output.stdout,
+        stderr: detail,
+    })
 }
 
 /// Ask GitHub for the authoritative reset window. `gh` never prints it, and the
@@ -1231,6 +1301,7 @@ fn parse_issue_snapshot(json: &str, number: IssueNumber) -> Result<IssueSnapshot
                         id: CommentId(id),
                         body,
                         updated_at: UpdatedAt::new(updated_at),
+                        origin: gwt_github::client::CommentOrigin::from_json(comment),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1381,6 +1452,10 @@ pub struct MonitorWorkingSetCursor {
 /// request can change without the Issue's own revision changing.
 pub const MONITOR_WORKING_SET_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
+/// The reader renews evidence one pass before it is too old, so that a waiting
+/// Issue does not lose its permission to start between two passes.
+const MONITOR_WORKING_SET_EVIDENCE_RENEW_AGE: Duration = Duration::from_secs(4 * 60);
+
 /// One piece of evidence, bound to the Issue revision it was read for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorWorkingSetObserved<T> {
@@ -1393,14 +1468,19 @@ pub struct MonitorWorkingSetObserved<T> {
 impl<T> MonitorWorkingSetObserved<T> {
     /// Whether this still describes `row` as of `now`.
     pub fn is_current(&self, row_revision: &str, now: UtcTimestamp) -> bool {
+        self.is_younger_than(MONITOR_WORKING_SET_EVIDENCE_MAX_AGE, row_revision, now)
+    }
+
+    /// Whether the reader can leave this for its next pass.
+    fn keeps_until_next_pass(&self, row_revision: &str, now: UtcTimestamp) -> bool {
+        self.is_younger_than(MONITOR_WORKING_SET_EVIDENCE_RENEW_AGE, row_revision, now)
+    }
+
+    fn is_younger_than(&self, age: Duration, row_revision: &str, now: UtcTimestamp) -> bool {
         self.for_revision == row_revision
             && UtcTimestamp::parse_from_rfc3339(row_revision).is_ok()
             && UtcTimestamp::parse_from_rfc3339(&self.fetched_at).is_ok_and(|fetched| {
-                fetched <= now
-                    && now - fetched
-                        <= time::Duration::seconds(
-                            MONITOR_WORKING_SET_EVIDENCE_MAX_AGE.as_secs() as i64
-                        )
+                fetched <= now && now - fetched <= time::Duration::seconds(age.as_secs() as i64)
             })
     }
 }
@@ -1445,6 +1525,10 @@ pub struct MonitorWorkingSet {
     pub queue: Vec<u64>,
     #[serde(default)]
     pub rows: BTreeMap<u64, MonitorWorkingSetRow>,
+    /// Numbers GitHub answered do not exist here (deleted or transferred
+    /// Issues). Known absence, unlike a number nobody has read yet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub absent: BTreeSet<u64>,
 }
 
 impl MonitorWorkingSet {
@@ -1457,8 +1541,17 @@ impl MonitorWorkingSet {
             cursor: None,
             queue: Vec::new(),
             rows: BTreeMap::new(),
+            absent: BTreeSet::new(),
         }
     }
+}
+
+/// Whether a failed read says that the Issue does not exist. A plain 404 is
+/// not enough: GitHub also answers it when the credentials lost access.
+fn issue_read_found_none(error: &str) -> bool {
+    error
+        .to_ascii_lowercase()
+        .contains("could not resolve to an issue")
 }
 
 /// What the reader must hold this pass, in fill priority order (FR-8651-6).
@@ -1815,6 +1908,7 @@ pub(crate) fn refresh_monitor_working_set_with(
                     number,
                     MonitorWorkingSetRow::from_snapshot(&snapshot, &fetched_at, scope),
                 );
+                set.absent.remove(&number);
                 pass.filled.push(number);
                 pass.rows_changed = true;
                 publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
@@ -1823,7 +1917,15 @@ pub(crate) fn refresh_monitor_working_set_with(
                     clear_monitor_working_set_request(cache_root, number);
                 }
             }
-            Err(error) => pass.failures.push(format!("fill #{number}: {error}")),
+            Err(error) => {
+                if issue_read_found_none(&error) {
+                    dirty |= set.absent.insert(number);
+                    if requests.contains(&number) {
+                        clear_monitor_working_set_request(cache_root, number);
+                    }
+                }
+                pass.failures.push(format!("fill #{number}: {error}"));
+            }
         }
     }
     // Evidence: linked pull requests for head and active rows whose evidence
@@ -1842,7 +1944,7 @@ pub(crate) fn refresh_monitor_working_set_with(
                 .evidence
                 .linked_prs
                 .as_ref()
-                .is_some_and(|observed| observed.is_current(&row.updated_at, now))
+                .is_some_and(|observed| observed.keeps_until_next_pass(&row.updated_at, now))
         })
         .map(|row| (row.scope, row.number))
         .collect::<BTreeSet<_>>();
@@ -1877,7 +1979,15 @@ pub(crate) fn refresh_monitor_working_set_with(
                             .push(format!("linked PRs #{number}: conflicting timeline"));
                         continue;
                     }
-                    row.evidence.launch = None;
+                    // The launch evidence was judged with these pull requests.
+                    if row
+                        .evidence
+                        .linked_prs
+                        .as_ref()
+                        .is_none_or(|before| before.value != prs)
+                    {
+                        row.evidence.launch = None;
+                    }
                     row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
                         value: prs,
                         fetched_at: fetched_at.clone(),
@@ -1983,7 +2093,7 @@ pub fn refresh_monitor_working_set(
             continue;
         };
         if row.evidence.launch.as_ref().is_some_and(|v| {
-            v.is_current(&row.updated_at, now)
+            v.keeps_until_next_pass(&row.updated_at, now)
                 && v.value.queue_version == queue_version
                 && v.value.authority == prefs.effect_authority_epoch
         }) {
@@ -2497,6 +2607,47 @@ mod tests {
             assert!(pending_monitor_working_set_requests(cache_root).is_empty());
         }
 
+        #[test]
+        fn a_deleted_issue_is_known_absent_and_not_asked_for_again() {
+            let cache = tempfile::TempDir::new().unwrap();
+            let cache_root = cache.path();
+            let targets = MonitorWorkingSetTargets::default();
+            let pass = |answer: Result<IssueSnapshot, String>| {
+                request_monitor_working_set_issue(cache_root, 12).unwrap();
+                run_pass(
+                    cache_root,
+                    &targets,
+                    at("2026-12-16T10:10:00Z"),
+                    &mut |_| Ok("HTTP/2.0 200 OK\r\n\r\n[]".into()),
+                    &mut |_| answer.clone(),
+                    &mut |_| {},
+                )
+                .unwrap();
+                (
+                    load_monitor_working_set(cache_root, REPO).unwrap().absent,
+                    pending_monitor_working_set_requests(cache_root),
+                )
+            };
+            assert_eq!(
+                pass(Err("gh issue view #12: HTTP 404: Not Found".into())),
+                (BTreeSet::new(), vec![12]),
+                "lost access is not proof of absence"
+            );
+            assert_eq!(
+                pass(Err(
+                    "gh issue view #12: GraphQL: Could not resolve to an issue or pull request \
+                     with the number of 12. (repository.issue)"
+                        .into()
+                )),
+                (BTreeSet::from([12]), vec![])
+            );
+            assert_eq!(
+                pass(Ok(snapshot(12, T0, &[]))),
+                (BTreeSet::new(), vec![]),
+                "a later successful read wins"
+            );
+        }
+
         fn linked_pr(number: u64, state: &str) -> crate::cli::LinkedPrSummary {
             serde_json::from_value(serde_json::json!({
                 "number": number,
@@ -2663,6 +2814,27 @@ mod tests {
             set.rows.insert(7, make(7));
             let ready = select(&set);
             assert_eq!(ready.confirmed.len(), 2);
+            // When a reconciliation ran out of time, the ones the last complete
+            // one applied can still start, in the order of the queue.
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                prefs.clone(),
+            );
+            let listed = |number: u64| set.rows[&number].evidence.launch.as_ref().unwrap();
+            monitor.record_candidate(listed(3).value.issue.clone());
+            assert!(
+                ready.confirmed_as_reconciled(&monitor).is_empty(),
+                "#3 waits behind #7, which nobody has reconciled"
+            );
+            monitor.record_candidate(listed(7).value.issue.clone());
+            assert_eq!(
+                ready.confirmed_as_reconciled(&monitor),
+                BTreeSet::from([3, 7])
+            );
+            let mut newer = listed(3).value.issue.clone();
+            newer.updated_at = Some("2026-12-16T09:00:00Z".into());
+            monitor.record_candidate(newer);
+            assert_eq!(ready.confirmed_as_reconciled(&monitor), BTreeSet::from([7]));
             let mut held = set.clone();
             held.rows
                 .get_mut(&7)
@@ -2834,6 +3006,78 @@ mod tests {
                 set.rows[&9].evidence.linked_prs.is_some(),
                 "a failed read keeps the last evidence; its age marks it stale"
             );
+        }
+
+        /// The reader passes once a minute. Evidence that would be too old
+        /// before the next pass is renewed in this one, and the permission to
+        /// start stays while the pull requests are the same.
+        #[test]
+        fn evidence_is_renewed_before_it_is_too_old() {
+            for (changed, kept) in [(false, true), (true, false)] {
+                let temp = tempdir().unwrap();
+                let cache_root = temp.path();
+                let mut set = held_set(cache_root);
+                let mut head = row(7, T0, MonitorWorkingSetScope::Head);
+                head.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                    value: vec![linked_pr(70, "CLOSED")],
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                head.evidence.launch = Some(MonitorWorkingSetObserved {
+                    value: MonitorLaunchEvidence {
+                        issue: crate::IssueMonitorIssue {
+                            number: 7,
+                            title: head.title.clone(),
+                            body: Some(head.body.clone()),
+                            author_login: head.author_login.clone(),
+                            labels: head.labels.clone(),
+                            updated_at: Some(T0.into()),
+                            url: None,
+                            state: crate::IssueMonitorIssueState::Open,
+                            readiness: crate::IssueMonitorReadiness::NotApplicable,
+                        },
+                        delivery: None,
+                        completed: false,
+                        hold: None,
+                        urgent: None,
+                        protection: None,
+                        authority: 0,
+                        queue_version: "queue".into(),
+                    },
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                set.rows.insert(7, head);
+                publish_monitor_working_set(cache_root, &mut set, at(T0)).unwrap();
+                let read = |time: &str| {
+                    let mut asked = Vec::new();
+                    refresh_monitor_working_set_with(
+                        cache_root,
+                        REPO,
+                        &held_targets(),
+                        at(time),
+                        MonitorWorkingSetReaders {
+                            page: &mut |_| Ok(page(vec![])),
+                            issue: &mut no_issue_reads,
+                            linked_prs: &mut |numbers| {
+                                asked.extend_from_slice(numbers);
+                                let state = if changed { "OPEN" } else { "CLOSED" };
+                                Ok(numbers
+                                    .iter()
+                                    .map(|number| (*number, vec![linked_pr(70, state)]))
+                                    .collect())
+                            },
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+                    asked.contains(&7)
+                };
+                assert!(!read("2026-12-16T10:03:00Z"), "still good for a pass");
+                assert!(read("2026-12-16T10:04:30Z"), "too old at the next pass");
+                let row = &load_monitor_working_set(cache_root, REPO).unwrap().rows[&7];
+                assert_eq!(row.evidence.launch.is_some(), kept);
+            }
         }
 
         /// FR-8651-8: generations never go back, even after the file is lost;
@@ -4066,6 +4310,76 @@ exit 1
         fake_gh
     }
 
+    /// Another process writes cached Issue #42 each time the refresh reads it.
+    /// `times` is how often that happens before it stops.
+    fn write_gh_with_a_rival_writer(dir: &Path, cache_root: &Path, times: u32) -> PathBuf {
+        let inner = write_fake_gh(dir, &dir.join("gh.log"));
+        let rival = dir.join("rival-gh");
+        let meta = cache_root.join("42/meta.json");
+        let script = format!(
+            r###"#!/bin/sh
+if [ "$1 $2 $3" = "issue view 42" ]; then
+  printf 'x' >> '{count}'
+  if [ "$(wc -c < '{count}')" -le {times} ]; then
+    sed 's/"generation": *"[^"]*"/"generation":"rival-'"$$"'"/' '{meta}' > '{meta}.rival'
+    mv '{meta}.rival' '{meta}'
+  fi
+fi
+exec '{inner}' "$@"
+"###,
+            count = dir.join("views").display(),
+            meta = meta.display(),
+            inner = inner.display(),
+        );
+        gwt_core::test_support::write_executable_script(&rival, &script).unwrap();
+        rival
+    }
+
+    #[test]
+    fn a_row_rewritten_during_the_refresh_does_not_cost_the_others_theirs() {
+        let _guards = gh_env_locks();
+        for (times, settled) in [(1, true), (u32::MAX, false)] {
+            let temp = tempdir().unwrap();
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            git_init(&repo);
+            let cache_root = temp.path().join("cache");
+            let cache = Cache::new(cache_root.clone());
+            cache
+                .write_snapshot(&IssueSnapshot {
+                    author_login: Some("OriginalCreator".into()),
+                    number: IssueNumber(42),
+                    title: "Before".into(),
+                    body: "<!-- gwt-spec id=42 version=1 -->Before".into(),
+                    state: IssueState::Open,
+                    labels: vec!["design".into()],
+                    updated_at: UpdatedAt::new("2026-07-01T00:00:00Z"),
+                    comments: vec![],
+                })
+                .unwrap();
+            let _gh = ScopedEnvOverride::set(
+                "GWT_TEST_GH",
+                write_gh_with_a_rival_writer(temp.path(), &cache_root, times),
+            );
+
+            let result = sync_issue_cache_from_remote(&repo, &cache_root);
+
+            assert_eq!(result.is_ok(), settled, "{result:?}");
+            assert_eq!(
+                cache.load_entry(IssueNumber(42)).unwrap().snapshot.title == "Spec 42",
+                settled
+            );
+            for number in [7, 43] {
+                assert!(cache.load_entry(IssueNumber(number)).is_some(), "{number}");
+            }
+            // Without every row, the listing is not fresh.
+            assert_eq!(
+                issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, UtcTimestamp::now()).stale,
+                !settled
+            );
+        }
+    }
+
     fn git_init(repo_path: &Path) {
         fs::create_dir_all(repo_path).expect("create repo path");
         let init = gwt_core::process::hidden_command("git")
@@ -4304,6 +4618,61 @@ esac
         assert_eq!(cached.snapshot.body, "Keep body");
     }
 
+    /// The list says nothing about comments. A refresh that finds the Issue in
+    /// it must not take the history away from the next agent.
+    #[test]
+    fn full_refresh_keeps_the_comments_a_targeted_read_cached() {
+        let _guards = gh_env_locks();
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        git_init(&repo);
+        let cache_root = temp.path().join("cache");
+        let cache = Cache::new(cache_root.clone());
+        let comments = vec![gwt_github::CommentSnapshot {
+            id: gwt_github::CommentId(9),
+            body: "Use the second approach".into(),
+            updated_at: UpdatedAt::new(UPDATED_V1),
+            origin: None,
+        }];
+        cache
+            .write_snapshot(&IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(778),
+                title: "Old title".into(),
+                body: "Body".into(),
+                state: IssueState::Open,
+                labels: vec!["bug".into()],
+                updated_at: UpdatedAt::new(UPDATED_V1),
+                comments: comments.clone(),
+            })
+            .unwrap();
+        let fake_gh = temp.path().join("one-issue-gh");
+        gwt_core::test_support::write_executable_script(
+            &fake_gh,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *gwt-queued*) printf 'HTTP/2.0 200 OK\\n\\r\\n[]' ;;\n  *) printf 'HTTP/2.0 200 OK\\n\\r\\n%s' '[{{\"number\":778,\"title\":\"New title\",\"body\":\"Body\",\"labels\":[{{\"name\":\"bug\"}}],\"state\":\"open\",\"html_url\":\"https://example.test/issues/778\",\"updated_at\":\"{UPDATED_V1}\"}}]' ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        for _ in 0..2 {
+            sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
+            let cached = cache.load_entry(IssueNumber(778)).unwrap().snapshot;
+            assert_eq!(cached.title, "New title");
+            assert_eq!(cached.comments, comments);
+        }
+
+        // The monitor's own pass over the same page writes nothing at all.
+        let generation = cache.current_generation(IssueNumber(778)).unwrap();
+        sync_issue_cache_from_remote_for_monitor(&repo, &cache_root).unwrap();
+        assert_eq!(
+            cache.current_generation(IssueNumber(778)).unwrap(),
+            generation
+        );
+    }
+
     #[test]
     fn cache_pacing_rejects_a_wait_that_cannot_fit_the_scan_deadline() {
         let _guards = gh_env_locks();
@@ -4319,7 +4688,8 @@ esac
             ledger.record_spawn(GitHubQuota::GraphQl, UtcTimestamp::now());
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + Duration::from_secs(10),
+            // test-hygiene: allow-wall-clock-deadline Must end before the one-minute quota window it is compared with.
+            std::time::Instant::now() + Duration::from_secs(30),
         );
         let mut waits = Vec::new();
         let result = sync_issue_cache_from_remote_with_wait(
@@ -4518,7 +4888,7 @@ esac
         fs::remove_file(&log).expect("reset log");
         let _moved = ScopedEnvOverride::set("FAKE_UPDATED_43", UPDATED_V2);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + Duration::from_secs(30),
+            gwt_core::test_support::hang_deadline(),
         );
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("third sync within a quantum");
         assert_eq!(
@@ -4621,6 +4991,7 @@ esac
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            // test-hygiene: allow-wall-clock-deadline Must end before the one-minute quota window it is compared with.
             std::time::Instant::now() + Duration::from_secs(30),
         );
         let mut waits = Vec::new();

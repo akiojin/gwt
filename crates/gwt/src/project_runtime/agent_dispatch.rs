@@ -694,6 +694,15 @@ pub fn authenticated_pm_pane_send_input_events(
             pm_registry::pm_delivery_receipt_for_operation(&receipt_path, &worker_operation_id)
                 .map_err(|error| format!("PM delivery receipt replay failed: {error}"))
                 .and_then(|existing| {
+                    if pm_registry::messages::cancelled_pm_message(
+                        &receipt_path,
+                        &worker_operation_id,
+                    )
+                    .map_err(|error| format!("PM message log is unavailable: {error}"))?
+                    .is_some()
+                    {
+                        return Err("pm.message.send refused: this message was cancelled".into());
+                    }
                     if let Some(existing) = existing {
                         if existing.principal_session_id != principal_session_id
                             || existing.target_window_id != worker_window_id
@@ -1347,10 +1356,7 @@ fn prepare_pane_name_for_window(
                 crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
                     &pane.project_root,
                 ))
-                .is_ok_and(|prefs| {
-                    prefs.environment_lists_tool(tool)
-                        || prefs.member_environment_overrides_tool(member_id, tool)
-                })
+                .is_ok_and(|prefs| prefs.environment_lists_tool(tool))
             })
         {
             return Err("Registered Agent has a different fixed tool".into());
@@ -1608,10 +1614,13 @@ pub fn close_stopped_session(
 
 pub fn launch_error_terminal_bytes(detail: &str) -> Vec<u8> {
     let mut message = String::from("\r\n[gwt] Launch failed before PTY started.\r\n");
-    let detail = detail.trim();
-    if !detail.is_empty() {
-        message.push_str("[gwt] ");
-        message.push_str(detail);
+    // A terminal goes down a row on a line feed and keeps its column, so each
+    // line of the reason has to end the way a program's output does.
+    for (index, line) in detail.trim().lines().enumerate() {
+        if index == 0 {
+            message.push_str("[gwt] ");
+        }
+        message.push_str(line);
         message.push_str("\r\n");
     }
     message.into_bytes()
@@ -2140,13 +2149,17 @@ pub fn close_work_from_native(
     let mut has_live_agent = members
         .iter()
         .any(|session| live_session_ids.contains(session));
+    let mut unconfirmed = None;
     for id in members {
         let path = sessions_dir.join(format!("{id}.toml"));
         if path.exists() {
             let session = gwt_agent::Session::load(&path).map_err(|error| error.to_string())?;
-            has_live_agent |= !crate::session_inventory::observe_session(&session, sessions_dir)
-                .sessions
-                .is_empty();
+            let observed = crate::session_inventory::observe_session(&session, sessions_dir);
+            has_live_agent |= !observed.sessions.is_empty();
+            unconfirmed = unconfirmed.or_else(|| {
+                let uncertainty = observed.uncertainties.into_iter().next()?;
+                Some(uncertainty.reason)
+            });
         }
     }
     if work::decide_work_close(has_live_agent, None) == work::WorkCloseDecision::BlockedLiveAgent {
@@ -2154,6 +2167,12 @@ pub fn close_work_from_native(
             "Work close blocked: owning agent session is still live; stop the agent before closing"
                 .into(),
         );
+    }
+    // Same as the agent route: an agent that may be running is not stopped.
+    if let Some(reason) = unconfirmed {
+        return Err(format!(
+            "Work close blocked: whether the owning agent session has stopped could not be confirmed ({reason}); try again"
+        ));
     }
     record_work_close(root, work_id, kind)
 }
@@ -3222,6 +3241,7 @@ impl AgentDispatchCapture {
                                     window_id: target.ok(),
                                     error: result.err(),
                                     request_id,
+                                    message_id: None,
                                 },
                             )]
                         }
@@ -3892,5 +3912,57 @@ pub fn qualify_window_projection(window: &mut crate::PersistedWindowState, tab_i
             issue_window_id, ..
         } => *issue_window_id = format!("{tab_id}::{issue_window_id}"),
         crate::WindowPlacement::Surface => {}
+    }
+}
+
+#[cfg(test)]
+mod launch_error_terminal_tests {
+    #[test]
+    fn every_line_of_the_reason_starts_at_the_left_edge() {
+        let mut parser = vt100::Parser::new(6, 60, 0);
+        parser.process(&super::launch_error_terminal_bytes(
+            "docker is not running\nstart it and try again\r\nthen launch\n",
+        ));
+        let rows: Vec<String> = parser.screen().rows(0, 60).collect();
+        assert_eq!(
+            rows[1..5],
+            [
+                "[gwt] Launch failed before PTY started.",
+                "[gwt] docker is not running",
+                "start it and try again",
+                "then launch",
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_work_close_tests {
+    use super::*;
+
+    #[test]
+    fn work_is_not_closed_while_its_agent_cannot_be_observed() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+        session.save(&sessions).unwrap();
+        let runtime =
+            gwt_agent::runtime_state_path_for_pid(&sessions, std::process::id(), &session.id);
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&runtime, b"{").unwrap();
+
+        let refused = close_work_from_native(
+            &root,
+            &sessions,
+            &format!("work-session-{}", session.id),
+            "done",
+            &HashSet::new(),
+        )
+        .unwrap_err();
+
+        assert!(refused.contains("could not be confirmed"), "{refused}");
     }
 }

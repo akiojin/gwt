@@ -8,6 +8,7 @@
 pub mod manager;
 pub mod pane;
 pub mod pty;
+pub mod seat_host;
 
 #[cfg(test)]
 pub(crate) mod test_util;
@@ -19,7 +20,9 @@ pub(crate) mod test_util;
 static COUNTING_ALLOCATOR: test_util::CountingAllocator = test_util::CountingAllocator;
 
 pub use manager::PaneManager;
-pub use pane::{Pane, PaneExit, PaneStatus, PendingPane, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT};
+pub use pane::{
+    usage_credits_choice, Pane, PaneExit, PaneStatus, PendingPane, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
+};
 pub use pty::{PendingPty, PtyHandle};
 use thiserror::Error;
 

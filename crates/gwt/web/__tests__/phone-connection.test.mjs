@@ -1,0 +1,151 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+import { createPhoneConnection } from "../phone-connection.js";
+import { qrModules } from "../qr-code.js";
+
+const LINK = { repository: null, github_problem: null, revocations_left: 0, last_failure: null };
+const state = (change = {}) => ({
+  available: true,
+  enabled: true,
+  page: "https://phone.example",
+  pairing: { stage: "none" },
+  devices: [],
+  ...change,
+  link: { ...LINK, ...change.link },
+});
+const soon = () => Math.floor(Date.now() / 1000) + 300;
+
+function setUp(first, { project = "0123456789abcdef" } = {}) {
+  const { document, window } = parseHTML("<html><body><main id=panel></main></body></html>");
+  Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
+  const asked = [];
+  let next = first;
+  let refusal = null;
+  const timers = [];
+  const page = {
+    fetch: async (url, init) => {
+      asked.push(JSON.parse(init.body));
+      assert.equal(url, "/internal/mobile/panel");
+      return refusal
+        ? { ok: false, json: async () => ({ error: refusal }) }
+        : { ok: true, json: async () => structuredClone(next) };
+    },
+    setTimeout: act => timers.push(act),
+    clearTimeout: () => timers.splice(0),
+    navigator: { clipboard: { writeText: async text => asked.push(text) } },
+  };
+  const container = document.getElementById("panel");
+  const phone = createPhoneConnection({ window: page, project: () => project });
+  let release;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  return {
+    window,
+    asked,
+    timers,
+    container,
+    open: async () => {
+      release = phone.mount(container);
+      await settle();
+    },
+    leave: () => release(),
+    model: phone.model,
+    settle,
+    answer: value => (next = value),
+    refuse: value => (refusal = value),
+    press: async label => {
+      const found = [...container.querySelectorAll("button")].find(node => node.textContent === label);
+      assert.ok(found, `no “${label}” in: ${container.textContent}`);
+      found.click();
+      await settle();
+    },
+  };
+}
+
+test("starts turned off, and waiting costs no request", async () => {
+  const screen = setUp(state({ enabled: false }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Off\./);
+  assert.equal(screen.timers.length, 0);
+  screen.answer(state());
+  await screen.press("Turn on");
+  assert.deepEqual(screen.asked, [{ action: "status" }, { action: "enable" }]);
+  assert.match(screen.container.textContent, /None yet/);
+  assert.equal(screen.timers.length, 0);
+});
+
+test("says so where this gwt has no phone connection yet", async () => {
+  const screen = setUp(state({ available: false, enabled: false }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Not available/);
+  assert.equal(screen.container.querySelectorAll("button").length, 0);
+});
+
+test("creates the repository only after the person agreed", async () => {
+  const screen = setUp(state());
+  await screen.open();
+  screen.answer(state({ pairing: { stage: "ask_repository", name: "gwt-mobile-link" } }));
+  await screen.press("Show QR code");
+  assert.deepEqual(screen.asked.at(-1), { action: "pair", project: "0123456789abcdef", create_repository: false });
+  assert.match(screen.container.textContent, /Only you can see it/);
+  await screen.press("Create and continue");
+  assert.equal(screen.asked.at(-1).create_repository, true);
+});
+
+test("shows the code, keeps it out of the text, and withdraws it when left", async () => {
+  const code = `gwt1:${JSON.stringify(["owner/gwt-mobile-link", 1, 2, "key-of-the-phone"])}`;
+  const screen = setUp(state({ pairing: { stage: "scan", code, expires_at: soon() } }));
+  await screen.open();
+  assert.ok(screen.container.querySelector("svg path"));
+  assert.match(screen.container.textContent, /Expires in\s*[45]:\d\d/);
+  assert.ok(!screen.container.innerHTML.includes("key-of-the-phone"));
+  assert.ok(!JSON.stringify(screen.model.read()).includes("key-of-the-phone"));
+  assert.equal(screen.timers.length, 1, "watches while the code is shown");
+  await screen.press("Copy code");
+  assert.equal(screen.asked.at(-1), code);
+  screen.leave();
+  assert.deepEqual(screen.asked.at(-1), { action: "cancel_pairing" });
+});
+
+test("asks before allowing a phone, with the number both screens show", async () => {
+  const waiting = { stage: "waiting", request_id: "r1", name: "<b>My phone</b>", check_code: "012345", expires_at: soon() };
+  const screen = setUp(state({ pairing: waiting }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Allow “<b>My phone<\/b>”\?/);
+  assert.match(screen.container.textContent, /012 345/);
+  await screen.press("Allow");
+  assert.deepEqual(screen.asked.at(-1), { action: "approve", request_id: "r1" });
+});
+
+test("ends one phone's access after a second press", async () => {
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const screen = setUp(state({ devices: [device, { ...device, device_id: "d0", name: "Old one", revoked: true }] }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Allowed phones \(1\)/);
+  assert.ok(!screen.container.textContent.includes("Old one"));
+  await screen.press("End access");
+  assert.equal(screen.asked.length, 1);
+  screen.answer(state({ link: { revocations_left: 1 } }));
+  await screen.press("End access");
+  assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "d1" });
+  assert.match(screen.container.textContent, /still withdrawing its key/);
+});
+
+test("shows gwt's reason and keeps the last state when something fails", async () => {
+  const screen = setUp(state({ link: { github_problem: "GitHub could not be reached" } }));
+  await screen.open();
+  assert.match(screen.container.textContent, /already connected keep working/);
+  screen.refuse("mobile access is not enabled");
+  await screen.press("Show QR code");
+  assert.equal(screen.container.querySelector("[role=alert]").textContent, "mobile access is not enabled");
+  assert.match(screen.container.textContent, /Add a phone/);
+});
+
+test("draws codes of the known size and refuses a text that does not fit", () => {
+  // 230 characters: version 9 (53 modules a side) at level L.
+  const rows = qrModules("x".repeat(230));
+  assert.equal(rows.length, 53);
+  const finder = [0, 1, 2, 3, 4, 5, 6].map(x => rows[3][x]);
+  assert.deepEqual(finder, [true, false, true, true, true, false, true]);
+  assert.throws(() => qrModules("x".repeat(900)), RangeError);
+});

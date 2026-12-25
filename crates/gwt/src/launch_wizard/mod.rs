@@ -9,6 +9,7 @@ pub mod codex_models;
 mod issue_plan;
 mod launch_request;
 mod memory_cache;
+pub(crate) mod model_ranks;
 mod options;
 mod profiles;
 mod quick_start;
@@ -20,7 +21,7 @@ mod view_model;
 use options::*;
 
 pub use memory_cache::LaunchWizardMemoryCache;
-pub(crate) use options::{apply_agent_traits, default_launch_tuning};
+pub(crate) use options::{apply_agent_speed, apply_reasoning, default_launch_tuning};
 
 pub use options::{
     agent_setup_affordance, build_agent_options, build_builtin_agent_options, load_agent_options,
@@ -120,8 +121,6 @@ pub enum WizardPhase {
     Confirm,
 }
 
-pub use view_model::model_choices_for_tool;
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardOptionView {
     pub value: String,
@@ -151,6 +150,10 @@ pub struct IssueMonitorAgentChoices {
     pub name: String,
     pub is_custom: bool,
     pub models: Vec<IssueMonitorModelChoices>,
+    /// Issue #9052: the model of each proficiency level, `null` where the
+    /// tool does not list one. Empty when gwt does not choose its model.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub level_models: std::collections::BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
     pub model_suggestions: Vec<String>,
@@ -438,8 +441,6 @@ pub struct LaunchWizardAssigneeView {
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub reasoning: String,
-    pub speed: String,
     pub personality: Option<String>,
 }
 
@@ -486,6 +487,10 @@ pub struct LaunchWizardView {
     pub agent_member_options: Vec<LaunchWizardOptionView>,
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
+    /// gwt starts the model and reasoning of the work itself, so the form
+    /// shows the choice and offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_is_chosen: bool,
     pub model_options: Vec<LaunchWizardOptionView>,
     pub selected_model: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
@@ -532,6 +537,10 @@ pub struct LaunchWizardView {
     /// selected built-in (install when no `Installed` / `latest` route exists,
     /// configure when first-time setup is missing). `None` when launchable.
     pub agent_setup: Option<LaunchWizardAgentSetupView>,
+    /// Issue #9054: set when gwt's safety hooks do not run in the selected
+    /// agent, so the operator knows before launching it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_hooks_notice: Option<String>,
     /// Issue #4079 AC-2: filled by the app runtime when this wizard is the
     /// Issues Agent Settings form, so the operator sees which candidate
     /// the save writes before committing it.

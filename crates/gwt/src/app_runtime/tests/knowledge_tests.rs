@@ -149,7 +149,7 @@ fn app_runtime_knowledge_search_transient_failure_stays_silent_with_retry_direct
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    write_fake_project_index_runtime_with_missing_issues_scope(temp.path());
+    write_fake_project_index_runtime_with_missing_issues_scope();
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -903,6 +903,72 @@ fn app_runtime_load_profile_replies_with_config_backed_snapshot() {
                     )
             )
     ));
+}
+
+/// SPEC profile-window FR-024 / AC-011: Settings shows the sets in one of its
+/// tabs. It is sent values only after that tab asked for them.
+#[test]
+fn a_settings_window_joins_environment_set_updates_once_its_tab_was_opened() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config_path = temp.path().join("profile-config.toml");
+    let mut settings = Settings::default();
+    settings
+        .profiles
+        .add(Profile::new("dev"))
+        .expect("add profile");
+    write_profile_config(&config_path, &settings);
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let mut persisted = empty_workspace_state();
+    for (id, preset) in [
+        ("profile-1", WindowPreset::Profile),
+        ("settings-1", WindowPreset::Settings),
+    ] {
+        persisted
+            .windows
+            .push(sample_window(id, preset, WindowProcessStatus::Ready));
+    }
+    persisted.next_z_index = 3;
+    let tab = ProjectTabRuntime {
+        id: "tab-1".to_string(),
+        title: "Repo".to_string(),
+        project_root: repo,
+        kind: ProjectKind::Git,
+        workspace: WindowRegistry::from_persisted(persisted),
+        migration_pending: false,
+        main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
+    };
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let settings_id = combined_window_id("tab-1", "settings-1");
+    let activate = |runtime: &mut AppRuntime, profile_name: &str| {
+        runtime
+            .handle_frontend_event(
+                "client-1".to_string(),
+                FrontendEvent::SetActiveProfile {
+                    id: combined_window_id("tab-1", "profile-1"),
+                    profile_name: profile_name.to_string(),
+                },
+            )
+            .into_iter()
+            .filter(|event| {
+                matches!(&event.event, BackendEvent::ProfileSnapshot { id, .. } if *id == settings_id)
+            })
+            .count()
+    };
+
+    assert_eq!(activate(&mut runtime, "dev"), 0, "the tab was never opened");
+    let opened = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::LoadProfile {
+            id: settings_id.clone(),
+        },
+    );
+    assert!(matches!(
+        &opened[..],
+        [OutboundEvent { event: BackendEvent::ProfileSnapshot { id, .. }, .. }] if *id == settings_id
+    ));
+    assert_eq!(activate(&mut runtime, "default"), 1);
 }
 
 #[test]
@@ -1690,9 +1756,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
                 done.send(()).expect("worker completed");
             });
         }
-        finished
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("worker log received");
+        finished.recv().expect("worker log received");
     }
 
     let error_tab = sample_project_tab_with_window_at(

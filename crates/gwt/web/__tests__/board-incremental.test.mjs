@@ -36,7 +36,7 @@ function entry(id, body = id) {
   return { id, body, created_at: `2026-10-15T00:00:0${id}Z` };
 }
 
-test("Board destination batches settings while mount and popover read the latest cache", t => {
+test("Board destination batches settings and names a retired place that can come back to this computer", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { document } = parseHTML('<div id="board"><div class="window-body"></div></div><div id="second"><div class="window-body"></div></div>');
   const previousDocument = globalThis.document;
@@ -55,15 +55,6 @@ test("Board destination batches settings while mount and popover read the latest
     globalThis.cancelAnimationFrame = previousCancelFrame;
   });
   const flush = () => { for (const callback of [...frames.values()]) callback(); };
-  // Match the writable select.value browser contract (linkedom is getter-only).
-  const selectPrototype = Object.getPrototypeOf(document.createElement("select"));
-  const selectValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", {
-    configurable: true,
-    get() { return this.__testValue ?? selectValue.get.call(this); },
-    set(value) { this.__testValue = String(value); },
-  });
-  t.after(() => Object.defineProperty(selectPrototype, "value", selectValue));
   const sent = [];
   const windows = [];
   let projectRoot = "/project-a";
@@ -80,12 +71,13 @@ test("Board destination batches settings while mount and popover read the latest
     activeProjectTab: () => ({ project_root: projectRoot }),
     getActiveWorkProjection: () => null,
   });
-  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta"]]) {
-    surface.applyProjectBoardConfigEventToBoard({ project_root: root, provider: "slack",
+  for (const [root, channel, signed_in] of [["/project-a", "#alpha", true], ["/project-b", "#beta", false]]) {
+    surface.applyProjectBoardConfigEventToBoard({ project_root: root, provider: "slack", signed_in,
       channel, resolved_provider: "slack", resolved_channel: channel });
   }
   const body = document.querySelector(".window-body");
-  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta"]]) {
+  // Only a destination without a sign-in carries the mark.
+  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta ⚠"]]) {
     projectRoot = root;
     surface.mountBoardWindow({ id: "board", preset: "board" }, body);
     assert.equal(body.querySelector(".board-destination-text").textContent, `Slack ${channel}`);
@@ -100,17 +92,12 @@ test("Board destination batches settings while mount and popover read the latest
     t.mock.method(surface.ensureBoardState(id).toolbarIsland, "update"));
   const destinationRenders = () => updates.map(update => update.mock.callCount());
   for (let index = 0; index < 50; index++) {
-    surface.applyProjectBoardConfigEventToBoard({ project_root: projectRoot, provider: "slack",
+    surface.applyProjectBoardConfigEventToBoard({ project_root: projectRoot, provider: "slack", signed_in: true,
       channel: `#burst-${index}`, resolved_provider: "slack", resolved_channel: `#burst-${index}` });
   }
   assert.deepEqual(destinationRenders(), [0, 0], "receipt must not render before the frame");
   assert.deepEqual([...document.querySelectorAll(".board-destination-text")], before);
   assert.equal(frames.size, 1, "all updates share one scheduled frame");
-  document.querySelector("[data-action='board-destination']").click();
-  assert.equal(document.querySelector(".board-destination-popover input").value, "#burst-49",
-    "the model is already current before its render frame");
-  t.mock.timers.tick(0);
-  document.querySelector(".board-destination-popover-close").click();
   flush();
   assert.deepEqual(destinationRenders(), [1, 1], "each Board renders once from the latest configuration");
   assert.equal(frames.size, 0);
@@ -120,10 +107,10 @@ test("Board destination batches settings while mount and popover read the latest
   surface.applyProjectBoardConfigEventToBoard({ project_root: "", resolved_channel: "#invalid" });
   assert.equal(frames.size, 0);
 
-  document.querySelector("[data-action='board-destination']").click();
-  const popover = document.querySelector(".board-destination-popover");
-  const channelInput = popover.querySelector("input");
-  channelInput.value = "#unsaved-destination";
+  sent.length = 0;
+  document.querySelector("[data-action='board-keep-here']").click();
+  assert.deepEqual(sent, [{ kind: "update_project_board_config", project_root: "/project-a", provider: "local" }],
+    "the saved channel is left out, so it stays");
   sent.length = 0;
   surface.resyncBoardLogs(["board", "second"]);
   assert.deepEqual(sent.filter(event => event.kind === "get_project_board_config"),
@@ -135,9 +122,7 @@ test("Board destination batches settings while mount and popover read the latest
   for (const chip of document.querySelectorAll(".board-destination-text")) {
     assert.equal(chip.textContent, "Local");
   }
-  assert.equal(document.querySelector(".board-destination-popover"), popover);
-  assert.equal(popover.querySelector("input"), channelInput);
-  assert.equal(channelInput.value, "#unsaved-destination");
+  assert.equal(document.querySelector("[data-action='board-keep-here']"), null);
   assert.ok(!sent.some(event => event.kind === "update_project_board_config"));
   sent.length = 0;
   surface.resyncBoardLogs(["logs"]);
@@ -161,7 +146,7 @@ test("Issue #5531: resync reissues lost Board and Logs reads without clearing th
   surface.resyncBoardLogs(["board", "logs"]);
 
   assert.deepEqual(sent, [
-    { kind: "load_board", id: "board", all: false },
+    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
   ]);
   assert.equal(state.loadingOlder, false);
@@ -219,6 +204,7 @@ test("Issue #5531: a lost post reply settles from the recovered Board without lo
 
 test("Board scope changes request a fresh projection through the existing all flag", () => {
   const { surface, state, receive, sent } = fixture();
+  state.audienceFilter = "workspace";
   surface.requestBoard("board");
   receive([entry("1")]);
   state.audienceFilter = "all";
@@ -305,4 +291,45 @@ test("Board live pushes preserve an in-flight history cursor without leaving an 
   assert.deepEqual(state.entries.map((entry) => entry.id),
     Array.from({ length: 1000 }, (_, i) => `post-${950 + i}`));
   assert.equal(state.hasNewerEntries, true);
+});
+
+// SPEC board-window FR-043 / AC-023.
+test("posts that arrive after the first read are unread; history and your own posts are not", () => {
+  const { surface, state, receive } = fixture();
+  receive([longRunEntry(10)], true);
+  assert.equal(state.unread.size, 0, "opening the Board marks nothing");
+  receive([longRunEntry(11), { ...longRunEntry(12), author_kind: "user" }]);
+  surface.applyBoardLogsReceiveEvent({ kind: "board_history_page", id: "board", entries: [longRunEntry(5)], has_more_before: false });
+  receive([longRunEntry(6)]);
+  assert.deepEqual([...state.unread], [["post-11", true]]);
+});
+
+// SPEC board-window FR-042 / AC-024.
+test("a reply goes to the Work and the author of its post and leaves the new post's draft alone", () => {
+  const { surface, state, receive, sent } = fixture();
+  receive([{ ...entry("1"), author: "Codex", author_kind: "agent", origin_agent_id: "codex", audience: ["work-a"] }]);
+  Object.assign(state, { composerBody: "Unsent post", composerTitle: "Subject", replyParentId: "1" });
+  state.replyDrafts.set("1", " Agreed ");
+  surface.submitBoardEntry("board", true);
+  surface.submitBoardEntry("board", true);
+  assert.equal(sent.length, 1, "one reply is sent once");
+  assert.deepEqual(sent[0], { kind: "post_board_entry", id: "board", entry_kind: "status", body: "Agreed", title: null,
+    parent_id: "1", topics: [], owners: [], mentions: [{ target_kind: "agent", target: "codex", label: "Codex" }],
+    target_workspace: "work-a", broadcast: false });
+  receive([{ ...entry("2", "Agreed"), author_kind: "user", parent_id: "1" }]);
+  assert.equal(state.replyParentId, null);
+  assert.equal(state.replyDrafts.size, 0);
+  assert.equal(state.focusEntryId, "2");
+  assert.deepEqual([state.composerBody, state.composerTitle], ["Unsent post", "Subject"]);
+});
+
+test("the post types you choose are stored as their kinds, and a hidden post returns to all posts", () => {
+  const { surface, state, receive, sent } = fixture();
+  receive([entry("1")]);
+  Object.assign(state, { composerBody: "Found it", composerType: "finding", typeFilter: "question" });
+  surface.submitBoardEntry("board");
+  assert.equal(sent[0].entry_kind, "impact");
+  receive([{ ...entry("2", "Found it"), author_kind: "user", kind: "impact" }]);
+  assert.equal(state.typeFilter, "");
+  assert.equal(state.composerBody, "");
 });

@@ -527,6 +527,7 @@ t\n\
         id: CommentId(100),
         body: "<!-- artifact:plan BEGIN -->\nplan body\n<!-- artifact:plan END -->".to_string(),
         updated_at: UpdatedAt::new("t2"),
+        origin: None,
     });
 
     cache.write_snapshot(&snapshot).unwrap();
@@ -655,6 +656,7 @@ fn write_snapshot_prunes_stale_comment_files() {
                 id: CommentId(*id),
                 body: format!("comment {id}"),
                 updated_at: UpdatedAt::new("t1"),
+                origin: None,
             })
             .collect(),
     };
@@ -1063,9 +1065,13 @@ fn removing_an_issue_drops_it_from_every_read() {
         .unwrap();
     assert_eq!(cache.list_summaries().unwrap().len(), 2);
 
+    let before = cache.revision().unwrap();
     cache.remove_issue(IssueNumber(13)).unwrap();
+    let removed = cache.revision().unwrap();
+    assert_ne!(removed, before, "list readers must notice the removal");
     // Removing what is already gone is not an error.
     cache.remove_issue(IssueNumber(13)).unwrap();
+    assert_eq!(cache.revision().unwrap(), removed);
 
     assert!(cache.load_entry(IssueNumber(13)).is_none());
     let numbers: Vec<u64> = cache

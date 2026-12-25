@@ -12,6 +12,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -55,7 +56,7 @@ test.describe("Issue preview placement", () => {
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
   });
 
-  test("Active cards show all three live tails without selecting their terminals", async ({ page }, info) => {
+  test("Running rows show their live tail while pointed at, without selecting their terminals", async ({ page }, info) => {
     // Match the Issue controls fixture's viewport and fixed window height.
     await page.setViewportSize({ width: 1600, height: 1100 });
     if (!liveUrl) await installEmbeddedRoutes(page);
@@ -75,6 +76,8 @@ test.describe("Issue preview placement", () => {
     });
     for (let index = 0; index < 3; index += 1) {
       const output = outputs.nth(index);
+      await expect(output.locator("pre"), "the output is not always on the list (FR-034)").toBeHidden();
+      await output.hover();
       await expect(output.locator("pre")).toHaveText(`agent ${index + 1} first\n  second\n<third>`);
       await expect(output).toHaveAttribute("aria-label", /Read-only/);
       await expect(output.locator("pre")).toBeInViewport({ ratio: 1 });
@@ -99,6 +102,7 @@ test.describe("Issue preview placement", () => {
     await expect(outputs.nth(2).locator("pre")).toHaveText("agent 3 first\n  second\n<third>");
     await expect(search).toBeFocused();
     await page.screenshot({ path: info.outputPath("active-live-tails.png") });
+    await outputs.first().hover();
     await outputs.first().locator("pre").click();
     await page.keyboard.type("no input");
     expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
@@ -115,7 +119,7 @@ test.describe("Issue preview placement", () => {
     await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
     await page.evaluate(() => window.__emitAgentOutput("SIMULTANEOUS LIVE OUTPUT"));
     await expect(preview).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre')).toContainText("SIMULTANEOUS LIVE OUTPUT");
+    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview')).toContainText("SIMULTANEOUS LIVE OUTPUT");
     await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
     await page.evaluate(() => window.__emitAgentOutput("HIDDEN AGENT LIVE PREVIEW"));
     await expect(preview).toContainText("HIDDEN AGENT LIVE PREVIEW");
@@ -259,9 +263,9 @@ test.describe("Issue preview placement", () => {
 
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     const detail = page.locator(".knowledge-detail-pane");
-    await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in Works. Use Focus window to view the agent output.");
+    await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in Monitor. Use Focus window to view the agent output.");
     await detail.locator('[data-action="focus-surface-window"]').click();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
@@ -285,14 +289,14 @@ test.describe("Issue preview placement", () => {
     const detail = page.locator(".knowledge-detail-pane");
     await expect(row.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(detail.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
-    await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in Works");
+    await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in Monitor");
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
 
     for (let repeat = 0; repeat < 2; repeat += 1) {
       await detail.locator('[data-action="focus-surface-window"]').click();
       await expect(page.locator('.works-terminal[data-window-id="tab-issue::agent-preview-2"] .xterm')).toBeVisible();
       await expect(page.locator(".work-row")).toHaveCount(3);
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     }
     expect(await page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "undock_agent_window"))).toEqual([]);
@@ -332,7 +336,7 @@ test.describe("Issue preview placement", () => {
       .filter(message => message.kind === "undock_agent_window").map(message => message.id)))
       .toEqual(["tab-issue::agent-preview", "tab-issue::agent-preview"]);
     await page.evaluate(() => window.__patchWindow("tab-issue::issue-1", { preset: "issue" }));
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(pair.locator('[data-action="focus-surface-window"]')).toBeVisible();
   });
@@ -381,7 +385,7 @@ test.describe("Issue preview placement", () => {
 
     // Model a backend session removal; fixed surfaces no longer close runtimes.
     await page.evaluate(() => window.__removeFixtureWindow("tab-issue::agent-preview-2"));
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
     await page.locator('[data-issue-view="list"]').click();
     await openIssueOutput(page);
@@ -524,7 +528,7 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
 
     // SPEC #3885 T-005 / FR-012: the row keeps the Issue ↔ agent link as a
     // "Shown in Works" face with no second input face for the PTY.
@@ -533,7 +537,7 @@ test.describe("Issue preview placement", () => {
     );
     await expect(face).toHaveCount(1);
     await expect(face).toHaveClass(/is-in-agents/);
-    await expect(face).toContainText("Shown in Works");
+    await expect(face).toContainText("Shown in Monitor");
     await expect(face.locator(".terminal-root")).toHaveCount(0);
     await expect(face.locator("[data-action='windowize-issue-preview']")).toHaveCount(0);
     await expect(
@@ -608,6 +612,7 @@ test.describe("Issue preview placement", () => {
     );
 
     // Clicking the status row is not a selection gesture.
+    await first.hover();
     await first.locator(".issue-card-output-text").click();
     await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
       "data-issue-number",
@@ -742,10 +747,10 @@ test.describe("Issue preview placement", () => {
     );
     await expect(agentWindow).toBeAttached();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair).toBeVisible();
     await expect(pair).toHaveClass(/is-in-agents/);
-    await expect(pair.locator(".issue-split-placeholder")).toContainText("Shown in Works");
+    await expect(pair.locator(".issue-split-placeholder")).toContainText("Shown in Monitor");
     await expect(pair.locator(".terminal-root")).toHaveCount(0);
     await expect(pair.locator("[data-action='focus-surface-window']")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(3);
@@ -785,7 +790,7 @@ test.describe("Issue preview placement", () => {
 });
 
 async function openIssueOutput(page: Page) {
-  await page.locator('.op-rail__surface[data-surface="issues"]').click();
+  await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
   // #5321: the read-only mirror opens only after an explicit card selection.
   if (!await page.locator(".surface-knowledge .knowledge-detail-pane").isVisible()) {
     await page.locator(".surface-knowledge .knowledge-row[data-issue-number='3671'] .knowledge-row-select").click();

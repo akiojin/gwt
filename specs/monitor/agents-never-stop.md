@@ -2,8 +2,8 @@
 id: agents-never-stop
 title: "実装エージェントを止めない — queue に入れたものは必ず実行でき、依頼・再起動・更新・その他の操作で止まらない"
 area: monitor
-version: 1
-revision: 3
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -87,6 +87,7 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 - **FR-002**: gwt が自分で解決できる理由（再起動、更新、フレーク、枠待ち、lease 待ち、記帳の不一致）では、窓を止めない。gwt の側で処理し、担当に blocked を宣言させない。
 - **FR-003**: 自動で解決できないものだけを、1 度だけ人に届ける。届けるときは、何をすればよいかを 1 つ添える。同じ理由で窓を繰り返し止めない。
 - **FR-004**: 常駐 PM の手動復旧の記録（`issue.monitor.recovery.record`）は、canonical detached PM Worktree、登録済みの Host Session 台帳、同一プロジェクトの照合によって、producing binding の無い常駐 PM にも認める。同じ Session が同じ復旧 ID と内容で再送した場合は、同じ Board 記録を返す。acknowledged 以外は、外側も失敗として返す。（Issue #7340）
+- **FR-005**: 1 つの Issue の起動が短時間に上限（300 秒に 5 回）まで繰り返された場合、その Issue だけを needs_human に送り、以後その Issue を自動で起動しない。自動運転そのものは止めず、他の Issue の実行と起動を続ける。#4804 の受け入れ条件 3 のうち「Monitor が自分で停止する」部分は、この要件で置き換える。needs_human を立てる部分は変えない。
 
 ## 受け入れ基準
 
@@ -95,7 +96,7 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 - AC-3: 自動更新の適用は、稼働中の窓を作業途中で失わない（区切りを待つか、適用後に AC-2 で再開する）。更新待ちが無期限に残らない
 - AC-4: 必須 CI の単発失敗は、gwt が失敗 job の 1 回 rerun を自動で行ってから判定する。同じ head・同じ失敗で複数世代が blocked を繰り返さない
 - AC-5: 検証 lease の待ちで窓が止まらない。他プロジェクトを含めて FIFO の公平性があり、失敗した先頭 job が待ち行列を塞がず、再投入で順番を失わない。待ち時間の上限と、その間の窓の状態が観測できる
-- AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない
+- AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない（v3 r1 で読み替え、2026-12-25：担当の登録がある自律モードでは、枠と窓は手順なしに片付くが、次の担当は PM が割当で決める。specs/core/scheduler.md FR-014。それまで課題は投入待ちに残る）
 - AC-7: 残作業 0 の Issue を Monitor が繰り返し起動しない
 - AC-8: 進捗の無い窓（一定時間 activity 無し、Board 投稿無し）を gwt が検出し、本人へ再開指示を届けるか、理由を needs_human に 1 件だけ出す。idle 窓にも指示が届く
 - AC-9: provider の capacity/rate limit で新しい窓または作業途中の窓が止まったままにならない。別 provider への切替か、待機と自動再開が行われる
@@ -106,6 +107,8 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 - AC-12: 親 SPEC が OPEN で実行可能な未完 tasks と未達 AC が残る slice を正規精算した後、Monitor は PM の pane.close / stop / requeue / launch_now なしに、同じ owner の fresh 後継 generation を通常 admission 経由で一度だけ起動する。前任 Work の要約・次 AC / 最小 Plan を後継の入力に渡し、後継は現行 SPEC を再確認する。Completed の権限は再利用しない。全 tasks/AC 完了、CLOSED、hold、他 owner、生存中の producing holder、読取不能な前提は継続させない。再scan・prefs再読込・再起動で重複起動しない。7日実測と親 AC-10 の証明は別に残す。
 
 - AC-13: 正規 issue.monitor.wait の成功 receipt 後、同じ owner/session/generation の有効 wait は期限または明示解除まで後続 writer によって失われず、正当な長い待機は Stop/継続へ一貫して反映される。正常保持・期限/明示解除・競合 writer・正当長 wait・stale/foreign 拒否を対照検証し、raw state 手編集や Done Work 書換を回復手段にしない（B3、PM 8b0171d0）。
+
+- AC-14: ある Issue の起動が上限まで繰り返されると、その Issue は needs_human になり、gwt を再起動しても自動では起動されない。その間も自動運転は ON のままで、他の Issue は起動できる。
 
 ### Issue #6690: delivered rows and failure state
 
@@ -140,5 +143,7 @@ AC-13 is proven by the existing canonical native/model/Stop/fallback contrasts a
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#8526）：意味変更。AC-6 を、成果が原因の失敗は PM が次の担当を決める裁定（specs/core/scheduler.md FR-014）に合わせて読み替えた。
+- v2 r1（2026-12-24、#4804）：意味変更。起動の繰り返しが上限に達したとき、自動運転の全体ではなく、その Issue だけを止める規則を FR-005・AC-14 に追加した。
 - v1 r3（2026-12-08、#8149）：機能要件を FR-001〜FR-004 として起こした（原典に FR 形式の記述が無く、「振る舞い」の中心原則と機能要件の節の記述から起こした起草時の案。意味は足していない）。
 - v1 r1（2026-12-03）：Issue #5876 から移行（初版）。移行対象は本文の spec artifact のみで、plan／tasks artifact は移行していない。

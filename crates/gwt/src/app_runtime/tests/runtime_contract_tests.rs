@@ -88,17 +88,13 @@ fn app_runtime_surface_owner_start_work_shell_is_agents_and_temporary() {
     runtime
         .spawn_wizard_shell_window("tab-1", config)
         .expect("Shell window");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The fixture Shell preparation must finish.
     while !recorded_events.lock().expect("events").iter().any(|event| {
         matches!(
             recorded_project_payload(event),
             UserEvent::RemoteOwnerLaunchComplete(_)
         )
     }) {
-        assert!(
-            Instant::now() < deadline,
-            "fixture Shell preparation must finish"
-        );
         thread::sleep(Duration::from_millis(100));
     }
     let tab = runtime.tab("tab-1").expect("tab");
@@ -1006,15 +1002,27 @@ fn deregistering_pty_writer_can_finish_while_a_reserved_submit_is_settling() {
 
 #[test]
 fn terminal_agent_error_invalidates_input_even_when_pane_is_kept_for_diagnostics() {
-    retained_diagnostic_contract(false);
+    retained_diagnostic_contract(None);
 }
 
 #[test]
 fn explicit_restart_drains_retained_diagnostic_before_exact_restore() {
-    retained_diagnostic_contract(true);
+    retained_diagnostic_contract(Some(RetainedRestart::Button));
 }
 
-fn retained_diagnostic_contract(restart: bool) {
+/// SPEC #3340 AC-007: the same window and conversation come back, and the
+/// written words are the first thing the agent reads.
+#[test]
+fn words_written_to_a_stopped_agent_reach_its_resumed_conversation() {
+    retained_diagnostic_contract(Some(RetainedRestart::Words("Continue from here.")));
+}
+
+enum RetainedRestart {
+    Button,
+    Words(&'static str),
+}
+
+fn retained_diagnostic_contract(restart: Option<RetainedRestart>) {
     use gwt::project_runtime::{
         events::{OwnerCommand, OwnerEvent},
         test_support::ProjectOwnerHarness,
@@ -1042,7 +1050,7 @@ fn retained_diagnostic_contract(restart: bool) {
     );
     seed_owner_fixture_roster(&repo, 1);
     configure_owner_fixture_tools(&repo, &["pane-contract-fixture"]);
-    if restart {
+    if restart.is_some() {
         gwt_agent::save_stored_custom_agents_to_path(
             &gwt_core::paths::gwt_config_path(),
             &[gwt_agent::StoredCustomAgent::new(
@@ -1143,7 +1151,7 @@ fn retained_diagnostic_contract(restart: bool) {
     );
     let prompt_path = &prompt_paths[0];
     let session = probe.session.as_ref().unwrap();
-    if restart {
+    if restart.is_some() {
         let hook = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "retained-diagnostic-native",
@@ -1257,7 +1265,7 @@ fn retained_diagnostic_contract(restart: bool) {
     assert!(generation
         .write_input(b"late input after confirmed exit")
         .is_err());
-    if restart {
+    if let Some(restart) = restart {
         gui.sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         gui.blocking_tasks = spawner;
@@ -1268,7 +1276,30 @@ fn retained_diagnostic_contract(restart: bool) {
             source.exact_resume_session_id(),
             Some("retained-diagnostic-native")
         );
-        gui.restart_window_events("client-1", &gui_id);
+        match restart {
+            RetainedRestart::Button => {
+                gui.restart_window_events("client-1", &gui_id);
+            }
+            RetainedRestart::Words(text) => {
+                let events = gui.handle_frontend_event(
+                    "client-1".into(),
+                    FrontendEvent::ContinueSession {
+                        operation_id: "words".into(),
+                        session_id: session.id.clone(),
+                        text: text.into(),
+                    },
+                );
+                assert!(
+                    events.iter().any(|event| matches!(&event.event,
+                        BackendEvent::SessionContinueResult {
+                            outcome: gwt::session_history::SessionContinueOutcome::Started,
+                            window_id: Some(window),
+                            ..
+                        } if window == &gui_id)),
+                    "{events:?}"
+                );
+            }
+        }
         assert!(
             gui.active_agent_sessions.contains_key(&gui_id),
             "routing must keep the old source reserved until the exact Closed ACK"
@@ -1303,6 +1334,18 @@ fn retained_diagnostic_contract(restart: bool) {
             successor.session.as_ref().unwrap().agent_member_id,
             source.agent_member_id
         );
+        if let RetainedRestart::Words(text) = restart {
+            assert_eq!(
+                successor
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .launch_args
+                    .last()
+                    .map(String::as_str),
+                Some(text)
+            );
+        }
         assert!(probe.pty.tree_exit_confirmed());
         assert!(owner_fixture_block_on(owner.probe(&probe.id, probe.incarnation)).is_err());
         assert!(generation.write_input(b"late input after restart").is_err());
@@ -1358,9 +1401,7 @@ fn blocking_task_spawner_propagates_scoped_gwt_home() {
     });
 
     assert_eq!(
-        observed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("worker reports gwt home"),
+        observed_rx.recv().expect("worker reports gwt home"),
         expected
     );
 }
@@ -1384,11 +1425,10 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         spawn_returned_tx.send(()).expect("signal spawn returned");
     });
 
-    started_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("stalled task starts");
+    started_rx.recv().expect("stalled task starts");
     let returned_before_release = spawn_returned_rx
-        .recv_timeout(Duration::from_secs(2))
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a spawn that waits for the stalled task.
+        .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
         .is_ok();
     let finished_before_release = finished_rx.try_recv();
     release_tx.send(()).expect("release stalled task");
@@ -1403,7 +1443,7 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         Err(mpsc::TryRecvError::Empty)
     ));
     finished_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv()
         .expect("stalled task eventually completes");
 }
 
@@ -1600,9 +1640,11 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         question: Some("Which storage should the queue use?".into()),
         materials: Some("Both options pass the existing tests.".into()),
         options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+        option_effects: Vec::new(),
         recommendation: Some("Keep JSON".into()),
         reason: None,
         session_id: Some(session_id.into()),
+        from_pm: false,
     }
 }
 

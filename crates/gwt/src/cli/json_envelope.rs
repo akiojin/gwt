@@ -4,13 +4,18 @@ use gwt_agent::session::GWT_SESSION_ID_ENV;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::pm_registry::messages::{
+    PmMessageFilter, PM_MESSAGE_MAX_PAGE, PM_MESSAGE_REPLY_TIMEOUT_RANGE,
+    PM_MESSAGE_REPLY_TIMEOUT_SECS,
+};
 use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 
+use super::pm_overall::OverallPmCommand;
 use super::{
     memory::MemoryAddCommand, perf::PerfCommand, workflow::WorkflowBypassMode, ActionsCommand,
-    CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand,
-    IndexCommand, IndexScope, IssueCommand, IssueLabelAction, MemoryCommand, PaneCommand,
-    PrCommand, SearchCommand, SkillStateAction, WorkflowCommand, WorkspaceCommand,
+    CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HandoverCommand,
+    HookCommand, IndexCommand, IndexScope, IssueCommand, IssueLabelAction, MemoryCommand,
+    PaneCommand, PrCommand, SearchCommand, SkillStateAction, WorkflowCommand, WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -136,6 +141,19 @@ pub(super) fn dispatch_input<E: CliEnv>(
     let operation = parsed.operation.clone();
     let declared_block = parsed.declared_block;
     let requested_project_root = parsed.requested_project_root;
+    if let Some(message) =
+        super::hook::workflow_policy::operation_denial(&operation, env.repo_path())
+    {
+        let payload = serde_json::json!({
+            "ok": false, "operation": operation, "exit_code": 2,
+            "error_category": "permission", "error_code": "PERMISSION_DENIED", "error": message,
+        });
+        if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+            return report_undelivered_response(env, prog, &operation, &error);
+        }
+        let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
+        return 2;
+    }
     // SPEC #3700 FR-002 / Issue #4145 AC-1: every JSON-envelope operation
     // funnels through here, so one timer covers the whole `op` stream. The
     // collector is fail-open and is only installed by the `gwtd` binary, so
@@ -251,7 +269,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
                     &operation,
                 );
                 match operation.as_str() {
-                    "issue.view" | "issue.monitor.status" => payload["kind"] = "issue".into(),
+                    "issue.view" | "scheduler.status" => payload["kind"] = "issue".into(),
                     "pr.view" | "pr.list" => payload["kind"] = "pull_request".into(),
                     _ => {}
                 }
@@ -522,7 +540,7 @@ fn report_operation_refusal(operation: &str, error: &str, requested_project_root
 /// A `project_root` that resolves no repository identity still produces a
 /// perfectly working store — just an isolated one, keyed by path, that no
 /// running gwt opened under a different path will ever read. The PM lost half a
-/// day to exactly that: `issue.monitor.priority.move` answered `ok: true` and
+/// day to exactly that: `scheduler.priority.move` answered `ok: true` and
 /// read the new order straight back, from a store nothing else was using. The
 /// envelope now carries the store's hash, its directory, and whether the hash
 /// came from a repository identity, so the caller can assert on the landing
@@ -639,8 +657,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             "stdin must contain a JSON envelope".to_string(),
         ));
     }
-    let envelope: Envelope =
+    let mut envelope: Envelope =
         serde_json::from_str(input).map_err(|err| CliParseError::InvalidJson(err.to_string()))?;
+    envelope.operation = super::operation_catalog::present_name(&envelope.operation).into_owned();
     if envelope.schema_version != 1 {
         return Err(CliParseError::InvalidJson(
             "schema_version must be 1".to_string(),
@@ -649,6 +668,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
     let params = params_object(&envelope.params)?;
     let recording = param_audit::Recording::start();
     let command = match envelope.operation.as_str() {
+        "agent.registry.restore_closed_history" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreClosedHistory)
+        }
         "agent.registry.restore_schema3" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema3)
@@ -775,7 +798,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "workspace.projection_prune" | "workspace.projection-prune" => {
             CliCommand::Workspace(WorkspaceCommand::ProjectionPrune {
-                dry_run: optional_bool(params, "dry_run")?.unwrap_or(false),
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 ids: optional_string_vec(params, "ids")?,
             })
         }
@@ -786,12 +809,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "workspace.project_prune" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "manifest_hash"],
+                &["dry_run", "manifest_hash", "ids"],
                 "workspace.project_prune",
             )?;
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 manifest_hash: optional_string(params, "manifest_hash")?,
+                ids: optional_string_vec(params, "ids")?,
             })
         }
         "workspace.work_repair" => {
@@ -840,8 +864,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "board.show" => board_show(params)?,
         "board.post" => board_post(params)?,
         "board.sync" => {
-            reject_unknown_params(params, &[], "board.sync")?;
-            CliCommand::Board(BoardCommand::Sync)
+            reject_unknown_params(params, &["retry"], "board.sync")?;
+            CliCommand::Board(BoardCommand::Sync {
+                retry: optional_bool(params, "retry")?.unwrap_or(false),
+            })
         }
         "board.config.show" | "board.config-show" => {
             CliCommand::Board(crate::cli::board::BoardCommand::ConfigShow)
@@ -965,11 +991,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             body: required_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
             owner_check: issue_owner_check(params)?,
+            theme_check: issue_theme_check(params)?,
         }),
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
             title: optional_string(params, "title")?,
-            body: optional_string(params, "body")?,
+            body: issue_body_edit(params)?,
+            expected_body_version: optional_string(params, "expected_body_version")?,
             // Absent or `null` means "leave labels alone"; only an explicit
             // empty array clears them.
             labels: lookup(params, "labels")
@@ -999,7 +1027,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -1008,7 +1036,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             number: required_u64(params, "number")?,
             body: required_string(params, "body")?,
         }),
-        "issue.monitor.review_verdict" | "issue.monitor.review-verdict" => {
+        "scheduler.review_verdict" | "scheduler.review-verdict" => {
             CliCommand::Issue(IssueCommand::MonitorReviewVerdict {
                 issue_number: required_u64(params, "issue_number")?,
                 reviewed_sha: required_string(params, "reviewed_sha")?,
@@ -1016,7 +1044,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 evidence_review_token: optional_string(params, "evidence_review_token")?,
             })
         }
-        "issue.monitor.review_merged_evidence" => {
+        "scheduler.review_merged_evidence" => {
             CliCommand::Issue(IssueCommand::MonitorReviewMergedEvidence {
                 issue_number: required_u64(params, "issue_number")?,
                 pr_number: required_u64(params, "pr_number")?,
@@ -1068,10 +1096,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "update.settings.status" => CliCommand::Update(super::UpdateCommand::SettingsStatus {
             project_root: optional_path(params, "project_root")?,
         }),
-        "issue.monitor.status" => CliCommand::Issue(IssueCommand::MonitorStatus {
+        "scheduler.status" => CliCommand::Issue(IssueCommand::MonitorStatus {
             project_root: optional_path(params, "project_root")?,
         }),
-        "issue.monitor.recovery.record" => {
+        "scheduler.recovery.record" => {
             let number = required_u64(params, "number")?;
             let recovery_id = required_string(params, "recovery_id")?;
             let body = required_string(params, "body")?;
@@ -1116,17 +1144,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 }),
             })
         }
-        "issue.monitor.questions" => CliCommand::Issue(IssueCommand::MonitorQuestions {
+        "scheduler.questions" => CliCommand::Issue(IssueCommand::MonitorQuestions {
             project_root: optional_path(params, "project_root")?,
         }),
-        "issue.monitor.question.answer" | "issue.monitor.question-answer" => {
+        "scheduler.question.answer" | "scheduler.question-answer" => {
             CliCommand::Issue(IssueCommand::MonitorQuestionAnswer {
                 project_root: optional_path(params, "project_root")?,
                 handoff_id: required_string(params, "handoff_id")?,
                 answer: required_string(params, "answer")?,
             })
         }
-        "issue.monitor.priority.move" | "issue.monitor.priority-move" => {
+        "scheduler.priority.move" | "scheduler.priority-move" => {
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
                 reason: lookup(params, "reason")
                     .map(|_| required_string(params, "reason"))
@@ -1139,7 +1167,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 position: issue_monitor_priority_position(params)?,
             })
         }
-        "issue.monitor.launch_now" | "issue.monitor.launch-now" => {
+        "scheduler.launch_now" | "scheduler.launch-now" => {
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
                 expected_queue_order: lookup(params, "expected_queue_order")
                     .map(|_| required_u64_vec(params, "expected_queue_order"))
@@ -1159,19 +1187,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
             })
         }
-        "issue.monitor.stop" => CliCommand::Issue(IssueCommand::MonitorStop {
-            project_root: optional_path(params, "project_root")?,
-            number: required_u64(params, "number")?,
-            // FR-031: an unexplained stop is not auditable.
-            reason: required_string(params, "reason")?,
-            remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
-            // Which identity components are required is a property of the live
-            // launch, not of the request shape, so the state layer decides.
-            claim_id: optional_string(params, "claim_id")?,
-            delivery_id: optional_string(params, "delivery_id")?,
-            window_id: optional_string(params, "window_id")?,
-        }),
-        "issue.monitor.failover" => CliCommand::Issue(IssueCommand::MonitorFailover {
+        "scheduler.stop" => CliCommand::Issue(parse_monitor_stop(params)?),
+        "scheduler.failover" => CliCommand::Issue(IssueCommand::MonitorFailover {
             project_root: optional_path(params, "project_root")?,
             number: required_u64(params, "number")?,
             reason: required_string(params, "reason")?,
@@ -1179,19 +1196,19 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             delivery_id: optional_string(params, "delivery_id")?,
             window_id: optional_string(params, "window_id")?,
         }),
-        "issue.monitor.requeue" => CliCommand::Issue(IssueCommand::MonitorRequeue {
+        "scheduler.requeue" => CliCommand::Issue(IssueCommand::MonitorRequeue {
             project_root: optional_path(params, "project_root")?,
             number: required_u64(params, "number")?,
             // An unexplained release of a recorded failure is not auditable.
             reason: required_string(params, "reason")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
         }),
-        "issue.monitor.quota_hold.list" | "issue.monitor.quota-hold.list" => {
+        "scheduler.quota_hold.list" | "scheduler.quota-hold.list" => {
             CliCommand::Issue(IssueCommand::MonitorQuotaHoldList {
                 project_root: optional_path(params, "project_root")?,
             })
         }
-        "issue.monitor.release_idle" | "issue.monitor.release-idle" => {
+        "scheduler.release_idle" | "scheduler.release-idle" => {
             CliCommand::Issue(IssueCommand::MonitorReleaseIdle {
                 project_root: optional_path(params, "project_root")?,
                 // Issue #4084 AC-5: no `number` means every idle row.
@@ -1199,10 +1216,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(false),
             })
         }
-        "issue.monitor.reconcile" => CliCommand::Issue(IssueCommand::MonitorReconcile {
+        "scheduler.reconcile" => CliCommand::Issue(IssueCommand::MonitorReconcile {
             project_root: optional_path(params, "project_root")?,
         }),
-        "issue.monitor.quota_hold.clear" | "issue.monitor.quota-hold.clear" => {
+        "scheduler.quota_hold.clear" | "scheduler.quota-hold.clear" => {
             CliCommand::Issue(IssueCommand::MonitorQuotaHoldClear {
                 project_root: optional_path(params, "project_root")?,
                 provider: required_string(params, "provider")?,
@@ -1210,7 +1227,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reason: required_string(params, "reason")?,
             })
         }
-        "issue.monitor.verification.declare" => {
+        "scheduler.verification.declare" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Assignment {
@@ -1233,7 +1250,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .collect(),
             })
         }
-        "issue.monitor.wait" => {
+        "scheduler.wait" => {
             let clear = optional_bool(params, "clear")?.unwrap_or(false);
             let (reason, resume_condition) = if clear {
                 (
@@ -1255,7 +1272,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 clear,
             })
         }
-        "issue.monitor.wait.invalidate" | "issue.monitor.wait-invalidate" => {
+        "scheduler.wait.invalidate" | "scheduler.wait-invalidate" => {
             CliCommand::Issue(IssueCommand::MonitorWaitInvalidate {
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
@@ -1264,7 +1281,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 by: optional_string(params, "by")?,
             })
         }
-        "issue.monitor.priority.set" | "issue.monitor.priority-set" => {
+        "scheduler.priority.set" | "scheduler.priority-set" => {
             CliCommand::Issue(IssueCommand::MonitorPrioritySet {
                 reason: lookup(params, "reason")
                     .map(|_| required_string(params, "reason"))
@@ -1276,17 +1293,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 issue_numbers: required_u64_vec(params, "issue_numbers")?,
             })
         }
-        "issue.monitor.assignment.read" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+        "scheduler.assignment.read" => CliCommand::Issue(IssueCommand::MonitorAssignment {
             project_root: optional_path(params, "project_root")?,
             action: crate::assignment_scope::AssignmentScopeAction::Read,
         }),
-        "issue.monitor.assignment.release" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+        "scheduler.assignment.release" => CliCommand::Issue(IssueCommand::MonitorAssignment {
             project_root: optional_path(params, "project_root")?,
             action: crate::assignment_scope::AssignmentScopeAction::Release {
                 reservation_id: required_string(params, "reservation_id")?,
             },
         }),
-        "issue.monitor.assignment.set_scope" => {
+        "scheduler.assignment.set_scope" => {
             // Both lists replace the saved ones, so leaving one out must not
             // silently clear it.
             let list =
@@ -1301,11 +1318,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 },
             })
         }
-        "issue.monitor.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
+        "scheduler.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentSwitchAction::Read { request_id: None },
         }),
-        "issue.monitor.switch.request" => {
+        "scheduler.switch.request" => {
             use crate::issue_monitor::AgentSwitchDisposition;
             let disposition = lookup(params, "disposition")
                 .map(|value| serde_json::from_value(value.clone()))
@@ -1341,13 +1358,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 },
             })
         }
-        "issue.monitor.switch.cancel" => CliCommand::Issue(IssueCommand::MonitorSwitch {
+        "scheduler.switch.cancel" => CliCommand::Issue(IssueCommand::MonitorSwitch {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentSwitchAction::Cancel {
                 operation_id: required_string(params, "operation_id")?,
             },
         }),
-        "issue.monitor.switch.ack" => CliCommand::Issue(IssueCommand::MonitorSwitchAck {
+        "scheduler.switch.ack" => CliCommand::Issue(IssueCommand::MonitorSwitchAck {
             operation_id: required_string(params, "operation_id")?,
             head: required_string(params, "head")?,
             work_id: required_string(params, "work_id")?,
@@ -1359,11 +1376,56 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     CliParseError::InvalidJson(format!("resume_condition: {error}"))
                 })?,
         }),
-        "issue.monitor.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+        "scheduler.start_gate.read" => {
+            reject_unknown_params(params, &["project_root"], envelope.operation.as_str())?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::Read,
+            })
+        }
+        "scheduler.first_order.propose" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "order"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: required_string(params, "order")?,
+                },
+            })
+        }
+        "scheduler.outside_issue.ask" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "issue_number", "summary"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::AskAboutOutsideIssue {
+                    issue_number: required_u64(params, "issue_number")?,
+                    summary: required_string(params, "summary")?,
+                },
+            })
+        }
+        "scheduler.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Read,
         }),
-        "issue.monitor.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+        "scheduler.schedule.assign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentScheduleAction::Assign {
+                issue_number: required_u64(params, "issue_number")?,
+                member_id: required_string(params, "agent_member_id")?,
+                settings: work_settings_change(params)?,
+                expected_roster_revision: required_u64(params, "expected_roster_revision")?,
+                expected_queue_revision: required_string(params, "expected_queue_revision")?,
+                expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
+            },
+        }),
+        "scheduler.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Reassign {
                 issue_number: required_u64(params, "issue_number")?,
@@ -1374,21 +1436,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
             },
         }),
-        "issue.monitor.queue.adopt" => CliCommand::Issue(IssueCommand::MonitorQueueAdopt {
+        "scheduler.queue.adopt" => CliCommand::Issue(IssueCommand::MonitorQueueAdopt {
             project_root: optional_path(params, "project_root")?,
             terminal: required_string(params, "terminal")?,
         }),
-        "issue.monitor.queue.list" => CliCommand::Issue(IssueCommand::MonitorQueueList {
+        "scheduler.queue.list" => CliCommand::Issue(IssueCommand::MonitorQueueList {
             project_root: optional_path(params, "project_root")?,
             terminal: optional_string(params, "terminal")?,
         }),
-        "issue.monitor.queue.push" => CliCommand::Issue(IssueCommand::MonitorQueuePush {
+        "scheduler.queue.push" => CliCommand::Issue(IssueCommand::MonitorQueuePush {
             project_root: optional_path(params, "project_root")?,
             issue_numbers: required_u64_vec(params, "numbers")?,
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
+            agent_member_id: optional_string(params, "agent_member_id")?,
+            settings: work_settings_change(params)?,
         }),
-        "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
+        "scheduler.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
             expected_queue_order: lookup(params, "expected_queue_order")
                 .map(|_| required_u64_vec(params, "expected_queue_order"))
@@ -1396,7 +1460,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             issue_numbers: required_u64_vec(params, "numbers")?,
             all_terminals: optional_bool(params, "all_terminals")?.unwrap_or(false),
         }),
-        "issue.monitor.queue.move" => CliCommand::Issue(IssueCommand::MonitorQueueMove {
+        "scheduler.queue.move" => CliCommand::Issue(IssueCommand::MonitorQueueMove {
             project_root: optional_path(params, "project_root")?,
             expected_queue_order: lookup(params, "expected_queue_order")
                 .map(|_| required_u64_vec(params, "expected_queue_order"))
@@ -1404,27 +1468,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             number: required_u64(params, "number")?,
             position: required_usize(params, "position")?,
         }),
-        "issue.monitor.queue.auto_refill" => {
-            CliCommand::Issue(IssueCommand::MonitorQueueAutoRefill {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                enabled: optional_bool(params, "enabled")?
-                    .ok_or(CliParseError::MissingFlag("enabled"))?,
-                limit: required_usize(params, "limit")?,
-            })
-        }
-        "issue.monitor.queue.urgent_limit" => {
-            CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                limit: required_usize(params, "limit")?,
-            })
-        }
-        "issue.monitor.queue.demote" => CliCommand::Issue(IssueCommand::MonitorQueueDemote {
+        "scheduler.queue.demote" => CliCommand::Issue(IssueCommand::MonitorQueueDemote {
             project_root: optional_path(params, "project_root")?,
             expected_urgent_queue_token: lookup(params, "expected_urgent_queue_token")
                 .map(|_| required_string(params, "expected_urgent_queue_token"))
@@ -1455,7 +1499,43 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 &envelope.params,
             )?)
         }
-        "issue.monitor.config.set" | "issue.monitor.config-set" => {
+        "agent.backend.delete"
+        | "agent.backend.list"
+        | "agent.custom.delete"
+        | "agent.custom.list"
+        | "agent.tool.auto_update.set"
+        | "agent.tool.list"
+        | "agent.tool.maintain"
+        | "metrics.landed"
+        | "pm.loop_interval.set"
+        | "pm.theme.delete"
+        | "project.clone"
+        | "project.environment_set.read"
+        | "project.environment_set.set"
+        | "repository.labels"
+        | "repository.search"
+        | "settings.agent_resource.set"
+        | "settings.autostart.read"
+        | "settings.autostart.set"
+        | "settings.board_auth.read"
+        | "settings.board_provider.set"
+        | "settings.machine.read"
+        | "settings.machine.set"
+        | "settings.notifications.read"
+        | "settings.notifications.set"
+        | "settings.system.read"
+        | "settings.system.set"
+        | "update.apply_when_idle"
+        | "update.auto_apply.cancel"
+        | "update.download"
+        | "update.download.cancel"
+        | "update.restart_impact"
+        | "usage.claude_account.set"
+        | "usage.refresh" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::HostOperation(super::host_operation::parse(&envelope.operation, params)?)
+        }
+        "scheduler.config.set" | "scheduler.config-set" => {
             let expected_config_token = lookup(params, "expected_config_token")
                 .map(|_| required_string(params, "expected_config_token"))
                 .transpose()?;
@@ -1526,49 +1606,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
-        "issue.monitor.tiers" => CliCommand::Issue(IssueCommand::MonitorTiers {
+        "scheduler.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
-        "issue.monitor.tiers.set" => {
-            let auto = optional_bool(params, "auto")?.ok_or(CliParseError::MissingFlag("auto"))?;
-            let tiers = lookup(params, "tiers")
-                .map(|value| {
-                    serde_json::from_value::<Vec<Vec<crate::IssueMonitorLaunchProfile>>>(
-                        value.clone(),
-                    )
-                })
-                .transpose()
-                .map_err(|error| {
-                    CliParseError::InvalidJson(format!(
-                        "tiers must be an array of profile arrays: {error}"
-                    ))
-                })?;
-            CliCommand::Issue(IssueCommand::MonitorTiersSet {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                auto,
-                tiers,
-            })
-        }
-        "issue.monitor.tier.set" => {
-            let tier = u8::try_from(required_u64(params, "tier")?).map_err(|_| {
-                CliParseError::InvalidJson("tier must fit in an unsigned byte".to_string())
-            })?;
-            CliCommand::Issue(IssueCommand::MonitorTierSet {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                number: required_u64(params, "number")?,
-                tier,
-            })
-        }
-        "issue.monitor.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
-            project_root: optional_path(params, "project_root")?,
-        }),
-        "issue.monitor.profiles.set" | "issue.monitor.profiles-set" => {
+        "scheduler.profiles.set" | "scheduler.profiles-set" => {
             if lookup(params, "usage_threshold_percent").is_some() {
                 return Err(CliParseError::InvalidJson(
                     "usage_threshold_percent is retired because usage percentages no longer control launch selection; omit this parameter"
@@ -1857,6 +1898,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?
                 .unwrap_or(IndexScope::All),
         }),
+        "handover.read" => {
+            reject_unknown_params(params, &["session", "before"], "handover.read")?;
+            CliCommand::Handover(HandoverCommand::Read {
+                session: optional_string(params, "session")?,
+                before: optional_string(params, "before")?,
+            })
+        }
+        "handover.save" => {
+            let parts = ["decisions", "disputes", "state", "unfinished"];
+            reject_unknown_params(params, &parts, "handover.save")?;
+            CliCommand::Handover(HandoverCommand::Save(crate::conversation_move::Notes {
+                decisions: required_string(params, "decisions")?,
+                disputes: optional_string(params, "disputes")?.unwrap_or_default(),
+                state: required_string(params, "state")?,
+                unfinished: required_string(params, "unfinished")?,
+            }))
+        }
         "diagnostics.cpu" => CliCommand::Diagnostics(DiagnosticsCommand::Cpu { json: true }),
         "daemon.start" => CliCommand::Daemon(DaemonCommand::Start {
             startup_intent: match optional_string(params, "startup_intent")?.as_deref() {
@@ -1870,6 +1928,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
+        "daemon.stop_seats" => CliCommand::Daemon(DaemonCommand::StopSeats),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
             hook_register_codex_trust(params)?
@@ -1880,7 +1939,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" => {
+        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -2328,11 +2387,64 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                         "must be a canonical hyphenated UUID exactly as reported by pm.message.send",
                 }),
             };
+            let replaces = optional_message_id(params, "replaces")?;
+            if replaces.is_some() && replaces == operation_id {
+                return Err(CliParseError::InvalidJson(
+                    "a message cannot replace itself; omit operation_id to send a new one".into(),
+                ));
+            }
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
                 id: required_string(params, "id")?,
                 text: required_string(params, "text")?,
                 operation_id,
+                reply_timeout_secs: message_reply_timeout(params)?,
+                replaces,
+            })
+        }
+        "pm.message.read" => {
+            reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;
+            let limit = optional_usize(params, "limit")?.unwrap_or(20);
+            if !(1..=PM_MESSAGE_MAX_PAGE).contains(&limit) {
+                return Err(CliParseError::InvalidJson(format!(
+                    "limit must be 1 to {PM_MESSAGE_MAX_PAGE}"
+                )));
+            }
+            let filter = match lookup(params, "state") {
+                None => PmMessageFilter::All,
+                Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+                    CliParseError::InvalidJson(
+                        "state must be all, undelivered, awaiting_reply or overdue".into(),
+                    )
+                })?,
+            };
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageRead {
+                operation_id: optional_message_id(params, "operation_id")?,
+                filter,
+                limit,
+            })
+        }
+        "pm.message.reply" => {
+            reject_unknown_params(params, &["operation_id", "outcome", "reason"], "pm.message.reply")?;
+            let outcome = serde_json::from_value(Value::String(required_string(params, "outcome")?))
+                .map_err(|_| {
+                    CliParseError::InvalidJson(
+                        "outcome must be accepted, refused or completed".into(),
+                    )
+                })?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageReply {
+                operation_id: optional_message_id(params, "operation_id")?
+                    .ok_or(CliParseError::MissingFlag("operation_id"))?,
+                outcome,
+                reason: optional_string(params, "reason")?,
+            })
+        }
+        "pm.message.cancel" => {
+            reject_unknown_params(params, &["operation_id", "reason"], "pm.message.cancel")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageCancel {
+                operation_id: optional_message_id(params, "operation_id")?
+                    .ok_or(CliParseError::MissingFlag("operation_id"))?,
+                reason: required_string(params, "reason")?,
             })
         }
         "project.execution.status" => {
@@ -2368,6 +2480,63 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .validate()
                 .map_err(|error| CliParseError::InvalidJson(error.into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRead { selector })
+        }
+        "pm.request_tasks.sync" => {
+            reject_unknown_params(params, &[], "pm.request_tasks.sync")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksSync)
+        }
+        "pm.request_tasks.request_change" => {
+            reject_unknown_params(
+                params,
+                &["item", "seen", "action"],
+                "pm.request_tasks.request_change",
+            )?;
+            let request: crate::cli::pm::SharedChangeRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRequestChange {
+                request: Box::new(request),
+            })
+        }
+        "pm.shared_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.shared_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
+        "pm.team_question" => {
+            reject_unknown_params(params, &[], "pm.team_question")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestion)
+        }
+        "pm.team_question.change" => {
+            reject_unknown_params(params, &["action"], "pm.team_question.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestionChange {
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
+        "pm.team_work" => {
+            reject_unknown_params(params, &[], "pm.team_work")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWork)
+        }
+        "pm.team_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.team_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
         }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
@@ -2415,6 +2584,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "pm.plan.status" => {
             reject_unknown_params(params, &[], "pm.plan.status")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::PlanStatus)
+        }
+        "pm.plan.receipts" => {
+            reject_unknown_params(params, &["before_revision", "limit"], "pm.plan.receipts")?;
+            let limit = optional_usize(params, "limit")?.unwrap_or(50);
+            if !(1..=crate::pm_planning::MAX_RECEIPT_PAGE).contains(&limit) {
+                return Err(CliParseError::InvalidJson(format!(
+                    "limit must be 1 to {}",
+                    crate::pm_planning::MAX_RECEIPT_PAGE
+                )));
+            }
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: optional_u64(params, "before_revision")?,
+                limit,
+            })
         }
         "pm.plan.apply" => {
             reject_unknown_params(
@@ -2552,6 +2735,21 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &[], "pm.theme.list")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::ThemeList)
         }
+        "pm.theme.link" => {
+            reject_unknown_params(params, &["theme", "issue", "from"], "pm.theme.link")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeLink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+                from: optional_u64(params, "from")?,
+            })
+        }
+        "pm.theme.unlink" => {
+            reject_unknown_params(params, &["theme", "issue"], "pm.theme.unlink")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeUnlink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),
@@ -2600,6 +2798,61 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             project_root: optional_string(params, "project_root")?,
             session_id: optional_string(params, "session_id")?,
         }),
+        "pm.projects" => {
+            reject_unknown_params(params, &[], "pm.projects")?;
+            overall_pm(OverallPmCommand::Projects)
+        }
+        "pm.overall.status" => {
+            reject_unknown_params(params, &[], "pm.overall.status")?;
+            overall_pm(OverallPmCommand::Status)
+        }
+        "pm.overall.set" => {
+            reject_unknown_params(params, &["enabled"], "pm.overall.set")?;
+            overall_pm(OverallPmCommand::Set {
+                enabled: optional_bool(params, "enabled")?
+                    .ok_or(CliParseError::MissingFlag("enabled"))?,
+            })
+        }
+        "pm.forward" => {
+            reject_unknown_params(params, &["projects", "messages"], "pm.forward")?;
+            overall_pm(OverallPmCommand::Forward {
+                messages: optional_string_vec(params, "messages")?,
+                projects: forward_targets(params)?,
+            })
+        }
+        "pm.forward.offer" => {
+            reject_unknown_params(params, &["projects", "messages"], "pm.forward.offer")?;
+            overall_pm(OverallPmCommand::Offer {
+                messages: optional_string_vec(params, "messages")?,
+                projects: optional_string_vec(params, "projects")?,
+            })
+        }
+        "pm.conversation.list" => {
+            reject_unknown_params(
+                params,
+                &["project", "before", "limit"],
+                "pm.conversation.list",
+            )?;
+            overall_pm(OverallPmCommand::Conversation {
+                project: optional_string(params, "project")?,
+                before: optional_string(params, "before")?,
+                limit: optional_u64(params, "limit")?,
+            })
+        }
+        "pm.summary.set" => {
+            reject_unknown_params(params, &["text", "theme"], "pm.summary.set")?;
+            overall_pm(OverallPmCommand::Summary {
+                theme: optional_u64(params, "theme")?,
+                text: required_string(params, "text")?,
+            })
+        }
+        "pm.outcome.report" => {
+            reject_unknown_params(params, &["text", "messages"], "pm.outcome.report")?;
+            overall_pm(OverallPmCommand::Outcome {
+                messages: optional_string_vec(params, "messages")?,
+                text: required_string(params, "text")?,
+            })
+        }
         "workflow.bypass" => CliCommand::Workflow(WorkflowCommand::Bypass {
             mode: WorkflowBypassMode::parse(&required_string(params, "mode")?).ok_or(
                 CliParseError::InvalidValue {
@@ -2647,6 +2900,61 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         requested_project_root,
         declared_block,
     })
+}
+
+/// `projects` of `pm.forward`: `["<project>"]`, or
+/// `[{"project":…,"part":…}]` when the message is about several.
+fn forward_targets(
+    params: &Map<String, Value>,
+) -> Result<Vec<(String, Option<String>)>, CliParseError> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Target {
+        Project(String),
+        Part {
+            project: String,
+            part: Option<String>,
+        },
+    }
+    let targets: Vec<Target> = serde_json::from_value(
+        lookup(params, "projects")
+            .cloned()
+            .ok_or(CliParseError::MissingFlag("projects"))?,
+    )
+    .map_err(|error| CliParseError::InvalidJson(format!("invalid projects: {error}")))?;
+    Ok(targets
+        .into_iter()
+        .map(|target| match target {
+            Target::Project(project) => (project, None),
+            Target::Part { project, part } => (project, part),
+        })
+        .collect())
+}
+
+fn overall_pm(command: OverallPmCommand) -> CliCommand {
+    CliCommand::Pm(crate::cli::pm::PmCommand::Overall(command))
+}
+
+fn issue_body_edit(
+    params: &Map<String, Value>,
+) -> Result<Option<super::IssueBodyEdit>, CliParseError> {
+    let whole = optional_string(params, "body")?.map(super::IssueBodyEdit::Whole);
+    let Some(passage) = lookup(params, "body_replace").filter(|value| !value.is_null()) else {
+        return Ok(whole);
+    };
+    let text = |key| passage.get(key).and_then(Value::as_str);
+    match (text("old"), text("new")) {
+        (Some(old), Some(new)) if whole.is_none() && !old.is_empty() => {
+            Ok(Some(super::IssueBodyEdit::Passage {
+                old: old.to_string(),
+                new: new.to_string(),
+            }))
+        }
+        _ => Err(CliParseError::InvalidValue {
+            flag: "body_replace",
+            reason: "pass {\"old\": \"<text now in the body>\", \"new\": \"<text instead>\"}, without body",
+        }),
+    }
 }
 
 fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -2787,9 +3095,24 @@ fn required_nonempty_workspace_reopen_string(
 fn board_show(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
     reject_unknown_params(
         params,
-        &["workspace", "all", "limit", "unresolved", "unread"],
+        &[
+            "workspace",
+            "all",
+            "limit",
+            "unresolved",
+            "unread",
+            "discussion",
+            "owner",
+        ],
         "board.show",
     )?;
+    if optional_bool(params, "discussion")?.unwrap_or(false) {
+        reject_unknown_params(params, &["discussion", "owner"], "board.show discussion")?;
+        return Ok(CliCommand::Board(BoardCommand::ShowDiscussion {
+            owner: optional_string(params, "owner")?,
+        }));
+    }
+    reject_key(params, "owner", "board.show owner needs discussion:true")?;
     if optional_bool(params, "unread")?.unwrap_or(false) {
         reject_unknown_params(params, &["unread", "limit"], "board.show unread")?;
         return Ok(CliCommand::Board(BoardCommand::ShowUnread {
@@ -2842,6 +3165,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
         targets: optional_string_vec(params, "targets")?,
         mentions: optional_string_vec(params, "mentions")?,
         resolves: optional_string_or_string_vec(params, "resolves")?,
+        discussion: lookup(params, "discussion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
+            })
+            .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
@@ -2886,12 +3215,14 @@ fn issue_spec_create(params: &Map<String, Value>) -> Result<CliCommand, CliParse
             title: required_string(params, "title")?,
             body: required_json_or_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
+            theme_check: issue_theme_check(params)?,
         }));
     }
     Ok(CliCommand::Issue(IssueCommand::SpecCreateBody {
         title: required_string(params, "title")?,
         body: required_string(params, "body")?,
         labels: optional_string_vec(params, "labels")?,
+        theme_check: issue_theme_check(params)?,
     }))
 }
 
@@ -2913,6 +3244,7 @@ fn decision_operation(
                     "question",
                     "materials",
                     "options",
+                    "option_effects",
                     "recommendation",
                     "reason",
                 ],
@@ -2925,9 +3257,11 @@ fn decision_operation(
                 question: optional_string(params, "question")?,
                 materials: optional_string(params, "materials")?,
                 options: optional_string_vec(params, "options")?,
+                option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
                 session_id: None,
+                from_pm: false,
             }))
         }
         "decision.list" => {
@@ -2955,6 +3289,21 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.withdraw" => {
+            reject_unknown_params(params, &["id", "gone", "subject", "reason"], operation)?;
+            let gone = required_string(params, "gone")?;
+            DecisionCommand::Withdraw {
+                id: required_string(params, "id")?,
+                gone: gwt_core::decision_queue::GonePremise::parse(&gone).ok_or_else(|| {
+                    CliParseError::InvalidJson(format!(
+                        "params.gone must be {}",
+                        gwt_core::decision_queue::GonePremise::NAMES
+                    ))
+                })?,
+                subject: required_string(params, "subject")?,
+                reason: required_string(params, "reason")?,
             }
         }
         _ => {
@@ -3312,6 +3661,23 @@ fn issue_owner_check(
     Ok(Some(evidence))
 }
 
+fn issue_theme_check(
+    params: &Map<String, Value>,
+) -> Result<Option<crate::themes::IssueThemeCheck>, CliParseError> {
+    let Some(value) = lookup(params, "theme_check").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let check: crate::themes::IssueThemeCheck =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            CliParseError::InvalidJson(format!(
+                "invalid theme_check: {error}. {}",
+                crate::themes::THEME_CHECK_RECOVERY
+            ))
+        })?;
+    check.validate().map_err(CliParseError::InvalidJson)?;
+    Ok(Some(check))
+}
+
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {
     Ok(optional_string(params, "agent_session")?
         .or_else(|| gwt_core::env::var(GWT_SESSION_ID_ENV).ok())
@@ -3407,6 +3773,46 @@ fn optional_path(
 /// Only for operations where ignoring an unrecognised key would change what
 /// the caller believes it authorized — a mistyped `project_root` that silently
 /// falls back to the process cwd is exactly the failure #3524 recorded.
+/// A `pm.message.send` operation id, exactly as it was reported.
+fn optional_message_id(
+    params: &Map<String, Value>,
+    key: &'static str,
+) -> Result<Option<String>, CliParseError> {
+    match lookup(params, key) {
+        None => Ok(None),
+        Some(Value::String(id))
+            if uuid::Uuid::parse_str(id)
+                .is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
+        {
+            Ok(Some(id.clone()))
+        }
+        Some(_) => Err(CliParseError::InvalidValue {
+            flag: key,
+            reason: "must be a canonical hyphenated UUID exactly as reported by pm.message.send",
+        }),
+    }
+}
+
+/// `reply_required` asks for a reply within the default time;
+/// `reply_timeout_seconds` asks for one within its own.
+fn message_reply_timeout(params: &Map<String, Value>) -> Result<Option<u64>, CliParseError> {
+    let required = optional_bool(params, "reply_required")?;
+    match optional_u64(params, "reply_timeout_seconds")? {
+        Some(_) if required == Some(false) => Err(CliParseError::InvalidJson(
+            "reply_timeout_seconds needs a required reply".into(),
+        )),
+        Some(seconds) if !PM_MESSAGE_REPLY_TIMEOUT_RANGE.contains(&seconds) => {
+            Err(CliParseError::InvalidJson(format!(
+                "reply_timeout_seconds must be {} to {}",
+                PM_MESSAGE_REPLY_TIMEOUT_RANGE.start(),
+                PM_MESSAGE_REPLY_TIMEOUT_RANGE.end()
+            )))
+        }
+        Some(seconds) => Ok(Some(seconds)),
+        None => Ok((required == Some(true)).then_some(PM_MESSAGE_REPLY_TIMEOUT_SECS)),
+    }
+}
+
 fn reject_unknown_params(
     params: &Map<String, Value>,
     allowed: &[&str],
@@ -3478,6 +3884,19 @@ fn optional_u64(
         Value::Null => Ok(None),
         _ => Err(CliParseError::InvalidJson(format!("{key} must be a u64"))),
     }
+}
+
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
+fn work_settings_change(
+    params: &Map<String, Value>,
+) -> Result<crate::issue_monitor::IssueWorkSettingsChange, CliParseError> {
+    let change = ["kind", "level", "reasoning", "tool"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
+        .collect::<Map<_, _>>();
+    serde_json::from_value(Value::Object(change)).map_err(|error| {
+        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+    })
 }
 
 fn optional_usize(
@@ -3614,6 +4033,41 @@ fn optional_update_drain_control(
             )
         }),
     }
+}
+
+fn parse_monitor_stop(params: &Map<String, Value>) -> Result<IssueCommand, CliParseError> {
+    let project_root = optional_path(params, "project_root")?;
+    let number = required_u64(params, "number")?;
+    // FR-031: an unexplained stop is not auditable.
+    let reason = required_string(params, "reason")?;
+    if optional_bool(params, "wait_for_save")?.unwrap_or(false) {
+        // The seat is found and proven by its Issue, and keeps its slot until
+        // its work is saved, so what an immediate stop names has no meaning.
+        for key in ["claim_id", "delivery_id", "window_id", "remove_from_queue"] {
+            if lookup(params, key).is_some_and(|value| !value.is_null()) {
+                return Err(CliParseError::InvalidValue {
+                    flag: "wait_for_save",
+                    reason: "pass number and reason only; the launch identity and remove_from_queue belong to an immediate stop",
+                });
+            }
+        }
+        return Ok(IssueCommand::MonitorStopAfterSave {
+            project_root,
+            number,
+            reason,
+        });
+    }
+    Ok(IssueCommand::MonitorStop {
+        project_root,
+        number,
+        reason,
+        remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
+        // Which identity components are required is a property of the live
+        // launch, not of the request shape, so the state layer decides.
+        claim_id: optional_string(params, "claim_id")?,
+        delivery_id: optional_string(params, "delivery_id")?,
+        window_id: optional_string(params, "window_id")?,
+    })
 }
 
 fn optional_bool(
@@ -3898,6 +4352,47 @@ mod tests {
         .to_string()
     }
 
+    /// The hook sees a command line. An operation that reaches gwtd another way
+    /// meets the same refusal, before anything runs.
+    #[test]
+    fn gwtd_refuses_what_the_calling_session_may_not_run() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut call = |operation: &str, params: Value| -> (i32, Value) {
+            env.stdout.clear();
+            env.stderr.clear();
+            env.stdin = envelope(operation, params);
+            let code = super::dispatch(&mut env, "gwtd");
+            (code, serde_json::from_slice(&env.stdout).unwrap())
+        };
+        let create = json!({"title":"t","body":"b"});
+
+        {
+            let _review =
+                ScopedEnvOverride::set(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV, "1");
+            let (code, reply) = call("pr.comment", json!({"number":1,"body":"b"}));
+            assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+            assert!(reply["error"].as_str().unwrap().contains("`pr.comment`"));
+            let (_, reply) = call("execution.status", json!({}));
+            assert_ne!(reply["error_category"], "permission", "{reply}");
+        }
+
+        let _pm = ScopedEnvOverride::set(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV, temp.path());
+        let (code, reply) = call("issue.create", create.clone());
+        assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+        assert!(reply["error"].as_str().unwrap().contains("issue.spec.list"));
+        call("issue.spec.list", json!({}));
+        let (code, reply) = call("issue.create", create);
+        assert_eq!(code, 0, "{reply}");
+    }
+
     #[test]
     fn pm_delegated_operation_executes_authorized_cleanup_dry_run() {
         use gwt_core::pm_authorization::{self, OperationIntent};
@@ -4162,7 +4657,7 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let mut env = TestEnv::new(repo);
         env.stdin = envelope(
-            "issue.monitor.queue.move",
+            "scheduler.queue.move",
             json!({
                 "number":42, "position":0, "expected_queue_order":[42]
             }),
@@ -4174,7 +4669,7 @@ mod tests {
         assert!(reply["error"]
             .as_str()
             .unwrap()
-            .starts_with("network error: queue_order changed"));
+            .starts_with("queue_order changed"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
@@ -5545,14 +6040,14 @@ mod tests {
         // Fail before store recording, so this test does not mutate its process-global cell.
         let requested = temp.path().join("project-b");
         let mut env = TestEnv::new(caller);
-        env.stdin = envelope("issue.monitor.status", json!({"project_root": requested}));
+        env.stdin = envelope("scheduler.status", json!({"project_root": requested}));
         assert_ne!(super::dispatch(&mut env, "gwtd"), 0);
         let rows = gwt_core::error_ledger::list_since(None).unwrap();
         let refusal = rows
             .iter()
             .find(|row| {
                 row.kind == gwt_core::error_ledger::ErrorKind::OperationRefusal
-                    && row.message.contains("issue.monitor.status")
+                    && row.message.contains("scheduler.status")
             })
             .expect("operation refusal");
         assert_eq!(refusal.scope, gwt_core::error_ledger::ErrorScope::Project);
@@ -5623,7 +6118,7 @@ mod tests {
             }),
         ] {
             let mut env = TestEnv::new(project_root.clone());
-            env.stdin = envelope("issue.monitor.config.set", params);
+            env.stdin = envelope("scheduler.config.set", params);
 
             let code = super::dispatch(&mut env, "gwtd");
 
@@ -5631,7 +6126,7 @@ mod tests {
             let stdout = String::from_utf8(env.stdout).expect("stdout utf8");
             let payload: Value = serde_json::from_str(stdout.trim()).expect("error envelope JSON");
             assert_eq!(payload["ok"], json!(false));
-            assert_eq!(payload["operation"], json!("issue.monitor.config.set"));
+            assert_eq!(payload["operation"], json!("scheduler.config.set"));
             assert_eq!(payload["exit_code"], json!(1));
             assert!(payload["error"]
                 .as_str()
@@ -5691,7 +6186,7 @@ mod tests {
 
         let mut env = TestEnv::new(project_root.clone());
         env.stdin = envelope(
-            "issue.monitor.config.set",
+            "scheduler.config.set",
             json!({
                 "project_root": project_root.to_string_lossy(),
                 "enabled": true,
@@ -6264,7 +6759,11 @@ mod tests {
         ));
         assert!(matches!(
             ok("workspace.projection-prune", json!({})),
-            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { .. })
+            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { dry_run: true, .. })
+        ));
+        assert!(matches!(
+            ok("workspace.projection_prune", json!({"dry_run": false})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { dry_run: false, .. })
         ));
     }
 
@@ -6274,18 +6773,22 @@ mod tests {
             ok("workspace.project_prune", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: true,
-                manifest_hash: None
+                manifest_hash: None,
+                ..
             })
         ));
         assert!(matches!(
             ok("workspace.project_scan", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectScan)
         ));
-        assert!(
-            err("workspace.project_prune", json!({"ids": ["unexpected"]}))
-                .to_string()
-                .contains("ids")
-        );
+        assert!(err("workspace.project_prune", json!({"older_than": 1}))
+            .to_string()
+            .contains("older_than"));
+        assert!(matches!(
+            ok("workspace.project_prune", json!({"ids": ["0123456789abcdef"]})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune { ids, .. })
+                if ids == ["0123456789abcdef"]
+        ));
     }
 
     /// Issue #4465 AC-8: `workspace.work_prune` mutates durable Work state, so
@@ -6389,7 +6892,7 @@ mod tests {
     fn issue_monitor_review_verdict_parses() {
         // SPEC #3200 Option A: the review agent's verdict-report op.
         let cmd = ok(
-            "issue.monitor.review_verdict",
+            "scheduler.review_verdict",
             json!({
                 "issue_number": 42,
                 "reviewed_sha": "abc123",
@@ -6411,216 +6914,14 @@ mod tests {
         }
         // Missing the reviewed SHA is rejected.
         assert!(matches!(
-            err("issue.monitor.review_verdict", json!({"issue_number": 42})),
+            err("scheduler.review_verdict", json!({"issue_number": 42})),
             CliParseError::MissingFlag(_)
         ));
     }
 
-    // SPEC #3914 FR-011 / AC-8: the pool operations accept the shorthand
-    // `{"agent_id": ...}` profile; semantic validation (empty / duplicate /
-    // unknown agent / tag format / threshold range) lives in the handler.
-    #[test]
-    fn issue_monitor_tiers_operations_are_accepted() {
-        ok("issue.monitor.tiers", json!({}));
-        ok("issue.monitor.tiers.set", json!({"auto": true}));
-        ok(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
-        );
-        ok(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "expected_config_token": "observed-config"}),
-        );
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.tiers.set",
-                json!({"auto": true, "expected_config_token": invalid}),
-            );
-        }
-        ok("issue.monitor.tier.set", json!({"number":4774, "tier":1}));
-        ok(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":1, "expected_config_token":"observed-config"}),
-        );
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.tier.set",
-                json!({"number":4774, "tier":1, "expected_config_token":invalid}),
-            );
-        }
-        assert!(
-            !err("issue.monitor.tier.set", json!({"number":4774, "tier":256}))
-                .to_string()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn issue_monitor_tiers_set_refuses_stale_config_and_returns_saved_observation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
-        let mut env = TestEnv::new(repo);
-        let mut invoke = |operation, params| {
-            let CliCommand::Issue(command) = ok(operation, params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let observed: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let initial = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(observed["saved_config"], initial.config_observation());
-        assert_eq!(observed["config_token"], initial.config_token());
-        invoke("issue.monitor.tiers.set", json!({"auto": true})).unwrap();
-        let auto_token = crate::load_issue_monitor_prefs(&path)
-            .unwrap()
-            .config_token();
-        assert_ne!(auto_token, initial.config_token());
-        invoke(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
-        )
-        .unwrap();
-        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_ne!(changed.config_token(), auto_token);
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(
-            "issue.monitor.tiers.set",
-            json!({
-                "auto": false, "expected_config_token": observed["config_token"]
-            }),
-        )
-        .expect_err("stale tier configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let fresh: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let reply: Value = serde_json::from_str(
-            &invoke(
-                "issue.monitor.tiers.set",
-                json!({
-                    "auto": false, "expected_config_token": fresh["config_token"]
-                }),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert!(!saved.launch_auto);
-        assert!(
-            saved.launch_tiers.is_empty(),
-            "omitted tiers restore defaults"
-        );
-        assert_eq!(
-            saved.effect_authority_epoch,
-            changed.effect_authority_epoch + 1
-        );
-        assert_eq!(reply["auto"], false);
-        assert_eq!(reply["configured_tiers"], json!([]));
-        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        assert_ne!(reply["config_token"], fresh["config_token"]);
-    }
-
-    #[test]
-    fn issue_monitor_tier_set_refuses_unobserved_configuration() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.tier_overrides.insert(777, 1);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
-        let mut env = TestEnv::new(repo);
-        let mut invoke = |operation, params| {
-            let CliCommand::Issue(command) = ok(operation, params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let observed: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        invoke(
-            "issue.monitor.tiers.set",
-            json!({"auto":true, "tiers":[[{"agent_id":"claude"}],[{"agent_id":"codex"}]]}),
-        )
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":1, "expected_config_token":observed["config_token"]}),
-        )
-        .expect_err("unobserved tier configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
-        let fresh: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let reply: Value = serde_json::from_str(
-            &invoke(
-                "issue.monitor.tier.set",
-                json!({"number":4774, "tier":1, "expected_config_token":fresh["config_token"]}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(
-            saved.effect_authority_epoch,
-            changed.effect_authority_epoch + 1
-        );
-        assert_eq!(reply["tier_overrides"]["4774"], 1);
-        assert_eq!(reply["tier_overrides"]["777"], 1);
-        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        // Configuration CAS does not version overrides; merging stays monotonic.
-        invoke(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":0, "expected_config_token":fresh["config_token"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
-                .unwrap()
-                .tier_overrides[&4774],
-            1
-        );
-    }
-
     #[test]
     fn issue_monitor_profiles_set_accepts_only_nonblank_supplied_observation_guards() {
-        for operation in ["issue.monitor.profiles.set", "issue.monitor.profiles-set"] {
+        for operation in ["scheduler.profiles.set", "scheduler.profiles-set"] {
             ok(
                 operation,
                 json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":"observed-pool"}),
@@ -6656,7 +6957,7 @@ mod tests {
             crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
         };
         let observed: Value =
-            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+            serde_json::from_str(&invoke("scheduler.profiles", json!({})).unwrap()).unwrap();
         assert!(observed["profiles_token"]
             .as_str()
             .is_some_and(|token| !token.is_empty()));
@@ -6664,11 +6965,11 @@ mod tests {
         prefs.last_scan_at = Some("2026-10-23T00:00:00Z".into());
         crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
         let unrelated: Value =
-            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+            serde_json::from_str(&invoke("scheduler.profiles", json!({})).unwrap()).unwrap();
         assert_eq!(unrelated["profiles_token"], observed["profiles_token"]);
         let fresh: Value = serde_json::from_str(
             &invoke(
-                "issue.monitor.profiles.set",
+                "scheduler.profiles.set",
                 json!({"profiles":[{"agent_id":"codex", "model":"competing-model"}]}),
             )
             .unwrap(),
@@ -6677,18 +6978,15 @@ mod tests {
         assert_ne!(fresh["profiles_token"], observed["profiles_token"]);
         let before = std::fs::read(&path).unwrap();
         let error = invoke(
-            "issue.monitor.profiles.set",
+            "scheduler.profiles.set",
             json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":observed["profiles_token"]}),
         ).expect_err("a pool changed since observation must be refused");
-        assert!(
-            error.to_string().contains("issue.monitor.profiles"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("issue.monitor.profiles"), "{error}");
         assert!(error.to_string().contains("reconsider"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let changed = crate::load_issue_monitor_prefs(&path).unwrap();
         let reply: Value = serde_json::from_str(&invoke(
-            "issue.monitor.profiles-set",
+            "scheduler.profiles-set",
             json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":fresh["profiles_token"]}),
         ).unwrap()).unwrap();
         let saved = crate::load_issue_monitor_prefs(&path).unwrap();
@@ -6706,7 +7004,7 @@ mod tests {
         head_changed.launch_profile.as_mut().unwrap().model = Some("changed-head".into());
         crate::save_issue_monitor_prefs(&path, &head_changed).unwrap();
         let head: Value =
-            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+            serde_json::from_str(&invoke("scheduler.profiles", json!({})).unwrap()).unwrap();
         assert_eq!(head["launch_profiles"], reply["launch_profiles"]);
         assert_ne!(head["profiles_token"], reply["profiles_token"]);
     }
@@ -6714,11 +7012,11 @@ mod tests {
     #[test]
     fn issue_monitor_profiles_operations_parse_shorthand_profiles() {
         assert_eq!(
-            ok("issue.monitor.profiles", json!({})),
+            ok("scheduler.profiles", json!({})),
             CliCommand::Issue(IssueCommand::MonitorProfiles { project_root: None })
         );
         let parsed = ok(
-            "issue.monitor.profiles.set",
+            "scheduler.profiles.set",
             json!({
                 "profiles": [
                     {"agent_id": "codex"},
@@ -6764,19 +7062,19 @@ mod tests {
         );
 
         assert!(matches!(
-            err("issue.monitor.profiles.set", json!({})),
+            err("scheduler.profiles.set", json!({})),
             CliParseError::MissingFlag(_)
         ));
         assert!(matches!(
             err(
-                "issue.monitor.profiles.set",
+                "scheduler.profiles.set",
                 json!({"profiles": [{"model": "opus"}]})
             ),
             CliParseError::InvalidJson(_)
         ));
         for threshold in [json!(70), json!(null), json!("lots")] {
             let error = err(
-                "issue.monitor.profiles.set",
+                "scheduler.profiles.set",
                 json!({"profiles": [{"agent_id": "codex"}], "usage_threshold_percent": threshold}),
             );
             assert!(error.to_string().contains("retired"), "{error}");
@@ -6790,10 +7088,9 @@ mod tests {
             json!([" Server ", "server", "", "Tools"]),
             json!([]),
         ] {
-            let CliCommand::Issue(IssueCommand::MonitorConfigSet { allowed_labels, .. }) = ok(
-                "issue.monitor.config.set",
-                json!({"allowed_labels": labels}),
-            ) else {
+            let CliCommand::Issue(IssueCommand::MonitorConfigSet { allowed_labels, .. }) =
+                ok("scheduler.config.set", json!({"allowed_labels": labels}))
+            else {
                 panic!("expected config set");
             };
             assert_eq!(
@@ -6803,10 +7100,7 @@ mod tests {
         }
         for labels in [json!("Server"), json!([42])] {
             assert!(matches!(
-                err(
-                    "issue.monitor.config.set",
-                    json!({"allowed_labels": labels})
-                ),
+                err("scheduler.config.set", json!({"allowed_labels": labels})),
                 CliParseError::InvalidJson(_)
             ));
         }
@@ -6838,10 +7132,7 @@ mod tests {
             (json!([]), json!([])),
         ] {
             let mut env = TestEnv::new(repo.clone());
-            env.stdin = envelope(
-                "issue.monitor.config.set",
-                json!({"allowed_labels": labels}),
-            );
+            env.stdin = envelope("scheduler.config.set", json!({"allowed_labels": labels}));
             assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
             let saved = crate::load_issue_monitor_prefs(&path).expect("load prefs");
             assert!(saved.enabled && saved.autonomous_mode);
@@ -6863,7 +7154,7 @@ mod tests {
     fn issue_monitor_config_set_on_direction_reaches_handler_validation() {
         assert_eq!(
             ok(
-                "issue.monitor.config.set",
+                "scheduler.config.set",
                 json!({"enabled": true, "max_active": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -6880,7 +7171,7 @@ mod tests {
             })
         );
         assert_eq!(
-            ok("issue.monitor.config.set", json!({"autonomous_mode": true})),
+            ok("scheduler.config.set", json!({"autonomous_mode": true})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
                 expected_config_token: None,
                 allowed_labels: None,
@@ -6896,7 +7187,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.config.set",
+                "scheduler.config.set",
                 json!({"auto_close_merged_issues": false})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -6917,7 +7208,7 @@ mod tests {
 
     #[test]
     fn issue_monitor_config_set_guard_is_presence_aware() {
-        for operation in ["issue.monitor.config.set", "issue.monitor.config-set"] {
+        for operation in ["scheduler.config.set", "scheduler.config-set"] {
             ok(operation, json!({"max_active": 3}));
             let CliCommand::Issue(IssueCommand::MonitorConfigSet {
                 expected_config_token,
@@ -6941,7 +7232,7 @@ mod tests {
 
     #[test]
     fn issue_monitor_config_set_rejects_auto_apply_updates() {
-        for operation in ["issue.monitor.config.set", "issue.monitor.config-set"] {
+        for operation in ["scheduler.config.set", "scheduler.config-set"] {
             for enabled in [true, false] {
                 for params in [
                     json!({"auto_apply_updates": enabled}),
@@ -7034,6 +7325,53 @@ mod tests {
         ok("actions.release_policy.rollback", rollback);
     }
 
+    /// Issue #7518: the call is checked before gwt is contacted, and nobody
+    /// but the registered PM gets that far.
+    #[test]
+    fn host_operations_check_the_call_and_require_the_registered_pm() {
+        for (operation, params) in [
+            ("settings.system.set", json!({"language":"en"})),
+            ("usage.refresh", json!({})),
+            ("pm.theme.delete", json!({"number":12,"reason":"Finished"})),
+        ] {
+            assert!(matches!(
+                ok(operation, params),
+                CliCommand::HostOperation(_)
+            ));
+        }
+        for (operation, params) in [
+            ("pm.theme.delete", json!({"number":12})),
+            ("pm.theme.delete", json!({"number":12,"reason":" "})),
+            (
+                "pm.theme.delete",
+                json!({"number":12,"reason":"Finished","approved":true}),
+            ),
+            ("usage.refresh", json!({"reason":"not asked for"})),
+        ] {
+            err(operation, params);
+        }
+        for operation in crate::host_operations::TABLE {
+            assert_eq!(
+                crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                    operation.name
+                ),
+                operation.access == crate::host_operations::Access::Read,
+                "{}",
+                operation.name
+            );
+        }
+        let temp = tempfile::TempDir::new().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "implementation-agent",
+        );
+        let mut env = TestEnv::new(temp.path().to_path_buf());
+        env.stdin = envelope("settings.system.set", json!({"language":"en"}));
+        assert_ne!(super::dispatch(&mut env, "gwtd"), 0);
+        assert!(String::from_utf8_lossy(&env.stderr).contains("registered PM"));
+    }
+
     #[test]
     fn update_settings_status_is_read_only_and_does_not_write_config() {
         let temp = tempfile::TempDir::new().unwrap();
@@ -7073,12 +7411,9 @@ mod tests {
 
     #[test]
     fn agent_capacity_config_envelope_accepts_explicit_auto() {
+        let _ = ok("scheduler.config.set", json!({"max_active_mode": "auto"}));
         let _ = ok(
-            "issue.monitor.config.set",
-            json!({"max_active_mode": "auto"}),
-        );
-        let _ = ok(
-            "issue.monitor.config.set",
+            "scheduler.config.set",
             json!({"max_active_mode": "manual", "max_active": 4, "enabled": false}),
         );
         for params in [
@@ -7087,7 +7422,7 @@ mod tests {
             json!({"max_active_mode": "manual", "enabled": false}),
         ] {
             assert!(matches!(
-                err("issue.monitor.config.set", params),
+                err("scheduler.config.set", params),
                 CliParseError::InvalidJson(_)
             ));
         }
@@ -7098,7 +7433,7 @@ mod tests {
     #[test]
     fn issue_monitor_config_set_accepts_update_drain_alone() {
         assert_eq!(
-            ok("issue.monitor.config.set", json!({"update_drain": true})),
+            ok("scheduler.config.set", json!({"update_drain": true})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
                 expected_config_token: None,
                 allowed_labels: None,
@@ -7113,7 +7448,7 @@ mod tests {
             })
         );
         assert_eq!(
-            ok("issue.monitor.config.set", json!({"update_drain": false})),
+            ok("scheduler.config.set", json!({"update_drain": false})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
                 expected_config_token: None,
                 allowed_labels: None,
@@ -7128,7 +7463,7 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.config.set", json!({"update_drain": "yes"})),
+            err("scheduler.config.set", json!({"update_drain": "yes"})),
             CliParseError::InvalidJson(_)
         ));
     }
@@ -7136,10 +7471,7 @@ mod tests {
     #[test]
     fn issue_monitor_config_set_accepts_launch_agent_alone() {
         assert_eq!(
-            ok(
-                "issue.monitor.config.set",
-                json!({"launch_agent": "claude"})
-            ),
+            ok("scheduler.config.set", json!({"launch_agent": "claude"})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
                 expected_config_token: None,
                 allowed_labels: None,
@@ -7154,17 +7486,34 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.config.set", json!({})),
+            err("scheduler.config.set", json!({})),
             CliParseError::MissingFlag(
                 "allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"
             )
         ));
     }
 
+    /// Issue #8526: only a person or the PM queues an Issue and orders it.
+    #[test]
+    fn the_queue_neither_fills_itself_nor_bounds_urgent_work() {
+        for (operation, params) in [
+            (
+                "issue.monitor.queue.auto_refill",
+                json!({"enabled": true, "limit": 3}),
+            ),
+            ("issue.monitor.queue.urgent_limit", json!({"limit": 2})),
+        ] {
+            assert!(matches!(
+                err(operation, params),
+                CliParseError::UnknownSubcommand(_)
+            ));
+        }
+    }
+
     #[test]
     fn issue_monitor_queue_demote_guard_parses() {
         let CliCommand::Issue(IssueCommand::MonitorQueueDemote { .. }) = ok(
-            "issue.monitor.queue.demote",
+            "scheduler.queue.demote",
             json!({"number": 2, "expected_urgent_queue_token": "observed-urgent"}),
         ) else {
             panic!("demote command")
@@ -7178,130 +7527,10 @@ mod tests {
             json!(" "),
         ] {
             err(
-                "issue.monitor.queue.demote",
+                "scheduler.queue.demote",
                 json!({"number": 2, "expected_urgent_queue_token": invalid}),
             );
         }
-    }
-
-    #[test]
-    fn issue_monitor_queue_urgent_limit_config_guard_parses() {
-        let CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit { .. }) = ok(
-            "issue.monitor.queue.urgent_limit",
-            json!({"limit": 0, "expected_config_token": "observed-config"}),
-        ) else {
-            panic!("urgent limit command")
-        };
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.queue.urgent_limit",
-                json!({"limit": 0, "expected_config_token": invalid}),
-            );
-        }
-    }
-
-    #[test]
-    fn issue_monitor_queue_auto_refill_persists_without_changing_other_preferences() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("repo dir");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
-            &path,
-            &crate::IssueMonitorPrefs {
-                enabled: true,
-                priority_order: vec![7, 42],
-                ..Default::default()
-            },
-        )
-        .expect("seed prefs");
-        let mut env = TestEnv::new(repo);
-        let command = ok(
-            "issue.monitor.queue.auto_refill",
-            json!({"enabled": true, "limit": 0}),
-        );
-        let CliCommand::Issue(command) = command else {
-            panic!("issue command")
-        };
-        let mut out = String::new();
-        crate::cli::issue::run(&mut env, command, &mut out).expect("auto refill config");
-        let prefs = crate::load_issue_monitor_prefs(&path).expect("prefs");
-        let reply: Value = serde_json::from_str(&out).expect("auto refill reply");
-        assert!(prefs.terminal_queue_auto_refill);
-        assert_eq!(prefs.terminal_queue_auto_refill_limit, 3);
-        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill"], true);
-        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill_limit"], 3);
-        assert!(prefs.enabled);
-        assert_eq!(prefs.priority_order, vec![7, 42]);
-
-        let mut invoke = |params| {
-            let CliCommand::Issue(command) = ok("issue.monitor.queue.auto_refill", params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let token = prefs.config_token();
-        // An intervening writer changes only the observed refill limit.
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-            prefs.terminal_queue_auto_refill_limit = 4;
-            Ok(())
-        })
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(json!({
-            "enabled": false, "limit": 0, "expected_config_token": token
-        }))
-        .expect_err("stale refill configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let token = crate::load_issue_monitor_prefs(&path)
-            .unwrap()
-            .config_token();
-        let reply: Value = serde_json::from_str(
-            &invoke(json!({
-                "enabled": false, "limit": 0, "expected_config_token": token
-            }))
-            .expect("fresh observation must succeed"),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert!(!saved.terminal_queue_auto_refill);
-        assert_eq!(saved.terminal_queue_auto_refill_limit, 0);
-        assert!(saved.enabled);
-        assert_eq!(saved.priority_order, vec![7, 42]);
-        assert_eq!(reply["enabled"], false);
-        assert_eq!(reply["limit"], 0);
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        assert_ne!(reply["config_token"], token);
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.queue.auto_refill",
-                json!({"enabled": true, "limit": 3, "expected_config_token": invalid}),
-            );
-        }
-        let _ = err("issue.monitor.queue.auto_refill", json!({"enabled": true}));
-        let _ = err("issue.monitor.queue.auto_refill", json!({"limit": 3}));
     }
 
     // SPEC-3431 T-020 (FR-006): launch_now is the PM's launch instruction —
@@ -7310,7 +7539,7 @@ mod tests {
     #[test]
     fn issue_monitor_launch_now_parses() {
         assert_eq!(
-            ok("issue.monitor.launch_now", json!({"number": 42})),
+            ok("scheduler.launch_now", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
                 reservation_id: None,
                 agent_member_id: None,
@@ -7322,7 +7551,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.launch-now",
+                "scheduler.launch-now",
                 json!({"project_root": "/tmp/project", "number": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
@@ -7335,12 +7564,12 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.launch_now", json!({})),
+            err("scheduler.launch_now", json!({})),
             CliParseError::MissingFlag("number")
         ));
         assert_eq!(
             ok(
-                "issue.monitor.launch_now",
+                "scheduler.launch_now",
                 json!({"number": 7, "reservation_id": "r", "agent_member_id": "m"})
             ),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
@@ -7354,7 +7583,7 @@ mod tests {
         );
         // A blank nomination must not launch just anyone.
         for key in ["reservation_id", "agent_member_id"] {
-            let _ = err("issue.monitor.launch_now", json!({"number": 7, key: " "}));
+            let _ = err("scheduler.launch_now", json!({"number": 7, key: " "}));
         }
     }
 
@@ -7366,10 +7595,39 @@ mod tests {
     /// the parser — the parser cannot know, and guessing here would either
     /// reject valid stops or let an under-specified one through.
     #[test]
+    fn issue_monitor_stop_can_wait_for_the_save() {
+        assert!(matches!(
+            ok(
+                "scheduler.stop",
+                json!({"number": 42, "reason": "wrong plan", "wait_for_save": true}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStopAfterSave { number: 42, ref reason, .. })
+                if reason == "wrong plan"
+        ));
+        assert!(matches!(
+            ok(
+                "scheduler.stop",
+                json!({"number": 42, "reason": "now", "wait_for_save": false}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStop { .. })
+        ));
+        assert!(matches!(
+            err(
+                "scheduler.stop",
+                json!({"number": 42, "reason": "x", "wait_for_save": true, "window_id": "tab-1::agent-1"}),
+            ),
+            CliParseError::InvalidValue {
+                flag: "wait_for_save",
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn issue_monitor_stop_parses() {
         assert_eq!(
             ok(
-                "issue.monitor.stop",
+                "scheduler.stop",
                 json!({
                     "number": 42,
                     "reason": "provider rate limit",
@@ -7388,7 +7646,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.stop",
+                "scheduler.stop",
                 json!({
                     "project_root": "/tmp/project",
                     "number": 7,
@@ -7409,17 +7667,17 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.stop", json!({"reason": "x"})),
+            err("scheduler.stop", json!({"reason": "x"})),
             CliParseError::MissingFlag("number")
         ));
         // FR-031: an unexplained stop is not auditable, so the reason is not
         // optional even though every identity component is.
         assert!(matches!(
-            err("issue.monitor.stop", json!({"number": 42})),
+            err("scheduler.stop", json!({"number": 42})),
             CliParseError::MissingFlag("reason")
         ));
         assert!(matches!(
-            err("issue.monitor.stop", json!({"number": 42, "reason": "  "})),
+            err("scheduler.stop", json!({"number": 42, "reason": "  "})),
             CliParseError::MissingFlag("reason")
         ));
     }
@@ -7431,7 +7689,7 @@ mod tests {
     fn issue_monitor_failover_parses() {
         assert_eq!(
             ok(
-                "issue.monitor.failover",
+                "scheduler.failover",
                 json!({
                     "number": 3476,
                     "reason": "codex rate limit",
@@ -7449,11 +7707,11 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.failover", json!({"number": 42})),
+            err("scheduler.failover", json!({"number": 42})),
             CliParseError::MissingFlag("reason")
         ));
         assert!(matches!(
-            err("issue.monitor.failover", json!({"reason": "x"})),
+            err("scheduler.failover", json!({"reason": "x"})),
             CliParseError::MissingFlag("number")
         ));
     }
@@ -7471,7 +7729,7 @@ mod tests {
     fn issue_monitor_wait_parses() {
         assert_eq!(
             ok(
-                "issue.monitor.wait",
+                "scheduler.wait",
                 json!({
                     "reason": "host 排他の順番待ち",
                     "resume_condition": "#3791 の verify が完了する",
@@ -7487,7 +7745,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.wait",
+                "scheduler.wait",
                 json!({ "project_root": "/tmp/project", "number": 42, "clear": true })
             ),
             CliCommand::Issue(IssueCommand::MonitorWait {
@@ -7499,11 +7757,11 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.wait", json!({"resume_condition": "x"})),
+            err("scheduler.wait", json!({"resume_condition": "x"})),
             CliParseError::MissingFlag("reason")
         ));
         assert!(matches!(
-            err("issue.monitor.wait", json!({"reason": "x"})),
+            err("scheduler.wait", json!({"reason": "x"})),
             CliParseError::MissingFlag("resume_condition")
         ));
     }
@@ -7512,7 +7770,7 @@ mod tests {
     fn issue_7536_verification_declaration_requires_typed_assignments() {
         assert_eq!(
             ok(
-                "issue.monitor.verification.declare",
+                "scheduler.verification.declare",
                 json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM"}]})
             ),
             CliCommand::Issue(IssueCommand::MonitorVerificationDeclare {
@@ -7527,7 +7785,7 @@ mod tests {
             json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM","text":"caller supplied"}]}),
             json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM"}],"verifier":"extra"}),
         ] {
-            let _ = err("issue.monitor.verification.declare", params);
+            let _ = err("scheduler.verification.declare", params);
         }
     }
 
@@ -7538,7 +7796,7 @@ mod tests {
     fn issue_monitor_wait_invalidate_parses() {
         assert_eq!(
             ok(
-                "issue.monitor.wait.invalidate",
+                "scheduler.wait.invalidate",
                 json!({ "number": 42, "reason": "bootstrap build needs no lease" })
             ),
             CliCommand::Issue(IssueCommand::MonitorWaitInvalidate {
@@ -7550,7 +7808,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.wait.invalidate",
+                "scheduler.wait.invalidate",
                 json!({
                     "project_root": "/tmp/project",
                     "number": 42,
@@ -7566,11 +7824,11 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.wait.invalidate", json!({"reason": "x"})),
+            err("scheduler.wait.invalidate", json!({"reason": "x"})),
             CliParseError::MissingFlag("number")
         ));
         assert!(matches!(
-            err("issue.monitor.wait.invalidate", json!({"number": 42})),
+            err("scheduler.wait.invalidate", json!({"number": 42})),
             CliParseError::MissingFlag("reason")
         ));
     }
@@ -7581,12 +7839,12 @@ mod tests {
     #[test]
     fn issue_monitor_reconcile_parses_with_an_optional_project_scope() {
         assert_eq!(
-            ok("issue.monitor.reconcile", json!({})),
+            ok("scheduler.reconcile", json!({})),
             CliCommand::Issue(IssueCommand::MonitorReconcile { project_root: None })
         );
         assert_eq!(
             ok(
-                "issue.monitor.reconcile",
+                "scheduler.reconcile",
                 json!({"project_root": "/tmp/gwt-project"})
             ),
             CliCommand::Issue(IssueCommand::MonitorReconcile {
@@ -7600,12 +7858,12 @@ mod tests {
     #[test]
     fn issue_monitor_quota_hold_operations_parse() {
         assert_eq!(
-            ok("issue.monitor.quota_hold.list", json!({})),
+            ok("scheduler.quota_hold.list", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuotaHoldList { project_root: None })
         );
         assert_eq!(
             ok(
-                "issue.monitor.quota_hold.clear",
+                "scheduler.quota_hold.clear",
                 json!({"provider": "codex", "reason": "Codex is not rate limited"})
             ),
             CliCommand::Issue(IssueCommand::MonitorQuotaHoldClear {
@@ -7615,14 +7873,11 @@ mod tests {
             })
         );
         assert!(matches!(
-            err(
-                "issue.monitor.quota_hold.clear",
-                json!({"provider": "codex"})
-            ),
+            err("scheduler.quota_hold.clear", json!({"provider": "codex"})),
             CliParseError::MissingFlag("reason")
         ));
         assert!(matches!(
-            err("issue.monitor.quota_hold.clear", json!({"reason": "x"})),
+            err("scheduler.quota_hold.clear", json!({"reason": "x"})),
             CliParseError::MissingFlag("provider")
         ));
     }
@@ -7631,7 +7886,7 @@ mod tests {
     fn issue_monitor_requeue_parses() {
         assert_eq!(
             ok(
-                "issue.monitor.requeue",
+                "scheduler.requeue",
                 json!({
                     "number": 3624,
                     "reason": "manual recovery after the launch-fence outage",
@@ -7645,16 +7900,16 @@ mod tests {
             })
         );
         assert!(matches!(
-            err("issue.monitor.requeue", json!({"number": 42})),
+            err("scheduler.requeue", json!({"number": 42})),
             CliParseError::MissingFlag("reason")
         ));
         assert!(matches!(
-            err("issue.monitor.requeue", json!({"reason": "x"})),
+            err("scheduler.requeue", json!({"reason": "x"})),
             CliParseError::MissingFlag("number")
         ));
         assert!(matches!(
             ok(
-                "issue.monitor.requeue",
+                "scheduler.requeue",
                 json!({"number": 42, "reason": "explicit recovery", "force": true})
             ),
             CliCommand::Issue(IssueCommand::MonitorRequeue { force: true, .. })
@@ -7675,6 +7930,8 @@ mod tests {
                 id: "tab-1::agent-1".to_string(),
                 text: "please report status".to_string(),
                 operation_id: None,
+                reply_timeout_secs: None,
+                replaces: None,
             })
         );
         assert_ne!(
@@ -7765,17 +8022,79 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn pm_message_follow_up_operations_parse_and_bound_their_params() {
+        const ID: &str = "72fc3cd4-ad49-43e3-bf3d-d791357643c2";
+        let reply_limit = |extra: Value| {
+            let mut params = json!({"id": "agent", "text": "rebase"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            match parse(&envelope("pm.message.send", params)).map(|parsed| parsed.command) {
+                Ok(CliCommand::Pane(PaneCommand::PmSend {
+                    reply_timeout_secs, ..
+                })) => Some(reply_timeout_secs),
+                _ => None,
+            }
+        };
+        assert_eq!(reply_limit(json!({})), Some(None));
+        assert_eq!(
+            reply_limit(json!({"reply_required": true})),
+            Some(Some(900))
+        );
+        assert_eq!(
+            reply_limit(json!({"reply_timeout_seconds": 120})),
+            Some(Some(120))
+        );
+        for refused in [
+            json!({"reply_timeout_seconds": 1}),
+            json!({"reply_required": false, "reply_timeout_seconds": 120}),
+            json!({"replaces": "the last one"}),
+            json!({"operation_id": ID, "replaces": ID}),
+        ] {
+            assert_eq!(reply_limit(refused), None);
+        }
+
+        ok("pm.message.read", json!({"state": "overdue", "limit": 5}));
+        ok("pm.message.read", json!({"operation_id": ID}));
+        ok(
+            "pm.message.reply",
+            json!({"operation_id": ID, "outcome": "refused", "reason": "out of scope"}),
+        );
+        ok(
+            "pm.message.cancel",
+            json!({"operation_id": ID, "reason": "scope changed"}),
+        );
+        for (operation, params) in [
+            ("pm.message.read", json!({"state": "late"})),
+            ("pm.message.read", json!({"limit": 101})),
+            (
+                "pm.message.reply",
+                json!({"operation_id": ID, "outcome": "maybe"}),
+            ),
+            ("pm.message.reply", json!({"outcome": "accepted"})),
+            (
+                "pm.message.reply",
+                json!({"operation_id": ID, "outcome": "accepted", "session_id": "other"}),
+            ),
+            ("pm.message.cancel", json!({"operation_id": ID})),
+        ] {
+            assert!(parse(&envelope(operation, params)).is_err());
+        }
+    }
+
     /// Issue #3478 (AC-5/AC-9): the canonical operations a human uses to see
     /// and answer what an autonomous agent is waiting on.
     #[test]
     fn issue_monitor_question_operations_parse() {
         assert_eq!(
-            ok("issue.monitor.questions", json!({})),
+            ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
         );
         assert_eq!(
             ok(
-                "issue.monitor.question.answer",
+                "scheduler.question.answer",
                 json!({"handoff_id": "handoff-1", "answer": "Yes"})
             ),
             CliCommand::Issue(IssueCommand::MonitorQuestionAnswer {
@@ -7787,12 +8106,12 @@ mod tests {
         // An answer can never be attached to an unidentified parked question,
         // and an identified one can never be answered with nothing.
         assert!(matches!(
-            err("issue.monitor.question.answer", json!({"answer": "Yes"})),
+            err("scheduler.question.answer", json!({"answer": "Yes"})),
             CliParseError::MissingFlag(_)
         ));
         assert!(matches!(
             err(
-                "issue.monitor.question.answer",
+                "scheduler.question.answer",
                 json!({"handoff_id": "handoff-1"})
             ),
             CliParseError::MissingFlag(_)
@@ -7802,7 +8121,7 @@ mod tests {
     #[test]
     fn manual_recovery_record_uses_the_exact_board_delivery_path() {
         let command = ok(
-            "issue.monitor.recovery.record",
+            "scheduler.recovery.record",
             json!({
                 "number":5876, "recovery_id":"incident-a", "body":"停止窓を再投入した",
                 "recovered_at":"2026-10-20T10:00:00+09:00"
@@ -7824,7 +8143,7 @@ mod tests {
             json!({"number":5876,"recovery_id":"incident","body":"recovered","session_id":"fake"}),
         ] {
             params["recovered_at"] = json!("2026-10-20T01:00:00Z");
-            let _ = err("issue.monitor.recovery.record", params);
+            let _ = err("scheduler.recovery.record", params);
         }
     }
 
@@ -7832,17 +8151,17 @@ mod tests {
     fn issue_monitor_switch_operations_require_typed_self_acknowledgements() {
         // Issue #8951: both lists replace the saved ones, so neither is optional.
         let scope = json!({"reservation_id":"r","areas":["GUI"],"shared":[{"kind":"generated","path":"dist/app.js"}]});
-        let _ = ok("issue.monitor.assignment.set_scope", scope.clone());
+        let _ = ok("scheduler.assignment.set_scope", scope.clone());
         for key in ["reservation_id", "areas", "shared"] {
             let mut incomplete = scope.clone();
             incomplete.as_object_mut().unwrap().remove(key);
-            let _ = err("issue.monitor.assignment.set_scope", incomplete);
+            let _ = err("scheduler.assignment.set_scope", incomplete);
         }
 
-        let read = ok("issue.monitor.switch.read", json!({}));
+        let read = ok("scheduler.switch.read", json!({}));
         assert!(format!("{read:?}").contains("MonitorSwitch"));
         let request = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "member_id":"member", "expected_roster_revision":3, "target_issue_number":42});
-        let parsed = ok("issue.monitor.switch.request", request.clone());
+        let parsed = ok("scheduler.switch.request", request.clone());
         assert!(format!("{parsed:?}").contains("expected_roster_revision: 3"));
         for field in [
             "operation_id",
@@ -7852,24 +8171,24 @@ mod tests {
         ] {
             let mut incomplete = request.clone();
             incomplete.as_object_mut().unwrap().remove(field);
-            let _ = err("issue.monitor.switch.request", incomplete);
+            let _ = err("scheduler.switch.request", incomplete);
         }
         let _ = ok(
-            "issue.monitor.switch.cancel",
+            "scheduler.switch.cancel",
             json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
         );
         let ack = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "head":"a".repeat(40), "work_id":"work", "board_entry_id":"board"});
-        let parsed = ok("issue.monitor.switch.ack", ack.clone());
+        let parsed = ok("scheduler.switch.ack", ack.clone());
         assert!(format!("{parsed:?}").contains("MonitorSwitchAck"));
         for field in ["operation_id", "head", "work_id", "board_entry_id"] {
             let mut incomplete = ack.clone();
             incomplete.as_object_mut().unwrap().remove(field);
-            let _ = err("issue.monitor.switch.ack", incomplete);
+            let _ = err("scheduler.switch.ack", incomplete);
         }
         for field in ["project_root", "session_id", "capability", "command"] {
             let mut forged = ack.clone();
             forged[field] = json!("untrusted");
-            let _ = err("issue.monitor.switch.ack", forged);
+            let _ = err("scheduler.switch.ack", forged);
         }
     }
 
@@ -7881,11 +8200,11 @@ mod tests {
             "expected_roster_revision": 3,
             "disposition": "save_and_return"
         });
-        let _ = ok("issue.monitor.switch.request", request.clone());
+        let _ = ok("scheduler.switch.request", request.clone());
         request["target_issue_number"] = json!(42);
-        let _ = err("issue.monitor.switch.request", request.clone());
+        let _ = err("scheduler.switch.request", request.clone());
         request["target_issue_number"] = json!(null);
-        let _ = err("issue.monitor.switch.request", request);
+        let _ = err("scheduler.switch.request", request);
 
         let mut ack = json!({
             "operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -7898,20 +8217,92 @@ mod tests {
                 "next_action": "resume saved Work"
             }
         });
-        let _ = ok("issue.monitor.switch.ack", ack.clone());
+        let _ = ok("scheduler.switch.ack", ack.clone());
         ack["resume_condition"]["claim_id"] = json!("forged");
-        let _ = err("issue.monitor.switch.ack", ack);
+        let _ = err("scheduler.switch.ack", ack);
+    }
+
+    #[test]
+    fn start_gate_operations_ask_in_the_pms_words_and_cannot_carry_an_answer() {
+        assert_eq!(
+            ok(
+                "scheduler.first_order.propose",
+                json!({"order": "#1 first"})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: None,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: "#1 first".into()
+                },
+            })
+        );
+        let _ = ok("scheduler.start_gate.read", json!({}));
+        let _ = ok(
+            "scheduler.outside_issue.ask",
+            json!({"issue_number": 42, "summary": "Asks for a dark theme"}),
+        );
+        let _ = err("scheduler.outside_issue.ask", json!({"issue_number": 42}));
+        for operation in [
+            "scheduler.first_order.propose",
+            "scheduler.outside_issue.ask",
+        ] {
+            let _ = err(
+                operation,
+                json!({"order": "x", "issue_number": 42, "summary": "x", "answer": "Start in this order"}),
+            );
+        }
     }
 
     #[test]
     fn issue_monitor_schedule_operations_require_complete_reassignment_observation() {
         assert_eq!(
-            ok("issue.monitor.schedule.read", json!({})),
+            ok("scheduler.schedule.read", json!({})),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 project_root: None,
                 action: crate::issue_monitor::AgentScheduleAction::Read,
             })
         );
+        let assignment = json!({
+            "issue_number": 42,
+            "agent_member_id": "member-b",
+            "expected_roster_revision": 3,
+            "expected_queue_revision": "observed-queue",
+            "expected_schedule_revision": 2,
+        });
+        assert_eq!(
+            ok("scheduler.schedule.assign", assignment.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                project_root: None,
+                action: crate::issue_monitor::AgentScheduleAction::Assign {
+                    issue_number: 42,
+                    member_id: "member-b".into(),
+                    settings: Default::default(),
+                    expected_roster_revision: 3,
+                    expected_queue_revision: "observed-queue".into(),
+                    expected_schedule_revision: 2,
+                },
+            })
+        );
+        for required in assignment.as_object().unwrap().keys() {
+            let mut incomplete = assignment.clone();
+            incomplete.as_object_mut().unwrap().remove(required);
+            let _ = err("scheduler.schedule.assign", incomplete);
+        }
+        let mut decided = assignment.clone();
+        decided["kind"] = json!("bug_fix");
+        decided["level"] = json!("level_2");
+        decided["reasoning"] = json!("max");
+        decided["tool"] = json!("codex");
+        assert!(matches!(
+            ok("scheduler.schedule.assign", decided.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                action: crate::issue_monitor::AgentScheduleAction::Assign { settings, .. },
+                ..
+            }) if serde_json::to_value(settings.clone()).unwrap()
+                == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max", "tool": "codex"})
+        ));
+        decided["level"] = json!("level_9");
+        let _ = err("scheduler.schedule.assign", decided);
         let reassignment = json!({
             "project_root": "/tmp/project",
             "issue_number": 42,
@@ -7922,7 +8313,7 @@ mod tests {
             "expected_schedule_revision": 2,
         });
         assert_eq!(
-            ok("issue.monitor.schedule.reassign", reassignment.clone()),
+            ok("scheduler.schedule.reassign", reassignment.clone()),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
                 action: crate::issue_monitor::AgentScheduleAction::Reassign {
@@ -7945,30 +8336,27 @@ mod tests {
         ] {
             let mut incomplete = reassignment.clone();
             incomplete.as_object_mut().unwrap().remove(required);
-            let _ = err("issue.monitor.schedule.reassign", incomplete);
+            let _ = err("scheduler.schedule.reassign", incomplete);
         }
         let mut invalid = reassignment;
         invalid["expected_schedule_revision"] = Value::Null;
-        let _ = err("issue.monitor.schedule.reassign", invalid);
+        let _ = err("scheduler.schedule.reassign", invalid);
     }
 
     #[test]
     fn issue_monitor_queue_operations_parse() {
         assert_eq!(
-            ok("issue.monitor.status", json!({})),
+            ok("scheduler.status", json!({})),
             CliCommand::Issue(IssueCommand::MonitorStatus { project_root: None })
         );
         assert_eq!(
-            ok(
-                "issue.monitor.status",
-                json!({"project_root": "/tmp/project"})
-            ),
+            ok("scheduler.status", json!({"project_root": "/tmp/project"})),
             CliCommand::Issue(IssueCommand::MonitorStatus {
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
             })
         );
         assert_eq!(
-            ok("issue.monitor.priority.move", json!({"number": 42})),
+            ok("scheduler.priority.move", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
                 reason: None,
                 expected_priority_order: None,
@@ -7979,7 +8367,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.priority.move",
+                "scheduler.priority.move",
                 json!({"project_root": "/tmp/project", "number": 42, "position": 3})
             ),
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
@@ -7992,7 +8380,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.priority.set",
+                "scheduler.priority.set",
                 json!({"issue_numbers": [9, 4, 7]})
             ),
             CliCommand::Issue(IssueCommand::MonitorPrioritySet {
@@ -8004,7 +8392,7 @@ mod tests {
         );
         assert_eq!(
             ok(
-                "issue.monitor.config.set",
+                "scheduler.config.set",
                 json!({"enabled": false, "autonomous_mode": false, "max_active": 3})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -8025,10 +8413,10 @@ mod tests {
     #[test]
     fn issue_monitor_priority_guard_parsing_preserves_presence() {
         for (operation, mut params) in [
-            ("issue.monitor.priority-move", json!({"number":42})),
-            ("issue.monitor.priority-set", json!({"issue_numbers":[42]})),
-            ("issue.monitor.launch_now", json!({"number":42})),
-            ("issue.monitor.launch-now", json!({"number":42})),
+            ("scheduler.priority-move", json!({"number":42})),
+            ("scheduler.priority-set", json!({"issue_numbers":[42]})),
+            ("scheduler.launch_now", json!({"number":42})),
+            ("scheduler.launch-now", json!({"number":42})),
         ] {
             let unconditional = ok(operation, params.clone());
             params["expected_priority_order"] = json!([]);
@@ -8046,13 +8434,10 @@ mod tests {
     #[test]
     fn issue_monitor_queue_guard_parsing_preserves_presence() {
         for (operation, mut params) in [
-            (
-                "issue.monitor.queue.move",
-                json!({"number":42,"position":0}),
-            ),
-            ("issue.monitor.queue.remove", json!({"numbers":[42]})),
-            ("issue.monitor.launch_now", json!({"number":42})),
-            ("issue.monitor.launch-now", json!({"number":42})),
+            ("scheduler.queue.move", json!({"number":42,"position":0})),
+            ("scheduler.queue.remove", json!({"numbers":[42]})),
+            ("scheduler.launch_now", json!({"number":42})),
+            ("scheduler.launch-now", json!({"number":42})),
         ] {
             let unconditional = ok(operation, params.clone());
             params["expected_queue_order"] = json!([]);
@@ -8082,19 +8467,19 @@ mod tests {
     fn issue_monitor_queue_operations_reject_unsafe_or_incomplete_params() {
         for params in [json!({}), json!({"max_active": 0})] {
             assert!(matches!(
-                err("issue.monitor.config.set", params),
+                err("scheduler.config.set", params),
                 CliParseError::InvalidJson(_) | CliParseError::MissingFlag(_)
             ));
         }
         assert!(matches!(
             err(
-                "issue.monitor.priority.move",
+                "scheduler.priority.move",
                 json!({"number": 42, "position": "tail"})
             ),
             CliParseError::InvalidJson(_)
         ));
         assert!(matches!(
-            err("issue.monitor.priority.set", json!({})),
+            err("scheduler.priority.set", json!({})),
             CliParseError::MissingFlag("issue_numbers")
         ));
     }
@@ -8287,6 +8672,38 @@ mod tests {
     }
 
     #[test]
+    fn board_post_carries_how_a_question_ends() {
+        let command = ok(
+            "board.post",
+            json!({
+                "kind": "status",
+                "body": "checked",
+                "discussion": {
+                    "type": "close_question",
+                    "question_id": "q1",
+                    "ending": "resolved",
+                    "evidence": ["crates/a.rs:10"],
+                },
+            }),
+        );
+        let CliCommand::Board(BoardCommand::Post(command)) = command else {
+            panic!("board.post must stay a normal post");
+        };
+        assert!(matches!(
+            command.discussion,
+            Some(gwt_core::coordination::BoardDiscussionAct::CloseQuestion { ref question_id, .. })
+                if question_id == "q1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("discussion:")
+        ));
+    }
+
+    #[test]
     fn board_sync_is_available_without_enabling_external_io() {
         let command = ok("board.sync", json!({}));
         let dir = tempfile::tempdir().unwrap();
@@ -8432,6 +8849,8 @@ mod tests {
                     id: "AC-1".into(),
                     met: true,
                     evidence: "CI".into(),
+                    owner_approval: None,
+                    handed_to: None,
                 }],
                 confirm_delivered: false,
             })
@@ -8466,6 +8885,45 @@ mod tests {
             cleared,
             CliCommand::Issue(IssueCommand::Edit { labels: Some(ref labels), .. }) if labels.is_empty()
         ));
+    }
+
+    #[test]
+    fn issue_edit_takes_a_body_version_and_one_passage() {
+        let command = ok(
+            "issue.edit",
+            json!({"number": 7, "expected_body_version": "v1",
+                "body_replace": {"old": "drop this", "new": ""}}),
+        );
+        let CliCommand::Issue(IssueCommand::Edit {
+            body,
+            expected_body_version,
+            ..
+        }) = command
+        else {
+            panic!("issue.edit");
+        };
+        assert_eq!(expected_body_version.as_deref(), Some("v1"));
+        assert_eq!(
+            body,
+            Some(crate::cli::IssueBodyEdit::Passage {
+                old: "drop this".into(),
+                new: String::new(),
+            })
+        );
+        for refused in [
+            json!({"number": 7, "body": "b", "body_replace": {"old": "a", "new": "b"}}),
+            json!({"number": 7, "body_replace": {"old": "a"}}),
+            json!({"number": 7, "body_replace": {"old": "", "new": "b"}}),
+            json!({"number": 7, "body_replace": "a"}),
+        ] {
+            assert!(matches!(
+                err("issue.edit", refused),
+                CliParseError::InvalidValue {
+                    flag: "body_replace",
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]
@@ -9316,6 +9774,28 @@ mod tests {
         stopped.status = gwt_agent::AgentStatus::Stopped;
         stopped.save(&sessions).unwrap();
         assert_eq!(send(&a, request.clone()).unwrap()["status"], "unavailable");
+        {
+            // With the overall PM in use it waits for its reader instead.
+            crate::overall_pm::prepare_home().unwrap();
+            crate::overall_pm::set_enabled(true).unwrap();
+            let waits = send(&a, request.clone()).unwrap();
+            assert_eq!(waits["status"], "queued");
+            // An exchange ends with its reply: it is shown once.
+            let reply = json!({"project":a,"kind":"reply","text":"All quiet",
+                "reply_to":waits["message"]["id"]});
+            {
+                let _pm_b = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+                assert!(crate::cli::pm::peer_context(&b)
+                    .unwrap()
+                    .contains("Please checkpoint"));
+                send(&b, reply).unwrap();
+            }
+            assert!(crate::cli::pm::peer_context(&a)
+                .unwrap()
+                .contains("All quiet"));
+            assert!(crate::cli::pm::peer_context(&a).unwrap().is_empty());
+            crate::overall_pm::set_enabled(false).unwrap();
+        }
         stopped.status = gwt_agent::AgentStatus::Running;
         stopped.save(&sessions).unwrap();
         std::fs::remove_file(gwt_agent::runtime_state_path(
@@ -9427,6 +9907,71 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({"selector":selector})),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok("pm.request_tasks.sync", json!({}));
+        let change = json!({"item":"request-task:desk:task-1","seen":{"term":1,"seq":3},
+            "action":{"kind":"reopen","task_id":"task-1"}});
+        ok("pm.request_tasks.request_change", change.clone());
+        for (operation, params) in [
+            ("pm.request_tasks.sync", json!({"remote":"forged"})),
+            ("pm.request_tasks.request_change", json!({"item":"x"})),
+            ("pm.request_tasks.request_change", {
+                let mut forged = change;
+                forged["actor"] = json!("forged");
+                forged
+            }),
+        ] {
+            assert!(matches!(
+                err(operation, params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok(
+            "pm.shared_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
+        );
+        ok("pm.team_question", json!({}));
+        for action in [
+            json!({"kind":"ask","to":"sota","text":"Which port?","issue":7}),
+            json!({"kind":"answer","question":"q","text":"8080"}),
+            json!({"kind":"close","question":"q","ending":"resolved","text":"8080 it is"}),
+        ] {
+            ok("pm.team_question.change", json!({"action": action}));
+        }
+        for params in [
+            json!({}),
+            json!({"action":{"kind":"ask","text":"Which port?"}}),
+            json!({"action":{"kind":"close","question":"q","text":"done"}}),
+        ] {
+            assert!(matches!(
+                err("pm.team_question.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok(
+            "pm.team_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"sota","branch":"work/issue-7"}}),
+        );
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"decline","to":"sota"}}),
+        ] {
+            assert!(matches!(
+                err("pm.team_work.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"accept","to":"laptop"}}),
+            json!({"issue":7,"action":{"kind":"accept"},"actor":"forged"}),
+        ] {
+            assert!(matches!(
+                err("pm.shared_work.change", params),
                 CliParseError::InvalidJson(_)
             ));
         }
@@ -9570,6 +10115,27 @@ mod tests {
                 .capabilities
                 .iter()
                 .any(|row| row.operation == operation && row.executable));
+        }
+    }
+
+    #[test]
+    fn pm_plan_receipts_bounds_its_page() {
+        assert!(matches!(
+            ok("pm.plan.receipts", json!({})),
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: None,
+                limit: 50
+            })
+        ));
+        for params in [
+            json!({"limit": 0}),
+            json!({"limit": 201}),
+            json!({"path": "/tmp/receipts"}),
+        ] {
+            assert!(matches!(
+                err("pm.plan.receipts", params),
+                CliParseError::InvalidJson(_)
+            ));
         }
     }
 
@@ -10521,6 +11087,7 @@ mod tests {
             projects: Vec::new(),
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         })
         .unwrap();
         assert!(
@@ -11064,6 +11631,10 @@ mod tests {
         assert!(matches!(
             ok("daemon.status", json!({})),
             CliCommand::Daemon(DaemonCommand::Status)
+        ));
+        assert!(matches!(
+            ok("daemon.stop_seats", json!({})),
+            CliCommand::Daemon(DaemonCommand::StopSeats)
         ));
         assert!(matches!(
             ok("daemon.subscribe", json!({"channels": ["a", "b"]})),
@@ -11827,10 +12398,10 @@ mod tests {
     #[test]
     fn issue_monitor_priority_reason_parsing_preserves_presence() {
         for (operation, mut params) in [
-            ("issue.monitor.priority.set", json!({"issue_numbers":[1]})),
-            ("issue.monitor.priority-set", json!({"issue_numbers":[1]})),
-            ("issue.monitor.priority.move", json!({"number":1})),
-            ("issue.monitor.priority-move", json!({"number":1})),
+            ("scheduler.priority.set", json!({"issue_numbers":[1]})),
+            ("scheduler.priority-set", json!({"issue_numbers":[1]})),
+            ("scheduler.priority.move", json!({"number":1})),
+            ("scheduler.priority-move", json!({"number":1})),
         ] {
             assert!(super::parse_operation(operation, &params).is_ok());
             for invalid in [Value::Null, json!(" "), json!(3)] {
@@ -12159,6 +12730,20 @@ mod tests {
                 "shipped guidance tells agents to pass parameters no operation reads:\n{}",
                 offenders.join("\n")
             );
+        }
+
+        /// scheduler AC-055: a caller that still uses the earlier name gets
+        /// the operation, and the reply names it as it is called now.
+        #[test]
+        fn the_earlier_scheduler_names_run_the_same_operation() {
+            for (earlier, name) in [
+                ("issue.monitor.status", "scheduler.status"),
+                ("issue.monitor.profiles", "scheduler.profiles"),
+            ] {
+                let parsed = parse(&envelope(earlier, json!({}))).expect(earlier);
+                assert_eq!(parsed.operation, name);
+                assert_eq!(parsed.command, ok(name, json!({})));
+            }
         }
 
         #[test]

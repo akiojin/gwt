@@ -15,7 +15,7 @@ use crate::{
     IssueReadinessFailure, MonitorInboxState,
 };
 use gwt_github::client::{IssueClient, LabelAssignment, OwnerMutationResult};
-use gwt_github::issue_auto_claim::{renew_claim_mutation, ClaimRenewOutcome};
+use gwt_github::issue_auto_claim::{renew_claim_with_work_mutation, ClaimRenewOutcome};
 use gwt_github::{Cache, CacheEntry, IssueNumber, IssueState, SectionName};
 
 pub(crate) const ISSUE_MONITOR_TARGETED_REFRESH_LIMIT: usize = 20;
@@ -520,13 +520,14 @@ pub fn execute_claim_renewal<C: IssueClient + ?Sized>(
         time::Duration::seconds((*ttl_secs).min(i64::MAX as u64) as i64),
     )
     .unwrap_or_else(|| now.to_string());
-    renew_claim_mutation(
+    renew_claim_with_work_mutation(
         client,
         IssueNumber(*issue_number),
         claim_id,
         owner,
         now,
         &expires_at,
+        crate::request_task_sharing::team::progress(project_root, claim_id).as_ref(),
     )
 }
 
@@ -656,6 +657,23 @@ impl CandidateSnapshot {
             }
         }
         result
+    }
+
+    /// The confirmed candidates at the head of the queue whose revision is the
+    /// one the last complete reconciliation applied (FR-8651-3). One behind a
+    /// candidate that has to wait never overtakes it (FR-8651-13).
+    pub fn confirmed_as_reconciled(&self, monitor: &IssueMonitorState) -> BTreeSet<u64> {
+        self.queue
+            .iter()
+            .filter(|number| self.confirmed.contains(number))
+            .take_while(|number| {
+                self.rows
+                    .get(number)
+                    .and_then(|row| row.evidence.launch.as_ref())
+                    .is_some_and(|launch| is_reconciled_revision(monitor, &launch.value.issue))
+            })
+            .copied()
+            .collect()
     }
 
     pub fn current_for(
@@ -2630,29 +2648,18 @@ fn load_open_pr_launch_observations(
         .iter()
         .filter(|issue| {
             // Queue labels alone are observations, not local launch admission.
-            // Retain candidates that urgent/refill or settlement recovery may
-            // admit during this scan, even before they have local membership.
+            // Retain candidates that settlement recovery may admit during this
+            // scan, even before they have local membership.
             issue.state == IssueMonitorIssueState::Open
-                && (prefs.terminal_queue_auto_refill
-                    || local.is_some_and(|queue| {
-                        queue
-                            .entries
-                            .iter()
-                            .any(|entry| entry.number == issue.number)
-                    })
-                    || issue
-                        .labels
+                && (local.is_some_and(|queue| {
+                    queue
+                        .entries
                         .iter()
-                        .any(|label| label.eq_ignore_ascii_case("urgent"))
-                    || prefs
-                        .urgent_queue
-                        .grants
-                        .get(&issue.number)
-                        .is_some_and(|grant| grant.label_present)
-                    || prefs
-                        .merged_issue_settlements
-                        .iter()
-                        .any(|settlement| settlement.issue_number == issue.number))
+                        .any(|entry| entry.number == issue.number)
+                }) || prefs
+                    .merged_issue_settlements
+                    .iter()
+                    .any(|settlement| settlement.issue_number == issue.number))
         })
         .collect();
     if candidates.is_empty() {
@@ -3260,57 +3267,67 @@ fn cache_live_plain_issue_sources(
     issues: &[gwt_git::issue::Issue],
 ) -> Result<(), String> {
     let cache = Cache::new(cache_root.to_path_buf());
-    for issue in issues
+    'issues: for issue in issues
         .iter()
         .filter(|issue| !gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default()))
     {
         let number = IssueNumber(issue.number);
-        let generation = cache
-            .current_generation(number)
-            .map_err(|error| error.to_string())?;
-        let cached = cache.load_entry(number);
-        let updated_at = issue
-            .updated_at
-            .as_deref()
-            .ok_or_else(|| format!("Issue #{number} has no listed revision"))?;
-        let listed_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(updated_at)
-            .map_err(|error| format!("Issue #{number} has an invalid listed revision: {error}"))?;
-        // A targeted read can be newer than a retained listing page.
-        if cached.as_ref().is_some_and(|entry| {
-            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
-                .is_ok_and(|cached_at| cached_at > listed_at)
-        }) {
-            continue;
-        }
-        let snapshot = gwt_github::IssueSnapshot {
-            number,
-            author_login: issue.author_login.clone(),
-            title: issue.title.clone(),
-            body: issue.body.clone().unwrap_or_default(),
-            labels: issue.labels.clone(),
-            state: if issue.state.eq_ignore_ascii_case("closed") {
-                IssueState::Closed
-            } else {
-                IssueState::Open
-            },
-            updated_at: gwt_github::UpdatedAt::new(updated_at),
-            // The listing has no comment census. Preserve the existing payloads
-            // and let the normal CAS write invalidate full-snapshot validation.
-            comments: cached
+        for _ in 0..crate::issue_cache::CONTESTED_WRITE_ATTEMPTS {
+            let generation = cache
+                .current_generation(number)
+                .map_err(|error| error.to_string())?;
+            let cached = cache.load_entry(number);
+            let updated_at = issue
+                .updated_at
+                .as_deref()
+                .ok_or_else(|| format!("Issue #{number} has no listed revision"))?;
+            let listed_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(updated_at)
+                .map_err(|error| {
+                    format!("Issue #{number} has an invalid listed revision: {error}")
+                })?;
+            // A targeted read can be newer than a retained listing page.
+            if cached.as_ref().is_some_and(|entry| {
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+                    .is_ok_and(|cached_at| cached_at > listed_at)
+            }) {
+                continue 'issues;
+            }
+            let snapshot = gwt_github::IssueSnapshot {
+                number,
+                author_login: issue.author_login.clone(),
+                title: issue.title.clone(),
+                body: issue.body.clone().unwrap_or_default(),
+                labels: issue.labels.clone(),
+                state: if issue.state.eq_ignore_ascii_case("closed") {
+                    IssueState::Closed
+                } else {
+                    IssueState::Open
+                },
+                updated_at: gwt_github::UpdatedAt::new(updated_at),
+                // The listing has no comment census. Preserve the existing payloads
+                // and let the normal CAS write invalidate full-snapshot validation.
+                comments: cached
+                    .as_ref()
+                    .map(|entry| entry.snapshot.comments.clone())
+                    .unwrap_or_default(),
+            };
+            if cached
                 .as_ref()
-                .map(|entry| entry.snapshot.comments.clone())
-                .unwrap_or_default(),
-        };
-        if cached
-            .as_ref()
-            .is_some_and(|entry| entry.snapshot == snapshot)
-        {
-            continue;
+                .is_some_and(|entry| entry.snapshot == snapshot)
+            {
+                continue 'issues;
+            }
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|error| format!("Issue #{number} write failed: {error}"))?
+                .is_some()
+            {
+                continue 'issues;
+            }
         }
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|error| format!("Issue #{number} write failed: {error}"))?
-            .ok_or_else(|| format!("Issue #{number} changed during Live source publication"))?;
+        return Err(format!(
+            "Issue #{number} changed during Live source publication"
+        ));
     }
     Ok(())
 }
@@ -3391,6 +3408,7 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
     if let Some(observed_at) = &loaded.open_pr_observed_at {
         monitor.reconcile_open_pr_holds(&loaded.open_pr_observations, observed_at);
     }
+    monitor.require_known_authors();
     // The scan reconciles credential identity before planning claims. The
     // usage poller reads transcripts separately for usage telemetry.
     let usage_config = gwt_config::Settings::load().unwrap_or_default().usage;
@@ -3492,17 +3510,19 @@ pub fn revision_confirmed_candidates(
     loaded
         .issues
         .iter()
-        .filter(|live| {
-            live.state == IssueMonitorIssueState::Open
-                && live.updated_at.is_some()
-                && monitor.inbox_item(live.number).is_some_and(|item| {
-                    item.issue.updated_at == live.updated_at
-                        && item.issue.state == live.state
-                        && item.issue.labels == live.labels
-                })
-        })
+        .filter(|live| is_reconciled_revision(monitor, live))
         .map(|live| live.number)
         .collect()
+}
+
+fn is_reconciled_revision(monitor: &IssueMonitorState, live: &IssueMonitorIssue) -> bool {
+    live.state == IssueMonitorIssueState::Open
+        && live.updated_at.is_some()
+        && monitor.inbox_item(live.number).is_some_and(|item| {
+            item.issue.updated_at == live.updated_at
+                && item.issue.state == live.state
+                && item.issue.labels == live.labels
+        })
 }
 
 /// Issue #3933 AC-2 (review follow-up): read one candidate's authoritative state
@@ -4593,6 +4613,56 @@ fn prepare_failed_ci_reruns(
     waiting
 }
 
+fn unread_acceptance_criteria(issue_number: u64) -> IssueMonitorScanFailure {
+    IssueMonitorScanFailure::new(
+        IssueMonitorScanStage::CandidateLoad,
+        format!("issue #{issue_number}: its acceptance criteria could not be read"),
+    )
+}
+
+/// The Issue a review or its gate is judged by, with the criteria it carries
+/// now.
+///
+/// Issue #7697 AC-7 / #8912: the working-set scan drops the row of an Issue
+/// whose revision just changed, and a row can lack the comment-resident SPEC
+/// sections. Neither says that the criteria changed, so such an Issue is read
+/// by number. Criteria that stay missing although the launch recorded some are
+/// a failed read: the caller keeps the record as it is and the next scan
+/// retries.
+fn autonomous_issue_with_criteria(
+    issues: &[IssueMonitorIssue],
+    repo_slug: &str,
+    repo_path: &Path,
+    record: &crate::AutonomousIssueRecord,
+) -> Result<IssueMonitorIssue, IssueMonitorScanFailure> {
+    let issue_number = record.issue_number;
+    let expected = record
+        .acceptance_snapshot
+        .as_ref()
+        .is_some_and(|snapshot| !snapshot.ids.is_empty());
+    let readable = |issue: &IssueMonitorIssue| {
+        !expected
+            || !crate::issue_monitor_gate::classify_acceptance_criteria(
+                issue.body.as_deref().unwrap_or_default(),
+            )
+            .ids
+            .is_empty()
+    };
+    if let Some(issue) = issues
+        .iter()
+        .find(|issue| issue.number == issue_number)
+        .filter(|issue| readable(issue))
+    {
+        return Ok(issue.clone());
+    }
+    let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
+    let issue = try_refresh_issue_monitor_candidate_number(repo_path, owner, repo, issue_number)?;
+    if !readable(&issue) {
+        return Err(unread_acceptance_criteria(issue_number));
+    }
+    Ok(issue)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4669,21 +4739,8 @@ fn advance_one_autonomous_issue(
                     }
                 };
                 if let Some(sha) = sha {
-                    // Issue #7697 AC-7: the working-set scan drops the row of an
-                    // Issue whose revision just changed. Its body and kind are
-                    // read by number instead of treated as empty.
-                    let issue = match issues.iter().find(|issue| issue.number == issue_number) {
-                        Some(issue) => issue.clone(),
-                        None => {
-                            let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
-                            try_refresh_issue_monitor_candidate_number(
-                                repo_path,
-                                owner,
-                                repo,
-                                issue_number,
-                            )?
-                        }
-                    };
+                    let issue =
+                        autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?;
                     let issue_body = issue.body.as_deref().unwrap_or_default();
                     // The reviewer receives the snapshot its verdict is judged by.
                     let snapshot = record.acceptance_snapshot.clone().unwrap_or_else(|| {
@@ -4731,7 +4788,13 @@ fn advance_one_autonomous_issue(
                     let (required_criteria, criterion_texts) = match &slice {
                         Some(scope) => (vec![scope.slice_id.clone()], Vec::new()),
                         None => {
-                            if record.acceptance_snapshot.is_none() && !snapshot.ids.is_empty() {
+                            // Issue #8912 AC-4: a review of no criteria can only
+                            // fail by contract, and the launch admitted this
+                            // Issue for its criteria: they were not read.
+                            if snapshot.ids.is_empty() {
+                                return Err(unread_acceptance_criteria(issue_number));
+                            }
+                            if record.acceptance_snapshot.is_none() {
                                 monitor.capture_acceptance_snapshot(issue_number, snapshot.clone());
                             }
                             (
@@ -4803,10 +4866,8 @@ fn advance_one_autonomous_issue(
             let rollup = gate_readback.status_check_rollup;
             let head = gate_readback.head_sha.unwrap_or_default();
             let mergeability = gate_readback.merge.mergeability;
-            let body = issues
-                .iter()
-                .find(|issue| issue.number == issue_number)
-                .and_then(|issue| issue.body.clone())
+            let body = autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?
+                .body
                 .unwrap_or_default();
             let Some(inputs) = monitor.autonomous_gate_inputs(
                 issue_number,
@@ -5237,12 +5298,31 @@ pub fn bind_issue_monitor_source_repository(monitor: &mut IssueMonitorState, pro
     );
 }
 
+/// Take over what the user answered, and who can write, before a scan plans.
+/// A failed read keeps what is known; it never lets an unknown author through.
+pub fn refresh_start_gate_for_scan(
+    monitor: &mut IssueMonitorState,
+    project_root: &Path,
+    owner: &str,
+    repo: &str,
+) {
+    let refreshed = crate::issue_monitor::refresh_start_gate(project_root, monitor, || {
+        run_budgeted_readback_stage(IssueMonitorScanStage::CandidateLoad, || {
+            gwt_git::repository_writers::fetch(owner, repo)
+        })
+        .map_err(|error| error.to_string())
+    });
+    if let Err(error) = refreshed {
+        tracing::warn!(%error, "what waits for the user's answer could not be refreshed");
+    }
+}
+
 /// Issue #6096: resolve a GitHub `origin` from the repository's Git config
 /// files before spawning `git remote get-url origin`. Launch admission binds
 /// the source on every attempt, and one Git spawn costs seconds on a loaded
 /// Windows host. A Nested Bare + Worktree layout root reads its bare child's
 /// config. Unresolvable layouts and non-GitHub URLs keep the Git path.
-fn configured_github_owner_and_repo(project_root: &Path) -> Option<(String, String)> {
+pub fn configured_github_owner_and_repo(project_root: &Path) -> Option<(String, String)> {
     if gwt_git::repository::git_health::cached_metadata_failure(project_root).is_some() {
         return None;
     }
@@ -6384,8 +6464,9 @@ pub(crate) mod tests {
                 .iter()
                 .map(|entry| entry.number)
                 .collect::<Vec<_>>(),
-            vec![2, 1]
+            vec![1, 2]
         );
+        assert_eq!(projection.entries[0].assigned_by.as_deref(), Some("other"));
     }
 
     #[test]
@@ -6548,7 +6629,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             linked.keys().copied().collect::<Vec<_>>(),
-            vec![42, 44, 45, 46]
+            vec![42, 46],
+            "an urgent label does not nominate local PR reads either"
         );
         assert!(observations.get(&42).is_some_and(Option::is_some));
         assert!(
@@ -6565,27 +6647,6 @@ pub(crate) mod tests {
             .unwrap()
             .replace('"', "")
             .contains("pr view 8 "));
-
-        prefs.terminal_queue_auto_refill = true;
-        let (_, _, refill) = load_open_pr_launch_observations(
-            &repo_path,
-            "issue6877",
-            "launch-frontier",
-            &issues,
-            &prefs,
-            &mut |_| {},
-        );
-        assert_eq!(
-            refill.keys().copied().collect::<Vec<_>>(),
-            (42..=47).collect::<Vec<_>>()
-        );
-        assert!(
-            std::fs::read_to_string(&calls)
-                .unwrap()
-                .replace('"', "")
-                .contains("pr view 8 "),
-            "refill refreshes the formerly unselected hold"
-        );
     }
 
     #[test]
@@ -6680,6 +6741,7 @@ pub(crate) mod tests {
             issue_parents: Default::default(),
         };
         let mut monitor = test_monitor(Default::default());
+        monitor.terminal_queue_push(&[7], "operator", "2026-10-03T00:00:00Z");
         scan_loaded_issue_monitor_candidates(&mut monitor, &loaded, &repo, "2026-10-03T00:00:00Z");
         let status = monitor.status_view();
         let entry = status
@@ -6844,12 +6906,12 @@ pub(crate) mod tests {
             CommentSnapshot {
                 id: CommentId(701),
                 body: "<!-- artifact:tasks BEGIN part=1/2 -->\n- [x] T-001\n<!-- artifact:tasks END part=1/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
             CommentSnapshot {
                 id: CommentId(702),
                 body: "<!-- artifact:tasks BEGIN part=2/2 -->\n- [ ] T-002\n<!-- artifact:tasks END part=2/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
         ];
         snapshot
@@ -7430,7 +7492,7 @@ pub(crate) mod tests {
                             id: CommentId(700),
                             body: "<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->"
                                 .to_string(),
-                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"),
+                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"), origin: None,
                         }],
                     })
                     .map_err(|error| error.to_string())
@@ -7495,6 +7557,7 @@ pub(crate) mod tests {
             },
         );
         monitor.inbox.push(crate::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),
             state: MonitorInboxState::Launched,
@@ -7715,7 +7778,7 @@ pub(crate) mod tests {
         let mut durable = monitor.clone();
         let mut preferred = unsupported_launch_profile("openclaw");
         preferred.prefer_for = vec!["kind:issue".into()];
-        durable.set_launch_tiers(true, vec![vec![preferred]]);
+        durable.set_launch_profile_pool(vec![preferred]);
         assert_eq!(
             durable
                 .prepare_claim_effects_with_probe("host:1", "2026-07-02T00:00:10Z", 1, |_| false),
@@ -7728,7 +7791,6 @@ pub(crate) mod tests {
         let blocked = durable.inbox_item(42).expect("excluded durable candidate");
         assert_eq!(blocked.state, MonitorInboxState::Queued);
         durable.set_launch_profile_pool(vec![unsupported_launch_profile("codex")]);
-        durable.set_launch_tiers(false, Vec::new());
         crate::scan_issue_monitor_candidates(&mut durable, &[issue(42)], "2026-07-02T00:00:20Z");
         assert_eq!(
             durable
@@ -7772,7 +7834,6 @@ pub(crate) mod tests {
         let selection = crate::select_launch_profile(
             monitor.launch_profile_pool(),
             &Default::default(),
-            &[],
             None,
             "2026-07-02T00:00:10Z",
         );
@@ -7800,10 +7861,7 @@ pub(crate) mod tests {
         let mut durable = monitor.clone();
         let mut preferred = unsupported_launch_profile("codex");
         preferred.prefer_for = vec!["kind:issue".into()];
-        durable.set_launch_tiers(
-            true,
-            vec![vec![unsupported_launch_profile("openclaw"), preferred]],
-        );
+        durable.set_launch_profile_pool(vec![unsupported_launch_profile("openclaw"), preferred]);
         assert_eq!(
             durable
                 .prepare_claim_effects_with_probe("host:1", "2026-07-02T00:00:10Z", 1, |_| false,),
@@ -7955,51 +8013,6 @@ pub(crate) mod tests {
         monitor.set_launch_profile_pool(vec![unsupported_launch_profile("openclaw")]);
         assert_eq!(monitor.take_pending_launch_requests().len(), 1);
         assert!(monitor.claim_launch_delivery(42, &delivery, "gui", 123, "tab::agent-42", |_| true));
-    }
-
-    #[test]
-    fn permission_readiness_manual_profile_writes_preserve_auto_spec_deliveries() {
-        let now = "2026-07-02T00:00:10Z";
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.set_launch_profile_pool(vec![unsupported_launch_profile("codex")]);
-        prefs.launch_auto = true;
-        prefs.launch_tiers = vec![
-            vec![unsupported_launch_profile("openclaw")],
-            vec![unsupported_launch_profile("codex")],
-        ];
-        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
-        monitor.terminal_queue_push(&[42], "test", now);
-        monitor.record_candidate(IssueMonitorIssue {
-            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
-            readiness: IssueMonitorReadiness::Ready,
-            ..issue(42)
-        });
-        assert!(monitor.apply_confirmed_claim(42, "claim", "host:1", "effect", now));
-        let delivery = monitor.pending_launch_delivery_id(42).unwrap();
-        let original = monitor.prefs();
-
-        // Cold profile writers have no inbox. Saving the unused manual pool
-        // must not misclassify this SPEC as a tier-0 Issue and release its claim.
-        for replace_pool in [false, true] {
-            let mut cold =
-                test_monitor_with_prefs(crate::IssueMonitorConfig::default(), original.clone());
-            assert!(cold.inbox_item(42).is_none());
-            if replace_pool {
-                cold.set_launch_profile_pool(vec![unsupported_launch_profile("openclaw")]);
-            } else {
-                cold.switch_launch_profile_agent("openclaw").unwrap();
-            }
-            let committed = cold.prefs();
-            cold.rebase_daemon_driver_prefs(&committed);
-            assert_eq!(cold.pending_launch_delivery_id(42), Some(delivery.clone()));
-            assert_eq!(cold.active_count(), 1);
-            assert_eq!(committed.launch_profile_pool()[0].agent_id, "openclaw");
-            assert_eq!(committed.launch_tiers, original.launch_tiers);
-            assert!(committed.pending_effects.iter().all(|effect| !matches!(
-                effect.payload,
-                crate::IssueMonitorEffectPayload::ReleaseClaim { .. }
-            )));
-        }
     }
 
     /// A launch profile naming `agent_id`, with every other field at the value
@@ -9279,7 +9292,6 @@ pub(crate) mod tests {
             assert_eq!(committed.active_count(), 0, "{case}");
             let mut restored =
                 test_monitor_with_prefs(IssueMonitorConfig::default(), committed.prefs());
-            restored.set_terminal_queue_auto_refill(true, 1);
             scan_loaded_issue_monitor_candidates_for_project_tab(
                 &mut restored,
                 &loaded,
@@ -9564,6 +9576,7 @@ pub(crate) mod tests {
                     id: CommentId(comment_id),
                     body: wrapped,
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 }],
             )
         } else {
@@ -9745,6 +9758,7 @@ pub(crate) mod tests {
                            <!-- artifact:plan END -->"
                         .to_string(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
                 CommentSnapshot {
                     id: CommentId(spec_comment),
@@ -9753,6 +9767,7 @@ pub(crate) mod tests {
                          <!-- artifact:spec END -->"
                     ),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
             ],
         };
@@ -10240,6 +10255,7 @@ pub(crate) mod tests {
             id: gwt_github::client::CommentId(1),
             body: "Keep the existing discussion".into(),
             updated_at: source.updated_at.clone(),
+            origin: None,
         }];
         assert!(cache
             .write_snapshot_with_receipt(&source)
@@ -12084,24 +12100,33 @@ exit 0
                 )
             };
 
-            // An unreadable Issue starts no review; the next scan retries.
-            scan(&mut monitor).expect_err("the Issue read is unavailable");
-            assert!(monitor.take_pending_review_dispatches().is_empty());
-            assert_eq!(
-                monitor.autonomous_record(42).unwrap().phase,
-                crate::AutonomousPhase::Implementing
-            );
+            let write_view = |body: &str| {
+                std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            };
+            // An Issue that cannot be read, or is read without its criteria
+            // (Issue #8912 AC-4), starts no review; the next scan retries.
+            for live in [None, Some("# No criteria here\n")] {
+                if let Some(body) = live {
+                    write_view(body);
+                }
+                scan(&mut monitor).expect_err("the criteria are unavailable");
+                assert!(monitor.take_pending_review_dispatches().is_empty());
+                assert_eq!(
+                    monitor.autonomous_record(42).unwrap().phase,
+                    crate::AutonomousPhase::Implementing
+                );
+            }
 
-            std::fs::write(
-                &view,
-                serde_json::json!({
-                    "number": 42, "title": "Issue 42", "body": body,
-                    "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
-                    "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
-                })
-                .to_string(),
-            )
-            .unwrap();
+            write_view(body);
             scan(&mut monitor).expect("scan step");
             let dispatch = monitor
                 .take_pending_review_dispatches()
@@ -12356,19 +12381,12 @@ esac
         assert!(monitor.pending_effects().is_empty());
     }
 
-    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
-    /// of the PR's own base, not the repository default branch. A PR into
-    /// `develop` never runs a check only `main` requires, so reading `main`'s
-    /// protection left the gate waiting on CI forever, without a word.
+    /// A bare repository and a fake `gh` that answers the Reviewing gate from
+    /// `pr.json` and, for a read by number, `issue.json` in `temp`.
     #[cfg(unix)]
-    #[test]
-    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+    fn reviewing_gate_gh(temp: &Path) -> [gwt_core::test_support::ScopedEnvOverride; 4] {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().expect("tempdir");
         for args in [
             vec!["init", "--bare"],
             vec![
@@ -12380,12 +12398,12 @@ esac
         ] {
             let output = gwt_core::process::hidden_command("git")
                 .args(args)
-                .current_dir(temp.path())
+                .current_dir(temp)
                 .output()
                 .expect("initialize repository");
             assert!(output.status.success(), "git fixture: {output:?}");
         }
-        let bin = temp.path().join("bin");
+        let bin = temp.join("bin");
         std::fs::create_dir(&bin).expect("create bin");
         let fake_gh = bin.join("gh");
         std::fs::write(
@@ -12398,6 +12416,8 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
+  issue\ view\ 42\ *)
+    cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
   *) printf '%s\n' "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 "#,
@@ -12409,13 +12429,29 @@ esac
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+        let path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(paths).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
-        let _fixtures =
-            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp.path());
+        let sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let fixtures =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp);
+        let gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        [path, sandbox, fixtures, gh]
+    }
+
+    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
+    /// of the PR's own base, not the repository default branch. A PR into
+    /// `develop` never runs a check only `main` requires, so reading `main`'s
+    /// protection left the gate waiting on CI forever, without a word.
+    #[cfg(unix)]
+    #[test]
+    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gh = reviewing_gate_gh(temp.path());
         let pr_base = |base: &str| {
             std::fs::write(
                 temp.path().join("pr.json"),
@@ -12506,6 +12542,106 @@ esac
             .find(|summary| summary.issue_number == 42)
             .expect("status row");
         assert_eq!(summary.gate_hold, Some(hold));
+    }
+
+    /// Issue #8912: a scan that did not read the Issue's criteria says nothing
+    /// about them. The gate reads the Issue by number, and a read that brings
+    /// no criteria either spends no attempt.
+    #[cfg(unix)]
+    #[test]
+    fn issue_8912_gate_never_takes_unread_criteria_for_changed_ones() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _gh = reviewing_gate_gh(temp.path());
+        std::fs::write(
+            temp.path().join("pr.json"),
+            serde_json::json!({
+                "statusCheckRollup": [
+                    {"name": "Rust", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+                "headRefOid": "abc123", "state": "OPEN", "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN", "baseRefName": "develop"
+            })
+            .to_string(),
+        )
+        .expect("write PR readback");
+        let body = "## Acceptance Criteria\n- [ ] AC-1: returns 200\n";
+        let mut reviewed = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        reviewed.capture_acceptance_snapshot(
+            42,
+            crate::issue_monitor_gate::classify_acceptance_criteria(body).snapshot(),
+        );
+        reviewed.begin_review(42, 7, "abc123");
+        reviewed.record_review_verdict(42, true);
+        let scan = |issues: &[IssueMonitorIssue], live: Option<&str>| {
+            let view = temp.path().join("issue.json");
+            match live {
+                Some(body) => std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&view);
+                }
+            }
+            let mut monitor = reviewed.clone();
+            let outcome = advance_one_autonomous_issue(
+                &mut monitor,
+                issues,
+                "owner/repo",
+                temp.path(),
+                "develop",
+                None,
+                b"secret",
+                42,
+                "2026-11-23T09:00:00Z",
+            );
+            (outcome, monitor.autonomous_record(42).cloned().unwrap())
+        };
+        // The scan holds no row, or the index of a SPEC without its sections.
+        let index_only = IssueMonitorIssue {
+            body: Some("<!-- gwt-spec id=42 version=1 -->\n# SPEC\n".into()),
+            ..issue(42)
+        };
+        for issues in [vec![], vec![index_only]] {
+            for unreadable in [None, Some("# No criteria here\n")] {
+                let (outcome, record) = scan(&issues, unreadable);
+                let failure = outcome.expect_err("unread criteria are a failed read");
+                assert_eq!(failure.stage, IssueMonitorScanStage::CandidateLoad);
+                assert_eq!(
+                    Some(&record),
+                    reviewed.autonomous_record(42),
+                    "a failed read leaves the reviewed attempt as it was"
+                );
+            }
+
+            let (outcome, record) = scan(&issues, Some(body));
+            outcome.expect("the Issue is read by number");
+            assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+
+            // AC-2: criteria that were read and did change are still a change.
+            let (outcome, record) =
+                scan(&issues, Some("## Acceptance Criteria\n- [ ] AC-2: other\n"));
+            outcome.expect("changed criteria are a gate decision");
+            assert_eq!(record.attempts, 1);
+            assert_eq!(record.deliver_fix_loops, 1);
+        }
     }
 }
 

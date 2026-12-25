@@ -431,6 +431,77 @@ fn issue_8121_a_run_a_newer_request_overtook_builds_nothing() {
     );
 }
 
+/// Issue #8121: background Work scans finish every time the history is read
+/// again, mostly with the answer the projection already shows.
+#[test]
+fn issue_8121_an_unchanged_scan_result_requests_no_active_work_rebuild() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".gwt")).expect("fixture settings");
+    fs::write(repo.join(".gwt/external-skill-roots.json"), "[]").expect("isolated skill roots");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let titles = |title: &str| HashMap::from([("work/a".to_string(), title.to_string())]);
+    let subjects = || HashMap::from([("work/a".to_string(), "subject".to_string())]);
+    let merge_status = |runtime: &mut AppRuntime| {
+        runtime.apply_work_merge_status(
+            &repo,
+            HashMap::new(),
+            HashMap::new(),
+            HashSet::new(),
+            HashSet::new(),
+            Some(HashSet::from(["work/a".to_string()])),
+        );
+    };
+    let requested =
+        |runtime: &AppRuntime| runtime.active_work_projection_requested_generation(&repo);
+
+    // The first answers are new, so each of them asks for a build.
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    runtime.apply_work_pr_titles(&repo, titles("first"));
+    runtime.apply_work_ai_summaries(&repo, titles("summary"));
+    let first = requested(&runtime);
+    assert_eq!(first, 4);
+
+    // The same answers neither overtake the running build ...
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    assert_eq!(
+        requested(&runtime),
+        first,
+        "a running build is not overtaken"
+    );
+    while !tasks.lock().expect("queued tasks").is_empty() {
+        let completion = run_queued_projection_prepare(&tasks, &events);
+        runtime.handle_active_work_projection_prepared(*completion);
+    }
+    // ... nor ask for another one once it finished.
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    runtime.apply_work_pr_titles(&repo, titles("first"));
+    runtime.apply_work_ai_summaries(&repo, titles("summary"));
+    assert_eq!(requested(&runtime), first);
+    assert!(tasks.lock().expect("queued tasks").is_empty());
+
+    // A changed answer still rebuilds.
+    runtime.apply_work_pr_titles(&repo, titles("second"));
+    assert_eq!(requested(&runtime), first + 1);
+
+    // A build that failed leaves the answer unshown, so the next scan retries.
+    let mut failed = run_queued_projection_prepare(&tasks, &events);
+    failed.result = Err("fixture failure".to_string());
+    runtime.handle_active_work_projection_prepared(*failed);
+    runtime.apply_work_pr_titles(&repo, titles("second"));
+    assert_eq!(requested(&runtime), first + 2);
+}
+
 #[test]
 #[ignore = "Issue #5404 same-fixture GUI occupancy measurement"]
 fn issue_5404_gui_occupancy_measurement() {

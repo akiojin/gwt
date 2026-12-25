@@ -345,7 +345,7 @@ async function injectPmStatus(page: any, detail: unknown): Promise<void> {
 }
 
 async function openProjectManagerSettings(page: any): Promise<void> {
-  await page.locator(".app-head [data-destination=agents]").click();
+  await page.locator("[data-destination=agents]").click();
   await expect(
     page.locator('.agents-surface:not(.agents-surface--preview)'),
   ).toBeVisible({ timeout: 10_000 });

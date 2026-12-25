@@ -27,17 +27,24 @@ pub(crate) mod branch_freshness;
 mod context;
 pub mod coordination_event;
 pub mod diagnostics;
+mod direct_bans;
 pub mod effect_classifier;
 pub mod envelope;
 pub mod event_dispatcher;
+mod executed_commands;
 pub mod execution_control_stop_check;
 pub mod external_skill_conflicts;
 pub mod forward;
 pub mod health;
+mod hook_origin;
 mod identity;
 pub mod known_workarounds;
+mod overall_pm;
 pub mod pm_loop_stop_check;
+pub mod pm_question_guard;
 pub(crate) mod pm_reporting;
+mod pm_request_intake;
+pub mod pm_source_guard;
 pub mod pm_spec_survey;
 pub mod provider_event;
 pub mod runtime_state;
@@ -205,27 +212,32 @@ impl HookEvent {
             .or_else(|| input.get("cmd").and_then(serde_json::Value::as_str))
     }
 
-    /// Codex can select a command directory independently of the hook cwd.
+    /// A shell tool can select a command directory independently of the hook
+    /// cwd (`workdir` in Codex, Hermes Agent, OpenCode and OpenClaw).
+    pub(super) fn command_workdir(&self) -> Option<std::path::PathBuf> {
+        let workdir = self
+            .tool_input
+            .as_ref()
+            .and_then(|input| input.get("workdir"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|workdir| !workdir.is_empty())?;
+        Some(match self.cwd.as_deref() {
+            Some(cwd) => std::path::Path::new(cwd).join(workdir),
+            None => std::path::PathBuf::from(workdir),
+        })
+    }
+
     pub(super) fn command_cwd(&self, fallback: &std::path::Path) -> std::path::PathBuf {
         let cwd = self
             .cwd
             .as_deref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| fallback.to_path_buf());
-        if matches!(
-            self.tool_name.as_deref(),
-            Some("exec_command" | "functions.exec_command")
-        ) {
-            if let Some(workdir) = self
-                .tool_input
-                .as_ref()
-                .and_then(|input| input.get("workdir"))
-                .and_then(serde_json::Value::as_str)
-            {
-                return cwd.join(workdir);
-            }
+        match self.command_workdir() {
+            Some(workdir) => cwd.join(workdir),
+            None => cwd,
         }
-        cwd
     }
 }
 
@@ -255,6 +267,18 @@ pub enum HookError {
 }
 
 impl HookError {
+    /// Whether the step gave up waiting for a lock that something else holds.
+    pub(crate) fn is_lock_wait_expired(&self) -> bool {
+        match self {
+            Self::Io(error) => {
+                error.kind() == std::io::ErrorKind::TimedOut
+                    || gwt_core::operation_deadline::is_lock_contended(error)
+            }
+            Self::HandlerFailure { source, .. } => source.is_lock_wait_expired(),
+            _ => false,
+        }
+    }
+
     pub fn handler_failure(self, event: &str, handler: &str) -> Self {
         match self {
             already @ Self::HandlerFailure { .. } => already,
@@ -273,12 +297,12 @@ impl HookError {
 // points stay reachable via super::hook::* from cli.rs and env.rs.
 // ---------------------------------------------------------------------------
 
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::cli::CliEnv;
 
 fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 pub fn run_hook<E: CliEnv>(env: &mut E, name: &str, rest: &[String]) -> Result<i32, SpecOpsError> {
@@ -1590,7 +1614,8 @@ mod tests {
         .expect("normalize hermes pre_tool_call");
 
         assert_eq!(normalized.event, "PreToolUse");
-        assert_eq!(normalized.payload["tool_name"], "terminal");
+        assert_eq!(normalized.payload["tool_name"], "Bash");
+        assert_eq!(normalized.payload["native_tool_name"], "terminal");
         assert_eq!(normalized.payload["tool_input"]["command"], "git status");
         assert_eq!(normalized.payload["session_id"], "h-1");
         assert_eq!(normalized.payload["cwd"], "/repo");
@@ -1599,11 +1624,15 @@ mod tests {
     #[test]
     fn provider_event_maps_prompt_and_stop_boundaries() {
         let cases = [
-            ("opencode", "message.updated", "UserPromptSubmit"),
+            ("opencode", "chat.message", "UserPromptSubmit"),
+            ("opencode", "session.compacted", "SessionStart"),
             ("opencode", "session.idle", "Stop"),
             ("openclaw", "before_prompt_build", "UserPromptSubmit"),
+            ("openclaw", "before_agent_finalize", "Stop"),
+            ("openclaw", "agent_end", "Stop"),
             ("openclaw", "session_end", "Stop"),
             ("hermes", "pre_llm_call", "UserPromptSubmit"),
+            ("hermes", "post_llm_call", "Stop"),
             ("hermes", "on_session_end", "Stop"),
         ];
 

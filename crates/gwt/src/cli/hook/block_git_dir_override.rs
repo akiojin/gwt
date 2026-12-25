@@ -11,7 +11,10 @@ use std::{
 
 use regex::Regex;
 
-use super::{HookError, HookEvent, HookOutput};
+use super::{
+    executed_commands::{command_name, executed_argvs, executed_commands},
+    HookError, HookEvent, HookOutput,
+};
 
 pub fn evaluate_bash_command(command: &str) -> Option<HookOutput> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -19,7 +22,24 @@ pub fn evaluate_bash_command(command: &str) -> Option<HookOutput> {
 }
 
 pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> Option<HookOutput> {
-    if re_git_dir().is_match(command) {
+    let commands = executed_argvs(command);
+    // An interpreter's script starts inside a quote, where the patterns do not
+    // see a word boundary.
+    let scripts: Vec<&str> = commands
+        .iter()
+        .filter(|words| {
+            matches!(
+                command_name(&words[0]).as_str(),
+                "bash" | "sh" | "zsh" | "dash" | "ksh" | "eval"
+            )
+        })
+        .flat_map(|words| words[1..].iter().map(String::as_str))
+        .collect();
+    let text = without_messages(command);
+    let overrides = |pattern: &Regex| {
+        pattern.is_match(&text) || scripts.iter().any(|script| pattern.is_match(script))
+    };
+    if overrides(re_git_dir()) {
         return Some(HookOutput::pre_tool_use_permission(
             "\u{1F6AB} GIT_DIR environment variable override is not allowed",
             format!(
@@ -31,7 +51,7 @@ pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> O
             ),
         ));
     }
-    if re_git_work_tree().is_match(command) {
+    if overrides(re_git_work_tree()) {
         return Some(HookOutput::pre_tool_use_permission(
             "\u{1F6AB} GIT_WORK_TREE environment variable override is not allowed",
             format!(
@@ -42,28 +62,7 @@ pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> O
             ),
         ));
     }
-    for segment in super::segments::split_command_segments(command) {
-        let Ok(words) = crate::cli::verification_record::split_command_line(&segment) else {
-            continue;
-        };
-        // Match the existing policy's leading shell keywords, env wrapper,
-        // and assignments after quote-aware tokenization.
-        let start = words
-            .iter()
-            .position(|word| {
-                !matches!(word.as_str(), "do" | "then" | "env")
-                    && !word.split_once('=').is_some_and(|(key, _)| {
-                        !key.is_empty()
-                            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    })
-            })
-            .unwrap_or(words.len());
-        let words = &words[start..];
-        if let Some(body) = shell_body(words) {
-            if let Some(decision) = evaluate_bash_command_in(body, worktree_root) {
-                return Some(decision);
-            }
-        }
+    for words in &commands {
         if writes_repository_identity(words, worktree_root) {
             return Some(HookOutput::pre_tool_use_permission(
                 "Repository identity configuration writes are not allowed",
@@ -78,6 +77,71 @@ Blocked command: {command}"
         }
     }
     None
+}
+
+/// The command without the quoted messages it hands to `git commit` and the
+/// like, and without a gwt JSON envelope. Both only carry words, so a message
+/// about `GIT_DIR = ...` is no override.
+///
+/// Text the shell would still expand stays, and so does a message whose exact
+/// text also stands elsewhere in the command.
+fn without_messages(command: &str) -> std::borrow::Cow<'_, str> {
+    if super::workflow_policy::json_envelope(command).is_some() && !command.contains(['$', '`']) {
+        return std::borrow::Cow::Borrowed("");
+    }
+    let messages: Vec<String> = executed_commands(command)
+        .iter()
+        .filter(|words| {
+            command_name(&words[0].text) == "git"
+                && words
+                    .iter()
+                    .skip(1)
+                    .any(|word| matches!(word.text.as_str(), "commit" | "tag" | "merge" | "notes"))
+        })
+        .flat_map(|words| words.windows(2))
+        .filter(|pair| {
+            let flag = pair[0].raw.as_str();
+            flag == "--message"
+                || (flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('m'))
+        })
+        .map(|pair| pair[1].raw.clone())
+        .filter(|raw| is_literal_message(raw))
+        .collect();
+    let mut text = std::borrow::Cow::Borrowed(command);
+    for message in &messages {
+        let uses = messages.iter().filter(|other| *other == message).count();
+        if command.matches(message.as_str()).count() == uses {
+            text = text.replace(message.as_str(), "''").into();
+        }
+    }
+    text
+}
+
+/// One quoted word the shell passes on unchanged: `'...'`, `"..."` without an
+/// expansion, or `"$(cat <<'EOF' ... EOF)"`.
+fn is_literal_message(raw: &str) -> bool {
+    let quoted = |quote: char| {
+        raw.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+    };
+    if quoted('\'').is_some_and(|text| !text.contains('\'')) {
+        return true;
+    }
+    let Some(text) = quoted('"') else {
+        return false;
+    };
+    if !text.contains(['$', '`', '"']) {
+        return true;
+    }
+    let Some((delimiter, body)) = text
+        .strip_prefix("$(cat <<'")
+        .and_then(|rest| rest.split_once("'\n"))
+    else {
+        return false;
+    };
+    // Whatever follows the first terminator line would run.
+    let mut lines = body.split('\n').skip_while(|line| *line != delimiter);
+    lines.next().is_some() && lines.collect::<String>().trim() == ")"
 }
 
 pub fn evaluate(event: &HookEvent) -> Result<HookOutput, HookError> {
@@ -95,31 +159,6 @@ pub fn evaluate(event: &HookEvent) -> Result<HookOutput, HookError> {
         evaluate_bash_command_in(command, &event.command_cwd(&fallback))
             .unwrap_or(HookOutput::Silent),
     )
-}
-
-fn command_name(word: &str) -> &str {
-    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    name.strip_suffix(".exe").unwrap_or(name)
-}
-
-/// Inspect an actual shell wrapper, never a quoted argument to `echo`.
-fn shell_body(words: &[String]) -> Option<&str> {
-    let mut shell = 0;
-    if command_name(words.first()?) == "wsl" {
-        shell = words
-            .iter()
-            .position(|word| matches!(word.as_str(), "-e" | "--exec"))?
-            + 1;
-    }
-    if !matches!(command_name(words.get(shell)?), "bash" | "sh" | "zsh") {
-        return None;
-    }
-    let flag = words.get(shell + 1)?;
-    if matches!(flag.as_str(), "-c" | "-lc" | "-cl") {
-        words.get(shell + 2).map(String::as_str)
-    } else {
-        None
-    }
 }
 
 fn writes_repository_identity(words: &[String], root: &Path) -> bool {
@@ -216,7 +255,7 @@ fn re_git_dir() -> &'static Regex {
     static CELL: OnceLock<Regex> = OnceLock::new();
     CELL.get_or_init(|| {
         Regex::new(
-            r"(^|[;&|]|\s)(export\s+)?GIT_DIR\s*=|env\s+[^;]*GIT_DIR\s*=|declare\s+-x\s+GIT_DIR\s*=",
+            r"(^|[;&|(`]|\s)(export\s+)?GIT_DIR\s*=|env\s+[^;]*GIT_DIR\s*=|declare\s+-x\s+GIT_DIR\s*=",
         )
         .unwrap()
     })
@@ -226,8 +265,38 @@ fn re_git_work_tree() -> &'static Regex {
     static CELL: OnceLock<Regex> = OnceLock::new();
     CELL.get_or_init(|| {
         Regex::new(
-            r"(^|[;&|]|\s)(export\s+)?GIT_WORK_TREE\s*=|env\s+[^;]*GIT_WORK_TREE\s*=|declare\s+-x\s+GIT_WORK_TREE\s*=",
+            r"(^|[;&|(`]|\s)(export\s+)?GIT_WORK_TREE\s*=|env\s+[^;]*GIT_WORK_TREE\s*=|declare\s+-x\s+GIT_WORK_TREE\s*=",
         )
         .unwrap()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_that_mention_the_variables_are_data() {
+        for command in [
+            "git commit -m 'docs: GIT_DIR = の扱い'",
+            "git commit -am \"fix: refuse GIT_WORK_TREE = x\" && git push",
+            "git commit -m \"$(cat <<'EOF'\nfix: x\n\nenv GIT_DIR = is refused\nEOF\n)\"",
+            "gwtd <<'JSON'\n{\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"body\":\"about GIT_DIR = x\"}}\nJSON",
+        ] {
+            assert!(evaluate_bash_command(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn overrides_around_a_message_stay_refused() {
+        for command in [
+            "GIT_DIR=/x git commit -m 'GIT_DIR = x'",
+            "git commit -m \"$(GIT_DIR=/x git log -1)\"",
+            "git commit -m \"$(cat <<'EOF'\na\nEOF\nGIT_DIR=/x git log\n)\"",
+            "git commit -m 'GIT_DIR=/x git log'; eval 'GIT_DIR=/x git log'",
+            "git commit -m \"env GIT_DIR=/x\"; env GIT_DIR=/x git log",
+        ] {
+            assert!(evaluate_bash_command(command).is_some(), "{command}");
+        }
+    }
 }

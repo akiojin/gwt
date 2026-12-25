@@ -2,8 +2,8 @@
 id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
-version: 3
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -35,12 +35,14 @@ PR の CI が遅く、すべての作業の着地が律速されている問題�
 - **base 同期**: PR ブランチへ base（develop）の取り込みを行うこと
 - **cancel_running**: 製品ツリー不変を証明できた場合に旧 run を取り消す classifier の判断
 - **仕様だけの変更**: 変更されたファイルがすべて `specs/` 配下の Markdown である変更（FR-020）
+- **先行版**: develop への push から作る RC リリース（`specs/release/release-flow.md` FR-RC1）。動いている gwt が自動で更新する対象になる
 
 ## 振る舞い
 
 - CI の各ジョブは、正しさのゲートとして異なる目的を持つものだけを PR／push のクリティカルパスに置く。観測専用の計測は nightly／手動へ移す。
-- Flake detection は required のまま維持し、反復は固定予算の使い切りではなく上限回数と総時間予算で制御する。
-- 仕様ファイルだけを変える変更では、仕様ファイルを検査する作業と Commit Message Lint だけを実行し、仕様ファイルを読まない重い job は省く（FR-020〜FR-022）。
+- Flake detection の反復は、固定予算の使い切りではなく上限回数と総時間予算で制御する。develop 向け PR と develop push では実行せず、context の名前は skipped で報告する（FR-023）。
+- develop 向け PR では、変更を実際に止めている検査だけを実行する。Mac と Windows のテストなどは、先行版ごとに 1 回、マージ後のツリーで実行し、合格するまで先行版を公開しない（FR-023・FR-024）。変更の影響が及ばない検査は省く（FR-026）。
+- 仕様ファイルだけを変える変更では、仕様ファイルを検査する作業だけを実行し、仕様ファイルを読まない重い job は省く（FR-020〜FR-022）。
 - 計測は repo 内のスクリプト（`scripts/ci_throughput.py`）で行い、各子 Issue は変更前後の数値をそれで記録する。計測の修復（測り方の修正）を速度向上と扱わない。
 - 子 Issue: #5169（post-merge CI と strict=false）／#4821（Test のクリティカルパス）／#4135（テストバイナリの link fan-out）／#5105／#4174／#5171（Flake detection）／#5172（Windows 並列化）／#5173（Lint）／#5174（計測スクリプト）／#5175（quick-xml）。後続の子作業として #5566（Flake 総時間予算）、#5599（ジョブ棚卸し）、#6532（macOS runner 移行）と、本 Issue 自身の有限スライス群がぶら下がる。
 
@@ -89,8 +91,17 @@ v1 で未転記だった原典の有限スライス（原文のまま。文中�
 仕様ファイルだけの変更で重い job を省く（本 Issue の有限スライス。実測は 2026-12-10 採取）:
 
 - **FR-020**: 変更されたファイルがすべて `specs/` 配下の Markdown（`specs/**/*.md`）である変更を「仕様だけの変更」と呼ぶ。それ以外のパスが 1 つでも含まれる変更（`.gwt/` の記録、`docs/`、`specs/` の外の Markdown を含む）、変更ファイルの一覧が空の変更、分類に失敗した変更、分類の範囲を確定できない push は、仕様だけの変更として扱わない。pull_request・develop push・merge_group で同じ規則を使い、Test／Lint／Build／Coverage の各 workflow は同じ 1 つの実装から判定を得る。
-- **FR-021**: 仕様だけの変更では、仕様ファイルを検査する作業（仕様の形式・整合性検査 `scripts/validate-specs.mjs` とそのテスト、Markdownlint）と Commit Message Lint を必ず実行する。Rust のコンパイル・テスト・Clippy、フロントエンドと WebView の E2E、Windows／macOS の検査、coverage の計測、依存監査は実行しなくてよい。実行しない required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection は変えない。この省略は、FR-002 の「全テスト棚卸しの保持」と、required check を path filter で条件付けしないという Issue #4119 の契約に対する、仕様だけの変更に限った例外とする。それ以外の変更では、すべての job を従来どおり実行する。
-- **FR-022**: 省略の前提は「`specs/` 配下のファイルを読むのは仕様検査と Markdownlint だけで、ビルド成果物もテストも読まない」ことである。この前提を契約テストで固定する。`specs/` 配下を読むビルド入力・テスト・スクリプトが増えた場合は契約テストが失敗し、その読み手を FR-021 の「必ず実行する」側へ加えるまで着地できない。省略の条件は、分類する job が失敗した場合と取り消された場合に、実行する側へ倒れる形にする。
+- **FR-021**: 仕様だけの変更では、仕様ファイルを検査する作業（仕様の形式・整合性検査 `scripts/validate-specs.mjs` とそのテスト）を必ず実行する。Rust のコンパイル・テスト・Clippy、フロントエンドと WebView の E2E、Windows／macOS の検査、coverage の計測、依存監査は実行しなくてよい。実行しない required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection は変えない。この省略は、FR-002 の「全テスト棚卸しの保持」と、required check を path filter で条件付けしないという Issue #4119 の契約に対する、仕様だけの変更に限った例外とする。それ以外の変更では、すべての job を従来どおり実行する。
+- **FR-022**: 省略の前提は「`specs/` 配下のファイルを読むのは仕様検査だけで、ビルド成果物もテストも読まない」ことである。この前提を契約テストで固定する。`specs/` 配下を読むビルド入力・テスト・スクリプトが増えた場合は契約テストが失敗し、その読み手を FR-021 の「必ず実行する」側へ加えるまで着地できない。省略の条件は、分類する job が失敗した場合と取り消された場合に、実行する側へ倒れる形にする。
+
+develop 向け PR の検査を絞り、残りを先行版の前に置く（本 Issue の有限スライス。実測は 2026-12-24 採取）:
+
+- **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、すべての検査を従来どおり実行する。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
+- **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build と Test のすべてが成功するまで、先行版を公開しない。Lint の失敗は公開を止めず、Issue で知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop への push で独立して実行する。
+- **FR-025**: `coverage / Rust Coverage` は、ビルド、workspace の全テストの実行、行カバレッジの 2 つの基準の判定を、1 つの job で行う。分割して集計用の job を別に持つ形にはしない。基準、対象の範囲、全テストの棚卸しは変えない。
+- **FR-026**: develop 向けの pull request では、変更ファイルから影響が及ばないと判定できる次の作業を省く。(1) Python の索引 runner、CI のスクリプト、workflow のどれも変えない変更では、`Test (Python runner)`。(2) 画面のファイルとその試験の道具を変えない変更では、`Test (Frontend + WebView E2E)` の中の画面付きブラウザー試験。同じ job の他のテストは実行する。画面付きブラウザー試験を実行する場合、develop 向けの pull request では全ケースを暗い配色で 1 回、2 分割で並行に実行する。明るい配色を含む両方の配色は、先行版の公開の前、main 向けの pull request、本文で証拠（`Headed Evidence: CI`）を求めた pull request で実行する。判定に失敗した場合と変更の一覧が空の場合は、省かない。
+- **FR-027**: Rust の整形、rustdoc の警告、Markdown の書式は検査しない。CI、pre-push hook、`verify.plan` が導く必須の検証のどこにも置かない。これらは動作の誤りも、安全の問題も見つけない。検査を一部だけに残すと、別の変更が残した書式で、関係のない変更が止まる。`Clippy & Rustfmt` は required context の名前なので変えず、Clippy、使われていない依存、deny rule、リリース手順、hook の契約、仕様の検査を続ける。変更した文書に対するローカルの Markdown の確認は、文書だけの変更の検証として残してよい。
+- **FR-028**: 画面の証拠（`Headed Evidence: CI`）を求めた pull request では、必須の検査 `Test (Frontend + WebView E2E)` を、画面の試験とは別の軽い job にする。この job は、画面の試験の job が成功し、合格の記録が、その実行、証拠を作った回、pull request の先頭のコミットの 3 つに一致する場合だけ成功する。記録は pull request の作成者のものだけを認める。記録を待つ時間は 1 時間とする。記録が後から付いた場合は、失敗した job の再実行で、画面の試験を回し直さずに確かめられる。
 
 ## 受け入れ基準
 
@@ -122,8 +133,18 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 仕様ファイルだけの変更で重い job を省くスライス（FR-020〜FR-022）の Acceptance:
 
 - **AC-022**: 分類器は、実際の PR から採った変更ファイル一覧のうち `specs/**/*.md` だけのものを仕様だけの変更と判定し、`specs/` と `.gwt/` の混在、`docs/` だけ、`specs/` の外の Markdown だけ、コードを含むものをそれ以外と判定する。空の一覧、分類の失敗、範囲を確定できない push もそれ以外と判定する（検証方法：分類器のテストに実データの一覧と異常系を与える。実装前に RED を確認する）。
-- **AC-023**: 契約テストが次の 4 点を固定する。(1) 仕様検査と Markdownlint を含む job と Commit Message Lint は、仕様だけの変更の判定で条件付けされない。(2) 省略される job の条件は、分類の失敗と取り消しで実行する側へ倒れる。(3) `specs/` 配下を読むビルド入力・テスト・スクリプトが、許可した一覧の外に無い。(4) required check の名前がすべて workflow の job として残る（検証方法：`cargo test -p gwt --test ci_contracts`。変更前の workflow で RED、変更後に GREEN）。
-- **AC-024**: 着地後の仕様だけの PR の最終 head で、仕様検査・Markdownlint・Commit Message Lint が成功し、残りの required check が skipped で報告され、PR をマージできる。実行された job の数と合計時間を、変更前の実測（12 本の中央値で 37 job・276 分）と並べて記録する。同じ期間のコードを含む PR では、実行される job の集合が変更前と同じである（検証方法：`gh api` で対象 head の workflow run と job を採取する。この結果から親の長期基準 AC-001〜AC-007 の達成を主張しない）。
+- **AC-023**: 契約テストが次の 4 点を固定する。(1) 仕様検査を含む job は、仕様だけの変更の判定で条件付けされない。(2) 省略される job の条件は、分類の失敗と取り消しで実行する側へ倒れる。(3) `specs/` 配下を読むビルド入力・テスト・スクリプトが、許可した一覧の外に無い。(4) required check の名前がすべて workflow の job として残る（検証方法：`cargo test -p gwt --test ci_contracts`。変更前の workflow で RED、変更後に GREEN）。
+- **AC-024**: 着地後の仕様だけの PR の最終 head で、仕様検査が成功し、残りの required check が skipped で報告され、PR をマージできる。実行された job の数と合計時間を、変更前の実測（12 本の中央値で 37 job・276 分）と並べて記録する。同じ期間のコードを含む PR では、実行される job の集合が変更前と同じである（検証方法：`gh api` で対象 head の workflow run と job を採取する。この結果から親の長期基準 AC-001〜AC-007 の達成を主張しない）。
+
+develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Acceptance:
+
+- **AC-025**: 契約テストが、develop 向け PR で実行する job の一覧と、省略の条件が develop 向け PR だけに当たることを固定する。必須の context は、すべて job の名前として残る。（検証方法：`ci_concurrency_contract_test`）
+- **AC-026**: 契約テストが、先行版の公開が Build と Test の成功を条件にし、検査の成果物が配布物に混ざらないことを固定する。着地後の先行版の実行で、検査の成功の後に公開されることを確かめる。（検証方法：`ci_concurrency_contract_test` と、着地後の Release の実行結果）
+- **AC-027**: 着地の前後で、develop 向け PR 1 本の job の数、実行時間の合計、最初の job の作成から required check の完了までの時間を記録する。（検証方法：Issue #5170 の実測の記録）
+- **AC-028**: 契約テストが、coverage の job が 1 つで、基準の判定に省略の条件が付かないことを固定する。（検証方法：`ci_pre_pr_contract_test`）
+- **AC-029**: 判定のテストが、画面だけ、Rust だけ、CI だけ、空の一覧のそれぞれで省く作業を固定し、契約テストが、省略の条件が develop 向けの pull request だけに当たり、判定の失敗では省かないことを固定する。（検証方法：`scripts/test_ci_changed_surface.py`、`ci_concurrency_contract_test`、`frontend_e2e_workflow_contract_test`）
+- **AC-030**: 契約テストが、`Clippy & Rustfmt` の job、pre-push hook、`verify.plan` の導出のいずれにも、整形・rustdoc・Markdown の書式の検査が無いことを固定する。（検証方法：`ci_concurrency_contract_test`、`scripts/verify-husky-hooks.sh`、`verify_derivation` のテスト）
+- **AC-031**: 契約テストが、必須の検査の job が画面の試験の成功を求めること、記録の照合が実行・証拠を作った回・先頭のコミット・作成者を見ること、画面の試験の job が記録を待たないことを固定する。（検証方法：`ci_concurrency_contract_test`）
 
 ## 非機能要件
 
@@ -142,6 +163,8 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 - 仕様だけの変更の省略（FR-020〜FR-022）の根拠と比較: 2026-11-28〜2026-12-09 にマージされた develop 向け PR 200 本のうち 51 本が `specs/**/*.md` だけの変更だった（`.gwt/` を含むものは 0 本）。直近 12 本（#8338〜#8352）の最終 head では、1 本あたり 37 job を実行し、job 実行時間の合計は中央値 276 分（265〜288 分）だった。仕様ファイルを検査する `Clippy & Rustfmt` は中央値 7.0 分、Commit Message Lint は 0.5 分で、残りは仕様ファイルを読まない。PM default ruling（override available）: job 単位で省略する。比較した案は (a) job 単位の省略（採用。runner の待ち行列に入る job 自体が減る）、(b) job は残して重い step だけを省く（不採用。job ごとに runner を待つため待ち行列が減らない）、(c) workflow の `paths-ignore`（不採用。required check が報告されず、PR が待ち続ける）。`docs/` と他の Markdown には広げない。`docs/gui-envelope-parity.md` を Rust のテストが `include_str!` で読み、`CHANGELOG.md` と `.claude/`・`.codex/` はバイナリに埋め込まれるためである。
 - 必ず走る job の中での省略（FR-021 の範囲内、2026-12-10、PR #8444）: 上の (b) を不採用としたのは、省略の全体の方式としてである。`Clippy & Rustfmt` は仕様検査と Markdownlint を持つため job 単位では省けず、着地後の仕様だけの PR 12 本（#8426〜#8439）では中央値 5.9 分（4.9〜7.2 分）かかっていた。内訳は Clippy 157〜235 秒、rustdoc 55〜77 秒、GTK 依存の導入と cache で約 1 分で、Markdownlint と仕様検査は合計 10 秒未満だった。この job に限り、job の中で同じ分類器を呼び、仕様だけの変更では Rust の toolchain を使う step を省く。job 自体と、仕様検査・Markdownlint ほかの step は条件を持たない。判定は題が `docs(specs)` で始まる PR に限り、判定の失敗と出力なしは全 step を実行する。PM default ruling（override available）: job の中で判定する。比較した案は (a) job の中の step で判定（採用。runner 待ちが増えない）、(b) 分類 job を `needs` で待つ（不採用。runner 待ちが 1 段増え、必ず走る job に job 単位の条件が付く）、(c) 仕様検査を別の軽い job へ移す（不採用。required check の構成が変わる）。
 - 見送った候補の記録（2026-12-09、PR #8356 で PM 了承）: Test workflow の group から `run_id` を外す案は採らない。同じ PR の重複 run は実測 0 件で、外すと Issue #5059 の base 同期の保護が壊れる。
+- develop 向け PR の検査を絞る変更（FR-023・FR-024）の根拠と比較: 2026-12-24 13:25 UTC の時点で約 430 job が runner を待ち、同時に動いていたのは約 30 job（macOS は 1〜2）だった。コードを含む PR 1 本の job 実行時間は、中央値の合計で約 265 分（Linux 155、Windows 87、macOS 24）で、新しい構成では約 49 分になる。2026-12-04〜12-24 の PR の失敗では、workspace のテストが落ちた 21 の head のうち 20 で coverage の shard も落ち、残る 1 件は head とマージ結果の差による。macOS の job だけが落ちた head は無かった。Clippy (Windows) の失敗 11 件は、`Check (Windows)` でも落ちた依存更新 4 件を除くと、使われていないコードと非推奨の警告だった。`Check (Windows)` が止めたのは、その依存更新 4 件だけである。Windows core の 5 回の反復は、PR で落ちた 4 件とも 5 回すべてが落ちた。比較した案: (a) macOS の 2 job を 1 つにまとめる。macOS の待ちは減るが、全体の約 9 割を占める Linux と Windows が残る。(b) 全検査を nightly へ移す。先行版は push ごとに配られるため、壊れた版が先に配られる。(c) 採用: 先行版の公開の前に置く。1 回の Release の中で実行し、Release は同じブランチで 1 つずつ動くため、マージが続いても検査は積み上がらない。
+- coverage の 1 job 化と影響による省略（FR-025・FR-026）の根拠と比較: 2026-12-24 の実測（中央値）で、coverage は 2 つの shard が 10.3 分ずつ、集計が 1.1 分で、合計 21.7 分だった。shard の内訳は、準備が約 100 秒、コンパイルが約 277 秒、テストが約 182 秒、出力が約 26 秒で、準備とコンパイルを 2 回行っていた。1 つの job にまとめると合計は約 13.5 分の見込みで、待つ job も 3 から 1 に減る。画面付きブラウザー試験は 1 つの配色で約 11.5 分かかり、2 つの配色が同じケースを繰り返していた。直近の PR 224 本のうち 96 本は Rust だけの変更で、画面のファイルを変えていなかった。比較した案: (a) shard を増やして所要時間を縮める。job の数と合計が増え、runner の待ちが延びる。(b) 変更した crate と依存先だけをテストする。workspace 全体の行カバレッジを判定できなくなる。(c) 採用: 1 つの job で全件を実行し、影響が及ばない作業だけを省く。
 
 ## 変更履歴
 
@@ -149,3 +172,7 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 - v2 r1（2026-12-08、#8149）：原典（Issue #5170 のコメント 6881687359、2026-11-16 更新の版）と箇条単位で照合した。保持条件などが落ちた翻訳・要約になっていた FR-006〜FR-011 を原典の該当段落の全文へ、「11 件」が落ちていた AC-002 を原典の文面へ差し替えた。原典にあって本ファイルに無かった有限スライス 8 節の定めを FR-012〜FR-019、各節の Acceptance 14 件を AC-008〜AC-021 として原文のまま追加し、対象外に #5599 節の Out of scope を原文で追加した。差し替え 7 件、追加 22 件。
 - v3 r1（2026-12-10、#5170）：仕様ファイルだけの変更で重い job を省く定めを追加した（FR-020〜FR-022、AC-022〜AC-024、用語 1 件、振る舞い 1 行、設計 2 項）。根拠：直近 200 本のうち 51 本が仕様だけの PR で、1 本あたり 37 job・合計 276 分（中央値）を実行していた実測。FR-002 と Issue #4119 の契約に、仕様だけの変更に限った例外を設ける意味の変更のため版を上げた。
 - v3 r2（2026-12-10、#5170）：設計に 1 項を追加した（必ず走る `Clippy & Rustfmt` の中で、仕様だけの変更では Rust 用の step を省く。PR #8444 の実装の記録）。FR-021 が「実行しなくてよい」と定める範囲内で、要件と受け入れ基準は変えていないため改訂番号だけを上げた。
+- v4 r1（2026-12-24、#5170）：意味変更。develop 向け PR で実行する検査を絞り、残りを先行版の公開の条件へ移した（FR-023・FR-024、AC-025〜AC-027、用語 1 件、振る舞い 2 行、設計 1 項）。根拠：オーナーの指示（「developの時点で不要なのは除外するとか」「念のためにとかいらないのです」）と、2026-12-24 の実測。
+- v5 r1（2026-12-24、#5170）：意味変更。coverage を 1 つの job にまとめ、develop 向け PR で変更の影響が及ばない Python のテストと画面付きブラウザー試験を省く定めを追加した（FR-025・FR-026、AC-028・AC-029、振る舞い 1 行、設計 1 項）。根拠：オーナーの指示（PR 1 本を 30 分ぐらいにする）と、2026-12-24 の実測。
+- v6 r1（2026-12-24、#5170）：意味変更。整形・rustdoc・Markdown の書式の検査をやめる定めを追加し、FR-021・FR-022・AC-023・AC-024 と振る舞いの該当の語を合わせた（FR-027、AC-030）。根拠：オーナーの指示（「lintとか不要では？」「コード整形ってAIには不要と思ってるので」）。
+- v7 r1（2026-12-25、#5170）：意味変更。写真の判定を待つ所を、画面の試験から分けた（FR-028、AC-031）。待ち時間 12 分を過ぎると、判定の対象だった証拠ごと画面の試験をやり直すことになり、画面の pull request が何本も止まったためである。合格の条件は変えていない。

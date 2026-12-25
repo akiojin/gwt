@@ -35,7 +35,7 @@ struct TurnReceipt {
     theme_reminder_sent: bool,
 }
 
-fn project_store(repo: &Path) -> PathBuf {
+pub(super) fn project_store(repo: &Path) -> PathBuf {
     repo.ancestors()
         .find_map(|ancestor| {
             crate::pm_registry::pm_worktree_store_dir(ancestor).or_else(|| {
@@ -199,19 +199,19 @@ pub(crate) fn candidate_inventory(project: &Path) -> io::Result<(bool, Vec<Strin
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeCandidate {
+pub(super) struct IntakeCandidate {
     schema_version: u32,
     state: String,
     project_key: String,
-    observation: IntakeObservation,
+    pub(super) observation: IntakeObservation,
     original: String,
-    prompt_sha256: String,
+    pub(super) prompt_sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeObservation {
-    session_id: String,
+pub(super) struct IntakeObservation {
+    pub(super) session_id: String,
     turn_id: String,
 }
 
@@ -251,6 +251,10 @@ fn read_candidate_record(reader: impl Read) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serde_json::Value> {
+    serde_json::to_value(load_intake_candidate(project, id)?).map_err(io::Error::other)
+}
+
+pub(super) fn load_intake_candidate(project: &Path, id: &str) -> io::Result<IntakeCandidate> {
     let file = open_intake_candidate(project, id)?;
     if file.metadata()?.len() > MAX_CANDIDATE_RECORD_BYTES {
         return Err(io::Error::from(io::ErrorKind::FileTooLarge));
@@ -272,7 +276,42 @@ pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serd
             "PM candidate identity or content does not match",
         ));
     }
-    serde_json::to_value(candidate).map_err(io::Error::other)
+    Ok(candidate)
+}
+
+/// Every unprocessed input of the project, the latest first.
+pub(super) fn intake_candidates_newest_first(project: &Path) -> io::Result<Vec<String>> {
+    let mut ids: Vec<_> = candidate_inventory(project)?
+        .1
+        .into_iter()
+        .map(|id| {
+            let written = open_intake_candidate(project, &id)
+                .and_then(|file| file.metadata()?.modified())
+                .ok();
+            (written, id)
+        })
+        .collect();
+    ids.sort_by(|left, right| right.cmp(left));
+    Ok(ids.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Called only after the saved request that stands for it was read back.
+pub(super) fn remove_intake_candidate(project: &Path, id: &str) -> io::Result<()> {
+    drop(open_intake_candidate(project, id)?);
+    let directory = candidate_directory(project)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "PM candidate not found"))?;
+    fs::remove_file(directory.join(format!("{id}.json")))
+}
+
+/// The input of the turn this session is in, as its receipt names it.
+pub(super) fn current_candidate_id(worktree: &Path, session: &str) -> Option<String> {
+    let turn = read_receipt(worktree, session)
+        .ok()??
+        .unverified_intake_candidate_id?;
+    Some(format!(
+        "{}/{turn}",
+        crate::pm_registry::pm_delivery_prompt_sha256(session)
+    ))
 }
 
 /// Recovery bytes only: no candidate schema/hash validation or snapshot claim.
@@ -321,7 +360,7 @@ fn with_receipt_lock<T>(
     action()
 }
 
-fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
+pub(super) fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
     if !super::is_resident_pm_worktree(worktree) {
         return None;
     }
@@ -344,7 +383,10 @@ pub(super) const REQUEST_TASK_READ_BUDGET: gwt_core::deadline_budget::DeadlineBu
 
 /// Only project aggregate counts enter the hook. The PM must read fresh
 /// details through the authorized adapter before deciding on a tracking change.
-pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
+///
+/// `current` is the input of the prompt that is being submitted: the tool has
+/// not recorded it yet, so it is not left behind.
+pub(crate) fn request_task_context(worktree: &Path, current: Option<String>) -> Option<String> {
     use gwt_core::operation_deadline::now;
 
     let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
@@ -359,10 +401,12 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
             return None;
         }
         let store = gwt_core::pm_request_tasks::TaskStore::for_repo(worktree);
+        let project = project_store(worktree);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(request_task_summary(store));
+                let unprocessed = unprocessed_input_note(&project, current.as_deref());
+                let _ = tx.send(format!("{}{unprocessed}", request_task_summary(store)));
             })
             .ok()?;
         rx.recv_timeout(deadline.saturating_duration_since(now()))
@@ -377,6 +421,20 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
             crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
         )
     })
+}
+
+/// Inputs that wait outside the request store. An unreadable place is said to
+/// be unknown, never none.
+fn unprocessed_input_note(project: &Path, current: Option<&str>) -> String {
+    match candidate_inventory(project) {
+        Ok((_, ids, _)) => {
+            match ids.iter().filter(|id| Some(id.as_str()) != current).count() {
+                0 => String::new(),
+                count => format!(" Unprocessed inputs: {count}. gwt could not save them as pending requests yet; read them with selector `candidates` and answer what is still open."),
+            }
+        }
+        Err(_) => " Unprocessed inputs: unknown (unreadable). Do not assume there are none.".into(),
+    }
 }
 
 fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String {
@@ -424,7 +482,10 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
         });
     let requires_qa = prompt.as_deref().is_some_and(|text| {
         !text.trim().is_empty() && !crate::pm_conversation::internal_prompt(text)
-    });
+    })
+    // The overall PM has no Issues to keep these in; its conversation is
+    // recorded as a whole (#8152).
+        && !crate::overall_pm::is_home_worktree(worktree);
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
@@ -491,6 +552,15 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
             .filter(|receipt| receipt.identity.session_id == session_id && receipt.requires_qa)
             .map(|receipt| receipt.identity))
     })
+}
+
+/// Whether a person's own words started the turn the calling PM is in.
+pub(crate) fn owner_started_this_turn(repo: &Path) -> bool {
+    capture_qa_turn(repo).is_ok_and(|turn| turn.is_some())
+        || crate::cli::pm::ambient_session_id().is_some_and(|session| {
+            crate::overall_pm::conversation::overall_turn_is_from_owner(&session)
+                && crate::overall_pm::is_home_worktree(repo)
+        })
 }
 
 /// A PM-authored instruction is authority only when its original matches the
@@ -806,7 +876,7 @@ mod tests {
                 .apply(&actor, &serde_json::from_value(request).unwrap())
                 .unwrap();
         }
-        let summary = request_task_context(&pm).unwrap();
+        let summary = request_task_context(&pm, None).unwrap();
         assert!(
             summary.contains("unfinished 0, review required 0"),
             "{summary}"
@@ -946,6 +1016,92 @@ mod tests {
         assert_eq!(decisions[1]["decision"], "declined");
         assert_eq!(decisions[1]["number"], serde_json::Value::Null);
         assert_eq!(decisions[1]["source"]["message_id"], "native-qa-turn");
+    }
+
+    /// issue-completion-settlement AC-010: the PM alone never completes a
+    /// criterion about how the product looks, and a quote the owner did not
+    /// write is not an approval.
+    #[test]
+    fn only_the_owners_own_message_completes_a_visual_criterion() {
+        use crate::cli::{CriterionJudgment, IssueCommand};
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let approval = "この見た目でよい";
+        let _native = native_human_fixture(home.path(), &worktree, approval);
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "## Acceptance Criteria\n- [x] AC-1: the row is blue (visual)\n".into(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::client::UpdatedAt::new("2026-12-24T00:00:00Z"),
+            comments: Vec::new(),
+        });
+        handle_user_prompt_submit(
+            &worktree,
+            &serde_json::json!({"prompt":approval}).to_string(),
+        )
+        .unwrap();
+        let settle = |env: &mut crate::cli::TestEnv, owner_approval: Option<&str>| {
+            let mut out = String::new();
+            let code = crate::cli::issue::run(
+                env,
+                IssueCommand::Settle {
+                    number: 7,
+                    criteria: vec![CriterionJudgment {
+                        id: "AC-1".into(),
+                        met: true,
+                        evidence: "screenshot".into(),
+                        owner_approval: owner_approval.map(Into::into),
+                        handed_to: None,
+                    }],
+                    confirm_delivered: true,
+                },
+                &mut out,
+            )
+            .unwrap();
+            (code, out)
+        };
+        let state = |env: &crate::cli::TestEnv| {
+            let gwt_github::FetchResult::Updated(issue) =
+                gwt_github::IssueClient::fetch(&env.client, gwt_github::IssueNumber(7), None)
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            issue
+        };
+
+        let (code, out) = settle(&mut env, None);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("only the project's owner judges it"), "{out}");
+        let (code, out) = settle(&mut env, Some("よい"));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("exactly match the owner's latest message"),
+            "{out}"
+        );
+        assert!(state(&env).comments.is_empty(), "nothing was written");
+
+        let (code, out) = settle(&mut env, Some(approval));
+        assert_eq!(code, 0, "{out}");
+        let issue = state(&env);
+        assert_eq!(issue.state, gwt_github::IssueState::Closed);
+        assert!(issue.comments[0].body.contains("認定者: オーナー"));
+        assert!(
+            !issue.comments[0].body.contains(approval),
+            "the owner's words stay on this machine"
+        );
     }
 
     #[test]

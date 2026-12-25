@@ -7,8 +7,8 @@
 //! surfaces and derives the verification matrix from them, instead of
 //! trusting the agent to hand-pick commands:
 //!
-//! - **rust** (`crates/<name>/…`, workspace manifests): CI's fmt, clippy, and
-//!   rustdoc gates verbatim, plus the CI Rust test gate scoped to each changed
+//! - **rust** (`crates/<name>/…`, workspace manifests): CI's clippy
+//!   gate verbatim, plus the CI Rust test gate scoped to each changed
 //!   crate (the whole workspace gate when a workspace manifest changed).
 //! - **skills / guidance** (`.claude/skills/`, `.codex/skills/`): the
 //!   `gwt-skills` test suite (managed-asset parity lives there).
@@ -24,9 +24,8 @@
 //!
 //! # Package narrowing, never target narrowing
 //!
-//! The commands are CI's own gates ([`CI_RUST_TEST_GATE`], [`CI_FMT_GATE`],
-//! [`CI_CLIPPY_GATE`], [`CI_RUSTDOC_GATE`]) narrowed to the changed packages,
-//! and nothing else.
+//! The commands are CI's own gates ([`CI_RUST_TEST_GATE`],
+//! [`CI_CLIPPY_GATE`]) narrowed to the changed packages, and nothing else.
 //! Narrowing by *target* instead is what made this derivation unsound: the
 //! `gwt` crate's matrix used to be `cargo test -p gwt --lib`, which never
 //! ran the ~1300 unit tests living in its binary targets (`app_runtime` and
@@ -82,17 +81,8 @@ use gwt_core::process::hidden_command;
 /// test.yml`, job `test`). It is the single source of truth for the derived
 /// matrix: derivation narrows it by **package**, never by **target**.
 const CI_RUST_TEST_GATE: &str = "cargo test --workspace --all-features";
-/// CI's formatting gate (`.github/workflows/lint.yml`, job `lint`).
-const CI_FMT_GATE: &str = "cargo fmt --all -- --check";
 /// CI's clippy gate (`.github/workflows/lint.yml`, job `lint`).
 const CI_CLIPPY_GATE: &str = "cargo clippy --workspace --all-targets --all-features -- -D warnings";
-/// CI's rustdoc gate (`.github/workflows/lint.yml`, job `lint`). The step's
-/// `env: RUSTDOCFLAGS` is written as a leading assignment because `cargo doc`
-/// has no `-- -D warnings`; `verify.run` applies such a prefix as process
-/// environment (#3698).
-const CI_RUSTDOC_GATE: &str =
-    r#"RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items"#;
-
 /// The Rust unit-test gate derivation uses on Windows. Explicit library and
 /// binary targets avoid integration tests rebuilding the live `gwtd.exe`.
 /// The nightly `test-windows-default-parallel` job selects `--bin gwt`
@@ -485,7 +475,9 @@ pub(crate) fn derive_excluding(
 pub fn read_pre_pr_required_contexts(worktree: &Path) -> Result<Vec<String>, String> {
     if worktree.join("crates/gwt/Cargo.toml").is_file() {
         let read = |args: &[&str]| -> Result<String, String> {
-            let output = hidden_command("gh")
+            let mut command = hidden_command("gh");
+            gwt_core::github_identity::apply(&mut command, args)?;
+            let output = command
                 .current_dir(worktree)
                 .args(args)
                 .output()
@@ -616,7 +608,6 @@ fn derive_pre_pr_for_host_excluding(
         .collect();
     if workspace || !packages.is_empty() {
         plan.commands.push("rustc --version".to_string());
-        plan.commands.push(CI_FMT_GATE.to_string());
         let scope = if workspace {
             "--workspace".into()
         } else {
@@ -638,7 +629,7 @@ fn derive_pre_pr_for_host_excluding(
             plan.commands.push(command.clone());
         }
     }
-    plan.surfaces.push("ci-delegated(rust-tests->Test (Rust);workspace-clippy,rustdoc,markdown->Clippy & Rustfmt;coverage90/80->coverage / Rust Coverage)".into());
+    plan.surfaces.push("ci-delegated(rust-tests,coverage90/80->coverage / Rust Coverage;workspace-clippy->Clippy & Rustfmt)".into());
     Ok(plan)
 }
 
@@ -718,11 +709,22 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
     };
     let test_decision = "needs.source-sync.outputs.specs_only";
     let coverage_decision = "needs.specs-only.outputs.specs_only";
+    // pr-ci-throughput FR-023: a develop pull request skips the serial suite
+    // because the coverage job, validated below, runs the same inventory.
+    // The release candidate and a pull request to main still run it.
+    let rust_suite_guard = |job: &Value| {
+        status_guard(job, "!cancelled()", test_decision)
+            || status_guard(
+                job,
+                "!cancelled() && github.base_ref != 'develop'",
+                test_decision,
+            )
+    };
     let rust_gate = &test["jobs"]["test-rust-required"];
     require(
         rust_gate["name"].as_str() == Some("Test (Rust)")
             && depends(rust_gate, "test")
-            && status_guard(rust_gate, "!cancelled()", test_decision)
+            && rust_suite_guard(rust_gate)
             && contains(rust_gate, "test \"$RUST_RESULT\" = success")
             && rust_gate["steps"][0]["env"]["RUST_RESULT"].as_str()
                 == Some("${{ needs.test.result }}"),
@@ -771,34 +773,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
     let lint_step = |command: &str| {
         contains(lint_gate, command) || contains_guarded(lint_gate, command, Some(lint_specs_skip))
     };
-    require(
-        lint_step(CI_CLIPPY_GATE)
-            && lint_step("cargo doc --workspace --no-deps --document-private-items"),
-        "required clippy/rustdoc",
-    )?;
-    require(
-        lint_gate["steps"].as_sequence().is_some_and(|steps| {
-            steps.iter().any(|s| {
-                s["run"].as_str()
-                    == Some("cargo doc --workspace --no-deps --document-private-items")
-                    && s["env"]["RUSTDOCFLAGS"].as_str() == Some("-D warnings")
-            })
-        }),
-        "required rustdoc warnings",
-    )?;
-    require(
-        lint_gate["steps"].as_sequence().is_some_and(|steps| {
-            steps.iter().any(|s| {
-                s["uses"]
-                    .as_str()
-                    .is_some_and(|u| u.starts_with("nosborn/github-action-markdown-cli@"))
-                    && s["with"]["files"].as_str() == Some(".")
-                    // A specs-only change is exactly what this step checks.
-                    && s.get("if").is_none()
-            })
-        }),
-        "required markdown lint",
-    )?;
+    require(lint_step(CI_CLIPPY_GATE), "required clippy")?;
     require(
         coverage_ci["jobs"]["coverage"]["uses"].as_str()
             == Some("./.github/workflows/coverage.yml")
@@ -819,69 +794,20 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
             && coverage_job["name"].as_str() == Some("Rust Coverage"),
         "coverage / Rust Coverage check name",
     )?;
-    let coverage_shard = &coverage["jobs"]["coverage-shard"];
-    let modern = "${{ steps.transport.outputs.sharded == 'true' }}";
-    let legacy = "${{ steps.transport.outputs.sharded == 'false' }}";
-    let legacy_first = "${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 }}";
-    // These guards choose a complete transport for the measured source, never
-    // whether to measure it. Keep the selector and both branches fail-closed.
-    let selector = concat!(
-        "git show HEAD:.github/workflows/coverage.yml > \"$RUNNER_TEMP/coverage-head.yml\"\n",
-        "if grep -q '^  coverage-shard:' \"$RUNNER_TEMP/coverage-head.yml\"; then\n",
-        "  echo \"sharded=true\" >> \"$GITHUB_OUTPUT\"\n",
-        "else\n",
-        "  echo \"sharded=false\" >> \"$GITHUB_OUTPUT\"\n",
-        "fi"
-    );
-    for job in [coverage_shard, coverage_job] {
-        require(
-            job["steps"].as_sequence().is_some_and(|steps| {
-                steps.iter().any(|s| {
-                    s["id"].as_str() == Some("transport")
-                        && s["shell"].as_str() == Some("bash")
-                        && s["run"].as_str().is_some_and(|run| run.trim() == selector)
-                        && s.get("if").is_none()
-                        && s.get("continue-on-error").is_none()
-                })
-            }),
-            "source-selected coverage transport",
-        )?;
-    }
-    require(
-        coverage_shard["strategy"]["fail-fast"].as_bool() == Some(false)
-            && coverage_shard["strategy"]["matrix"]["shard"]
-                .as_sequence().is_some_and(|shards| {
-                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2]
-                })
-            && depends(coverage_job, "coverage-shard")
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features", Some(legacy_first))
-            && contains(coverage_job, "test \"$COVERAGE_SHARDS_RESULT\" = success")
-            && coverage_job["steps"].as_sequence().is_some_and(|steps| steps.iter().any(|s| {
-                s["env"]["COVERAGE_SHARDS_RESULT"].as_str() == Some("${{ needs.coverage-shard.result }}")
-            })),
-        "complete non-advisory coverage shards",
-    )?;
-    for (command, condition) in [
-        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2", Some(modern)),
-        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json", Some(modern)),
-        ("cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json", Some(legacy)),
-        ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"", None),
-        ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"", None),
+    // pr-ci-throughput FR-025: one job runs the unpartitioned inventory and
+    // enforces both thresholds itself.
+    for command in [
+        "node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features",
+        "node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"",
+        "node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"",
     ] {
-        require(contains_guarded(coverage_job, command, condition), &format!("required coverage command {command}"))?;
+        require(contains(coverage_job, command), &format!("required coverage command {command}"))?;
     }
     let coverage_condition = |step: &Value| {
         match step["name"].as_str() {
-        Some("Run and export coverage shard" | "Verify the complete workspace test union" | "Generate workspace summary") => Some(modern),
-        Some("Run pre-shard head coverage") => Some(legacy_first),
-        Some("Restore pre-shard head summary") => Some(legacy),
-        Some("Install tray + GTK dependencies (Linux)" | "Select instrumented cache") => Some("${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}"),
         Some("Restore verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py restore") => Some("${{ steps.cache-mode.outputs.rolling == 'true' }}"),
-        Some("Capture verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py capture") => Some("${{ steps.cache-mode.outputs.rolling == 'true' && matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Generate pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Generate lcov") => Some("${{ steps.transport.outputs.sharded == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Restore pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
+        Some("Capture verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py capture") => Some("${{ steps.cache-mode.outputs.rolling == 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
+        Some("Generate lcov") => Some("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"),
         _ => None,
     }
     };
@@ -917,7 +843,6 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         (&test["jobs"]["test"], false),
         (rust_gate, false),
         (lint_gate, false),
-        (coverage_shard, true),
         (coverage_job, true),
     ] {
         require(
@@ -966,13 +891,11 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         )?;
     }
     require(
-        status_guard(coverage_job, "always()", coverage_decision)
-            && (coverage_shard.get("if").is_none()
-                || status_guard(coverage_shard, "!cancelled()", coverage_decision))
+        status_guard(coverage_job, "!cancelled()", coverage_decision)
             // A source-sync failure must not skip the workspace tests. This
             // status-only guard overrides implicit success() without filtering sources.
             && (test["jobs"]["test"].get("if").is_none()
-                || status_guard(&test["jobs"]["test"], "!cancelled()", test_decision)),
+                || rust_suite_guard(&test["jobs"]["test"])),
         "unconditional delegated jobs",
     )?;
     Ok(())
@@ -1093,9 +1016,7 @@ fn derive_for_host_excluding(
     }
     if code_changed {
         push_unique(&mut commands, "rustc --version".to_string());
-        push_unique(&mut commands, CI_FMT_GATE.to_string());
         push_unique(&mut commands, CI_CLIPPY_GATE.to_string());
-        push_unique(&mut commands, CI_RUSTDOC_GATE.to_string());
     }
     // Which packages the changed surfaces put under test. Narrowing stops
     // here: every package runs CI's whole gate, never a target subset.
@@ -1296,7 +1217,7 @@ mod tests {
             Some("rustc --version"),
             "pre-pr evidence must capture the selected Rust toolchain before checking code"
         );
-        assert!(plan.commands.contains(&CI_FMT_GATE.to_string()));
+        assert!(!plan.commands.iter().any(|c| c.starts_with("cargo fmt")));
         assert!(plan.commands.contains(
             &"cargo clippy -p gwt --all-targets --all-features -- -D warnings".to_string()
         ));
@@ -1305,9 +1226,11 @@ mod tests {
         assert!(!plan.commands.iter().any(|c| c.starts_with("RUSTDOCFLAGS=")
             || c == "cargo test -p gwt --all-features"
             || c == CI_CLIPPY_GATE));
-        assert!(plan.surfaces.iter().any(|s| s.contains("Test (Rust)")
-            && s.contains("Clippy & Rustfmt")
-            && s.contains("coverage90/80->coverage / Rust Coverage")));
+        assert!(plan
+            .surfaces
+            .iter()
+            .any(|s| s.contains("workspace-clippy->Clippy & Rustfmt")
+                && s.contains("rust-tests,coverage90/80->coverage / Rust Coverage")));
         assert!(derive_pre_pr_for_host(
             dir.path(),
             VerificationHost::Other,
@@ -1355,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_pr_refuses_incomplete_coverage_transport_contracts() {
+    fn pre_pr_refuses_incomplete_coverage_contracts() {
         let dir = tempfile::tempdir().unwrap();
         pre_pr_fixture(dir.path());
         let required = [
@@ -1367,7 +1290,6 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
         assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
         for (before, after) in [
-            ("grep -q '^  coverage-shard:'", "grep -q '^  optional-shard:'"),
             // Issue #5170: only the exact specs-only decision may skip coverage.
             (
                 "needs.specs-only.outputs.specs_only != 'true'",
@@ -1376,12 +1298,12 @@ mod tests {
             ("steps.cache-mode.outputs.rolling == 'true'", "steps.cache-mode.outputs.rolling == 'unknown'"),
             ("python3 scripts/ci_coverage_cache.py restore", "echo skip content verification"),
             (
-                "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features",
-                "echo no legacy coverage",
+                "node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features",
+                "echo no coverage",
             ),
             (
-                "steps.transport.outputs.sharded == 'false' && matrix.shard == 1",
-                "steps.transport.outputs.sharded == 'false' && matrix.shard == 0",
+                "--nextest -- --workspace --all-features",
+                "--nextest -- -p gwt --all-features",
             ),
         ] {
             let changed = coverage.replace(before, after);
@@ -1389,7 +1311,7 @@ mod tests {
             write(dir.path(), ".github/workflows/coverage.yml", &changed);
             assert!(
                 validate_pre_pr_ci(dir.path(), &required).is_err(),
-                "incomplete transport must not permit delegation: {before}"
+                "incomplete coverage must not permit delegation: {before}"
             );
         }
     }
@@ -1436,7 +1358,7 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".github/workflows/test.yml")).unwrap();
         let job_header = "  test:\n    name: Test (Rust workspace ${{ matrix.shard }}/6)\n";
         let guarded = format!(
-            "{job_header}    if: ${{{{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
+            "{job_header}    if: ${{{{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
         );
         for (condition, accepted) in [
             ("", true),
@@ -1445,6 +1367,15 @@ mod tests {
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}\n",
                 true,
+            ),
+            // FR-023: the coverage job runs the suite on develop.
+            (
+                "    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                true,
+            ),
+            (
+                "    if: ${{ !cancelled() && github.base_ref == 'main' && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                false,
             ),
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only == 'true' }}\n",
@@ -1493,11 +1424,6 @@ mod tests {
             original.replace(
                 "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
                 "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only == 'false' }}\n",
-            ),
-            // The Markdown check must not skip on the change it exists for.
-            original.replace(
-                "      - name: Run Markdownlint\n",
-                "      - name: Run Markdownlint\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
             ),
         ] {
             write(dir.path(), ".github/workflows/lint.yml", &mutation);
@@ -1579,35 +1505,6 @@ mod tests {
                 )
                 .is_err(),
                 "incomplete CI must not permit delegation: {before}"
-            );
-        }
-        write(dir.path(), ".github/workflows/test.yml", &original);
-        let coverage =
-            std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
-        for (before, after) in [
-            ("shard: [1, 2]", "shard: [1]"),
-            (
-                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2",
-                "echo no inventory check",
-            ),
-        ] {
-            let changed = coverage.replace(before, after);
-            assert_ne!(changed, coverage);
-            write(dir.path(), ".github/workflows/coverage.yml", &changed);
-            assert!(
-                derive_pre_pr_for_host(
-                    dir.path(),
-                    VerificationHost::Other,
-                    &[
-                        "Test (Rust)".into(),
-                        "Clippy & Rustfmt".into(),
-                        "coverage / Rust Coverage".into()
-                    ],
-                    &["cargo test -p gwt --test ci_contracts".into()],
-                    &[]
-                )
-                .is_err(),
-                "incomplete coverage must not permit delegation: {before}"
             );
         }
     }
@@ -1765,9 +1662,7 @@ mod tests {
             plan.commands,
             vec![
                 "rustc --version".to_string(),
-                CI_FMT_GATE.to_string(),
                 CI_CLIPPY_GATE.to_string(),
-                CI_RUSTDOC_GATE.to_string(),
                 "cargo test -p gwt --all-features".to_string(),
                 "cargo test -p gwt-core --all-features".to_string(),
                 "cargo test -p gwt-skills --all-features".to_string(),
@@ -2171,37 +2066,6 @@ mod tests {
             .collect()
     }
 
-    /// The named job's single-line `run:` script rewritten with its `env:`
-    /// mapping as leading `KEY=value` assignments — the shape derivation
-    /// stores and `verify.run` executes (#3698). A step whose environment
-    /// CI supplies out-of-band is otherwise invisible to
-    /// [`workflow_job_runs`], which is how the rustdoc gate's `-D warnings`
-    /// stayed out of the derived matrix.
-    fn workflow_env_prefixed_run(step: &serde_yaml::Value) -> Option<String> {
-        let run = step.get("run")?.as_str()?.trim();
-        assert!(
-            !run.contains('\n'),
-            "env-prefixed reconstruction only models single-command steps: {run}"
-        );
-        let mut parts: Vec<String> = step
-            .get("env")
-            .and_then(|env| env.as_mapping())
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| {
-                let value = value.as_str()?;
-                let quoted = if value.is_empty() || value.contains(char::is_whitespace) {
-                    format!("\"{value}\"")
-                } else {
-                    value.to_string()
-                };
-                Some(format!("{}={quoted}", key.as_str()?))
-            })
-            .collect();
-        parts.push(run.to_string());
-        Some(parts.join(" "))
-    }
-
     /// Every `run:` script declared by any job in `workflow` whose runner
     /// image starts with `os` — the jobs that actually compile that platform's
     /// `#[cfg(target_os = ...)]` code.
@@ -2409,9 +2273,17 @@ mod tests {
         let gwt_gate = CI_WINDOWS_RUST_TEST_GATE.replace("--workspace", "-p gwt");
         // Local verification includes gwtd's unit harness as well as gwt's.
         let nightly_gate = gwt_gate.replace("--bins", "--bin gwt");
+        // The same job also proves gwt-core's library suite at the default
+        // parallelism, built and run the same way after the gwt gate.
+        let nightly_core = "cargo test -p gwt-core --lib --all-features".to_string();
         assert_eq!(
             workflow_cargo_tests("nightly.yml", "test-windows-default-parallel"),
-            vec![format!("{nightly_gate} --no-run"), nightly_gate.clone()],
+            vec![
+                format!("{nightly_gate} --no-run"),
+                nightly_gate.clone(),
+                format!("{nightly_core} --no-run"),
+                nightly_core,
+            ],
             "CI's Windows Rust gate changed — update verify.plan derivation with it (#4182)"
         );
         assert_eq!(
@@ -2568,50 +2440,29 @@ mod tests {
         );
     }
 
-    // #3640 AC-3: `cargo fmt`/`cargo clippy` were narrowed to the workspace
-    // default member (`crates/gwt`), so a rustfmt or clippy violation in any
+    // #3640 AC-3: `cargo clippy` was narrowed to the workspace
+    // default member (`crates/gwt`), so a clippy violation in any
     // other crate passed local verification and failed CI.
     #[test]
     fn derived_lint_commands_track_the_ci_lint_gate() {
         let runs = workflow_job_runs("lint.yml", "lint");
-        for gate in [CI_CLIPPY_GATE, CI_FMT_GATE] {
+        assert!(
+            runs.iter().any(|run| run.trim() == CI_CLIPPY_GATE),
+            "CI's lint gate no longer runs `{CI_CLIPPY_GATE}` — update verify.plan derivation with it (#3640)"
+        );
+        let plan = derive_for(&["crates/gwt-core/src/lib.rs"]);
+        // pr-ci-throughput FR-027: a check CI does not enforce would fail here
+        // on code another change left behind.
+        for dropped in ["cargo fmt", "cargo doc"] {
+            assert!(!runs.iter().any(|run| run.contains(dropped)), "{dropped}");
             assert!(
-                runs.iter().any(|run| run.trim() == gate),
-                "CI's lint gate no longer runs `{gate}` — update verify.plan derivation with it (#3640)"
+                !plan.commands.iter().any(|c| c.contains(dropped)),
+                "{plan:?}"
             );
         }
-        let plan = derive_for(&["crates/gwt-core/src/lib.rs"]);
-        assert!(plan.commands.contains(&CI_FMT_GATE.to_string()), "{plan:?}");
         assert!(
             plan.commands.contains(&CI_CLIPPY_GATE.to_string()),
             "{plan:?}"
-        );
-    }
-
-    // #3698 AC-2: the rustdoc gate carries `-D warnings` in the step's
-    // `env:` mapping, so the #3640 drift check — which only reads `run:` —
-    // could not see it, and derivation shipped without a rustdoc gate at
-    // all. Pin the reconstructed env-prefixed command so neither half can
-    // drift away unnoticed.
-    #[test]
-    fn derived_rustdoc_gate_tracks_the_ci_rustdoc_gate() {
-        let ci_gate = workflow_job_steps("lint.yml", "lint")
-            .iter()
-            .filter(|step| {
-                step.get("run")
-                    .and_then(|run| run.as_str())
-                    .is_some_and(|run| run.contains("cargo doc"))
-            })
-            .find_map(workflow_env_prefixed_run)
-            .expect("CI's lint gate no longer runs `cargo doc` — update derivation (#3698)");
-        assert_eq!(
-            ci_gate, CI_RUSTDOC_GATE,
-            "CI's rustdoc gate changed — update verify.plan derivation with it (#3698)"
-        );
-        let plan = derive_for(&["crates/gwt-core/src/lib.rs"]);
-        assert!(
-            plan.commands.contains(&CI_RUSTDOC_GATE.to_string()),
-            "a Rust change must derive CI's rustdoc gate (#3698): {plan:?}"
         );
     }
 
@@ -2635,7 +2486,7 @@ mod tests {
         );
     }
 
-    // #5197: unknown paths use the full workspace CI Rust/lint/rustdoc floor.
+    // #5197: unknown paths use the full workspace CI Rust/lint floor.
     #[test]
     fn unknown_surface_gets_conservative_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -2648,9 +2499,7 @@ mod tests {
             plan.commands,
             vec![
                 "rustc --version".to_string(),
-                CI_FMT_GATE.to_string(),
                 CI_CLIPPY_GATE.to_string(),
-                CI_RUSTDOC_GATE.to_string(),
                 CI_RUST_TEST_GATE.to_string(),
             ]
         );

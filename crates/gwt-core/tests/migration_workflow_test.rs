@@ -243,7 +243,7 @@ fn t030_backup_create_copies_tree_into_backup_dir() {
 
 #[cfg(unix)]
 #[test]
-fn t030_backup_create_skips_symlinks_in_project_and_nested_dirs() {
+fn t030_backup_round_trip_keeps_symlinks_in_project_and_nested_dirs() {
     use std::os::unix::fs::symlink;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -257,26 +257,33 @@ fn t030_backup_create_skips_symlinks_in_project_and_nested_dirs() {
     )
     .unwrap();
 
-    let snapshot = backup::create(tmp.path()).expect("backup::create");
+    // A link to a directory outside the project, and one to nowhere: neither
+    // may be followed, and both must come back as links.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("outside.txt"), "outside").unwrap();
+    symlink(outside.path(), tmp.path().join("outside")).unwrap();
+    symlink("missing.txt", tmp.path().join("nested").join("dangling")).unwrap();
 
-    assert!(snapshot.backup_dir.join("target.txt").is_file());
-    assert!(
-        !snapshot.backup_dir.join("link.txt").exists(),
-        "top-level symlinks must not be copied into the backup"
-    );
-    assert!(snapshot
-        .backup_dir
-        .join("nested")
-        .join("inner.txt")
-        .is_file());
-    assert!(
-        !snapshot
-            .backup_dir
-            .join("nested")
-            .join("inner-link.txt")
-            .exists(),
-        "nested symlinks must not be copied into the backup"
-    );
+    let snapshot = backup::create(tmp.path()).expect("backup::create");
+    std::fs::remove_file(tmp.path().join("link.txt")).unwrap();
+    backup::restore(&snapshot).expect("backup::restore");
+
+    for (link, target) in [
+        ("link.txt", std::path::PathBuf::from("target.txt")),
+        ("nested/inner-link.txt", "inner.txt".into()),
+        ("nested/dangling", "missing.txt".into()),
+        ("outside", outside.path().to_path_buf()),
+    ] {
+        for root in [&snapshot.backup_dir, &tmp.path().to_path_buf()] {
+            assert_eq!(
+                std::fs::read_link(root.join(link)).expect(link),
+                target,
+                "{link} under {}",
+                root.display()
+            );
+        }
+    }
+    assert!(outside.path().join("outside.txt").is_file());
 }
 
 #[test]
@@ -1134,6 +1141,181 @@ mod store_consolidation {
             .exists());
     }
 
+    /// The canonical store records its events in worktree shards, which the
+    /// consolidation does not read, and only a close reaches its local log. The
+    /// projection it already holds has to be enough to keep both Works whole.
+    #[test]
+    fn apply_keeps_canonical_work_recorded_in_worktree_shards() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/shard-history.git");
+        for (id, title) in [
+            ("work-canonical", "Recorded the current way"),
+            ("work-finished", "Closed the current way"),
+        ] {
+            let mut event = start_event(id, title);
+            event.owner = Some("Issue #7".into());
+            gwt_core::workspace_projection::record_workspace_work_event(&fixture.worktree, event)
+                .expect("record canonical Work");
+        }
+        assert!(
+            gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
+                &fixture.worktree,
+                "work-finished",
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+            .expect("close canonical Work")
+        );
+        assert_eq!(
+            fixture.canonical_work_ids(),
+            vec!["work-canonical".to_string(), "work-finished".to_string()],
+            "the fixture must record into the canonical store"
+        );
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+
+        let outcome = apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+
+        assert!(matches!(
+            outcome,
+            StoreConsolidationOutcome::Consolidated {
+                work_item_count: 3,
+                ..
+            }
+        ));
+        let works = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+            &fixture.canonical_works,
+        )
+        .unwrap()
+        .unwrap()
+        .work_items;
+        let find = |id: &str| works.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(find("work-canonical").title, "Recorded the current way");
+        assert_eq!(
+            find("work-orphaned").title,
+            "Work only the split store knows"
+        );
+        let finished = find("work-finished");
+        assert_eq!(finished.title, "Closed the current way");
+        assert_eq!(finished.owner.as_deref(), Some("Issue #7"));
+        assert_eq!(finished.status_category, WorkspaceStatusCategory::Done);
+    }
+
+    /// A later rebuild starts from the event logs and never opens a quarantined
+    /// store, so the absorbed events have to be in a log it does read.
+    #[test]
+    fn absorbed_history_survives_a_later_rebuild() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/later-rebuild.git");
+        let mut done = start_event("work-orphaned", "Work only the split store knows");
+        done.kind = WorkEventKind::Done;
+        done.id = "event-orphaned-done".into();
+        done.updated_at = gwt_core::timestamp::UtcTimestamp::now();
+        write_events(
+            &fixture
+                .orphan_store
+                .join("project-state/work-events-closed.jsonl"),
+            &[done],
+        );
+        let closed = fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl");
+        write_events(&closed, &[start_event("work-canonical", "Already here")]);
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+        apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+
+        std::fs::remove_file(&fixture.canonical_works).expect("lose the projection");
+        gwt_core::work_events_intake::rebuild_work_events_contents(
+            &fixture.canonical_works,
+            [],
+            Some(&std::fs::read_to_string(&closed).expect("closed log")),
+        )
+        .expect("rebuild");
+
+        assert_eq!(
+            fixture.canonical_work_ids(),
+            vec!["work-canonical".to_string(), "work-orphaned".to_string()]
+        );
+        let projection = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+            &fixture.canonical_works,
+        )
+        .unwrap()
+        .unwrap();
+        let orphaned = projection
+            .work_items
+            .iter()
+            .find(|item| item.id == "work-orphaned")
+            .unwrap();
+        assert_eq!(orphaned.status_category, WorkspaceStatusCategory::Done);
+        assert_eq!(orphaned.events.len(), 2);
+    }
+
+    /// The shared intake leaves a close event out, so the consolidation keeps
+    /// that Work open, and a later rebuild has to agree. Two copies of an event
+    /// that name different checkouts both stay; a third, identical one does not.
+    #[test]
+    fn absorbed_shared_events_mean_the_same_in_a_later_rebuild() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/same-meaning.git");
+        let mut done = start_event("work-orphaned", "Work only the split store knows");
+        done.kind = WorkEventKind::Done;
+        done.id = "event-shared-done".into();
+        done.updated_at = gwt_core::timestamp::UtcTimestamp::now();
+        let started = start_event("work-two-checkouts", "Started once");
+        let copy = |path: &str| {
+            let mut event = started.clone();
+            event.id = "event-two-checkouts".into();
+            event.execution_container = Some(
+                gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                    branch: Some("work/two".into()),
+                    worktree_path: Some(path.into()),
+                    pr_number: None,
+                    pr_url: None,
+                    pr_state: None,
+                },
+            );
+            event
+        };
+        let shared = fixture.orphan_store.join("project-state/work-events.jsonl");
+        let mut events = std::fs::read_to_string(&shared).expect("the store's own events");
+        let extra = fixture.layout_root.join("extra.jsonl");
+        write_events(&extra, &[done, copy("/one"), copy("/two"), copy("/one")]);
+        events.push_str(&std::fs::read_to_string(&extra).unwrap());
+        std::fs::remove_file(&extra).unwrap();
+        std::fs::write(&shared, events).unwrap();
+        let load = || {
+            let items = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+                &fixture.canonical_works,
+            )
+            .unwrap()
+            .unwrap()
+            .work_items;
+            let find = |id: &str| items.iter().find(|item| item.id == id).unwrap().clone();
+            (
+                find("work-orphaned").status_category,
+                find("work-two-checkouts").execution_containers.len(),
+            )
+        };
+
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+        apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+        let consolidated = load();
+        assert_ne!(consolidated.0, WorkspaceStatusCategory::Done);
+        assert_eq!(consolidated.1, 2);
+
+        let closed = fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl");
+        let carried = std::fs::read_to_string(&closed).expect("closed log");
+        assert_eq!(carried.matches("event-two-checkouts").count(), 2);
+        std::fs::remove_file(&fixture.canonical_works).expect("lose the projection");
+        gwt_core::work_events_intake::rebuild_work_events_contents(
+            &fixture.canonical_works,
+            [],
+            Some(&carried),
+        )
+        .expect("rebuild");
+        assert_eq!(load(), consolidated);
+    }
+
     #[test]
     fn failed_consolidation_restores_detachment_receipts() {
         let fixture = SplitStoreFixture::new("https://example.invalid/acme/receipt-rollback.git");
@@ -1148,6 +1330,13 @@ mod store_consolidation {
             b"{\"work-orphaned\":[{\"branch\":\"work/reused\"}]}",
         )
         .unwrap();
+        // Updates made since `works.json` was last written whole.
+        let overlay = fixture.canonical_works.with_extension("overlay.jsonl");
+        let updates = format!(
+            "{{\"version\":1,\"base\":\"{}\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"upserts\":[],\"positions\":[],\"proofs\":{{}}}}\n",
+            "0".repeat(64)
+        );
+        std::fs::write(&overlay, &updates).unwrap();
         // Missing replayable source history forces the existing readback gate.
         std::fs::write(
             fixture.orphan_store.join("project-state/work-events.jsonl"),
@@ -1159,7 +1348,31 @@ mod store_consolidation {
             .unwrap_err();
         assert_eq!(error.refusal, StoreConsolidationRefusal::ReadbackFailed);
         assert_eq!(std::fs::read(&receipt).unwrap(), before);
+        assert!(!fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl")
+            .exists());
+        assert_eq!(std::fs::read_to_string(&overlay).unwrap(), updates);
         assert!(fixture.orphan_store.exists());
+    }
+
+    #[test]
+    fn an_unwritable_quarantine_manifest_leaves_the_store_in_place() {
+        let fixture =
+            SplitStoreFixture::new("https://example.invalid/acme/unwritable-manifest.git");
+        let plan = plan_store_consolidation(&fixture.layout_root).unwrap();
+        let reviewed = review(&plan);
+        // A directory refuses the write on every platform without permissions.
+        let quarantine = fixture.canonical_store().join("quarantine");
+        let source_hash = &plan.orphans[0].source_hash;
+        std::fs::create_dir_all(quarantine.join(format!("{source_hash}.json"))).unwrap();
+
+        let error = apply_store_consolidation(&fixture.layout_root, &reviewed, TEST_SESSION)
+            .expect_err("the manifest cannot be written");
+
+        assert_eq!(error.refusal, StoreConsolidationRefusal::CorruptInput);
+        assert!(fixture.orphan_store.join("project-state").exists());
+        assert!(!quarantine.join(source_hash).exists());
     }
 
     #[test]

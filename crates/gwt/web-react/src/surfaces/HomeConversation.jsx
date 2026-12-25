@@ -56,7 +56,15 @@ const COPY = {
     clone: { label: "Clone from a URL", hint: "Paste a Git URL to clone and open it." },
   },
   projects: "Open Projects",
+  passedTo: "Passed to",
+  wrongProject: "Wrong project?",
+  change: "Change project",
+  chooseOne: "Which project is this for?",
+  cancelMessage: "Cancel message",
+  report: project => `Open ${project} report`,
 };
+// More projects than this are offered as one list instead of buttons.
+const maxRouteButtons = 3;
 
 function Time({ iso }) {
   const label = relativeTimeLabel(iso);
@@ -76,6 +84,54 @@ function Lines({ lines }) {
   return lines.map((line, index) => <p key={index}>{line}</p>);
 }
 
+// Where the overall PM passed a message, and the one action that puts it right.
+function MessageRoute({ topic, projects, latest, busy, actions }) {
+  const { messageId, sentTo, candidates, movable, cancellable } = topic.route;
+  const move = key => actions.moveMessage(messageId, [key]);
+  const others = projects.filter(project => !sentTo.some(target => target.projectKey === project.key));
+  const offer = movable && sentTo.length > 0 && others.length > 0;
+  const choices = others.length <= maxRouteButtons
+    ? others.map(project => (
+      <button type="button" className="wizard-button" key={project.key} data-home-move={project.key} disabled={busy} onClick={() => move(project.key)}>{project.title}</button>
+    ))
+    : (
+      <select className="gwt-home__project" aria-label={COPY.change} data-home-move-list value="" disabled={busy} onChange={event => event.target.value && move(event.target.value)}>
+        <option value="">{COPY.chooseProject}</option>
+        {others.map(project => <option key={project.key} value={project.key}>{project.title}</option>)}
+      </select>
+    );
+  return <>
+    {sentTo.length ? (
+      <div className="gwt-home__route" data-home-route>
+        <span className="gwt-home__route-label">{COPY.passedTo}</span>
+        {sentTo.map(target => (
+          <button type="button" className="gwt-home__route-target" key={target.projectKey} data-state={target.state} onClick={() => actions.openChannel(target.projectKey)}>
+            <b>{target.project}</b>
+            {target.theme ? <span>{target.theme}</span> : null}
+            <span>{target.status}</span>
+          </button>
+        ))}
+      </div>
+    ) : null}
+    {candidates.length ? (
+      <div className="gwt-home__options" role="group" aria-label={COPY.chooseOne} data-home-candidates>
+        <span className="gwt-home__route-label">{COPY.chooseOne}</span>
+        {candidates.map(target => (
+          <button type="button" className="wizard-button" key={target.projectKey} data-home-move={target.projectKey} disabled={busy} onClick={() => move(target.projectKey)}>
+            {target.theme ? `${target.project} · ${target.theme}` : target.project}
+          </button>
+        ))}
+      </div>
+    ) : null}
+    {offer && latest ? (
+      <div className="gwt-home__options"><span className="gwt-home__route-label">{COPY.wrongProject}</span>{choices}</div>
+    ) : offer ? (
+      <details className="gwt-home__route-change"><summary>{COPY.change}</summary><div className="gwt-home__options">{choices}</div></details>
+    ) : null}
+    {cancellable ? <button type="button" className="text-button" data-home-cancel disabled={busy} onClick={() => actions.cancelMessage(messageId)}>{COPY.cancelMessage}</button> : null}
+  </>;
+}
+
 const clipboardImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const maxAttachments = 16;
 
@@ -92,10 +148,15 @@ function Attachments({ attachments, onRemove, disabled }) {
   </ul>;
 }
 
-export function HomeConversation({ store, actions }) {
+// `drafts` keeps what was typed in each place while another one is open.
+export function HomeConversation({ store, actions, drafts }) {
   const view = useStoreSelector(store, selectView);
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState([]);
+  const kept = drafts?.get(view.scope);
+  const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
+  // An issue quoted on its project's page starts the message, once.
+  const quote = kept ? null : view.quote;
+  const [draft, setDraft] = useState(restored?.draft ?? quote?.text ?? "");
+  const [attachments, setAttachments] = useState(restored?.attachments ?? []);
   const [attachmentError, setAttachmentError] = useState("");
   const [uploading, setUploading] = useState(false);
   const uploadsInFlight = useRef(false);
@@ -103,7 +164,7 @@ export function HomeConversation({ store, actions }) {
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef(null);
   const [fileSelection, setFileSelection] = useState(0);
-  const [chosenProject, setChosenProject] = useState("");
+  const [chosenProject, setChosenProject] = useState(quote?.project ?? "");
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState(null);
   const [highlight, setHighlight] = useState(null);
@@ -113,6 +174,7 @@ export function HomeConversation({ store, actions }) {
   const removeTriggerRef = useRef(null);
   const messageRefs = useRef(new Map());
   const { composer } = view;
+  const clearedCount = useRef(composer.sentCount);
   const initialMessage = useRef(null);
 
   const [windowEnd, setWindowEnd] = useState(null);
@@ -179,7 +241,8 @@ export function HomeConversation({ store, actions }) {
 
   // A confirmed send clears exactly the draft that was sent.
   useEffect(() => {
-    if (composer.sentCount) {
+    if (composer.sentCount !== clearedCount.current) {
+      clearedCount.current = composer.sentCount;
       setDraft("");
       if (composer.sentCount === attachmentSendCount.current) {
         setAttachments([]);
@@ -187,6 +250,10 @@ export function HomeConversation({ store, actions }) {
       }
     }
   }, [composer.sentCount]);
+
+  useEffect(() => {
+    drafts?.set(view.scope, { draft, attachments, sentCount: composer.sentCount });
+  }, [drafts, view.scope, draft, attachments, composer.sentCount]);
 
   useEffect(() => {
     if (!removing) return undefined;
@@ -293,6 +360,7 @@ export function HomeConversation({ store, actions }) {
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
         {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
+        {view.channel ? <button type="button" className="text-button" data-home-back aria-label="Back to Channels" onClick={() => actions.openPlace("channels")}>‹ Channels</button> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.decisionsOnly ? "Decisions" : view.pm.name}</h1>
@@ -315,6 +383,10 @@ export function HomeConversation({ store, actions }) {
             ) : null}
           </p>
         </div>
+        {view.channel ? <>
+          <a className="text-button" data-home-project-link href={view.channel.url}>Open project</a>
+          <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=settings`}>Settings</a>
+        </> : null}
         {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>
 
@@ -381,6 +453,8 @@ export function HomeConversation({ store, actions }) {
 
         {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
 
+        {view.pmNote ? <p className="gwt-home__note" role="status" data-home-pm-note>{view.pmNote}</p> : null}
+
         {topics.map(topic => topic.kind === "reply-waiting" ? (
           <article className="gwt-home__msg gwt-home__msg--pm" key={topic.id} role="status" aria-label={COPY.replyWaiting}>
             …
@@ -436,14 +510,17 @@ export function HomeConversation({ store, actions }) {
           >
             <p className="gwt-home__meta">
               <span className="gwt-home__meta-name">{topic.kind === "pm-message" ? view.pm.name : COPY.you}</span>
-              <span>{topic.kind === "pm-message" ? topic.project : COPY.to(topic.project)}</span>
+              {topic.kind === "pm-message" ? <span>{topic.project}</span> : topic.project ? <span>{COPY.to(topic.project)}</span> : null}
               <Time iso={topic.createdAt} />
             </p>
             {topic.textTree?.length
               ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} />
               : <Lines lines={topic.lines} />}
             <Attachments attachments={topic.attachments} />
+            {topic.route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
+            {topic.source ? <button type="button" className="text-button" data-home-source onClick={() => actions.openChannel(topic.source.projectKey, topic.source.messageId)}>{COPY.report(topic.project)}</button> : null}
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
+            {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
           </article>
         ))}
       </div>
@@ -473,7 +550,7 @@ export function HomeConversation({ store, actions }) {
             ref={draftRef}
             rows={2}
             aria-label={COPY.draft}
-            placeholder={composer.replyTo ? COPY.draftReply : COPY.draftNew}
+            placeholder={composer.replyTo ? COPY.draftReply : view.places ? `Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
             readOnly={uploading || (view.busy && Boolean(composer.status))}
             onDragOver={event => {

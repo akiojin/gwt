@@ -52,6 +52,25 @@ export function updateApplyResultNotice(result) {
   };
 }
 
+/** What a manual check found, for the header menu and Settings > General. */
+export function updateCheckLabel(payload) {
+  if (payload?.checking) return "Checking…";
+  const result = payload?.result;
+  switch (result?.state) {
+    case "available": {
+      const label = `Update available: v${result.latest}`;
+      if (payload.offer_update === false) return `${label} — Check again after the current download finishes.`;
+      return result.asset_url ? label : `${label} — No applicable asset for this platform.`;
+    }
+    case "failed":
+      return `Check failed: ${result.message}${result.retry_at ? ` — Retry after ${result.retry_at}` : ""}`;
+    case "up_to_date":
+      return "Up to date";
+    default:
+      return "";
+  }
+}
+
 export function createUpdateCtaController({
   document,
   send,
@@ -63,6 +82,9 @@ export function createUpdateCtaController({
   // ready/failed modal calls this with the latest version, letting the
   // user inspect the changelog before committing to a restart.
   openReleaseNotes = null,
+  // Called when the backend staged, put off or discarded a release, so an
+  // open updates screen can read the staged release again.
+  onStagedChange = () => {},
   // Injectable clock for the drain and auto-apply countdown.
   now = () => Date.now(),
   scheduleFrame,
@@ -76,7 +98,23 @@ export function createUpdateCtaController({
   let waitingForDownloadCancel = false;
   let pendingReadyReason = null;
   let status = "idle";
+  // What the dismissed CTA was showing: the updates screen keeps offering it.
+  let dismissedStatus = null;
   let autoApplyTimer;
+  // SPEC release-notes-window FR-028: the updates screen reads this one
+  // state and calls the same handlers as the CTA; it keeps none of its own.
+  let checkedAt = null;
+  let noAsset = null;
+  const settingsModel = createUiStateStore(null);
+  settingsModel.subscribe(value => value, settings => { if (settings) publishOverview(); });
+  const stagedRevisionModel = createUiStateStore(0);
+  stagedRevisionModel.subscribe(value => value, revision => { if (revision) onStagedChange(); });
+  // The last failed attempt stays readable after its dialog closes, until
+  // the next attempt starts (FR-031).
+  let lastError = null;
+  // The release to put off as soon as its download is staged (FR-030).
+  let nextStartVersion = null;
+  const overviewModel = createUiStateStore({ phase: "idle" }, { scheduleFrame });
   const availabilityModel = createUiStateStore(null);
   availabilityModel.subscribe(value => value, available => {
     if (available) renderUpdateState(available);
@@ -95,6 +133,9 @@ export function createUpdateCtaController({
     pendingVersion = staged.version;
     if (staged.phase === "persisted") {
       showReadyPending(staged.version);
+    } else if (nextStartVersion === staged.version) {
+      nextStartVersion = null;
+      onApplyLater();
     } else if (status === "applying") {
       renderModalReady(staged.version);
     }
@@ -108,6 +149,10 @@ export function createUpdateCtaController({
   const errorModel = createUiStateStore(null);
   errorModel.subscribe(value => value, error => {
     if (!error) return;
+    nextStartVersion = null;
+    lastError = {
+      stage: error.stage || "", reason: updateFailureDetail(error), logPath: error.log_path || "",
+    };
     showError(updateFailureDetail(error));
     renderModalFailed(error);
   });
@@ -117,6 +162,8 @@ export function createUpdateCtaController({
   // Issue #4376 AC-5: what the drain is waiting for, as last reported by
   // issue_monitor_status, so the CTA title and the draining modal can name it.
   let drainBlockers = [];
+  let lastDrain = null;
+  let cancelScheduled = null;
   let restartPreview = null;
   let restartRequestSequence = 0;
   let modalReturnFocus = null;
@@ -129,6 +176,82 @@ export function createUpdateCtaController({
     checkView = { ...checkView, ...changes };
     setUpdateDetailVisibility(detail, Boolean(checkView.reason || checkView.failure));
     checkIsland?.update(checkView);
+    publishOverview();
+  }
+
+  function publishOverview(patch = {}) {
+    const phase = status === "dismissed" ? dismissedStatus : status;
+    const settings = settingsModel.read();
+    overviewModel.update(() => ({
+      phase: phase || "idle",
+      version: pendingVersion || latestVersion,
+      checking: checkView.checking,
+      check: { state: checkView.state, reason: checkView.reason || "" },
+      failure: lastFailure(settings),
+      error: lastError,
+      readyReason: phase === "ready" ? pendingReadyReason?.reason || "" : "",
+      checkedAt,
+      noAsset,
+      autoUpdate: settings ? Boolean(settings.auto_apply_updates_effective) : null,
+      staged: settings?.staged_update || null,
+      waiting: phase === "draining" ? waitingForText() : "",
+      remainingSeconds: null,
+      cancelling: false,
+      ...patch,
+    }));
+  }
+
+  // The preference and the staged release, as the backend last answered.
+  function handleUpdateSettings(next) {
+    if (next) settingsModel.update(() => next);
+  }
+
+  // A settled apply that did not take effect, checked for in this page or
+  // reported by the backend's status.
+  function lastFailure(settings) {
+    const result = settings?.last_apply_result;
+    const text = checkView.failure
+      || (result?.outcome === "failure" && result.to_version !== result.observed_version
+        ? `Previous update failed: expected v${result.to_version}, observed v${result.observed_version} after restart.` : "");
+    return {
+      text: [text, text && result?.message].filter(Boolean).join(" "),
+      canRetry: Boolean(checkView.canRetry),
+      installUrl: checkView.installUrl || "https://github.com/akiojin/gwt/releases/latest",
+    };
+  }
+
+  function readUpdateSettings() {
+    send({ kind: "get_update_settings" });
+  }
+
+  function setAutoUpdate(enabled) {
+    send({ kind: "set_auto_apply_updates", enabled });
+  }
+
+  // FR-029: the same confirmed path as the CTA, also after it was dismissed.
+  function onUpdateNow() {
+    if (status === "dismissed") status = dismissedStatus;
+    handleClick();
+  }
+
+  // FR-030: stage the release if needed, then put it off without inviting a
+  // restart. The backend decides whether the next launch will apply it.
+  function onUpdateNextStart() {
+    if (status === "dismissed") status = dismissedStatus;
+    if (["applying", "scheduled", "draining"].includes(status)) return;
+    if (status === "ready" && pendingVersion) {
+      onApplyLater();
+      return;
+    }
+    nextStartVersion = latestVersion;
+    handleClick();
+  }
+
+  // Discard the staged release. Nothing is reported as cancelled until the
+  // backend's own status says so.
+  function onDiscardStaged() {
+    const version = settingsModel.read()?.staged_update?.version || pendingVersion;
+    if (version) send({ kind: "cancel_update_download", version });
   }
 
   function onCheck() {
@@ -140,6 +263,15 @@ export function createUpdateCtaController({
   function onRetry() {
     if (checkView.checking || !checkView.canRetry || status === "scheduled") return;
     handleClick();
+  }
+
+  function recordCheck(result) {
+    checkedAt = result?.checked_at || result?.failed_at || checkedAt;
+    if (result?.state === "available") {
+      noAsset = result.asset_url ? null : { version: result.latest, url: result.release_url };
+    } else if (result?.state === "up_to_date") {
+      noAsset = null;
+    }
   }
 
   function retractIdleManualOffer() {
@@ -158,38 +290,24 @@ export function createUpdateCtaController({
     if (!payload) return;
     const checking = Boolean(payload.checking);
     const result = payload.result;
+    if (!checking) recordCheck(result);
     const offerUpdate = payload.offer_update !== false;
     // Keep the previous details visible while a new check is pending.
     if (checking) {
-      updateCheckView({ checking, label: "Checking…", state: "checking" });
+      updateCheckView({ checking, label: updateCheckLabel(payload), state: "checking" });
       return;
     }
-    let label;
-    switch (result?.state) {
-      case "available": {
-        label = `Update available: v${result.latest}`;
-        if (!offerUpdate) {
-          label += " — Check again after the current download finishes.";
-        } else if (!result.asset_url) {
-          label += " — No applicable asset for this platform.";
-          retractIdleManualOffer();
-        } else {
-          const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
-            && ["applying", "ready", "draining", "scheduled"].includes(status);
-          if (!sameActiveTarget) handleUpdateState(result);
-        }
-        break;
+    const label = updateCheckLabel(payload);
+    if (result?.state === "available" && offerUpdate) {
+      if (!result.asset_url) {
+        retractIdleManualOffer();
+      } else {
+        const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
+          && ["applying", "ready", "draining", "scheduled"].includes(status);
+        if (!sameActiveTarget) handleUpdateState(result);
       }
-      case "failed":
-        label = `Check failed: ${result.message}`;
-        if (result.retry_at) label += ` — Retry after ${result.retry_at}`;
-        break;
-      case "up_to_date":
-        label = "Up to date";
-        if (offerUpdate) retractIdleManualOffer();
-        break;
-      default:
-        label = "";
+    } else if (result?.state === "up_to_date" && offerUpdate) {
+      retractIdleManualOffer();
     }
     const failure = payload.previous_failure;
     const mismatch = failure?.outcome === "failure"
@@ -242,6 +360,7 @@ export function createUpdateCtaController({
     ctaIsland = null;
     if (ctaShell) removeIslandContainer(ctaShell);
     ctaShell = null;
+    publishOverview();
   }
 
   function paintCta(props) {
@@ -259,7 +378,9 @@ export function createUpdateCtaController({
   function renderCta(nextStatus, text, title = text) {
     clearTimeout(autoApplyTimer);
     status = nextStatus;
-    return paintCta({ status, text, title, onApply: handleClick, onDismiss: dismissCta });
+    const cta = paintCta({ status, text, title, onApply: handleClick, onDismiss: dismissCta });
+    publishOverview();
+    return cta;
   }
 
   function showAvailable(version) {
@@ -329,6 +450,7 @@ export function createUpdateCtaController({
     if (!version) return null;
     removeLegacyUpdateSurfaces(document);
     pendingVersion = version;
+    lastDrain = drain;
     drainBlockers = Array.isArray(drain.blocking) ? drain.blocking : [];
     const blocking = drainBlockers.length;
     const minutes = drainMinutes(drain.since);
@@ -387,12 +509,14 @@ export function createUpdateCtaController({
     if (!event || (event.state !== "available" && event.state !== "up_to_date")) {
       return;
     }
+    recordCheck(event);
     availabilityModel.update(() => ({ state: event.state, current: event.current, latest: event.latest }));
   }
 
   function renderUpdateState(event) {
     removeLegacyUpdateSurfaces(document);
     if (event.state === "up_to_date") {
+      if (!checkView.checking) checkView = { ...checkView, state: "up_to_date" };
       // The backend has discarded a failed or obsolete staged release.
       latestVersion = null;
       pendingVersion = null;
@@ -441,6 +565,7 @@ export function createUpdateCtaController({
   function handleUpdateReady(payload) {
     if (!payload?.version || payload.version === cancelledDownloadVersion) return;
     stagedModel.update(() => ({ version: payload.version, phase: "downloaded" }));
+    stagedRevisionModel.update(revision => revision + 1);
   }
 
   function handleUpdateApplyError(payload) {
@@ -509,17 +634,20 @@ export function createUpdateCtaController({
     status = "scheduled";
     const deadline = now() + grace * 1000;
     let cancelling = false;
+    cancelScheduled = onCancel;
     function onCancel(event) {
-      if (status !== "scheduled" || !event.currentTarget.isConnected || cancelling) return;
+      if (status !== "scheduled" || event?.currentTarget?.isConnected === false || cancelling) return;
       if (send({ kind: "cancel_update_auto_apply" }) === "unavailable") return;
       cancelling = true;
       clearTimeout(autoApplyTimer);
       paintCta({ status, text: "Cancelling automatic update…", cancelling, onCancel });
+      publishOverview({ cancelling });
     }
     function renderRemaining() {
       const remaining = Math.max(0, deadline - now());
       const text = `Update v${version} applies in ${Math.ceil(remaining / 1000)} s`;
       paintCta({ status, text, cancelling, onCancel });
+      publishOverview({ remainingSeconds: Math.ceil(remaining / 1000), cancelling });
       if (remaining > 0) autoApplyTimer = setTimeout(renderRemaining, remaining % 1000 || 1000);
     }
     renderRemaining();
@@ -528,6 +656,7 @@ export function createUpdateCtaController({
   function handleUpdateApplyPendingPersisted(payload) {
     if (!payload?.version || payload.version === cancelledDownloadVersion) return;
     stagedModel.update(() => ({ version: payload.version, phase: "persisted" }));
+    stagedRevisionModel.update(revision => revision + 1);
   }
 
   function dismissCta(event) {
@@ -535,7 +664,9 @@ export function createUpdateCtaController({
     closeModal();
     removeShell();
     dismissedDrainVersion = status === "draining" ? pendingVersion : null;
+    dismissedStatus = status;
     status = "dismissed";
+    publishOverview();
     announceUpdateDismissed();
   }
 
@@ -588,6 +719,8 @@ export function createUpdateCtaController({
   function renderModalDownloading(version) {
     restartPreview = null;
     if (modalView?.state === "downloading" && modalView.version === version) return;
+    lastError = null;
+    publishOverview();
     paintModal({
       state: "downloading", version, progress: progressModel.read(), onCancel: onCancelDownload,
     });
@@ -599,24 +732,35 @@ export function createUpdateCtaController({
     if (modalView?.state === "ready" && modalView.version === version && modalView.anyway === anyway) return;
     paintModal({
       state: "ready", version, anyway, waiting: anyway ? waitingForText() : "",
-      openReleaseNotes, onStopWaiting, onLater: onApplyLater, onRestart: onApplyRestartNow,
+      openReleaseNotes: openReleaseNotes && onOpenReleaseNotes, onStopWaiting, onLater: onApplyLater, onRestart: onApplyRestartNow,
     });
+  }
+
+  // The release opens on a screen behind this modal, so the modal steps
+  // aside; the staged release stays (SPEC release-notes-window FR-033).
+  function onOpenReleaseNotes(version) {
+    const { anyway } = modalView;
+    closeModal();
+    if (anyway && lastDrain) showDraining(lastDrain);
+    else showReadyPending(version);
+    openReleaseNotes(version);
+  }
+
+  function openUpdateLog(logPath) {
+    send({ kind: "open_update_log", ...(logPath ? { log_path: logPath } : {}) });
   }
 
   function renderModalFailed({ stage, reason, log_path, message }) {
     restartPreview = null;
     paintModal({
       state: "failed", stage, reason: reason || message, logPath: log_path,
-      onOpenLog() {
-        const request = { kind: "open_update_log" };
-        if (log_path) request.log_path = log_path;
-        send(request);
-      },
+      onOpenLog: () => openUpdateLog(log_path),
       onRetry: onRetryFailed, onClose: onCloseFailed,
     });
   }
 
   function clearCancelledDownload(version) {
+    nextStartVersion = null;
     cancelledDownloadVersion = version;
     pendingVersion = null;
     pendingReadyReason = null;
@@ -639,6 +783,7 @@ export function createUpdateCtaController({
   function handleUpdateDownloadStatus({ version, cancelled }) {
     if (!version) return;
     downloadStatusModel.update(() => ({ version, cancelled }));
+    if (cancelled) stagedRevisionModel.update(revision => revision + 1);
   }
 
   function renderUpdateDownloadStatus({ version, cancelled }) {
@@ -760,6 +905,19 @@ export function createUpdateCtaController({
   }
 
   return {
+    overviewModel,
+    overviewActions: {
+      check: onCheck,
+      update: onUpdateNow,
+      updateOnNextStart: onUpdateNextStart,
+      discardStaged: onDiscardStaged,
+      skipScheduled: () => cancelScheduled?.(),
+      stopWaiting: onStopWaiting,
+      openLog: () => openUpdateLog(lastError?.logPath),
+      setAutoUpdate,
+      refresh: readUpdateSettings,
+    },
+    handleUpdateSettings,
     handleUpdateCheckResult,
     handleUpdateState,
     handleUpdateProgress,

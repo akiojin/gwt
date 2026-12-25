@@ -149,6 +149,8 @@ pub struct SpawnOptions {
     pub label: String,
     /// Stable internal caller label for GitHub budget attribution.
     pub github_caller: Option<String>,
+    /// The repository a GitHub call is for, when its arguments do not say.
+    pub github_repository: Option<String>,
     /// Working directory passed to the child.
     pub current_dir: Option<PathBuf>,
     /// Extra env entries to set / override.
@@ -173,6 +175,7 @@ impl SpawnOptions {
         Self {
             label: label.into(),
             github_caller: None,
+            github_repository: None,
             current_dir: None,
             envs: Vec::new(),
             remove_env: Vec::new(),
@@ -186,6 +189,11 @@ impl SpawnOptions {
 
     pub fn github_caller(mut self, caller: impl Into<String>) -> Self {
         self.github_caller = Some(caller.into());
+        self
+    }
+
+    pub fn github_repository(mut self, repository: impl Into<String>) -> Self {
+        self.github_repository = Some(repository.into());
         self
     }
 
@@ -368,6 +376,7 @@ fn block_on_spawn(
     let span = tracing::Span::current();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let env_overrides = crate::env::overrides();
+    let console_scope = super::ProcessConsoleScope::current();
     #[cfg(any(test, feature = "test-support"))]
     let mut ready = TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
@@ -381,6 +390,7 @@ fn block_on_spawn(
                     let _deadline =
                         deadline.map(crate::operation_deadline::ScopedOperationDeadline::enter);
                     let _env_overrides = env_overrides.install();
+                    let _console_scope = super::ProcessConsoleScope::enter(console_scope);
                     #[cfg(any(test, feature = "test-support"))]
                     TEST_SPAWN_READY.with(|slot| *slot.borrow_mut() = ready.take());
                     #[cfg(test)]
@@ -436,12 +446,52 @@ pub async fn spawn_logged_with_deadline(
     spawn_logged_inner(hub, kind, program, args, options, Some(deadline), true).await
 }
 
+/// Give `gh` the token of the account this process writes with, when that is
+/// not the person's (github-identity-separation FR-010, FR-013).
+async fn use_github_identity(
+    options: &mut SpawnOptions,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    let Some(identity) = crate::github_identity::current() else {
+        return Ok(());
+    };
+    let mut call = crate::github_identity::GitHubCall::new(&gh_arg_strings(args));
+    if let Some(repository) = &options.github_repository {
+        call.repository = Some(repository.clone());
+    }
+    if call.reads_as_owner {
+        return Ok(());
+    }
+    // Getting a token can ask the credential store and GitHub.
+    let asked = tokio::task::spawn_blocking(move || identity.credential(&call));
+    let answer = match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), asked)
+            .await
+            .map_err(|_| deadline_error(ProcessDeadlineExpired::default()))?,
+        None => asked.await,
+    }
+    .map_err(std::io::Error::other)?
+    .map_err(std::io::Error::other)?;
+    if let Some(credential) = answer {
+        let [first, rest @ ..] = crate::github_identity::TOKEN_VARIABLES;
+        options.envs.retain(|(name, _)| {
+            !crate::github_identity::TOKEN_VARIABLES
+                .iter()
+                .any(|own| name == own)
+        });
+        options.envs.push((first.into(), credential.token.into()));
+        options.remove_env.extend(rest.map(OsString::from));
+    }
+    Ok(())
+}
+
 async fn spawn_logged_inner(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
     program: impl Into<OsString>,
     args: &[impl AsRef<std::ffi::OsStr>],
-    options: SpawnOptions,
+    mut options: SpawnOptions,
     deadline: Option<Instant>,
     manage_gh_quota: bool,
 ) -> std::io::Result<SpawnOutput> {
@@ -479,6 +529,9 @@ async fn spawn_logged_inner(
             return Err(std::io::Error::other(detail));
         }
     }
+    if matches!(kind, ProcessKind::Gh) {
+        use_github_identity(&mut options, args, deadline).await?;
+    }
     // Issue #3604 AC-3: an exhausted GitHub budget refuses the call here, so a
     // rate-limited window stops producing spawns, log noise, and generic
     // "network error" reports until its measured reset passes. Issue #3928
@@ -512,7 +565,7 @@ async fn spawn_logged_inner(
             Some(caller) => crate::github_budget::spawn_source_for_caller(args, caller),
             None => crate::github_budget::spawn_source(args),
         };
-        ledger.record_spawn_from(crate::github_quota::classify_gh_args(args), &source, now);
+        ledger.record_gh_spawn(args, &source, now);
     }
     let program = program.into();
     let spawn_id = SPAWN_ID.fetch_add(1, Ordering::Relaxed);

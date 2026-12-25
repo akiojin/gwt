@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -57,6 +60,55 @@ class IndexPathPolicyTests(unittest.TestCase):
             self.assertIn("src.rs", rels)
             self.assertNotIn("local-secret.txt", rels)
 
+    def test_ignore_rules_select_the_files_git_selects(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is the reference for ignore rules")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = git_fixture_env()
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True, env=env)
+            rules = {
+                ".gitignore": [
+                    "# comment", "/package-lock.json", "*.log", "!keep.log", "logs/", "!logs/kept.rs",
+                    "cache/*", "!cache/keep/", "/docs/*.tmp.md", "**/gen/*.rs", "a/**/z.rs", "[bc]at.rs",
+                    "[!d]og.rs", "q?.rs", "\\#hash.rs", "\\!bang.rs", "trail.rs   ", "x+y.rs", "sub/only",
+                ],
+                "nested/.gitignore": ["*.rs", "!view.rs", "/top.txt"],
+                ".git/info/exclude": ["shared.rs", "notes.rs"],
+            }
+            rules[".gitignore"].append("!shared.rs")
+            for name, lines in rules.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            names = [
+                "package-lock.json", "web/package-lock.json", "a.log", "keep.log", "deep/keep.log",
+                "logs/kept.rs", "cache/x.rs", "cache/keep/y.rs", "cache/keep/z.log",
+                "docs/a.tmp.md", "docs/in/a.tmp.md", "gen/a.rs", "m/gen/a.rs", "m/gen/in/a.rs",
+                "a/z.rs", "a/b/c/z.rs", "bat.rs", "cat.rs", "hat.rs", "dog.rs", "fog.rs", "q1.rs", "q12.rs",
+                "#hash.rs", "!bang.rs", "trail.rs", "x+y.rs", "xxy.rs", "sub/only", "m/sub/only",
+                "nested/view.rs", "nested/other.rs", "nested/in/view.rs", "nested/top.txt", "nested/in/top.txt",
+                "shared.rs", "notes.rs", "plain.rs",
+            ]
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("text\n", encoding="utf-8")
+            listed = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--others", "--exclude-per-directory=.gitignore",
+                 f"--exclude-from={root / '.git/info/exclude'}", "-z"],
+                check=True, capture_output=True, text=True, env=env,
+            ).stdout.split("\0")
+            expected = {name for name in names if name in listed}
+
+            for collector, found in {
+                "legacy": {path.relative_to(root).as_posix() for path in runner.collect_files(root)},
+                "strict": {name for name, _ in runner._collect_file_index_v2_files_strict(root)},
+            }.items():
+                with self.subTest(collector=collector):
+                    self.assertEqual({name for name in names if name in found}, expected)
+
     def test_collect_files_denies_common_generated_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
@@ -79,6 +131,51 @@ class IndexPathPolicyTests(unittest.TestCase):
             }
 
             self.assertEqual(rels, {"src.rs"})
+
+    @unittest.skipIf(os.name == "nt", "Windows cannot create these names")
+    def test_a_name_the_index_cannot_hold_skips_only_that_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                     *args],
+                    check=True, capture_output=True, text=True, env=git_fixture_env(),
+                ).stdout.strip()
+
+            git("init")
+            names = ["ok.rs", "a\\b.png", "a\\b.rs", "line\nbreak.rs"]
+            for name in names:
+                (root / name).write_text("fn main() {}\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-m", "fixture")
+            tree = git("rev-parse", "HEAD^{tree}")
+            for name in names:
+                (root / name).write_text("fn changed() {}\n", encoding="utf-8")
+            (root / "new\\file.rs").write_text("fn untracked() {}\n", encoding="utf-8")
+
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                canonical = runner._git_tree_blob_entries(root, tree, "")
+                visible = runner._collect_file_index_v2_files_strict(root)
+            self.assertEqual([path for path, _, _ in canonical], ["ok.rs"])
+            self.assertEqual([path for path, _ in visible], ["ok.rs"])
+            self.assertEqual([path for path, _, _ in runner._git_index_blob_entries(root)], ["ok.rs"])
+            self.assertEqual(runner._git_worktree_dirty_paths(root), {"ok.rs"})
+            self.assertIn("3 canonical file(s) are not indexed", errors.getvalue())
+            self.assertIn("3 visible file(s) are not indexed", errors.getvalue())
+            self.assertEqual(len(errors.getvalue().splitlines()), 2)
+
+    def test_only_an_unusable_name_is_skipped_and_an_escape_still_stops(self):
+        usable = runner._canonical_git_rel_path
+        self.assertEqual(usable("app/日本.rs".encode(), "app/"), "日本.rs")
+        self.assertIsNone(usable(b"app/\xff.rs", "app/"))
+        self.assertIsNone(usable(b"app/../x.rs", "app/"))
+        with self.assertRaisesRegex(RuntimeError, "escaped the project prefix"):
+            usable(b"other/x.rs", "app/")
+        self.assertFalse(runner._is_usable_file_index_v2_name("\udcff.rs"))
 
     def test_shared_policy_exposes_memory_allowlist(self):
         policy = runner.load_index_path_policy()

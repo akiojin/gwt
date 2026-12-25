@@ -122,7 +122,6 @@ struct AgentWindowSpawnOptions {
     agent_kanban_target: Option<AgentKanbanLaunchTarget>,
     continuation: Option<PendingContinueWork>,
     prepared_monitor_admission: Option<PreparedIssueMonitorSpawnAdmission>,
-    monitor_requested_tier: Option<u8>,
     deliver_pending_autonomous_answer: bool,
 }
 
@@ -555,7 +554,6 @@ impl AppRuntime {
         workspace_resume_context: Option<WorkspaceResumeContext>,
         feedback: LaunchFeedbackContext,
         prepared: Option<PreparedIssueMonitorSpawnAdmission>,
-        requested_tier: Option<u8>,
         deliver_pending_answer: bool,
         selected_agent_member_id: Option<String>,
     ) -> Result<Vec<OutboundEvent>, String> {
@@ -567,7 +565,6 @@ impl AppRuntime {
                 workspace_resume_context,
                 launch_feedback_context: Some(feedback),
                 prepared_monitor_admission: prepared,
-                monitor_requested_tier: requested_tier,
                 deliver_pending_autonomous_answer: deliver_pending_answer,
                 ..Default::default()
             },
@@ -728,6 +725,13 @@ impl AppRuntime {
             && !config.suppress_execution_control
             && config.session_mode == gwt_agent::SessionMode::Normal
             && options.continuation.is_none()
+            // The owner refuses the launch of an Issues delivery itself and
+            // settles that delivery with the refusal as its reason. A refusal
+            // here would leave it starting until its deadline, as a timeout.
+            && options
+                .launch_feedback_context
+                .as_ref()
+                .is_none_or(|feedback| feedback.issue_monitor_delivery_id.is_none())
         {
             if let Some(number) = config.linked_issue_number {
                 // Pure display-side screening. Only the fixed owner may
@@ -776,7 +780,6 @@ impl AppRuntime {
             agent_kanban_target,
             continuation,
             prepared_monitor_admission,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         } = options;
         if continuation.is_some() {
@@ -802,7 +805,6 @@ impl AppRuntime {
             workspace_resume_context: resume_context.clone(),
             launch_feedback_context,
             manual_successor: ManualSuccessorChoice::from_intent(&config.execution_intent)?,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         };
         // Focus and layout are GUI projections. Admission, names, claims,
@@ -1174,6 +1176,10 @@ impl AppRuntime {
                 pm_restore_prior: None,
             },
             move |event| match event {
+                AgentLaunchEvent::Stage(stage) => event_proxy.send(UserEvent::LaunchProgress {
+                    window_id: event_window_id.clone(),
+                    message: stage.message().into(),
+                }),
                 AgentLaunchEvent::Progress { message } => {
                     event_proxy.send(UserEvent::LaunchProgress {
                         window_id: event_window_id.clone(),

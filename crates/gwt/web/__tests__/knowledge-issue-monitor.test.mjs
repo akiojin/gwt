@@ -179,6 +179,7 @@ test("Issue #5287: inbox-first startup renders every column despite GUI error an
   assert.equal(body.querySelectorAll('[data-queue-column="queued"] [data-issue-number="2"]').length, 1,
     "the current open inbox wins over stale cached closure");
   surface.applyIssueMonitorInbox([]);
+  body.querySelector('[data-issue-list-filter="done"]').click();
   assert.equal(body.querySelectorAll(".knowledge-row").length, 1, "removed inbox-only rows must not become sticky cache entries");
 });
 
@@ -345,6 +346,7 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
     ["agent_failed", ["Agent failed", "blocked"]],
     ["blocked_by_claim", ["Blocked by claim", "needs-input"]],
     ["blocked_by_dependency", ["Blocked by dependency", "needs-input"]],
+    ["bundled_with", ["Bundled", "idle"]],
     ["skipped", ["Skipped", "idle"]],
     ["needs_human", ["Needs your attention", "needs-input"]],
   ]);
@@ -1471,23 +1473,27 @@ test("A failed row offers a requeue that returns it to the queue without launchi
 });
 
 // #4499: terminal queue membership is the Issue board's source of truth.
-test("Issue board has four queue columns, labelled controls and one filter row", async (t) => {
+test("Issues is one list with state headings, labelled controls and one filter row", async (t) => {
   const { body, surface, load, setLiveAgents } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   setLiveAgents([{ issue_number: 3 }]);
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
     entries:[knowledgeEntry(1,"queued"), {...knowledgeEntry(2,"queued",1),queued_by:"operator"}, knowledgeEntry(3,"launching"),knowledgeEntry(4,null,null,{state:"closed"})],refresh_enabled:true});
   const columns = [...body.querySelectorAll("[data-queue-column]")];
-  assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["backlog","queued","active","done"]);
-  for (const [index,column] of columns.entries()) assert.ok(column.querySelector(`[data-issue-number="${index+1}"]`));
-  assert.match(columns[1].textContent,/operator/i);
+  assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["needs","error","stopped","active","queued","backlog","done"]);
+  assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),
+    [["active",3],["queued",2],["backlog",1]], "empty headings and finished issues stay out of the open list");
+  body.querySelector('[data-issue-list-filter="done"]').click();
+  assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),[["done",4]]);
+  body.querySelector('[data-issue-list-filter="open"]').click();
+  assert.match(columns[4].textContent,/operator/i);
   assert.equal(body.querySelector("[data-issue-filter], [data-issue-lane-filter]"),null);
-  assert.equal(body.querySelector('[data-issue-view="list"]').textContent,"Kanban");
+  assert.equal(body.querySelector('[data-issue-view="list"]').textContent,"List");
   assert.equal(body.querySelector('[data-action="monitor-settings"]').getAttribute("aria-label"), "Issues settings");
   const controls = body.querySelector('.knowledge-monitor-controls');
-  assert.ok(controls.querySelector('[data-action="monitor-auto-refill"]'));
+  assert.equal(controls.querySelectorAll('[role="switch"]').length, 1, "the PM queues issues; nothing fills the queue by itself");
   assert.ok(controls.querySelector('[data-action="monitor-autonomous"]'));
-  for (const [action, label] of [["monitor-auto-refill", "Auto-refill"], ["monitor-autonomous", "Autonomous"],
+  for (const [action, label] of [["monitor-autonomous", "Autonomous"],
     ["monitor-settings", "Issues settings"]]) {
     assert.ok(controls.querySelector(`[data-action="${action}"]`).textContent.includes(label), `${action} has a visible label`);
   }
@@ -1507,7 +1513,7 @@ test("AC-M1: approved header reads status, actions, then one filter row", async 
   assert.ok(band.nextElementSibling === filter, "filter follows actions");
   assert.equal(status.querySelector("button, input, select"), null, "status is read-only");
   assert.deepEqual([...status.querySelectorAll(".issue-monitor-stat-label")].map(node => node.textContent),
-    ["Issues", "Agent slots", "Queued", "Backlog", "Verification slots", "Last scan"]);
+    ["Issues", "Agent slots", "Queued", "Not in the queue", "Verification slots", "Last scan"]);
   surface.applyIssueMonitorStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,
     max_active_agents_override:3,queue_len:2,unqueued_open_count:8,last_scan_at:"2026-10-25T00:00:00Z",
     verification_capacity:{capacity:4,running:1,available:3}});
@@ -1541,13 +1547,12 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
   assert.ok(backlog.querySelector('.issue-queue-rule'), 'column rule is visible text');
   assert.match(backlog.querySelector('.issue-queue-rule').textContent,/Will not launch/);
   assert.match(body.querySelector('[data-queue-column="queued"] .issue-queue-rule').textContent,/top to bottom/);
-  for (const phase of ["active","done"]) assert.match(body.querySelector(`[data-queue-column="${phase}"] .issue-queue-rule`).textContent,/System controlled/);
   assert.equal(backlog.querySelectorAll('.knowledge-row').length,5);
   const more=backlog.querySelector('[data-action="show-backlog"]');
   assert.match(more.textContent,/2 more/);
   more.click();
   assert.equal(backlog.querySelectorAll('.knowledge-row').length,7);
-  for (const [number,source,label] of [[8,"manual","You"],[9,"auto","Auto"]]) {
+  for (const [number,source,label] of [[8,"manual","You"],[9,"other","Earlier version"]]) {
     const row=body.querySelector(`[data-issue-number="${number}"]`);
     assert.equal(row.dataset.queueSource,source);
     assert.equal(row.querySelector('.issue-card-provenance').textContent,label);
@@ -1555,66 +1560,6 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
     const numberNode=row.querySelector('.knowledge-row-number');
     assert.equal(numberNode.nextElementSibling.className,"knowledge-row-title");
   }
-});
-
-test("Issue board auto-refill renders confirmed state and preserves the configured limit", async (t) => {
-  const { body, surface, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const toggle = body.querySelector('[data-action="monitor-auto-refill"]');
-  assert.ok(toggle);
-  assert.equal(toggle.getAttribute("role"), "switch");
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:5});
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:true, limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "false", "request does not optimistically enable refill");
-  assert.equal(toggle.querySelector('.knowledge-monitor-switch__state').textContent, "Off");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:true, terminal_queue_auto_refill_limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-  assert.equal(toggle.querySelector('.knowledge-monitor-switch__state').textContent, "On");
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:false, limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:0});
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:true, limit:0});
-});
-
-test("Issue #6922: stopped Auto-refill explains Start beside the switch and in the empty queue", async (t) => {
-  const { body, surface, load } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[],refresh_enabled:true});
-  const hint = () => body.querySelector('[data-role="monitor-refill-guidance"]');
-  const empty = () => body.querySelector('[data-queue-column="queued"] .knowledge-empty');
-  surface.applyIssueMonitorStatus({enabled:false,terminal_queue_auto_refill:true,terminal_queue:[]});
-  assert.ok(hint(), "the stopped explanation is visible near Issues controls");
-  assert.equal(hint().hidden, false);
-  assert.equal(hint().getAttribute("role"), "status");
-  assert.equal(hint().textContent, "Start the project to begin Auto-refill.");
-  assert.match(empty().textContent, /Start the project to begin Auto-refill/);
-  surface.applyIssueMonitorStatus({enabled:true});
-  assert.equal(hint().hidden, true);
-  assert.doesNotMatch(empty().textContent, /Start the project/);
-  surface.applyIssueMonitorStatus({enabled:false,terminal_queue_auto_refill:false});
-  assert.equal(hint().hidden, true);
-  assert.match(empty().textContent, /turn on Auto-refill/);
-});
-
-test("Issue #7813: empty Queued column states why Auto-refill adds nothing", async (t) => {
-  const { body, surface, load } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[],refresh_enabled:true});
-  const empty = () => body.querySelector('[data-queue-column="queued"] .knowledge-empty');
-  surface.applyIssueMonitorStatus({enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,terminal_queue:[]});
-  assert.match(empty().textContent, /next Issues scan/);
-  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"limit_reached"});
-  assert.doesNotMatch(empty().textContent, /next Issues scan/);
-  assert.match(empty().textContent, /refill limit \(4\)/);
-  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"no_candidates"});
-  assert.doesNotMatch(empty().textContent, /next Issues scan/);
-  assert.match(empty().textContent, /no eligible Backlog issue/);
 });
 
 test("Issue queue drops include hold-labeled cards and retain server projection", async (t) => {
@@ -1654,9 +1599,9 @@ test("Issue #4499 queue drops explain missing cards, invalid data and unchanged 
   drop("queued", "99");
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #99.*no longer.*Refresh/i);
   drop("queued", "1-not-an-issue");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Drop an issue card/i);
+  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Drop an issue into Waiting to start/i);
   drop("backlog", "1");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*already.*Backlog/);
+  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*already.*Not in the queue/);
   assert.equal(sent.length, before, "invalid and unchanged drops send no queue mutation");
 });
 
@@ -1691,8 +1636,8 @@ test("Issue #4499 drag response matches the approved mock: accept/reject afforda
   assert.equal(overActive.defaultPrevented, false, "Active does not become a drop target");
   assert.equal(column("active").dataset.dropState, "reject", "Active shows the rejection color");
   assert.ok(notice("active"), "the reason is shown in the refused column");
-  assert.equal(column("active").querySelector(".issue-queue-rule").nextElementSibling, notice("active"),
-    "the reason sits at the top of the column, under its rule");
+  assert.equal(column("active").querySelector(".issue-queue-heading").nextElementSibling, notice("active"),
+    "the reason sits under the heading");
   assert.equal(notice("active").getAttribute("role"), "status");
   assert.match(notice("active").textContent, /system controls.*while an implementation agent runs.*Stop agent/i);
   fire(column("active"), "dragleave");
@@ -1749,13 +1694,13 @@ test("terminal queue broadcasts control membership, provenance and confirmed ord
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
     entries:[knowledgeEntry(1,"queued",1),knowledgeEntry(2,"queued",2)],refresh_enabled:true});
-  surface.applyIssueMonitorStatus({terminal_queue:[],terminal_queue_auto_refill:false});
+  surface.applyIssueMonitorStatus({terminal_queue:[]});
   assert.equal(body.querySelectorAll('[data-queue-column="queued"] .knowledge-row').length,0);
   assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Nothing will launch until an issue is queued/);
   surface.applyIssueMonitorStatus({terminal_queue:[{number:2,queued_by:"auto-refill"},{number:1,queued_by:"operator"}]});
   const queued=()=>[...body.querySelectorAll('[data-queue-column="queued"] .knowledge-row')].map(row=>Number(row.dataset.issueNumber));
   assert.deepEqual(queued(),[2,1]);
-  assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/auto-refill/);
+  assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Earlier version/);
   const event=new window.Event("drop",{bubbles:true,cancelable:true});
   event.dataTransfer={getData:()=>"1"};
   body.querySelector('[data-queue-column="queued"] [data-issue-number="2"]').dispatchEvent(event);
@@ -1802,6 +1747,25 @@ test("Issue #3165: dependency warnings update without changing queue order", asy
   assertOrder();
 });
 
+test("issues one agent works on together show each other", async (t) => {
+  const { body, surface, load } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
+    request_id: load.request_id, entries: [knowledgeEntry(42, "queued", 1), knowledgeEntry(43, "queued", 2)],
+    refresh_enabled: true });
+  surface.applyIssueMonitorStatus({ terminal_queue: [{ number: 42 }, { number: 43 }] });
+  surface.applyIssueMonitorInbox([
+    { issue: { number: 42 }, state: "queued", exclusion_reason: null,
+      dependency: { blocked_by: [], cycle: false, bundle_with: [43, 44] } },
+    { issue: { number: 43 }, state: "bundled_with", exclusion_reason: "Bundled with #42",
+      start_waits: [{ code: "bundled_with", message: "Worked on together with #42.", blocked_by: [42] }],
+      dependency: { blocked_by: [], cycle: false, bundle_with: [], bundled_with: 42 } }]);
+  const row = (number) => body.querySelector(`[data-queue-column="queued"] [data-issue-number="${number}"]`);
+  assert.match(row(42).textContent, /With #43, #44/);
+  assert.equal(row(43).querySelector(".knowledge-row-badge").textContent, "Bundled");
+  assert.match(row(43).textContent, /Worked on together with #42\./);
+});
+
 test("AC34 a proven local child moves a queued row to Active while retaining terminal queue operations", async (t) => {
   const { body, surface, load, sent, mod, setLiveAgents } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
@@ -1842,12 +1806,12 @@ test("Issue #4862 failed launches leave Active despite stale Work and show the c
     error_message: `Issue ${number}: successor has invalid lineage` }));
   surface.applyIssueMonitorInbox(inbox);
   surface.applyKnowledgeReceiveEvent(cached);
-  for (const [number, , badge] of failures) {
-    const row = body.querySelector(`[data-queue-column="backlog"] [data-issue-number="${number}"]`);
+  for (const [number, state, badge] of failures) {
+    const row = body.querySelector(`[data-queue-column="${state === "needs_human" ? "needs" : "error"}"] [data-issue-number="${number}"]`);
     assert.ok(row, "a failed launch with no window must not inherit stale Work activity");
     assert.equal(row.querySelector(".knowledge-row-badge").textContent, badge);
     assert.match(row.querySelector('[data-kind="reason"]').textContent, /successor has invalid lineage/);
-    assert.match(row.querySelector('[data-key="recovery"]')?.textContent || "", /Work lineage.*workspace.close.*issue.monitor.requeue/);
+    assert.match(row.querySelector('[data-key="recovery"]')?.textContent || "", /Close that work under Related Work, then return the issue to the queue/);
     assert.ok(row.querySelector('[data-action="requeue-issue"]'));
     assert.equal(body.querySelector(`[data-queue-column="active"] [data-issue-number="${number}"]`), null);
   }
@@ -1855,14 +1819,14 @@ test("Issue #4862 failed launches leave Active despite stale Work and show the c
   assert.equal(body.querySelector('[data-kind="reason"]'), null, "omitted failure reasons clear the previous diagnosis");
   surface.applyIssueMonitorInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s" }]);
-  const capped = body.querySelector('[data-queue-column="backlog"] [data-issue-number="43"]');
+  const capped = body.querySelector('[data-queue-column="needs"] [data-issue-number="43"]');
   assert.ok(capped, "a capped launch failure must also ignore stale Work activity");
-  assert.match(capped.querySelector('[data-key="recovery"]').textContent, /Window timeout.*issue.monitor.requeue/);
+  assert.match(capped.querySelector('[data-key="recovery"]').textContent, /No agent window opened in time/);
   surface.applyIssueMonitorInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-43-next is duplicated; use workspace.close" }]);
-  const unclassified = body.querySelector('[data-queue-column="backlog"] [data-issue-number="43"]');
+  const unclassified = body.querySelector('[data-queue-column="needs"] [data-issue-number="43"]');
   assert.ok(unclassified, "an unclassified capped launch failure must also ignore stale Work activity");
-  assert.equal(unclassified.querySelector('[data-key="recovery"]').textContent, "Launch failure · Next: issue.monitor.status");
+  assert.equal(unclassified.querySelector('[data-key="recovery"]').textContent, "Fix the cause, then return the issue to the queue.");
 });
 
 test("Issue #4862 a live inbox stop replaces stale cached activity outside the terminal queue", async (t) => {
@@ -1876,7 +1840,7 @@ test("Issue #4862 a live inbox stop replaces stale cached activity outside the t
   surface.applyIssueMonitorStatus({ terminal_queue: [] });
   surface.applyIssueMonitorInbox([{ issue: { number: 42 }, state: "needs_human", error_message: "stopped: PM chose to pause" }]);
   surface.applyKnowledgeReceiveEvent(cached);
-  const held = body.querySelector('[data-queue-column="backlog"] [data-issue-number="42"]');
+  const held = body.querySelector('[data-queue-column="stopped"] [data-issue-number="42"]');
   assert.ok(held, "a stop outside the terminal queue still overrides stale Work activity");
   assert.equal(held.querySelector(".knowledge-row-badge").textContent, "Held");
   assert.equal(held.querySelector(".knowledge-row-badge").dataset.tone, "idle");
@@ -1976,10 +1940,10 @@ test("queue priority displays canonical reasons and observed assignment without 
     request_id: load.request_id, entries: [1, 2, 3].map(number => knowledgeEntry(number, "queued", number)), refresh_enabled: true });
   surface.applyIssueMonitorStatus({ terminal_queue: [
     { number: 1, queued_by: "urgent", priority: "urgent", priority_reason: "urgent", assigned_by: "alice", assigned_at: "2026-10-03T01:00:00Z" },
-    { number: 2, priority: "normal", priority_reason: "urgent_limit_reached" },
+    { number: 2, priority: "normal", priority_reason: "normal_order" },
     { number: 3, priority: "normal", priority_reason: "pm_demoted", assigned_by: "pm-session", assigned_at: "2026-10-03T02:00:00Z" },
   ] });
-  for (const [number, label] of [[1, "Urgent"], [2, "Normal · Urgent limit reached"], [3, "Normal · PM demoted"]]) {
+  for (const [number, label] of [[1, "Urgent"], [2, undefined], [3, "Normal · PM demoted"]]) {
     const row = body.querySelector(`[data-issue-number="${number}"]`);
     assert.equal(row.querySelector('[data-key="queue-priority"]')?.textContent, label);
     assert.equal(row.querySelector('[data-key="queue"]')?.textContent, `Queue ${number}${number === 1 ? " · urgent" : ""}`);

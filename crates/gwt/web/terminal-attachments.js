@@ -9,6 +9,7 @@ import { uploadAttachmentFile } from "./attachment-upload.js";
 import { classifyTerminalCopyKeyEvent } from "/terminal-copy-shortcut.js";
 import { createTerminalContextMenuController } from "/terminal-context-menu.js";
 import { createUiStateStore } from "/ui-state-store.js";
+import { copyThroughSelection, createIslandContainer, focusTerminal, mountIsland } from "/react/islands.js";
 
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
@@ -144,24 +145,26 @@ export function createTerminalAttachments({
         return workspaceHost?.isConnected ? workspaceHost : null;
       }
 
-      function ensureAttachmentProgressSurface(host) {
-        let surface = host.querySelector(".attachment-progress");
-        if (surface) return surface;
-        surface = document.createElement("div");
-        surface.className = "attachment-progress";
-        surface.hidden = true;
-        surface.setAttribute("role", "status");
-        surface.setAttribute("aria-live", "polite");
-        surface.innerHTML = `
-          <div class="attachment-progress__row">
-            <span class="attachment-progress__label"></span>
-          </div>
-          <div class="attachment-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
-            <div class="attachment-progress__bar"></div>
-          </div>
-        `;
-        host.appendChild(surface);
-        return surface;
+      // One notice for each host. It outlives the operation it shows, so that
+      // the next one is announced in the same live region.
+      const attachmentNotices = new WeakMap();
+      function showAttachmentNotice(host, view) {
+        let notice = attachmentNotices.get(host);
+        if (notice?.container.parentElement === host) {
+          notice.island.update(view);
+        } else {
+          notice?.island.unmount();
+          const container = createIslandContainer(host);
+          notice = { container, island: mountIsland("attachment-progress", container, view) };
+          attachmentNotices.set(host, notice);
+        }
+        notice.view = view;
+      }
+      function hideAttachmentNotice(host) {
+        const notice = host && attachmentNotices.get(host);
+        if (!notice || notice.view.hidden) return;
+        notice.view = { ...notice.view, hidden: true };
+        notice.island.update(notice.view);
       }
 
       function attachmentPhaseLabel(phase) {
@@ -184,16 +187,15 @@ export function createTerminalAttachments({
           }
         }
         const previous = currentAttachmentOperations.get(windowId);
-        previous?.retire(false);
-        if (previous) attachmentProgressControllers.delete(previous.operationId);
+        if (previous && !previous.supersede()) attachmentProgressControllers.delete(previous.operationId);
         dismissAttachmentNotice?.(windowId, previous?.operationId);
         const abortController = new AbortController();
         const fileCount = files.length;
-        let host = null, surface = null, successTimerHost = null;
+        let host = null, successTimerHost = null;
         const state = {
           phase: "Uploading", filename: fileCount === 1 ? displayAttachmentBasename(files[0]?.name) : "",
           totalBytes: totalFileBytes(files), loadedBytes: 0,
-          submission: "not_attempted", terminal: null, visible: true, retired: false,
+          submission: "not_attempted", terminal: null, visible: true, retired: false, superseded: false,
         };
 
         function isCurrent() { return currentAttachmentOperations.get(windowId) === controller; }
@@ -208,13 +210,13 @@ export function createTerminalAttachments({
         }
         function scheduleSuccessHide() {
           if (state.terminal !== "attached" || !state.visible || !host || successTimerHost === host) return;
-          const ownHost = host, ownSurface = surface;
+          const ownHost = host;
           successTimerHost = host;
           setTimeout(() => {
             if (!isCurrent() || state.retired || state.terminal !== "attached" || host !== ownHost
-                || surface !== ownSurface || attachmentProgressHost(windowId) !== ownHost) return;
+                || attachmentProgressHost(windowId) !== ownHost) return;
             state.visible = false;
-            ownSurface.hidden = true;
+            hideAttachmentNotice(ownHost);
             attachmentProgressControllers.delete(operationId);
           }, 700);
         }
@@ -223,20 +225,19 @@ export function createTerminalAttachments({
           if (expectedTarget && !targetIsCurrent()) { retire(); return; }
           const currentHost = attachmentProgressHost(windowId);
           if (currentHost !== host) {
-            if (surface) surface.hidden = true;
+            hideAttachmentNotice(host);
             host = currentHost;
             successTimerHost = null;
-            surface = host ? ensureAttachmentProgressSurface(host) : null;
           }
-          if (!surface) return;
-          surface.hidden = !state.visible;
-          if (!state.visible) return;
+          if (!host || !state.visible) return;
           const value = percent(), filename = state.filename ? ` · ${state.filename}` : "";
           const suffix = state.totalBytes > 0 ? ` · ${value}%` : "";
-          surface.dataset.state = state.terminal === "attached" ? "done" : state.terminal ? "error" : "active";
-          surface.querySelector(".attachment-progress__label").textContent = `${state.phase} ${attachmentFileCountLabel(fileCount)}${filename}${suffix}`;
-          surface.querySelector(".attachment-progress__track").setAttribute("aria-valuenow", String(value));
-          surface.querySelector(".attachment-progress__bar").style.width = `${value}%`;
+          showAttachmentNotice(host, {
+            hidden: false,
+            tone: state.terminal === "attached" ? "done" : state.terminal ? "error" : "active",
+            label: `${state.phase} ${attachmentFileCountLabel(fileCount)}${filename}${suffix}`,
+            percent: value,
+          });
           scheduleSuccessHide();
         }
         function settle(outcome, message) {
@@ -260,8 +261,24 @@ export function createTerminalAttachments({
           // Retiring owns only the old surface: never render into a replacement.
           state.retired = true;
           abortController.abort();
-          if (surface) surface.hidden = true;
+          hideAttachmentNotice(host);
           if (report && state.terminal !== "attached") reportAttachmentNotice?.({ windowId, operationId, message: state.phase });
+        }
+        // A newer attachment takes the surface. Whether this one, already sent,
+        // still has an outcome to report.
+        function supersede() {
+          state.superseded = state.submission === "sent" && !state.terminal;
+          retire(false);
+          return state.superseded;
+        }
+        function applySupersededProgress(event) {
+          if (!sameAttachmentTarget(expectedTarget, event.expected_target)) return;
+          if (!["attached", "failed", "outcome_unknown"].includes(event.phase)) return;
+          attachmentProgressControllers.delete(operationId);
+          if (event.phase === "attached") return;
+          const outcome = event.phase === "failed" ? "Could not attach" : "Outcome unknown";
+          const message = [outcome, state.filename, event.message].filter(Boolean).join(". ");
+          reportAttachmentNotice?.({ windowId, operationId, message });
         }
         function reconcile() {
           if (state.retired || !isCurrent()) return;
@@ -282,6 +299,7 @@ export function createTerminalAttachments({
           render();
         }
         function applyBackendProgress(event) {
+          if (state.superseded) { applySupersededProgress(event); return; }
           if (!isCurrent() || state.retired || state.terminal || event.id !== windowId || state.submission === "not_attempted") return;
           if (!targetIsCurrent()) { retire(); return; }
           if (!event.expected_target) { unknown("Outcome unknown. Refresh the application before attaching again."); return; }
@@ -296,7 +314,7 @@ export function createTerminalAttachments({
           else { state.phase = attachmentPhaseLabel(event.phase); render(); }
         }
         const controller = {
-          operationId, signal: abortController.signal, retire, reconcile, submit, fail, applyBackendProgress,
+          operationId, signal: abortController.signal, retire, supersede, reconcile, submit, fail, applyBackendProgress,
           canUpload: () => !!expectedTarget && !state.terminal && !state.retired,
           setUploadProgress(loadedBytes, totalBytes = null) {
             if (state.terminal || state.retired || !isCurrent()) return;
@@ -305,6 +323,10 @@ export function createTerminalAttachments({
             render();
           },
           transportLost() {
+            if (state.superseded) {
+              applySupersededProgress({ expected_target: expectedTarget, phase: "outcome_unknown" });
+              return;
+            }
             if (state.submission === "not_attempted") fail("Attachment not sent. Reconnect and try again.");
             else unknown();
             abortController.abort();
@@ -331,7 +353,8 @@ export function createTerminalAttachments({
         for (const controller of currentAttachmentOperations.values()) controller.reconcile();
       }
       function handleAttachmentTransportChange(connected) {
-        if (!connected) for (const controller of currentAttachmentOperations.values()) controller.transportLost();
+        // Every operation still open, not only the one each window shows.
+        if (!connected) for (const controller of [...attachmentProgressControllers.values()]) controller.transportLost();
       }
       function disposeAttachmentProgress() {
         for (const controller of currentAttachmentOperations.values()) controller.retire(false);
@@ -374,8 +397,26 @@ export function createTerminalAttachments({
         return attachments;
       }
 
-      async function uploadPastedImage(windowId, blob, { mimeType, filename, intent } = {}) {
+      // One upload at a time per window: a second paste or drop waits for the
+      // first instead of cancelling it. It keeps the target it was made for.
+      const attachmentUploads = new Map();
+      function uploadInOrder(windowId, intent, upload) {
+        const previous = attachmentUploads.get(windowId);
+        if (previous) intent ??= { captured: captureAttachmentTarget?.(windowId) ?? null };
+        const run = () => upload(intent);
+        const current = previous ? previous.then(run, run) : run();
+        attachmentUploads.set(windowId, current);
+        const done = () => { if (attachmentUploads.get(windowId) === current) attachmentUploads.delete(windowId); };
+        current.then(done, done);
+        return current;
+      }
+
+      function uploadPastedImage(windowId, blob, { mimeType, filename, intent } = {}) {
         const file = uploadFileFromImageBlob(blob, mimeType, filename);
+        return uploadInOrder(windowId, intent, captured => sendPastedImage(windowId, file, { mimeType, filename, intent: captured }));
+      }
+
+      async function sendPastedImage(windowId, file, { mimeType, filename, intent }) {
         const progress = createAttachmentProgressController(windowId, [file], intent);
         if (!progress.canUpload()) return;
         try {
@@ -430,25 +471,9 @@ export function createTerminalAttachments({
           }
         }
 
-        const textarea = document.createElement("textarea");
-        textarea.value = text;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.top = "-1000px";
-        textarea.style.left = "-1000px";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.focus();
-        textarea.select();
-
-        try {
-          return document.execCommand("copy");
-        } catch (_error) {
-          return false;
-        } finally {
-          textarea.remove();
-          restoreFocus?.();
-        }
+        const copied = copyThroughSelection(document, text);
+        restoreFocus?.();
+        return copied;
       }
 
       async function copyTerminalSelection(windowId, { clearSelectionAfterCopy = false } = {}) {
@@ -460,33 +485,25 @@ export function createTerminalAttachments({
         if (!selection) {
           return false;
         }
-        const copied = await writeClipboardText(selection, () => runtime.terminal.focus());
+        const copied = await writeClipboardText(selection, () => focusTerminal(runtime.terminal));
         if (copied && clearSelectionAfterCopy) {
           runtime.terminal.clearSelection();
         }
         return copied;
       }
 
-      async function copyTerminalOverlayMessage(windowId) {
-        const element = windowMap.get(windowId);
-        const messageEl = element?.querySelector(".terminal-overlay .overlay-message");
-        if (!messageEl) {
-          return false;
+      // The session header's Copy: the selection, or the lines on screen.
+      async function copyTerminalOutput(windowId) {
+        const terminal = terminalMap.get(windowId)?.terminal;
+        if (!terminal) return false;
+        if (terminal.hasSelection()) return copyTerminalSelection(windowId);
+        const buffer = terminal.buffer.active;
+        let text = "";
+        for (let row = 0; row < terminal.rows; row += 1) {
+          const line = buffer.getLine(buffer.viewportY + row);
+          text += `${row > 0 && !line?.isWrapped ? "\n" : ""}${line?.translateToString(true) ?? ""}`;
         }
-        return writeClipboardText(messageEl.textContent, () => {
-          terminalMap.get(windowId)?.terminal.focus();
-        });
-      }
-
-      function updateTerminalOverlayCopyState(overlay) {
-        const button = overlay?.querySelector(".overlay-copy-button");
-        const messageEl = overlay?.querySelector(".overlay-message");
-        if (!button || !messageEl) {
-          return;
-        }
-        const hasMessage = Boolean(messageEl.textContent);
-        button.hidden = !hasMessage;
-        button.disabled = !hasMessage;
+        return writeClipboardText(text.trimEnd(), () => focusTerminal(terminal));
       }
 
       function installTerminalCopyHandlers(windowId, terminalRoot, terminal) {
@@ -599,7 +616,7 @@ export function createTerminalAttachments({
             mimeType: file.type || item.type,
             filename: file.name || null,
           }).finally(() => {
-            terminal.focus();
+            focusTerminal(terminal);
           });
         };
 
@@ -628,18 +645,18 @@ export function createTerminalAttachments({
           event.stopPropagation();
           if (!isAgentWindowPreset(workspaceWindowById(windowId)?.preset)) {
             showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
-            terminal.focus();
+            focusTerminal(terminal);
             return;
           }
           const failure = droppedFilesValidationFailure(files);
           if (failure) {
             showFileDropAlert(failure);
-            terminal.focus();
+            focusTerminal(terminal);
             return;
           }
 
           void sendDroppedFileAttachments(windowId, files).finally(() => {
-            terminal.focus();
+            focusTerminal(terminal);
           });
         };
 
@@ -669,7 +686,7 @@ export function createTerminalAttachments({
           },
           pasteImage: ({ blob, mimeType, filename }, intent) =>
             uploadPastedImage(windowId, blob, { mimeType, filename, intent }),
-          focusTerminal: () => terminal.focus(),
+          focusTerminal: () => focusTerminal(terminal),
         });
         return () => {
           controller.dispose();
@@ -721,12 +738,6 @@ export function createTerminalAttachments({
         return attachmentWindowIdFromElement(pointTarget);
       }
 
-      function eventTargetsPmReports(event) {
-        const windowId = workspaceWindowIdFromDropEvent(event);
-        return Boolean(windowId && workspaceWindowElement(windowId)
-          ?.querySelector(".pm-chat:not(.pm-chat--logs)"));
-      }
-
       function agentWindowIdFromDropEvent(event) {
         const windowId = workspaceWindowIdFromDropEvent(event);
         if (!windowId || !terminalMap.has(windowId)) {
@@ -744,7 +755,7 @@ export function createTerminalAttachments({
       }
 
       function focusTerminalForWindow(windowId) {
-        terminalMap.get(windowId)?.terminal.focus();
+        focusTerminal(terminalMap.get(windowId)?.terminal);
       }
 
       async function sendDroppedFileAttachments(windowId, files) {
@@ -755,7 +766,11 @@ export function createTerminalAttachments({
           return;
         }
 
-        const progress = createAttachmentProgressController(windowId, files);
+        await uploadInOrder(windowId, undefined, intent => uploadDroppedFiles(windowId, files, intent));
+      }
+
+      async function uploadDroppedFiles(windowId, files, intent) {
+        const progress = createAttachmentProgressController(windowId, files, intent);
         if (!progress.canUpload()) return;
         try {
           const attachments = await uploadFilesAsAttachments(files, progress);
@@ -781,7 +796,7 @@ export function createTerminalAttachments({
           }
           event.preventDefault();
           event.stopPropagation();
-          if (!eventTargetsPmReports(event) && agentWindowIdFromDropEvent(event)) {
+          if (agentWindowIdFromDropEvent(event)) {
             event.dataTransfer.dropEffect = "copy";
           } else {
             event.dataTransfer.dropEffect = "none";
@@ -798,7 +813,6 @@ export function createTerminalAttachments({
           }
           event.preventDefault();
           event.stopPropagation();
-          if (eventTargetsPmReports(event)) return;
           const windowId = agentWindowIdFromDropEvent(event);
           if (!windowId) {
             showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
@@ -837,13 +851,13 @@ export function createTerminalAttachments({
               path,
             })),
           });
-          terminalMap.get(windowId)?.terminal.focus();
+          focusTerminal(terminalMap.get(windowId)?.terminal);
         });
       }
 
       return {
-        updateTerminalOverlayCopyState,
-        copyTerminalOverlayMessage,
+        writeClipboardText,
+        copyTerminalOutput,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -853,6 +867,7 @@ export function createTerminalAttachments({
         reconcileAttachmentProgress,
         handleAttachmentTransportChange,
         disposeAttachmentProgress,
+        sendDroppedFileAttachments,
         installBrowserFileDropBridge,
         installNativeFileDropBridge,
       };

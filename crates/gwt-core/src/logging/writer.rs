@@ -9,11 +9,13 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
+use tracing_subscriber::layer::SubscriberExt;
 
 /// Basename prefix used for the rolling log files. The full name is
 /// `gwt.log.YYYY-MM-DD` (no bare `gwt.log` file exists at any point).
@@ -21,6 +23,28 @@ pub const LOG_FILE_BASENAME: &str = "gwt.log";
 
 /// Hard ceiling for canonical log files in each machine/project log directory.
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Records this process could not put into its canonical log.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct LogLosses {
+    /// Dropped because the writer was behind; the caller never waits for it.
+    pub overflowed: u64,
+    /// Refused by the file system, for example on a full disk.
+    pub write_failed: u64,
+}
+
+static LOSS_SOURCE: std::sync::OnceLock<ProjectLogRouter> = std::sync::OnceLock::new();
+static WRITE_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// The records lost since this process started, or `None` when it has no
+/// canonical log, so that nobody reads "unknown" as zero.
+pub fn log_losses() -> Option<LogLosses> {
+    LOSS_SOURCE.get().map(ProjectLogRouter::losses)
+}
+
+pub(crate) fn observe_losses(router: &ProjectLogRouter) {
+    let _ = LOSS_SOURCE.set(router.clone());
+}
 
 /// Return the path of today's active log file
 /// (`{log_dir}/gwt.log.YYYY-MM-DD`, UTC date).
@@ -60,6 +84,21 @@ pub fn build(log_dir: &Path) -> std::io::Result<(NonBlocking, WorkerGuard)> {
     Ok((non_blocking, guard))
 }
 
+/// Send what `emit` logs on this thread to the canonical log of today, if a
+/// longer-lived gwt process already keeps one in `log_dir`. Never creates one:
+/// a command that runs once must leave a home without gwt as it found it.
+pub fn with_established_log(log_dir: &Path, emit: impl FnOnce()) {
+    if !current_log_file(log_dir).is_file() {
+        return;
+    }
+    let Ok(writer) = BoundedDailyWriter::new(log_dir, MAX_LOG_BYTES) else {
+        return;
+    };
+    let subscriber =
+        tracing_subscriber::registry().with(super::fmt_layer::build(std::sync::Mutex::new(writer)));
+    tracing::subscriber::with_default(subscriber, emit);
+}
+
 struct BoundedDailyWriter {
     log_dir: PathBuf,
     lock: File,
@@ -85,6 +124,16 @@ impl BoundedDailyWriter {
     }
 
     fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        self.append_record(record).inspect_err(|_| {
+            // The worker thread has nobody to return the error to. An empty
+            // record only checks the size limit, so nothing is lost with it.
+            if !record.is_empty() {
+                WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    }
+
+    fn append_record(&self, record: &[u8]) -> io::Result<()> {
         // Do not use NamedFileLock or tracing here: logging about this lock
         // would recursively enter the subscriber. All cooperating GUI/gwtd
         // writers use the same stable lock and reopen the current file per
@@ -115,7 +164,7 @@ impl BoundedDailyWriter {
     }
 }
 
-fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
+pub(crate) fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
@@ -165,7 +214,7 @@ impl Write for BoundedDailyWriter {
     }
 }
 
-fn open_log_file(path: &Path) -> io::Result<File> {
+pub(super) fn open_log_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // LockFileEx needs read access and set_len needs write-data access on
     // Windows. Append by seeking under the shared lock rather than opening
@@ -353,6 +402,20 @@ impl ProjectLogRouter {
         Some(token)
     }
 
+    fn losses(&self) -> LogLosses {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let overflowed = projects
+            .values()
+            .filter_map(|sink| sink.writer.as_ref())
+            .chain([&self.machine])
+            .map(|writer| writer.error_counter().dropped_lines() as u64)
+            .sum();
+        LogLosses {
+            overflowed,
+            write_failed: WRITE_FAILURES.load(Ordering::Relaxed),
+        }
+    }
+
     pub(crate) fn write(&self, scope: Option<&str>, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         // Machine events must not wait for project writer creation/housekeeping.
@@ -404,6 +467,60 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    /// Holds the writer thread until the test lets go, like a stuck disk.
+    struct StuckWriter(std::sync::mpsc::Receiver<()>);
+
+    impl Write for StuckWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stuck_log_loses_records_and_counts_them_without_holding_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(dir.path());
+        let (release, stuck) = std::sync::mpsc::channel();
+        let (machine, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+            .buffered_lines_limit(4)
+            .finish(StuckWriter(stuck));
+        let router = ProjectLogRouter::new(machine, 0, dir.path().to_path_buf());
+
+        // Nobody reads: a caller that waited for the log would hang here.
+        for _ in 0..100 {
+            router.write(None, b"{}\n").unwrap();
+        }
+
+        let lost = router.losses().overflowed;
+        assert!((94..=96).contains(&lost), "{lost}");
+        drop(release);
+        drop(guard);
+    }
+
+    #[test]
+    fn a_record_the_disk_refuses_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        let mut writer = BoundedDailyWriter::new(&log_dir, 1024).unwrap();
+        std::fs::create_dir(current_log_file(dir.path())).unwrap();
+        writer.log_dir = dir.path().to_path_buf();
+
+        let before = WRITE_FAILURES.load(Ordering::Relaxed);
+        assert!(writer.write_record(&[]).is_err());
+        assert_eq!(
+            WRITE_FAILURES.load(Ordering::Relaxed),
+            before,
+            "no record, no loss"
+        );
+        assert!(writer.write_all(b"{}\n").is_err());
+        assert!(WRITE_FAILURES.load(Ordering::Relaxed) > before);
+    }
 
     #[test]
     fn bounded_writers_share_the_limit_and_keep_complete_records() {

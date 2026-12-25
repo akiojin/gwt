@@ -60,6 +60,10 @@ impl LazyIssueClient {
 }
 
 impl IssueClient for LazyIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, gwt_github::client::ApiError> {
+        self.resolve()?.authenticated_login()
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
@@ -173,6 +177,42 @@ impl IssueClient for LazyIssueClient {
         filter: &SpecListFilter,
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.resolve()?.list_spec_issues(filter)
+    }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.resolve()?.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.resolve()?.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.resolve()?.list_recent_open_issues()
     }
 }
 
@@ -425,6 +465,17 @@ impl CliEnv for DefaultCliEnv {
             number,
         )
     }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        let (owner, repo) = self
+            .github_repository()
+            .map_err(|error| error.to_string())?;
+        crate::issue_monitor_review::merged_required_ci_passed(
+            &self.repo_path,
+            &format!("{owner}/{repo}"),
+            number,
+            reviewed_sha,
+        )
+    }
     fn fetch_completion_pr(
         &mut self,
         number: u64,
@@ -596,7 +647,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn comment_on_pr(&mut self, number: u64, body: &str) -> io::Result<()> {
-        crate::cli::pr::comment_on_pr_via_gh(&self.repo_path, number, body)
+        crate::cli::pr::comment_on_pr_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+            body,
+        )
     }
     fn fetch_pr_reviews(&mut self, number: u64) -> io::Result<Vec<PrReview>> {
         crate::cli::pr::fetch_pr_reviews_via_gh(&self.owner, &self.repo, number)
@@ -626,7 +682,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn fetch_actions_run_log(&mut self, run_id: u64) -> io::Result<String> {
-        crate::cli::actions::fetch_actions_run_log_via_gh(&self.repo_path, run_id)
+        crate::cli::actions::fetch_actions_run_log_via_gh(
+            &self.owner,
+            &self.repo,
+            &self.repo_path,
+            run_id,
+        )
     }
     fn fetch_actions_job_log(&mut self, job_id: u64) -> io::Result<String> {
         crate::cli::actions::fetch_actions_job_log_via_gh(

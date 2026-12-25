@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { createProjectPageMetadata } from "../project-page-metadata.js";
+import { setPageIcon } from "../react/islands.js";
 
 function setup(project = true, permissions = null) {
   const frames = [];
@@ -20,7 +21,8 @@ function setup(project = true, permissions = null) {
   window.Notification = { permission: "default", requestPermission() { throw new Error("must not prompt"); } };
   document.hasFocus = () => false;
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event) }) };
+  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event),
+    showIcon: (href, data) => setPageIcon(document, href, data) }) };
 }
 test("server aggregate renders exact project counts, unread, and semantic favicon state", () => {
   const { document, sent, controller, frames, flush } = setup();
@@ -214,7 +216,7 @@ test("SPEC #5016 AC-HS1: one derived operator summary owns every count and reaso
   flush();
   const summary = controller.summary.read();
   assert.deepEqual(summary, {
-    running: 2, block: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
+    running: 2, block: 1, waiting: 0, stopped: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
     autoRun: { enabled: true, state: "active", quota_hold: null, last_error: null, needs_human_count: 2 },
     awaitingDecision: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
     stuck: "Ship change: Await token",

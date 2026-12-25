@@ -1,0 +1,252 @@
+/* Issue #7007 (SPEC pm-conversation-home FR-023 to FR-026) — Home's three
+ * places: All (the overall Project Manager), Channels (a project's Project
+ * Manager) and Sessions (the work of every project).
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parseHTML } from "linkedom";
+
+import { keepHomeQuote } from "../home-quote.js";
+import { mountHubApp } from "../hub-app.js";
+
+const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const ALPHA = "0123456789abcdef", BETA = "fedcba9876543210";
+const at = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+const decision = (id, question, extra = {}) => ({ id, question, materials: question, options: ["Yes", "No"],
+  recommendation: "Yes", reason: null, impact: null, status: "open", created_at: at(20), deferred_seq: null, ...extra });
+const projectView = (key, title, decisions = [], messages = []) => ({ project_key: key, title, pm_available: true,
+  waiting_count: decisions.length, decisions,
+  conversation: { availability: "available", conversation_id: `c-${key}`, messages } });
+const pm = { name: "Tsumugi", avatar: null };
+const overall = (messages, extra = {}) => ({ pm_state: "running", replying: false, messages, before: null,
+  waiting_total: 0, unreadable: [], error: null, ...extra });
+const owner = (id, minutes, text, extra = {}) => ({ id, at: at(minutes), author: "owner", text, cancelled: false,
+  sent_to: [], candidates: [], source: null, decision: null, ...extra });
+const fromPm = (id, minutes, text, extra = {}) => ({ ...owner(id, minutes, text, extra), author: "pm" });
+const sentTo = (key, name, state = "delivered", theme = null) => ({ project_key: key, name, theme, state });
+
+const settle = async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+};
+const click = async node => { node.click(); await settle(); };
+
+function fixture(search = "", sessionStorage = undefined) {
+  const { document, window } = parseHTML(indexHtml);
+  globalThis.document = document;
+  globalThis.window = window;
+  let socket = null;
+  const ticks = [];
+  class FakeSocket {
+    static OPEN = 1;
+    constructor() { this.readyState = 0; this.handlers = {}; this.sent = []; socket = this; }
+    addEventListener(kind, handler) { this.handlers[kind] = handler; }
+    send(raw) { this.sent.push(JSON.parse(raw)); }
+    close() { this.readyState = 3; }
+    deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
+  }
+  mountHubApp({ document, window: Object.assign(window, {
+    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" }, WebSocket: FakeSocket, sessionStorage,
+    setTimeout: () => 1, clearTimeout() {}, setInterval: callback => ticks.push(callback), clearInterval() {},
+  }) });
+  socket.readyState = 1;
+  socket.handlers.open();
+  const sent = kind => socket.sent.filter(message => message.kind === kind);
+  const read = extra => socket.deliver({ kind: "home_conversation",
+    request_id: sent("load_home_conversation").at(-1).request_id, pm, ...extra });
+  const load = async (projects, all) => {
+    socket.deliver({ kind: "hub_state", hub: { app_version: "9.9.9", recent_projects: [],
+      projects: projects.map(project => ({ id: project.title, project_key: project.project_key, title: project.title, kind: "git" })) } });
+    read({ projects, all });
+    await settle();
+  };
+  const $ = selector => document.querySelector(selector);
+  // linkedom has no input value tracking, so the draft goes to React's handler.
+  const handlers = node => node[Object.keys(node).find(key => key.startsWith("__reactProps"))];
+  const type = async text => {
+    handlers($(".gwt-home__draft")).onChange({ target: { value: text } });
+    await settle();
+  };
+  const submit = async () => {
+    handlers($(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+    await settle();
+  };
+  const messages = () => [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg:not([data-home-greeting])")];
+  const draft = () => handlers($(".gwt-home__draft")).value;
+  return { document, socket, sent, read, load, $, type, submit, draft, messages, tick: () => ticks.forEach(run => run()) };
+}
+
+test("without the overall PM, Home stays the one conversation", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha")], undefined);
+  assert.equal(home.$(".gwt-places"), null);
+  assert.ok(home.$("[data-home]"));
+});
+
+test("AC-021: Home opens on All and offers three places without a summary panel", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([fromPm("1", 5, "Both are on track.")]));
+  assert.deepEqual([...home.document.querySelectorAll(".gwt-places__nav button")].map(node => node.textContent), ["All", "Channels", "Sessions"]);
+  assert.equal(home.$('[data-home-open="all"]').getAttribute("aria-current"), "page");
+  assert.equal(home.$(".gwt-home__name").textContent, "Tsumugi");
+  assert.match(home.$(".gwt-home__sub").textContent, /Overall Project Manager/);
+  assert.equal(home.$(".gwt-home__composer select"), null);
+});
+
+test("AC-022: All sends to the overall PM and answers any project's decision in the chat", async () => {
+  const home = fixture();
+  const waiting = decision("d-1", "Publish on Friday?");
+  const projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [waiting])];
+  await home.load(projects, overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: waiting } })]));
+  const card = home.messages()[0];
+  assert.match(card.querySelector(".gwt-home__meta").textContent, /Beta/);
+  await click(card.querySelector('[data-home-option="0"]'));
+  const answer = home.sent("home_answer_decision")[0];
+  assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "1. Yes"]);
+  home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: "d-1", ok: true, decisions: { waiting_count: 0, items: [] } });
+  await settle();
+  assert.match(home.messages()[0].textContent, /Answered: Yes|Answered: 1\. Yes/);
+  assert.equal(home.messages()[0].querySelector("[data-home-option]"), null);
+
+  await home.type("Stop releases until January");
+  await home.submit();
+  const [message] = home.sent("home_pm_send");
+  assert.equal(message.text, "Stop releases until January");
+  assert.equal("project_key" in message, false);
+  home.socket.deliver({ kind: "pane_send_result", ok: true, request_id: message.request_id, message_id: "9" });
+  await settle();
+  assert.match(home.messages().at(-1).textContent, /Received/);
+  assert.equal(home.draft(), "");
+  home.read({ projects, all: overall([owner("9", 0, "Stop releases until January")]) });
+  await settle();
+  assert.equal(home.messages().filter(node => /Stop releases/.test(node.textContent)).length, 1);
+});
+
+test("a waiting decision is in All even when no loaded message carries it", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha", [decision("d-2", "Keep the old address?")])], overall([]));
+  assert.match(home.messages()[0].textContent, /Keep the old address\?/);
+  assert.ok(home.messages()[0].querySelector("[data-home-option]"));
+});
+
+test("AC-023: a message shows where it went and one action moves it", async () => {
+  const home = fixture();
+  const projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")];
+  await home.load(projects, overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha", "delivered", "Winter page")] })]));
+  const target = home.$(".gwt-home__route-target");
+  assert.match(target.textContent, /Alpha.*Winter page.*Passed on/);
+  assert.equal(home.$("[data-home-cancel]"), null, "a message already passed on is moved, not cancelled");
+  await click(home.$(`[data-home-move="${BETA}"]`));
+  const [move] = home.sent("home_message_move");
+  assert.deepEqual([move.message_id, move.project_keys], ["5", [BETA]]);
+  home.socket.deliver({ kind: "home_message_result", request_id: move.request_id, message_id: "5", ok: true, error: null });
+  await settle();
+  assert.match(home.$(".gwt-home__route-target").textContent, /Beta.*Waiting/);
+});
+
+test("AC-023: an undecided message offers its candidates and can be cancelled", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([
+    owner("6", 2, "Make it larger", { candidates: [sentTo(ALPHA, "Alpha", "queued"), sentTo(BETA, "Beta", "queued")] })]));
+  assert.equal(home.document.querySelectorAll("[data-home-candidates] [data-home-move]").length, 2);
+  await click(home.$("[data-home-cancel]"));
+  const [cancel] = home.sent("home_message_cancel");
+  assert.equal(cancel.message_id, "6");
+  home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "6", ok: false, error: "late" });
+  await settle();
+  assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
+});
+
+test("AC-024: a report in All opens the project PM's own message in its channel", async () => {
+  const home = fixture();
+  const projects = [projectView(ALPHA, "Alpha", [], [{ id: "m1", role: "assistant", text: "Tests pass on #12.", timestamp: at(4) }]), projectView(BETA, "Beta")];
+  await home.load(projects, overall([fromPm("7", 3, "Alpha finished the fix.", { source: { project_key: ALPHA, message_id: "m1" } })]));
+  await click(home.$("[data-home-source]"));
+  assert.equal(home.$(".gwt-home__name").textContent, "Alpha PM");
+  assert.match(home.$(".gwt-home__msg.is-highlighted").textContent, /Tests pass on #12/);
+  await click(home.$("[data-home-back]"));
+  assert.ok(home.$('[data-home-list="channels"]'));
+});
+
+test("a channel is the chat with that project's PM and keeps its own draft", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [decision("d-3", "Merge it?")])], overall([]));
+  await home.type("half written");
+  await click(home.$('[data-home-open="channels"]'));
+  assert.equal(home.$(`[data-home-channel="${ALPHA}"] .gwt-home__chip`), null);
+  assert.ok(home.$(`[data-home-channel="${BETA}"] .gwt-home__chip`));
+  await click(home.$(`[data-home-channel="${ALPHA}"]`));
+  assert.equal(home.draft(), "");
+  assert.equal(home.document.querySelectorAll("[data-home-option]").length, 0, "another project's decision stays out");
+  assert.equal(home.$("[data-home-project-link]").getAttribute("href"), `/p/${ALPHA}`);
+  await home.type("Hello Alpha");
+  await home.submit();
+  assert.equal(home.sent("home_pm_send")[0].project_key, ALPHA);
+  await click(home.$('[data-home-open="all"]'));
+  assert.equal(home.draft(), "half written");
+  home.socket.deliver({ kind: "pane_send_result", ok: true, request_id: home.sent("home_pm_send")[0].request_id });
+  await settle();
+  assert.equal(home.draft(), "half written", "a send from a channel clears only that channel");
+});
+
+test("AC-021: Sessions lists the work of every project and adds no request", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([]));
+  await click(home.$('[data-home-open="sessions"]'));
+  home.socket.deliver({ kind: "home_sessions", request_id: home.sent("load_home_sessions")[0].request_id, unreadable: [], sessions: [
+    { project_key: ALPHA, project_name: "Alpha", issue_number: 12, title: "Fix the map", theme: "Rainy days", agent: { name: "Aoi" }, state: "waiting", window_id: "w::1", updated_at: at(1) },
+    { project_key: BETA, project_name: "Beta", issue_number: 31, title: "Resize photos", theme: null, agent: { name: "Ren" }, state: "stopped", window_id: null, updated_at: at(9) }] });
+  await settle();
+  const rows = [...home.document.querySelectorAll("[data-home-session]")];
+  assert.match(rows[0].textContent, /#12 Fix the map.*Alpha · Rainy days.*Aoi.*Waiting.*Needs you/);
+  assert.equal(rows[0].getAttribute("href"), `/p/${ALPHA}?issue=12&window=w%3A%3A1`);
+  assert.equal(rows[1].getAttribute("href"), `/p/${BETA}?issue=31`);
+  const before = home.socket.sent.length;
+  home.tick();
+  home.tick();
+  assert.deepEqual(home.socket.sent.slice(before).map(message => message.kind).sort(), ["load_home_conversation", "load_home_sessions"]);
+});
+
+test("All loads older pages in front of the chat and keeps them on the next read", async () => {
+  const home = fixture();
+  const projects = [projectView(ALPHA, "Alpha")];
+  await home.load(projects, overall([fromPm("20", 2, "Newest")], { before: 20 }));
+  const log = home.$(".gwt-home__timeline");
+  Object.defineProperties(log, { scrollTop: { value: 0, writable: true }, scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+  log.getBoundingClientRect = () => ({ top: 0, bottom: 300 });
+  for (const node of home.messages()) node.getBoundingClientRect = () => ({ top: 0, bottom: 10 });
+  log.dispatchEvent(new home.document.defaultView.Event("scroll", { bubbles: true }));
+  await settle();
+  const older = home.sent("load_home_conversation").at(-1);
+  assert.equal(older.all_before, 20);
+  home.read({ projects, all: overall([fromPm("19", 9, "Older")]) });
+  home.tick();
+  home.read({ projects, all: overall([fromPm("20", 2, "Newest"), fromPm("21", 1, "Later")], { before: 20 }) });
+  await settle();
+  assert.deepEqual(home.messages().map(node => node.querySelector("p:last-child, .markdown")?.textContent), ["Older", "Newest"],
+    "the older page stays, and the newest message waits below the place being read");
+});
+
+test("a refused read keeps the three places", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha")], overall([fromPm("1", 5, "On track.")]));
+  home.tick();
+  home.read({ pm: undefined, projects: [{ ...projectView(ALPHA, "Alpha"), error: "busy", conversation: undefined }] });
+  await settle();
+  assert.ok(home.$(".gwt-places"));
+  assert.match(home.messages()[0].textContent, /On track/);
+});
+
+test("an issue quoted on its project's page waits in that project's message box and is not sent", async () => {
+  const items = new Map();
+  const sessionStorage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key) };
+  for (const all of [undefined, overall([])]) {
+    keepHomeQuote({ sessionStorage }, { project: BETA, number: 12, title: "Export fails" });
+    const home = fixture(`?project=${BETA}`, sessionStorage);
+    await home.load([projectView(ALPHA, "alpha"), projectView(BETA, "beta")], all);
+    assert.equal(home.draft(), "About issue #12 “Export fails”:\n");
+    assert.deepEqual(home.sent("home_pm_send"), []);
+    assert.equal(items.size, 0, "a reload does not quote it again");
+  }
+});

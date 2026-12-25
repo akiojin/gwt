@@ -11,12 +11,15 @@ use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod crew;
+pub(crate) use crew::change_crew;
 mod dedicated_pm;
 mod final_storage;
+use crate::issue_monitor::closed_history;
 pub use dedicated_pm::{ensure_pm_for_launch, prepare_agent_storage};
 mod initial_setup;
-pub(crate) use initial_setup::initialize_setup_team;
 use initial_setup::{add_dedicated_pm, dedicated_member};
+pub(crate) use initial_setup::{initialize_crew, initialize_setup_team};
 mod pm_repair;
 pub(crate) use final_storage::with_agents_file_lock;
 pub use final_storage::{
@@ -723,6 +726,8 @@ fn store_project_roster(
     let mut selected = None;
     let mut history = BTreeMap::new();
     for member in &mut roster.members {
+        // Which agents a project leaves out is that project's own record.
+        member.left_out = false;
         if registry.store.project_records {
             // Schema 5: the project's own record keeps what its members last did.
             if member
@@ -2059,8 +2064,70 @@ pub fn is_active() -> io::Result<bool> {
         .map(|registry| registry.is_some_and(|registry| registry.phase == RegistryPhase::Active))
 }
 
-/// Shared registration and PM selection do not mutate project execution mirrors.
+/// Issue #4777 AC-CAND6: the only thing holding `member_id` is that these
+/// projects start work with it, and each of them has somebody to take over.
+#[derive(Debug, thiserror::Error)]
+#[error("Agent {member_id} is a launch candidate in {}", projects.join(", "))]
+struct HeldByLaunchCandidates {
+    member_id: String,
+    projects: Vec<String>,
+}
+
+/// Whether the launches of `source_key` name `member_id`. Refuses when nobody
+/// else could start that project's work.
+fn is_replaceable_candidate(
+    registry: &Registry,
+    source_key: &str,
+    source: &Source,
+    prefs: &IssueMonitorPrefs,
+    member: &AgentMember,
+    project_key: &str,
+) -> io::Result<bool> {
+    let member_id = &member.agent_member_id;
+    let selected = decode(Some(&source.after_json))?
+        .launch_profile_pool()
+        .into_iter()
+        .filter_map(|profile| profile.agent_member_id)
+        .any(|id| resolve(registry, source_key, &id).is_ok_and(|id| id == *member_id));
+    if selected && !prefs.clone().release_launch_candidate(member_id) {
+        let project = if source_key == project_key {
+            "this project".to_string()
+        } else {
+            format!("project {source_key}")
+        };
+        return Err(invalid(format!(
+            "Agent {} is the only agent {project} can start work with. Add another agent first.",
+            member.name
+        )));
+    }
+    Ok(selected)
+}
+
+/// Change the shared roster. A member the launches still name hands its
+/// candidate over first; that write takes the project lock before the
+/// registry lock, so it happens between two attempts.
 pub(crate) fn mutate_pm_selection(
+    project_key: &ProjectKey,
+    action: AgentRosterAction,
+    expected_revision: Option<u64>,
+) -> io::Result<IssueMonitorPrefs> {
+    let held = match try_mutate_pm_selection(project_key, action.clone(), expected_revision) {
+        Err(error) => error.downcast::<HeldByLaunchCandidates>()?,
+        saved => return saved,
+    };
+    for source_key in &held.projects {
+        crate::try_mutate_issue_monitor_prefs(&prefs_path(source_key)?, |prefs| {
+            prefs
+                .release_launch_candidate(&held.member_id)
+                .then_some(())
+                .ok_or_else(|| invalid("Agent roster changed; reload before retrying"))
+        })?;
+    }
+    try_mutate_pm_selection(project_key, action, expected_revision)
+}
+
+/// Shared registration and PM selection do not mutate project execution mirrors.
+fn try_mutate_pm_selection(
     project_key: &ProjectKey,
     action: AgentRosterAction,
     expected_revision: Option<u64>,
@@ -2151,6 +2218,7 @@ pub(crate) fn mutate_pm_selection(
         {
             return Err(invalid("The dedicated Project Manager role is fixed"));
         }
+        let mut projects = Vec::new();
         match &action {
             AgentRosterAction::SetPmEligibility {
                 eligible: false, ..
@@ -2192,12 +2260,6 @@ pub(crate) fn mutate_pm_selection(
                     assert_known(&registry, source_key, raw(&source_path)?.as_deref())?;
                     assert_known_floor(source, &source_path)?;
                     let prefs = project(&registry, source_key, Some(&source.after_json))?;
-                    let mut selected = false;
-                    for profile in decode(Some(&source.after_json))?.launch_profile_pool() {
-                        if let Some(id) = profile.agent_member_id {
-                            selected |= resolve(&registry, source_key, &id)? == member_id;
-                        }
-                    }
                     let pinned = prefs
                         .pending_launch_deliveries
                         .iter()
@@ -2210,61 +2272,34 @@ pub(crate) fn mutate_pm_selection(
                         || prefs.agent_switch_intents.values().any(|intent| {
                             intent.has_admission_pin() && intent.request.member_id == member_id
                         });
-                    if selected || pinned {
-                        return Err(invalid(format!("Agent {} is an implementation candidate or pinned in project {source_key}; remove its candidate or wait for its launch before selecting PM", member.name)));
+                    if pinned {
+                        return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before selecting PM", member.name)));
+                    }
+                    if is_replaceable_candidate(
+                        &registry, source_key, source, &prefs, member, &key,
+                    )? {
+                        projects.push(source_key.clone());
                     }
                 }
             }
-            // Issue #7646: deletion reads the live PM and assignment state of
-            // every project, so the guard follows a reassignment by itself.
             AgentRosterAction::Remove { .. } => {
-                if member_has_pm_duty(&registry, member_id)? {
-                    return Err(invalid(format!(
-                        "Agent {} is a Project Manager; select another Project Manager before deleting this member",
-                        member.name
-                    )));
-                }
-                if let Some(project) =
-                    registry
-                        .project_assignments
-                        .iter()
-                        .find_map(|(project, assignments)| {
-                            assignments.contains_key(member_id).then_some(project)
-                        })
-                {
-                    return Err(invalid(format!(
-                        "Agent {} retains an assignment in project {project}; wait for it to finish before deleting this member",
-                        member.name
-                    )));
-                }
+                removal_guard(&registry, member)?;
                 for (source_key, source) in &registry.sources {
                     let prefs = project(&registry, source_key, Some(&source.after_json))?;
-                    let selected = decode(Some(&source.after_json))?
-                        .launch_profile_pool()
-                        .into_iter()
-                        .filter_map(|profile| profile.agent_member_id)
-                        .any(|id| {
-                            resolve(&registry, source_key, &id).is_ok_and(|id| id == member_id)
-                        });
-                    let pinned = prefs
-                        .pending_launch_deliveries
-                        .iter()
-                        .any(|delivery| delivery.agent_member_id.as_deref() == Some(member_id))
-                        || prefs
-                            .agent_issue_schedule
-                            .reservations
-                            .iter()
-                            .any(|entry| entry.agent_member_id == member_id)
-                        || prefs
-                            .agent_switch_intents
-                            .values()
-                            .any(|intent| intent.request.member_id == member_id);
-                    if selected || pinned {
-                        return Err(invalid(format!("Agent {} is an implementation candidate or pinned in project {source_key}; remove its candidate or wait for its launch before deleting this member", member.name)));
+                    if is_replaceable_candidate(
+                        &registry, source_key, source, &prefs, member, &key,
+                    )? {
+                        projects.push(source_key.clone());
                     }
                 }
             }
             _ => {}
+        }
+        if !projects.is_empty() {
+            return Err(io::Error::other(HeldByLaunchCandidates {
+                member_id: member_id.to_string(),
+                projects,
+            }));
         }
     }
     let before = project_roster(&registry, &key);
@@ -2335,6 +2370,49 @@ pub(crate) fn mutate_pm_selection(
         .get(&key)
         .map(|source| source.after_json.as_str());
     project(&registry, &key, source)
+}
+
+/// Issue #7646: why `member` cannot leave the roster now. It reads the live PM
+/// and assignment state of every project, so it follows a reassignment by
+/// itself. Being a launch candidate is judged by [`is_replaceable_candidate`].
+fn removal_guard(registry: &Registry, member: &AgentMember) -> io::Result<()> {
+    let member_id = member.agent_member_id.as_str();
+    if member_has_pm_duty(registry, member_id)? {
+        return Err(invalid(format!(
+            "Agent {} is a Project Manager; select another Project Manager before deleting this member",
+            member.name
+        )));
+    }
+    if let Some(project) = registry
+        .project_assignments
+        .iter()
+        .find_map(|(project, assignments)| assignments.contains_key(member_id).then_some(project))
+    {
+        return Err(invalid(format!(
+            "Agent {} retains an assignment in project {project}; wait for it to finish before deleting this member",
+            member.name
+        )));
+    }
+    for (source_key, source) in &registry.sources {
+        let prefs = project(registry, source_key, Some(&source.after_json))?;
+        let pinned = prefs
+            .pending_launch_deliveries
+            .iter()
+            .any(|delivery| delivery.agent_member_id.as_deref() == Some(member_id))
+            || prefs
+                .agent_issue_schedule
+                .reservations
+                .iter()
+                .any(|entry| entry.agent_member_id == member_id)
+            || prefs
+                .agent_switch_intents
+                .values()
+                .any(|intent| intent.request.member_id == member_id);
+        if pinned {
+            return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before deleting this member", member.name)));
+        }
+    }
+    Ok(())
 }
 
 fn normalized_pm_path(path: &Path) -> PathBuf {
@@ -2576,29 +2654,121 @@ fn pm_bound_assignment_is_dead(
         && !crate::agent_names::assignment_is_busy(root, assignment, sessions)
 }
 
-/// Issue #7542: whether a Session-bound PM assignment may be quarantined
-/// so a NEW launch can proceed even though the assignment is not provably
-/// dead. The bar is deliberately narrower than "unknown": the reserving
-/// host incarnation must be provably gone and the bound Session must load
-/// with an exact identity, so the displaced conversation stays restorable
-/// from the quarantine record. A missing or corrupt Session file, another
-/// host's reservation, and any doubt about the incarnation keep blocking
-/// (fail-closed); the unbound case never reaches here because the
-/// reconciliation above already owns it.
-fn pm_assignment_is_quarantinable(
+/// Issue #7543 FR-001/FR-002: whether anything of a PM assignment still runs.
+/// This is the one question a NEW launch asks about an assignment it cannot
+/// prove dead. "Unknown" is not an answer that lasts: a holder that shows no
+/// life is set aside (the quarantine record keeps it restorable), however the
+/// assignment came to be left behind.
+///
+/// Signs of life are the agent process of the bound conversation, and the
+/// reserving gwt process itself. The latter still holds a reservation without
+/// a conversation, one being launched, and one it cannot observe. It no longer
+/// holds a conversation whose agent has exited.
+fn pm_holder_shows_life(
+    root: &Path,
     sessions: &Path,
     assignment: &crate::agent_names::AgentMemberAssignment,
 ) -> bool {
-    if assignment.role != AgentAssignmentRole::Pm || pm_host_matches(assignment) {
+    if assignment.role != AgentAssignmentRole::Pm {
+        return true;
+    }
+    if assignment
+        .session_id
+        .as_deref()
+        .is_some_and(|id| pm_conversation_is_running(sessions, id))
+    {
+        return true;
+    }
+    if !pm_reserving_host_is_alive(assignment) {
         return false;
     }
-    let Some(session_id) = assignment.session_id.as_deref() else {
+    let Some(id) = assignment.session_id.as_deref() else {
+        return true;
+    };
+    let launching = !matches!(
+        std::fs::symlink_metadata(gwt_agent::active_launch_handshake_path(sessions, id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    launching
+        || !pm_session_is_lost(sessions, id)
+            && crate::agent_names::assignment_is_busy(root, assignment, sessions)
+}
+
+/// Whether a Session file is gone or is not a Session: a conversation nobody
+/// can come back to. A file that cannot be read just now is not lost.
+fn pm_session_is_lost(sessions: &Path, id: &str) -> bool {
+    gwt_agent::validate_session_id_path_component(id).is_err()
+        || gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            )
+        })
+}
+
+/// Whether the process that made the reservation still runs on this machine.
+/// The recorded pid and start time identify it even if the machine was renamed
+/// since. Without a start time, a process that took over the pid cannot be told
+/// apart, so only this machine's own record counts.
+fn pm_reserving_host_is_alive(assignment: &crate::agent_names::AgentMemberAssignment) -> bool {
+    if assignment.host_pid == 0 {
+        return false;
+    }
+    let recorded = assignment.host_started_at.filter(|started| *started > 0);
+    match (
+        recorded,
+        crate::process::host_process_start_time(assignment.host_pid),
+    ) {
+        (Some(recorded), Some(current)) => recorded == current,
+        _ => {
+            assignment.host_id == crate::process::current_hostname()
+                && crate::process::is_host_process_alive(assignment.host_pid)
+        }
+    }
+}
+
+/// Whether the agent process of a conversation runs under any gwt process.
+/// It is read from what each launch recorded, so it does not need a readable
+/// Session file.
+fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
+    if gwt_agent::validate_session_id_path_component(session_id).is_err() {
+        return false;
+    }
+    let Ok(hosts) = std::fs::read_dir(sessions.join("runtime")) else {
         return false;
     };
-    let Ok(session) = gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))) else {
-        return false;
+    hosts.flatten().any(|host| {
+        gwt_agent::SessionRuntimeState::load(&host.path().join(format!("{session_id}.json")))
+            .is_ok_and(|runtime| {
+                runtime
+                    .child_pid
+                    .filter(|pid| *pid > 0)
+                    .zip(runtime.child_started_at.filter(|started| *started > 0))
+                    .is_some_and(|(pid, started)| {
+                        crate::process::exact_pty_process_tree_is_alive(pid, started)
+                    })
+            })
+    })
+}
+
+/// Issue #7543 AC-001: a registration whose conversation can never be resumed
+/// — its Session file is gone or is not a Session — must not keep the project
+/// without a PM. The one that can still be resumed is left to Resume.
+fn release_lost_pm_registration(sessions: &Path, pm_path: &Path) -> io::Result<()> {
+    let Some(registration) = crate::pm_registry::load_pm_prefs(pm_path)?.registration else {
+        return Ok(());
     };
-    session.id == session_id && pm_reserving_incarnation_is_gone(assignment)
+    let id = &registration.session_id;
+    if !pm_session_is_lost(sessions, id) || pm_conversation_is_running(sessions, id) {
+        return Ok(());
+    }
+    tracing::warn!(session_id = %id, "the registered PM conversation is lost; releasing it");
+    crate::pm_registry::mutate_pm_prefs(pm_path, |prefs| {
+        if prefs.registration.as_ref() == Some(&registration) {
+            prefs.registration = None;
+        }
+    })?;
+    Ok(())
 }
 
 /// Issue #7542: a stored PM registration fences NEW launches so a live
@@ -2606,7 +2776,8 @@ fn pm_assignment_is_quarantinable(
 /// registration names the very Session the configured PM's assignment is
 /// bound to and that assignment is itself reconcilable — provably dead or
 /// quarantinable — so both durable records describe the same wedged
-/// launch. A registration naming any other Session keeps fencing.
+/// launch. A registration naming any other Session that can still be resumed
+/// keeps fencing.
 fn pm_registration_is_reconcilable(
     root: &Path,
     sessions: &Path,
@@ -2635,7 +2806,7 @@ fn pm_registration_is_reconcilable(
             &registry,
             &member.agent_member_id,
             assignment,
-        ) || pm_assignment_is_quarantinable(sessions, assignment))
+        ) || !pm_holder_shows_life(root, sessions, assignment))
 }
 
 /// Issue #7475: whether a Session-bound assignment is exactly the legacy
@@ -2780,6 +2951,8 @@ fn reserve_new_pm_member_inner(
             "PM launch requires this project's canonical PM worktree",
         ));
     }
+    let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
+    release_lost_pm_registration(sessions, &pm_path)?;
     ensure_current_pm_identity(root, sessions)?;
     ensure_active_for_owner(root)?;
     let started = crate::process::host_process_start_time(std::process::id())
@@ -2787,7 +2960,6 @@ fn reserve_new_pm_member_inner(
         .ok_or_else(|| {
             invalid("PM reserving host identity is unknown; retry from its project owner")
         })?;
-    let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     // Issue #7542: a stored registration normally fences NEW launches so a
     // live conversation is resumed, not displaced. When the registration
     // names the very Session the configured PM's wedged assignment is bound
@@ -2855,11 +3027,22 @@ fn reserve_new_pm_member_inner(
             ));
         }
         confirm_durable()?;
-        // Issue #7647: the selected agent's traits decide reasoning and speed.
-        let profile = match selected_pm_member(&registry, key.as_str()) {
-            Some(member) => profile.with_traits(&member.traits),
-            None => profile,
+        // The draft's tool was chosen by the room left then; what matters here
+        // is that the Project Manager may still use it (Issue #9052).
+        let tool = match draft {
+            Some(draft)
+                if crate::pm_registry::project_manager_can_use(
+                    &profile.agent_id,
+                    draft.agent_id,
+                ) =>
+            {
+                draft.agent_id.to_string()
+            }
+            _ => crate::pm_registry::project_manager_place(root, &profile.agent_id, None).tool,
         };
+        let selected = selected_pm_member(&registry, key.as_str());
+        let profile =
+            profile.for_project_manager(&tool, selected.as_ref().map(|member| &member.traits));
         let restart = predecessor
             .filter(|_| dedicated_member(&registry).is_some())
             .map(|id| dedicated_pm::restart_member(&registry, &key, sessions, id))
@@ -2998,35 +3181,36 @@ fn reserve_new_pm_member_inner(
                 &owner.agent_member_id,
                 assignment,
             ) {
-                if !pm_assignment_is_quarantinable(sessions, assignment) {
+                if pm_holder_shows_life(root, sessions, assignment) {
                     return Err(invalid(format!("PM {} retains a live or unknown reservation; resume its conversation or stop it first", owner.name)));
                 }
-                // Issue #7542 quarantine fallback: the reserving host
-                // incarnation is provably gone and the bound Session loads
-                // exactly, but the Session is not provably finished, so the
-                // assignment must not be deleted. Park it verbatim in the
-                // project's quarantine record — the Session file stays
+                // Issue #7542 quarantine fallback: nothing of the holder
+                // runs, but its conversation is not provably finished, so
+                // the assignment must not be deleted. Park it verbatim in
+                // the project's quarantine record — the Session file stays
                 // untouched and `restore_quarantined_pm_assignment` can
                 // bring the assignment back exactly — and fall through to
                 // the fresh reservation below, so no durable state can
                 // wedge every future PM launch behind a dead generation.
-                let record = PmQuarantinedAssignment {
-                    assignment: assignment.clone(),
-                    reason: format!(
-                        "reserving host incarnation is gone; bound Session {} was not provably finished, so the assignment was quarantined instead of deleted",
-                        assignment.session_id.as_deref().unwrap_or_default()
-                    ),
-                    quarantined_at_unix: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|elapsed| elapsed.as_secs())
-                        .unwrap_or_default(),
-                };
-                registry
-                    .pm_projects
-                    .entry(key.to_string())
-                    .or_default()
-                    .quarantined_assignments
-                    .insert(owner.agent_member_id.clone(), record);
+                // Without a conversation there is nothing to bring back.
+                if let Some(session_id) = &assignment.session_id {
+                    let record = PmQuarantinedAssignment {
+                        assignment: assignment.clone(),
+                        reason: format!(
+                            "nothing of its holder runs; bound Session {session_id} was not provably finished, so the assignment was quarantined instead of deleted"
+                        ),
+                        quarantined_at_unix: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|elapsed| elapsed.as_secs())
+                            .unwrap_or_default(),
+                    };
+                    registry
+                        .pm_projects
+                        .entry(key.to_string())
+                        .or_default()
+                        .quarantined_assignments
+                        .insert(owner.agent_member_id.clone(), record);
+                }
             }
             // Issue #7472: the reserving gwtd incarnation is gone and no
             // Session was ever bound, so no owner remains that could cancel
@@ -3371,6 +3555,7 @@ pub(crate) fn reserve_resume_pm_member(
                     || assignment.session_id.as_deref() != Some(source.id.as_str())
                     || !assignment.host_id.is_empty()
                         && assignment.host_id != crate::process::current_hostname()
+                        && pm_reserving_host_is_alive(assignment)
                 {
                     return Err(invalid(
                         "Original PM member retains a foreign or conflicting assignment",
@@ -3444,6 +3629,42 @@ pub(crate) fn reserve_resume_pm_member(
             })
         })
     })
+}
+
+/// This process now runs the PM of `session_id`, whose former host is gone
+/// (Issue #9051). Returns false when no such assignment waits for a host.
+#[cfg(unix)]
+pub(crate) fn take_over_pm_seat(root: &Path, session_id: &str) -> io::Result<bool> {
+    let key = gwt_core::paths::project_scope_hash(root);
+    let held = |registry: &Registry| {
+        registry
+            .project_assignments
+            .get(key.as_str())?
+            .iter()
+            .find(|(_, assignment)| {
+                assignment.role == AgentAssignmentRole::Pm
+                    && assignment.session_id.as_deref() == Some(session_id)
+                    && pm_reserving_incarnation_is_gone(assignment)
+            })
+            .map(|(member, assignment)| (member.clone(), assignment.clone()))
+    };
+    if load()?.as_ref().and_then(held).is_none() {
+        return Ok(false);
+    }
+    let started = crate::process::host_process_start_time(std::process::id())
+        .filter(|started| *started > 0)
+        .ok_or_else(|| invalid("PM host identity is unknown"))?;
+    let _guard = lock()?;
+    let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
+    confirm_durable()?;
+    let Some((member, mut assignment)) = held(&registry) else {
+        return Ok(false);
+    };
+    assignment.host_pid = std::process::id();
+    assignment.host_started_at = Some(started);
+    set_project_assignment(&mut registry, key.as_str(), &member, Some(assignment));
+    commit_pm_identity(&mut registry)?;
+    Ok(true)
 }
 
 fn restart_receipt(assignment: &crate::agent_names::AgentMemberAssignment) -> Option<(&str, &str)> {
@@ -3596,12 +3817,9 @@ pub(crate) fn bind_prepared_pm_member_session(
                     ));
                 }
             }
-            let profile = match dedicated_member(&registry) {
-                Some(pm) => launch_profile
-                    .expect("new PM profile")
-                    .with_traits(&pm.traits),
-                None => prefs.settings.launch_profile_or_default(),
-            };
+            let profile = launch_profile
+                .expect("new PM profile")
+                .for_project_manager(candidate.agent_id.command(), Some(&member.traits));
             if expected.session_id.is_some()
                 || prefs.registration.is_some()
                 || !member.pm_eligible
@@ -3927,6 +4145,8 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         assignment: None,
                         traits: Default::default(),
                         avatar: Default::default(),
+                        only_projects: Default::default(),
+                        left_out: false,
                     });
                 if !configured {
                     registry
@@ -4280,17 +4500,30 @@ impl SessionMemberSnapshot {
     /// Issue #7731: `(member id, name)` of every registered member on this
     /// machine, in ledger order. Empty while the registry is not active.
     pub fn registered_members(&self) -> Vec<(String, String)> {
+        self.members()
+            .iter()
+            .map(|member| (member.agent_member_id.clone(), member.name.clone()))
+            .collect()
+    }
+
+    /// Every registered member on this machine, in ledger order. Empty while
+    /// the registry is not active.
+    pub fn members(&self) -> &[AgentMember] {
         self.registry
             .as_ref()
             .filter(|registry| registry.phase == RegistryPhase::Active)
             .and_then(|registry| registry.roster.as_ref())
-            .map(|roster| {
-                roster
-                    .members
-                    .iter()
-                    .map(|member| (member.agent_member_id.clone(), member.name.clone()))
-                    .collect()
-            })
+            .map(|roster| roster.members.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// The icon of the member with this name, or the default one.
+    pub fn avatar_of(&self, name: &str) -> crate::agent_names::AgentAvatar {
+        self.registry
+            .as_ref()
+            .and_then(|registry| registry.roster.as_ref())
+            .and_then(|roster| roster.members.iter().find(|member| member.name == name))
+            .map(|member| member.avatar.clone())
             .unwrap_or_default()
     }
 
@@ -4557,6 +4790,13 @@ fn project_identity(
     for entry in &mut prefs.agent_issue_schedule.reservations {
         entry.agent_member_id = resolve(registry, key, &entry.agent_member_id)?;
     }
+    // A decision is history as well as a plan: it may name a member that has
+    // been removed since, which the schedule reports as a new assignment wait.
+    for entry in &mut prefs.agent_issue_schedule.decisions {
+        if let Ok(id) = resolve(registry, key, &entry.agent_member_id) {
+            entry.agent_member_id = id;
+        }
+    }
     for delivery in &mut prefs.pending_launch_deliveries {
         if let Some(id) = &mut delivery.agent_member_id {
             *id = resolve(registry, key, id)?;
@@ -4582,7 +4822,8 @@ fn project_decoded(
 ) -> io::Result<IssueMonitorPrefs> {
     project_identity(registry, key, &mut prefs)?;
     prefs.agent_roster = project_roster(registry, key);
-    if let Some(roster) = &prefs.agent_roster {
+    if let Some(roster) = &mut prefs.agent_roster {
+        prefs.project_crew.mark(roster, key);
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
@@ -4596,12 +4837,19 @@ fn project_decoded(
 ///
 /// `decoded` is `original` as [`decode`] reads it. A caller that already holds
 /// that decode passes it, so the committed bytes are not parsed a second time.
+///
+/// `history` says where the closed Issue history goes (Issue #7575).
 fn mirror_json(
     prefs: &IssueMonitorPrefs,
     original: Option<&str>,
     decoded: Option<&IssueMonitorPrefs>,
+    history: ClosedHistoryPlace<'_>,
 ) -> io::Result<String> {
     let mut mirror = prefs.clone();
+    let named_history = match history {
+        ClosedHistoryPlace::InRecord => None,
+        ClosedHistoryPlace::BesideRecord(key) => Some(mirror.take_closed_history().store(key)?),
+    };
     mirror.schema_version = 2;
     mirror.agent_roster = None;
     let mut profiles = mirror.launch_profile_pool();
@@ -4636,10 +4884,19 @@ fn mirror_json(
                 }
             })?;
         let mut known = fields_of(&IssueMonitorPrefs::default())?;
-        known.extend(match decoded {
-            Some(decoded) => fields_of(decoded)?,
-            None => fields_of(&decode(Some(original))?)?,
-        });
+        let mut decoded = match decoded {
+            Some(decoded) => decoded.clone(),
+            None => decode(Some(original))?,
+        };
+        // Only the names are wanted; these four are known by name.
+        drop(decoded.take_closed_history());
+        known.extend(fields_of(&decoded)?);
+        for field in closed_history::FIELDS
+            .into_iter()
+            .chain([closed_history::HISTORY_FIELD])
+        {
+            known.insert(field.into(), serde_json::Value::Null);
+        }
         for (field, value) in fields {
             if field != "agent_roster" && !known.contains_key(&field) {
                 object.insert(
@@ -4650,7 +4907,105 @@ fn mirror_json(
         }
     }
     object.extend(fields_of(&mirror)?);
+    if let Some(named) = named_history {
+        object.insert(closed_history::HISTORY_FIELD.into(), named);
+        object.insert(
+            "schema_version".into(),
+            closed_history::SPLIT_HISTORY_SCHEMA_VERSION.into(),
+        );
+    }
     serde_json::to_string_pretty(&serde_json::Value::Object(object)).map_err(io::Error::other)
+}
+
+/// A record as one file that needs no other, for a copy that is kept.
+fn whole_record(record: &str) -> io::Result<std::borrow::Cow<'_, str>> {
+    if !closed_history::is_split(record)? {
+        return Ok(record.into());
+    }
+    let prefs = decode(Some(record))?;
+    let place = ClosedHistoryPlace::InRecord;
+    mirror_json(&prefs, Some(record), Some(&prefs), place).map(Into::into)
+}
+
+/// Where a project's record keeps the history of its closed Issues.
+#[derive(Clone, Copy)]
+enum ClosedHistoryPlace<'a> {
+    InRecord,
+    /// In a file of this project, which the record names.
+    BesideRecord(&'a str),
+}
+
+impl<'a> ClosedHistoryPlace<'a> {
+    fn of(key: &'a str, record: Option<&str>) -> io::Result<Self> {
+        Ok(match record {
+            Some(record) if closed_history::is_split(record)? => Self::BesideRecord(key),
+            _ => Self::InRecord,
+        })
+    }
+}
+
+/// Move the closed history of every enrolled project out of its record
+/// (Issue #7575). Only the app and the daemon call this, once at startup: a
+/// gwt older than this refuses such a record instead of reading an empty
+/// history, so helper CLIs keep whichever form they find.
+///
+/// Each project is its own transaction. One that cannot be moved now keeps
+/// its record as it is and is tried again at the next start.
+pub fn move_closed_histories_out() -> io::Result<usize> {
+    let mut moved = 0;
+    for key in enrolled_projects()? {
+        match rewrite_closed_history(&key, true) {
+            Ok(true) => moved += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                target: "gwt::storage",
+                project = key,
+                %error,
+                "the closed Issue history stays in the record until the next start"
+            ),
+        }
+    }
+    Ok(moved)
+}
+
+/// Put every closed history back in its record, for a gwt older than
+/// Issue #7575. Stop the app and the daemon first: their next start moves the
+/// histories out again.
+///
+/// A registry whose activation was interrupted is refused: it can hold moved
+/// histories that nothing here may rewrite, and the older gwt would still
+/// refuse them.
+pub fn restore_closed_histories() -> io::Result<RegistryStatus> {
+    if load_proving(Mirrors::None)?.is_some_and(|registry| registry.phase != RegistryPhase::Active)
+    {
+        return Err(invalid(
+            "Agent registry is prepared, so no closed Issue history was restored. Start this gwt once so that it completes the activation, stop it, then repeat. If agent.registry.status still reports prepared, reconcile the sources it names first",
+        ));
+    }
+    for key in enrolled_projects()? {
+        rewrite_closed_history(&key, false)?;
+    }
+    status(None)
+}
+
+fn enrolled_projects() -> io::Result<Vec<String>> {
+    Ok(load_proving(Mirrors::None)?
+        .filter(|registry| registry.phase == RegistryPhase::Active)
+        .map(|registry| {
+            registry
+                .sources
+                .into_keys()
+                .chain(registry.store.unloaded.into_keys())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn rewrite_closed_history(key: &str, beside_record: bool) -> io::Result<bool> {
+    let path = prefs_path(key)?;
+    crate::issue_monitor::with_issue_monitor_prefs_lock(&path, |registry| {
+        registry.rewrite_closed_history(&path, beside_record)
+    })
 }
 
 fn source_from(
@@ -4660,7 +5015,8 @@ fn source_from(
     original: Option<&str>,
     aliases: BTreeMap<String, String>,
 ) -> io::Result<Source> {
-    let after = mirror_json(prefs, original, None)?;
+    let place = ClosedHistoryPlace::of(key, original)?;
+    let after = mirror_json(prefs, original, None, place)?;
     let floor = raw(&prefs_path(key)?.with_extension("committed.json"))?;
     Ok(Source {
         was_active: registry
@@ -4777,12 +5133,16 @@ pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<d
     READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| *slot.borrow_mut() = observer);
 }
 
-static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+/// Issue #8121: a host reads every open project in turn, so retaining only the
+/// last one decoded and proved all of them again on each round.
+const PROVEN_PROJECT_READS: usize = 16;
+
+static PROVEN_READS: Mutex<ProvenReads> = Mutex::new(ProvenReads(Vec::new()));
 
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
-    read_project_with_cache(path, &LAST_READ)
+    read_project_with_cache(path, &PROVEN_READS)
 }
 
 /// The project's committed preferences, only while a write transaction would
@@ -4791,14 +5151,15 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
 /// Anything else, including an error, is left to that transaction.
 pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
     let key = source_key(path)?;
-    let (prefs, settled) = read_project_generation(path, &LAST_READ).ok()??;
+    let (prefs, settled) = read_project_generation(path, &PROVEN_READS).ok()??;
     let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
     (settled && confirmed(unconfirmed_path()) && confirmed(record_unconfirmed_path(&key)))
         .then_some(prefs)
 }
 
-// Only the last, fully published project is retained. The read fence still runs
-// on every call, including checks of the canonical mirror and recovery floor.
+// Only fully published projects are retained, one generation each. The read
+// fence still runs on every call, including checks of the canonical mirror and
+// recovery floor.
 struct ProvenProjectRead {
     path: PathBuf,
     generation: (String, Option<String>),
@@ -4806,9 +5167,30 @@ struct ProvenProjectRead {
     prefs: IssueMonitorPrefs,
 }
 
+/// Proven reads, least recently used first.
+#[derive(Default)]
+struct ProvenReads(Vec<Arc<ProvenProjectRead>>);
+
+impl ProvenReads {
+    fn get(&mut self, path: &Path) -> Option<Arc<ProvenProjectRead>> {
+        let position = self.0.iter().position(|read| read.path == path)?;
+        let read = self.0.remove(position);
+        self.0.push(Arc::clone(&read));
+        Some(read)
+    }
+
+    fn insert(&mut self, read: ProvenProjectRead) {
+        self.0.retain(|previous| previous.path != read.path);
+        if self.0.len() >= PROVEN_PROJECT_READS {
+            self.0.remove(0);
+        }
+        self.0.push(Arc::new(read));
+    }
+}
+
 fn read_project_with_cache(
     path: &Path,
-    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+    cache: &Mutex<ProvenReads>,
 ) -> io::Result<Option<IssueMonitorPrefs>> {
     Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
 }
@@ -4816,7 +5198,7 @@ fn read_project_with_cache(
 /// The preferences, and whether the mirror and floor are that generation.
 fn read_project_generation(
     path: &Path,
-    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+    cache: &Mutex<ProvenReads>,
 ) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
@@ -4883,10 +5265,9 @@ fn read_project_generation(
         let previous = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .get(path);
         if let Some(previous) = previous.filter(|previous| {
-            previous.path == path
-                && previous.generation == after
+            previous.generation == after
                 && observed.as_ref() == Some(&previous.mirror)
                 && floor.as_ref() == Some(&previous.mirror)
         }) {
@@ -4919,15 +5300,15 @@ fn read_project_generation(
                 .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror));
             let settled = mirror.is_some();
             if let Some(mirror) = mirror {
-                *cache
+                cache
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(Arc::new(ProvenProjectRead {
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(ProvenProjectRead {
                         path: path.to_owned(),
                         generation: (core, record),
                         mirror,
                         prefs: prefs.clone(),
-                    }));
+                    });
             }
             return Ok(Some((prefs, settled)));
         }
@@ -4996,6 +5377,8 @@ pub(crate) struct RegistryWrite {
     committed: Option<IssueMonitorPrefs>,
     /// Both mirror files hold the committed generation, proven under these locks.
     mirrors_current: bool,
+    /// Where the next commit keeps the closed history. `None`: where it is.
+    closed_history_beside: Option<bool>,
 }
 
 impl RegistryWrite {
@@ -5009,6 +5392,7 @@ impl RegistryWrite {
                 before: None,
                 committed: None,
                 mirrors_current: false,
+                closed_history_beside: None,
             });
         };
         let core = core_lock()?;
@@ -5087,7 +5471,30 @@ impl RegistryWrite {
             key: Some(key),
             before: None,
             committed: decoded,
+            closed_history_beside: None,
         })
+    }
+
+    /// Rewrite the committed generation with its closed history beside the
+    /// record or in it. Returns whether that changed anything.
+    fn rewrite_closed_history(&mut self, path: &Path, beside: bool) -> io::Result<bool> {
+        let Some(prefs) = self.load(path)? else {
+            return Ok(false);
+        };
+        let (Some(registry), Some(key)) = (&self.registry, &self.key) else {
+            return Ok(false);
+        };
+        let record = &registry.sources[key].after_json;
+        if closed_history::is_split(record)? == beside {
+            return Ok(false);
+        }
+        if beside {
+            closed_history::keep_before_split(key, record)?;
+        }
+        self.closed_history_beside = Some(beside);
+        let result = self.commit(path, &prefs, false);
+        self.closed_history_beside = None;
+        result.map(|saved| saved.is_some())
     }
 
     /// The committed generation as its readers see it.
@@ -5171,7 +5578,8 @@ impl RegistryWrite {
             self.core_lock = None;
         }
         candidate.agent_roster = project_roster(&next, key);
-        if let Some(roster) = &candidate.agent_roster {
+        if let Some(roster) = &mut candidate.agent_roster {
+            candidate.project_crew.mark(roster, key);
             candidate.max_active_agents = roster.enabled_count();
         }
         project_profiles(&next, key, &mut candidate);
@@ -5184,10 +5592,16 @@ impl RegistryWrite {
         // bring back what the retention rule drops.
         candidate.enforce_retention();
         let source = &registry.sources[key];
+        let place = match self.closed_history_beside {
+            Some(true) => ClosedHistoryPlace::BesideRecord(key),
+            Some(false) => ClosedHistoryPlace::InRecord,
+            None => ClosedHistoryPlace::of(key, Some(&source.after_json))?,
+        };
         let after_json = mirror_json(
             &candidate,
             Some(&source.after_json),
             self.committed.as_ref(),
+            place,
         )?;
         if next.roster == registry.roster
             && next.profiles == registry.profiles
@@ -5255,7 +5669,7 @@ impl RegistryWrite {
             .clone()
             .is_some_and(|mut committed| committed.enforce_retention())
         {
-            keep_pre_retention_mirror(path, &source.after_json)?;
+            keep_pre_retention_mirror(path, &whole_record(&source.after_json)?)?;
         }
         // Decode the new mirror before it becomes the committed generation.
         let proven = decode(Some(&next.sources[key].after_json))?;
@@ -5291,6 +5705,8 @@ impl RegistryWrite {
             ));
         }
         let previous = source.transaction_id.clone();
+        let histories =
+            closed_history::histories_of_commit(&source.after_json, &next.sources[key].after_json)?;
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
@@ -5307,6 +5723,9 @@ impl RegistryWrite {
         })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
+        if let Err(error) = closed_history::collect_superseded(key, &histories) {
+            tracing::warn!(target: "gwt::storage", project = key, %error, "superseded closed Issue histories stay on disk");
+        }
         Ok(Some(saved))
     }
 }
@@ -5631,7 +6050,7 @@ fn activate_prepared(registry: &mut Registry) -> io::Result<()> {
         crate::machine_agent_settings::migration_before_project_save(&prefs_path(key)?)?;
         // Initialize the existing global update preference even for an empty
         // first project, so modern autonomous mode is never mistaken for legacy ON.
-        crate::update_settings::migrate()?;
+        crate::update_settings::set(None)?;
     }
     for (key, source) in &registry.sources {
         let path = prefs_path(key)?;
@@ -6411,7 +6830,7 @@ mod tests {
         let profile = prefs
             .settings
             .launch_profile_with_agent_defaults(&root)
-            .with_traits(&pm.traits);
+            .for_project_manager("claude", Some(&pm.traits));
         let draft = PmLaunchDraft {
             predecessor_session_id: Some(&session.id),
             member_id: Some(&owner),
@@ -6480,7 +6899,7 @@ mod tests {
 
     #[test]
     fn dedicated_pm_prefers_existing_traits_and_does_not_restore_cleared_reasoning() {
-        use crate::agent_names::{AgentTraits, TraitReasoningLevel};
+        use crate::agent_names::TraitReasoningLevel;
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (root, _, _) = orphaned_current_pm_fixture();
@@ -6519,13 +6938,14 @@ mod tests {
             reasoning: Some("low".into()),
             ..Default::default()
         };
-        assert!(profile
-            .with_traits(&AgentTraits {
-                dedicated_pm: true,
-                ..Default::default()
-            })
-            .reasoning
-            .is_none());
+        assert_eq!(
+            profile
+                .for_project_manager("claude", snapshot.dedicated_pm().map(|pm| &pm.traits))
+                .reasoning
+                .as_deref(),
+            Some("high"),
+            "what is saved stays saved; gwt chooses the reasoning"
+        );
     }
 
     #[test]
@@ -6851,7 +7271,7 @@ mod tests {
         .unwrap());
         let fresh = reserve_new_pm_member(&root, &sessions, &worktree, "fresh-pm-attempt").unwrap();
         assert_eq!(fresh.member.agent_member_id, member_id);
-        assert_eq!(fresh.profile.model.as_deref(), Some("next-new-model"));
+        assert_eq!(fresh.profile.model.as_deref(), Some("fable"));
         let before = fs::read(path()).unwrap();
         assert!(!cancel_unspawned_pm_member(
             &root,
@@ -6992,8 +7412,8 @@ mod tests {
             member_id: None,
             profile_revision: &revision,
             agent_id: "claude",
-            model: None,
-            reasoning: None,
+            model: Some("fable"),
+            reasoning: Some("high"),
             codex_speed: gwt_agent::CodexSpeed::Off,
             fast_mode: false,
         };
@@ -7151,20 +7571,20 @@ mod tests {
                     .map(|member| member.agent_member_id.as_str()),
                 profile_revision: &revision,
                 agent_id: "codex",
-                model: Some("gpt-6-astra"),
+                model: Some("gpt-6.3-astra"),
                 reasoning: Some("high"),
                 codex_speed: gwt_agent::CodexSpeed::Ultrafast,
                 fast_mode: false,
             },
         )
         .expect("owner admission must resolve the same inherited defaults as its NEW draft");
-        assert_eq!(inherited.profile.model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(inherited.profile.model.as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(
             inherited.profile.codex_speed,
             Some(gwt_agent::CodexSpeed::Ultrafast)
         );
-        // Issue #7647 AC-1: the Project Manager's own traits decide its
-        // reasoning and speed, over its launch profile.
+        // Issue #7647 AC-1: the Project Manager's own speed wins over its
+        // launch profile. Its reasoning is gwt's (Issue #9052).
         let traits = crate::agent_names::AgentTraits {
             reasoning_level: Some(crate::agent_names::TraitReasoningLevel::Low),
             speed: Some(crate::agent_names::TraitSpeed::Normal),
@@ -7185,17 +7605,36 @@ mod tests {
             ),
         )
         .unwrap();
-        let with_traits = effective.clone().with_traits(&traits);
-        assert_eq!(with_traits.reasoning.as_deref(), Some("low"));
+        let with_traits = effective
+            .clone()
+            .for_project_manager("codex", Some(&traits));
+        assert_eq!(with_traits.reasoning.as_deref(), Some("high"));
         assert_eq!(with_traits.codex_speed, Some(gwt_agent::CodexSpeed::Off));
-        assert_eq!(with_traits.model, effective.model);
-        let draft = |reasoning, codex_speed| PmLaunchDraft {
+        // It works at Level 3 whatever model is saved, and it starts even when
+        // its tool lists no such model.
+        let model_on = |tool: &str| {
+            let profile = effective.clone().for_project_manager(tool, Some(&traits));
+            assert_eq!(profile.agent_id, tool);
+            profile.model
+        };
+        assert_eq!(model_on("codex").as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(model_on("claude").as_deref(), Some("fable"));
+        let catalog = home.path().join("models_cache.json");
+        fs::write(
+            &catalog,
+            r#"{"models":[{"slug":"gpt-8-sol","visibility":"list"}]}"#,
+        )
+        .unwrap();
+        let listed = crate::launch_wizard::codex_models::test_override::set(catalog);
+        assert_eq!(model_on("codex"), None);
+        drop(listed);
+        let draft = |codex_speed| PmLaunchDraft {
             predecessor_session_id: None,
             member_id: Some(inherited.member.agent_member_id.as_str()),
             profile_revision: &revision,
             agent_id: "codex",
-            model: Some("gpt-6-astra"),
-            reasoning: Some(reasoning),
+            model: Some("gpt-6.3-astra"),
+            reasoning: Some("high"),
             codex_speed,
             fast_mode: false,
         };
@@ -7209,10 +7648,10 @@ mod tests {
             )
         };
         assert!(
-            reserve(&draft("high", gwt_agent::CodexSpeed::Ultrafast)).is_err(),
+            reserve(&draft(gwt_agent::CodexSpeed::Ultrafast)).is_err(),
             "a draft prepared before the traits is refused"
         );
-        let prepared = reserve(&draft("low", gwt_agent::CodexSpeed::Off))
+        let prepared = reserve(&draft(gwt_agent::CodexSpeed::Off))
             .expect("the draft prepared with the traits is admitted");
         assert_eq!(prepared.profile, with_traits);
     }
@@ -7854,6 +8293,11 @@ mod tests {
             .error
             .unwrap()
             .contains("recovery"));
+        // A rollback that restores nothing must not read as done.
+        assert!(restore_closed_histories()
+            .unwrap_err()
+            .to_string()
+            .contains("no closed Issue history was restored"));
         assert_eq!(fs::read(path()).unwrap(), prepared_bytes);
     }
 
@@ -8322,21 +8766,19 @@ mod tests {
         assert_eq!(of(&saved), expected);
         assert_eq!(of(&read()), expected, "traits survive a reload");
 
-        // A session started for this agent runs with its traits.
+        // A session started for this agent runs at its speed.
         let prefs =
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
                 .unwrap();
         let mut candidate = member_profile(&prefs, &birch).unwrap();
         assert_eq!(candidate.agent_id, "codex");
-        candidate.model = Some("unlisted-model".into());
-        crate::agent_names::apply_member_traits(&prefs, &mut candidate);
-        assert_eq!(candidate.reasoning.as_deref(), Some("xhigh"));
+        crate::agent_names::apply_member_speed(&prefs, &mut candidate);
         assert_eq!(candidate.codex_speed, gwt_agent::CodexSpeed::Fast);
         let mut unregistered = candidate.clone();
         unregistered.agent_member_id = None;
-        unregistered.reasoning = Some("low".into());
+        unregistered.codex_speed = Default::default();
         let before = unregistered.clone();
-        crate::agent_names::apply_member_traits(&prefs, &mut unregistered);
+        crate::agent_names::apply_member_speed(&prefs, &mut unregistered);
         assert_eq!(unregistered, before, "only a registered agent has traits");
 
         let stale = crate::agent_names::mutate_project_roster(
@@ -8446,6 +8888,7 @@ mod tests {
             kind: AgentAvatarKind::Preset,
             preset_id: Some("fox".into()),
             image: None,
+            ..Default::default()
         };
         let saved = crate::agent_names::mutate_project_roster(
             &root,
@@ -8475,16 +8918,19 @@ mod tests {
                 kind: AgentAvatarKind::Preset,
                 preset_id: Some("unicorn".into()),
                 image: None,
+                ..Default::default()
             },
             AgentAvatar {
                 kind: AgentAvatarKind::Preset,
                 preset_id: None,
                 image: None,
+                ..Default::default()
             },
             AgentAvatar {
                 kind: AgentAvatarKind::Upload,
                 preset_id: None,
                 image: None,
+                ..Default::default()
             },
         ] {
             let error = crate::agent_names::mutate_project_roster(
@@ -8593,8 +9039,6 @@ mod tests {
             refused.contains("Project Manager") && refused.contains("Birch"),
             "{refused}"
         );
-        let candidate = remove(&cedar).unwrap_err();
-        assert!(candidate.contains("candidate"), "{candidate}");
         let removed = remove(&dogwood).unwrap();
         assert!(removed
             .members
@@ -8619,6 +9063,47 @@ mod tests {
         );
         assert!(remove(&aspen).unwrap_err().contains("Project Manager"));
         assert!(remove(&dogwood).unwrap_err().contains("no longer exists"));
+        // Issue #4777 AC-CAND6: nobody is left to start this project's work.
+        let mirror = fs::read(&a_path).unwrap();
+        let last = remove(&cedar).unwrap_err();
+        assert!(
+            last.contains("Cedar") && last.contains("Add another agent"),
+            "{last}"
+        );
+        assert_eq!(fs::read(&a_path).unwrap(), mirror);
+        ledger_add(&root, "Elm", false);
+        // A refused request leaves the candidates alone.
+        crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Remove {
+                member_id: cedar.clone(),
+            },
+            Some(0),
+        )
+        .unwrap_err();
+        let candidates = || -> Vec<Option<String>> {
+            crate::load_issue_monitor_prefs(&a_path)
+                .unwrap()
+                .launch_profile_pool()
+                .into_iter()
+                .map(|profile| profile.agent_member_id)
+                .collect()
+        };
+        assert_eq!(candidates(), [Some(cedar.clone())]);
+        let left = remove(&cedar).expect("a launch candidate can be deleted");
+        let elm = left.members.last().unwrap();
+        assert_eq!(elm.name, "Elm");
+        assert_eq!(candidates(), [Some(elm.agent_member_id.clone())]);
+        // The same holds for making the candidate the Project Manager.
+        let ash = ledger_add(&root, "Ash", false);
+        let ash = ash.members.last().unwrap().agent_member_id.clone();
+        act(AgentRosterAction::SelectPm {
+            member_id: elm.agent_member_id.clone(),
+        })
+        .expect("a launch candidate can become the Project Manager");
+        assert_eq!(candidates(), [Some(ash.clone())]);
+        let cedar = ash;
         let stale = crate::agent_names::mutate_project_roster(
             &root,
             &sessions,
@@ -9351,7 +9836,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (root, path, _) = source();
         ensure_active_for_project(&root).unwrap();
-        let cache = Mutex::new(None);
+        let cache = Mutex::default();
         let before = read_project_with_cache(&path, &cache).unwrap().unwrap();
         take_registry_io_for_test();
         assert_eq!(
@@ -9368,6 +9853,68 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("floor conflict"));
+    }
+
+    /// Issue #8121: a host that reads its open projects in turn proves each
+    /// generation once, and a change to one is read without losing the others.
+    #[test]
+    fn projects_read_in_turn_each_keep_their_proof() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (first_root, first_path, raw) = source();
+        let paths = [None, Some("second"), Some("third")].map(|name| {
+            let Some(name) = name else {
+                ensure_active_for_project(&first_root).unwrap();
+                return first_path.clone();
+            };
+            let root = gwt_core::paths::gwt_home().join(name);
+            fs::create_dir_all(&root).unwrap();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &raw).unwrap();
+            fs::write(path.with_extension("committed.json"), &raw).unwrap();
+            ensure_active_for_project(&root).unwrap();
+            path
+        });
+        let cache = Mutex::default();
+        let read = |path: &PathBuf| read_project_with_cache(path, &cache).unwrap().unwrap();
+        let first = paths.each_ref().map(read);
+        take_registry_io_for_test();
+        let second = paths.each_ref().map(read);
+        assert_eq!(second, first);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
+
+        let changed = &paths[1];
+        crate::try_mutate_issue_monitor_prefs(changed, |prefs| {
+            prefs.merged_issues.push(8121);
+            Ok(())
+        })
+        .unwrap();
+        assert!(read(changed).merged_issues.contains(&8121));
+        assert_eq!(read(&paths[0]), first[0]);
+        assert_eq!(read(&paths[2]), first[2]);
+    }
+
+    #[test]
+    fn proven_reads_drop_the_project_read_longest_ago() {
+        let mut reads = ProvenReads::default();
+        let path = |index: usize| PathBuf::from(format!("/project-{index}"));
+        let insert = |reads: &mut ProvenReads, index: usize| {
+            reads.insert(ProvenProjectRead {
+                path: path(index),
+                generation: (String::new(), None),
+                mirror: String::new(),
+                prefs: IssueMonitorPrefs::default(),
+            });
+        };
+        for index in 0..PROVEN_PROJECT_READS {
+            insert(&mut reads, index);
+        }
+        assert!(reads.get(&path(0)).is_some());
+        insert(&mut reads, PROVEN_PROJECT_READS);
+        assert!(reads.get(&path(0)).is_some());
+        assert!(reads.get(&path(1)).is_none());
+        assert_eq!(reads.0.len(), PROVEN_PROJECT_READS);
     }
 
     #[test]
@@ -9766,11 +10313,11 @@ mod tests {
         assert!(reserve_new_pm_member(&root, &sessions, &worktree, "after-cancel").is_ok());
     }
 
-    /// Issue #7472: the reconciliation above must never weaken the guard.
-    /// A live reservation, a Session-bound assignment, and another host's
-    /// reservation all keep blocking a new PM launch.
+    /// Issue #7472: the reconciliation above must never weaken the guard. A
+    /// reservation whose process runs keeps blocking a new PM launch, even
+    /// after the machine got another name.
     #[test]
-    fn reserve_new_pm_member_retains_live_or_unprovable_reservations() {
+    fn reserve_new_pm_member_retains_live_reservations() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (root, session, _) = pm_only_fixture();
@@ -9782,48 +10329,175 @@ mod tests {
 
         let first = reserve_new_pm_member(&root, &sessions, &worktree, "live-attempt").unwrap();
         let member_id = first.member.agent_member_id.clone();
+        for host in [crate::process::current_hostname(), "old-name".to_string()] {
+            rewrite_pm_assignment(&root, &member_id, |assignment| assignment.host_id = host);
+            let error = reserve_new_pm_member(&root, &sessions, &worktree, "second-attempt")
+                .err()
+                .expect("a live PM reservation must block a new launch");
+            assert!(
+                error
+                    .to_string()
+                    .contains("retains a live or unknown reservation"),
+                "{error}"
+            );
+        }
+    }
 
-        // This process's own live reservation blocks a second NEW launch.
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "second-attempt")
-            .err()
-            .expect("a live PM reservation must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-
-        // A bound Session is never auto-reconciled, even from a dead host.
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
+    /// Issue #7543 (FR-001 to FR-003, AC-001): whatever left the assignment
+    /// behind, a new PM starts when nothing of the old one runs. A
+    /// conversation that is not provably finished stays restorable.
+    #[test]
+    fn a_new_pm_starts_after_every_way_an_old_one_can_be_left_behind() {
+        use gwt_agent::AgentStatus;
+        type Left = fn(&mut crate::agent_names::AgentMemberAssignment);
+        let gone: Left = |assignment| {
             assignment.host_pid = 4_000_000_000;
             assignment.host_started_at = Some(1);
-            assignment.session_id = Some("bound-session".into());
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "third-attempt")
-            .err()
-            .expect("a Session-bound assignment must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
+        };
+        let cases: [(&str, AgentStatus, Left, Option<&str>, bool); 9] = [
+            // Killed or updated while it ran, and its file never said so.
+            ("killed", AgentStatus::Running, gone, None, false),
+            ("stopped", AgentStatus::Stopped, gone, None, false),
+            (
+                "the machine got another name",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_id = "old-name".into();
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = Some(1);
+                },
+                None,
+                true,
+            ),
+            (
+                "no start time was recorded",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = None;
+                },
+                None,
+                true,
+            ),
+            (
+                "imported without a host",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_id = String::new();
+                    assignment.host_pid = 0;
+                    assignment.host_started_at = None;
+                },
+                None,
+                true,
+            ),
+            (
+                "the conversation was never bound",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_id = "old-name".into();
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = Some(1);
+                    assignment.session_id = None;
+                },
+                None,
+                false,
+            ),
+            (
+                "the Session file is no Session",
+                AgentStatus::Stopped,
+                gone,
+                Some("not a session"),
+                true,
+            ),
+            (
+                "this process outlived the PM",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_pid = std::process::id();
+                    assignment.host_started_at =
+                        crate::process::host_process_start_time(std::process::id());
+                },
+                None,
+                true,
+            ),
+            (
+                "this process outlived a lost PM",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_pid = std::process::id();
+                    assignment.host_started_at =
+                        crate::process::host_process_start_time(std::process::id());
+                },
+                Some("not a session"),
+                true,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (case, status, left, file, kept) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let (root, session, member_id, worktree) = wedged_modern_pm_fixture(status);
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            rewrite_pm_assignment(&root, &member_id, left);
+            let left = assignment_of(&root, &member_id);
+            let session_path = sessions.join(format!("{}.toml", session.id));
+            if let Some(file) = file {
+                fs::write(&session_path, file).unwrap();
+            }
+            let bytes = fs::read(&session_path).unwrap();
 
-        // Another host's reservation cannot be proven dead from this host.
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.host_id = "another-host".into();
-            assignment.session_id = None;
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "fourth-attempt")
+            let prepared = reserve_new_pm_member(&root, &sessions, &worktree, "recovery-attempt")
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            let assignment = prepared.member.assignment.expect("new PM assignment");
+            assert_eq!(assignment.reservation_id, "recovery-attempt", "{case}");
+            assert_eq!(assignment.host_pid, std::process::id(), "{case}");
+            let record = quarantined_assignment(&root, &member_id).map(|record| record.assignment);
+            if record != kept.then_some(left) {
+                wrong.push((case, record));
+            }
+            assert_eq!(fs::read(&session_path).unwrap(), bytes, "{case}");
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Issue #7543: the agent can outlive the gwt process that started it. A
+    /// conversation that still runs is never doubled.
+    #[test]
+    fn a_pm_that_outlived_its_host_keeps_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, session, member_id, worktree) =
+            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Running);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+        runtime.child_pid = Some(std::process::id());
+        runtime.child_started_at = crate::process::host_process_start_time(std::process::id());
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                4_000_000_000,
+                &session.id,
+            ))
+            .unwrap();
+        // Even its Session file does not matter.
+        fs::write(sessions.join(format!("{}.toml", session.id)), "").unwrap();
+        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
             .err()
-            .expect("another host's reservation must block a new launch");
+            .expect("a running PM must block a new launch");
         assert!(
             error
                 .to_string()
                 .contains("retains a live or unknown reservation"),
             "{error}"
         );
+        assert!(quarantined_assignment(&root, &member_id).is_none());
+    }
+
+    fn assignment_of(root: &Path, member_id: &str) -> crate::agent_names::AgentMemberAssignment {
+        let key = gwt_core::paths::project_scope_hash(root);
+        project_assignment(&load().unwrap().unwrap(), key.as_str(), member_id)
+            .cloned()
+            .expect("assignment")
     }
 
     /// Issue #7475 fixture: import the pm-only fixture's stopped PM Session
@@ -9873,59 +10547,6 @@ mod tests {
         assert_eq!(assignment.reservation_id, "recovery-attempt");
         assert_eq!(assignment.session_id, None);
         assert_eq!(assignment.host_pid, std::process::id());
-    }
-
-    /// Issue #7475: the legacy reconciliation must never displace a Session
-    /// that is not provably finished. A legacy reservation bound to a
-    /// running Session keeps blocking a new launch.
-    #[test]
-    fn reserve_new_pm_member_retains_legacy_reservation_for_a_running_session() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _) = legacy_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        let mut running =
-            gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
-        running.update_status(gwt_agent::AgentStatus::Running);
-        running.save(&sessions).unwrap();
-
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a legacy reservation bound to a running Session must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-    }
-
-    /// Issue #7475: only the exact legacy reservation the migration created
-    /// qualifies. The same stopped Session bound under a modern reservation
-    /// token keeps blocking, preserving resume protection for non-legacy
-    /// Session-bound assignments.
-    #[test]
-    fn reserve_new_pm_member_retains_nonlegacy_bound_session_assignment() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, member_id) = legacy_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.reservation_id = "modern-reservation".into();
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a non-legacy Session-bound assignment must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
     }
 
     /// Issue #7542 fixture: reserve a fresh PM assignment, then rewrite it
@@ -10064,77 +10685,6 @@ mod tests {
         assert!(quarantined_assignment(&root, &member_id).is_none());
     }
 
-    /// Issue #7542 (R4): another host's Session-bound reservation can never
-    /// be proven dead or quarantined from this host, even with a finished
-    /// Session.
-    #[test]
-    fn reserve_new_pm_member_retains_bound_assignment_from_another_host() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, _session, member_id, worktree) =
-            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.host_id = "another-host".into();
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("another host's reservation must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-    }
-
-    /// Issue #7542 (R5 + R6): a bound Session whose file is missing or
-    /// corrupt is unprovable in both directions — it is neither reconciled
-    /// nor quarantined, so the launch keeps blocking (fail-closed).
-    #[test]
-    fn reserve_new_pm_member_retains_bound_assignment_when_session_file_is_unprovable() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, member_id, worktree) =
-            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.session_id = Some("missing-session".into());
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a missing Session file must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-
-        let wedged_session = session.id.clone();
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.session_id = Some(wedged_session);
-        });
-        fs::write(
-            sessions.join(format!("{}.toml", session.id)),
-            "not a session",
-        )
-        .unwrap();
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a corrupt Session file must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-    }
-
     /// Issue #7542 (R7): when the recorded pid now belongs to a different
     /// live process (its start time differs), the recorded incarnation is
     /// provably gone and the finished Session's assignment is reconciled.
@@ -10209,7 +10759,7 @@ mod tests {
     fn reserve_new_pm_member_clears_registration_for_the_same_wedged_session() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _member_id, worktree) =
+        let (root, session, member_id, worktree) =
             wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
@@ -10243,11 +10793,7 @@ mod tests {
             "the registration naming the wedged Session is cleared"
         );
 
-        // A registration naming a different Session still fences NEW: it is
-        // never cleared by the recovery path, and the current assignment is
-        // left exactly as the successful launch prepared it. (The guard
-        // that fires is the identity import's, because that Session does
-        // not exist on disk.)
+        // A registration whose conversation is lost does not fence either.
         crate::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.registration = Some(crate::pm_registry::PmRegistration {
                 session_id: "another-session".into(),
@@ -10255,33 +10801,39 @@ mod tests {
             })
         })
         .unwrap();
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a registration for another Session must fence a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("Registered PM Session is unavailable"),
-            "{error}"
-        );
+        assert!(cancel_unspawned_pm_member(
+            &root,
+            &sessions,
+            &member_id,
+            "recovery-attempt",
+            None,
+            None
+        )
+        .unwrap());
+        reserve_new_pm_member(&root, &sessions, &worktree, "after-a-lost-one").unwrap();
+        assert!(crate::pm_registry::load_pm_prefs(&prefs_path)
+            .unwrap()
+            .registration
+            .is_none());
+
+        // One that can still be resumed does, and is never cleared.
+        let mut other = session.clone();
+        other.id = "another-session".into();
+        other.save(&sessions).unwrap();
+        crate::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
+            prefs.registration = Some(crate::pm_registry::PmRegistration {
+                session_id: other.id.clone(),
+                ..registration.clone()
+            })
+        })
+        .unwrap();
+        assert!(reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt").is_err());
         assert_eq!(
             crate::pm_registry::load_pm_prefs(&prefs_path)
                 .unwrap()
                 .registration
                 .map(|registration| registration.session_id),
-            Some("another-session".to_string()),
-            "another Session's registration is never cleared"
-        );
-        let key = gwt_core::paths::project_scope_hash(&root);
-        let registry = load().unwrap().unwrap();
-        let member = selected_pm_member(&registry, key.as_str()).expect("configured PM member");
-        assert_eq!(
-            member
-                .assignment
-                .as_ref()
-                .map(|assignment| assignment.reservation_id.as_str()),
-            Some("recovery-attempt"),
-            "the fenced launch leaves the current assignment untouched"
+            Some(other.id)
         );
     }
 
@@ -10416,36 +10968,6 @@ mod tests {
         assert_eq!(assignment.reservation_id, "recovery-attempt");
         assert_eq!(assignment.session_id, None);
         assert_eq!(assignment.host_pid, std::process::id());
-    }
-
-    /// Issue #7542: the hostless import records no reserving host, so the
-    /// bound Session's finished status is the only liveness proof. A Session
-    /// that is not provably finished keeps blocking.
-    #[test]
-    fn reserve_new_pm_member_retains_hostless_import_of_a_running_session() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _) = orphaned_current_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        assert!(ensure_current_pm_identity(&root, &sessions).unwrap());
-        let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
-        crate::pm_registry::deregister_pm(&prefs_path, &session.id).unwrap();
-        let mut running =
-            gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
-        running.update_status(gwt_agent::AgentStatus::Running);
-        running.save(&sessions).unwrap();
-
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a hostless import bound to a running Session must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
     }
 
     /// Two enrolled projects: `a` carries the roster, `b` is a plain mirror.
@@ -12190,7 +12712,7 @@ mod tests {
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in &paths {
             crate::try_mutate_issue_monitor_prefs(path, |prefs| {
-                prefs.merged_issues.clone_from(&padding);
+                prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
             .unwrap();
@@ -12248,7 +12770,7 @@ mod tests {
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in [&a_path, &b_path] {
             crate::try_mutate_issue_monitor_prefs(path, |prefs| {
-                prefs.merged_issues.clone_from(&padding);
+                prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
             .unwrap();
@@ -12373,9 +12895,9 @@ mod tests {
         };
         // What a version without the rule committed.
         let mut legacy = decode(Some(&fs::read_to_string(&a_path).unwrap())).unwrap();
-        legacy.closure_records = vec![closed(1)];
+        legacy.closure_records = vec![closed(1)].into();
         legacy.claim_identities = vec![identity(1), identity(2)];
-        let legacy_json = mirror_json(&legacy, None, None).unwrap();
+        let legacy_json = mirror_json(&legacy, None, None, ClosedHistoryPlace::InRecord).unwrap();
         let mut registry = load().unwrap().unwrap();
         let key = source_key(&a_path).unwrap();
         let source = registry.sources.get_mut(&key).unwrap();
@@ -12508,9 +13030,18 @@ mod tests {
             let decoded = original.map(|original| decode(Some(original)).unwrap());
             for prefs in [&projected, &changed, &IssueMonitorPrefs::default()] {
                 let expected = mirror_json_before_7550(prefs, original).unwrap();
-                assert_eq!(mirror_json(prefs, original, None).unwrap(), expected);
                 assert_eq!(
-                    mirror_json(prefs, original, decoded.as_ref()).unwrap(),
+                    mirror_json(prefs, original, None, ClosedHistoryPlace::InRecord).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    mirror_json(
+                        prefs,
+                        original,
+                        decoded.as_ref(),
+                        ClosedHistoryPlace::InRecord
+                    )
+                    .unwrap(),
                     expected
                 );
                 compared += 1;
@@ -12522,9 +13053,14 @@ mod tests {
             .contains("\"future_field\""));
         for malformed in ["[1]", "{"] {
             assert_eq!(
-                mirror_json(&projected, Some(malformed), Some(&projected))
-                    .unwrap_err()
-                    .to_string(),
+                mirror_json(
+                    &projected,
+                    Some(malformed),
+                    Some(&projected),
+                    ClosedHistoryPlace::InRecord
+                )
+                .unwrap_err()
+                .to_string(),
                 mirror_json_before_7550(&projected, Some(malformed))
                     .unwrap_err()
                     .to_string()

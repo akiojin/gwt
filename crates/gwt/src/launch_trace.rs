@@ -96,7 +96,16 @@ pub(crate) fn hook(session: Option<&str>, source: &str, outcome: &'static str, r
 
 pub(crate) fn screen_kind(issue: u64, screen: Option<&str>) -> &'static str {
     let s = screen.unwrap_or_default().to_ascii_lowercase();
-    if s.contains("hook")
+    // The review modal blocks SessionStart itself. A generic Enter hint or
+    // the mention of a hook in a conversation is insufficient evidence.
+    if (s.contains("hooks need review") || s.contains("review hooks"))
+        && (s.contains("outside the sandbox")
+            || s.contains("trust all and continue")
+            || s.contains("continue without trusting")
+            || s.contains("new or changed"))
+    {
+        "hook_review_wait"
+    } else if s.contains("hook")
         && ["blocked", "rejected", "hook failed"]
             .iter()
             .any(|x| s.contains(x))
@@ -245,6 +254,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_trace_identifies_codex_hook_review_before_first_turn() {
+        let menu = "Hooks need review\n1 hook is new or changed.\nHooks can run outside the sandbox after you trust them.\nReview hooks\nEnter to confirm · Esc to skip";
+        assert_eq!(screen_kind(3431, Some(menu)), "hook_review_wait");
+        assert_eq!(screen_kind(6943, Some("Review hooks\nTrust all and continue\nContinue without trusting (hooks won't run)")), "hook_review_wait");
+        assert_eq!(
+            screen_kind(6943, Some("Review hooks in this patch")),
+            "unknown"
+        );
+    }
+
+    #[test]
     fn launch_trace_timeout_does_not_infer_submission_from_silence() {
         assert_eq!(screen_kind(42, None), "unknown");
         assert_eq!(
@@ -288,6 +308,7 @@ mod tests {
                     heartbeat_at: String::new(),
                     expires_at: String::new(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             ));
         save_failed(

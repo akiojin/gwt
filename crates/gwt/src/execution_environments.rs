@@ -9,6 +9,8 @@
 //! ([`crate::issue_monitor::ProjectExecutionEnvironment`]). Agent priorities
 //! are machine-wide and are saved with the definitions they reference.
 
+pub mod model_servers;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -17,14 +19,17 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
+
 const SCHEMA_VERSION: u32 = 1;
 const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
 /// Runtime options a session starts with.
 ///
-/// Skip permissions and Fast mode moved to the agent (Issue #4777,
-/// agent-registry FR-042). One saved here earlier reaches only an agent with
-/// no setting of its own, and can only be cleared.
+/// An environment no longer takes a model, Skip permissions or Fast mode
+/// (Issue #4777, agent-registry FR-042 and FR-043). A saved model still
+/// replaces the agent's own; a saved Fast mode reaches only an agent with no
+/// speed of its own. Each can only be cleared.
 ///
 /// An unset option (`None`, a `false` switch) leaves the launch
 /// candidate's own value in place, so creating an environment never changes
@@ -60,6 +65,17 @@ pub struct Account {
     /// The login reported by Copilot itself. This is public account metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
+}
+
+impl Account {
+    /// Whether the person named it, instead of gwt: the tool's name, with a
+    /// number from the second account on.
+    pub fn has_given_name(&self) -> bool {
+        let tool = tool_name(&self.tool);
+        self.name
+            .strip_prefix(tool.as_str())
+            .is_none_or(|rest| !rest.trim_start().bytes().all(|byte| byte.is_ascii_digit()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +125,26 @@ pub struct Store {
     pub environments: Vec<ExecutionEnvironment>,
     /// Issue #7732 (SPEC #7007 item 194): the Project Manager's own list of
     /// environment ids, in priority order. Empty while it was never saved.
+    /// It is the machine's one order (Issue #9052, the
+    /// runtime-environment-model specification, FR-013): agents fall back on
+    /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// Every account in the order of use, the user's model servers among them.
+    /// Empty until the user moves one: until then the order is made from the
+    /// Project Manager's list and the order of the accounts, which are kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    account_order: Vec<String>,
+    /// Accounts the user turned off on this computer. No project and no
+    /// Project Manager starts on one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub accounts_off: BTreeSet<String>,
+    /// The user allowed a speed that is paid on top of the plan (Issue #9052,
+    /// launch-resolver FR-023). Nothing else ever turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid_speed_allowed: bool,
+    /// Kept for the user, never read by a launch: an agent has no tools of
+    /// its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_priorities: BTreeMap<String, AgentEnvironmentPriority>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -128,6 +162,9 @@ impl Default for Store {
             accounts: Vec::new(),
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
+            account_order: Vec::new(),
+            accounts_off: BTreeSet::new(),
+            paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
         }
@@ -185,8 +222,44 @@ pub fn carries_own_account(tool: &str) -> bool {
                 | gwt_agent::AgentId::GrokBuild
                 | gwt_agent::AgentId::Antigravity
                 | gwt_agent::AgentId::Copilot
+                | gwt_agent::AgentId::MuseCode
+                | gwt_agent::AgentId::QwenCode
+                | gwt_agent::AgentId::ZCode
         )
     )
+}
+
+/// The service an account of `tool` signs in to, as people know it.
+pub fn service_name(tool: &str) -> Option<&'static str> {
+    Some(match gwt_agent::resolve_agent_id(tool)? {
+        gwt_agent::AgentId::ClaudeCode => "Claude",
+        gwt_agent::AgentId::Codex => "ChatGPT",
+        gwt_agent::AgentId::GrokBuild => "xAI",
+        gwt_agent::AgentId::Antigravity => "Google",
+        gwt_agent::AgentId::Copilot => "GitHub Copilot",
+        _ => return None,
+    })
+}
+
+/// Why the plan behind an account of `tool` may not be used through
+/// `via_tool`, going by what its provider says in public. An environment
+/// saved before this rule stays; only a new pair is refused.
+pub fn plan_refusal(tool: &str, via_tool: &str) -> Option<Refusal> {
+    use gwt_agent::AgentId::{Codex, Copilot, OpenCode};
+    let account = gwt_agent::resolve_agent_id(tool)?;
+    let via = gwt_agent::resolve_agent_id(via_tool)?;
+    match account {
+        Codex => None,
+        Copilot if via == OpenCode => None,
+        gwt_agent::AgentId::ClaudeCode => Some(Refusal(
+            "Anthropic allows a Claude plan only in its own apps.".into(),
+        )),
+        _ => Some(Refusal(format!(
+            "{} has not said that this plan can be used in {}.",
+            service_name(tool).unwrap_or("The provider"),
+            via.display_name()
+        ))),
+    }
 }
 
 impl Store {
@@ -200,13 +273,31 @@ impl Store {
             .find(|environment| environment.id == id)
     }
 
-    pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
-        self.deleted_environment_ids.contains(id) && self.environment(id).is_none()
+    /// Rename the account. The environment of its own tool carries the same
+    /// name while this is the tool's only account.
+    pub fn rename_account(&mut self, account_id: &str, name: &str) -> Result<(), Refusal> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Refusal("Enter a name.".into()));
+        }
+        let account = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| Refusal("This sign-in is no longer registered.".into()))?;
+        account.name = name.to_string();
+        let tool = account.tool.clone();
+        let only = self.accounts.iter().filter(|a| a.tool == tool).count() == 1;
+        for environment in &mut self.environments {
+            if only && environment.account_id == account_id && environment.via_tool == tool {
+                environment.name = name.to_string();
+            }
+        }
+        Ok(())
     }
 
-    pub(crate) fn agent_priority_ids(&self, member_id: &str) -> Option<&[String]> {
-        let ids = &self.agent_priorities.get(member_id)?.environment_ids;
-        (!ids.is_empty()).then_some(ids)
+    pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
+        self.deleted_environment_ids.contains(id) && self.environment(id).is_none()
     }
 
     pub fn kind(&self, environment: &ExecutionEnvironment) -> EnvironmentKind {
@@ -318,6 +409,7 @@ impl Store {
         };
         if let Some(neighbor) = neighbor {
             self.accounts.swap(index, neighbor);
+            self.reorder_within_tools();
         }
         Ok(())
     }
@@ -334,14 +426,174 @@ impl Store {
             self.accounts.swap(index, previous);
             index = previous;
         }
+        self.reorder_within_tools();
         Ok(())
+    }
+
+    /// Every account in the order of use, with the model servers `servers`.
+    /// One that was added since the order was saved comes last.
+    pub fn account_order(&self, servers: &[String]) -> Vec<String> {
+        let mut known: Vec<&String> = self.accounts.iter().map(|account| &account.id).collect();
+        known.extend(servers);
+        let mut order: Vec<&String> = self.account_order.iter().collect();
+        if order.is_empty() {
+            for environment in self.pm_list().1 {
+                order.extend(
+                    self.accounts
+                        .iter()
+                        .filter(|account| self.runs_in(account, environment))
+                        .map(|account| &account.id),
+                );
+            }
+        }
+        order.extend(&known);
+        let mut seen = BTreeSet::new();
+        order
+            .into_iter()
+            .filter(|id| known.contains(id) && seen.insert(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Save the order of use. It names every account, so one that was added or
+    /// deleted elsewhere meanwhile is not lost unseen.
+    pub fn set_account_order(
+        &mut self,
+        account_ids: &[String],
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+        if sorted(account_ids.to_vec()) != sorted(self.account_order(servers)) {
+            return Err(Refusal(
+                "The accounts changed meanwhile. Look at the list again, then move the account."
+                    .into(),
+            ));
+        }
+        self.account_order = account_ids.to_vec();
+        self.sort_accounts();
+        Ok(())
+    }
+
+    /// Use an account on this computer, or stop using it. It stays signed in,
+    /// and what runs on it goes on. Turning the last one off is refused:
+    /// nothing could start any more.
+    pub fn set_account_used(
+        &mut self,
+        account_id: &str,
+        on: bool,
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let is_server = servers.iter().any(|id| id == account_id);
+        if self.account(account_id).is_none() && !is_server {
+            return Err(Refusal("This account is no longer registered.".into()));
+        }
+        if on {
+            self.accounts_off.remove(account_id);
+            return Ok(());
+        }
+        // Work starts on a model server only where the user says so.
+        let another = self
+            .accounts
+            .iter()
+            .any(|other| other.id != account_id && !self.accounts_off.contains(&other.id));
+        if !is_server && !another {
+            return Err(Refusal(
+                "Keep at least one account on. Nothing could start without it.".into(),
+            ));
+        }
+        self.accounts_off.insert(account_id.to_owned());
+        Ok(())
+    }
+
+    /// Whether every account of `tool` is turned off, so that it starts
+    /// nothing, not even with the tool's own sign-in.
+    pub(crate) fn tool_is_off(&self, tool: &str) -> bool {
+        let mut pool = self
+            .accounts
+            .iter()
+            .filter(|account| account.tool == tool)
+            .peekable();
+        pool.peek().is_some() && pool.all(|account| self.accounts_off.contains(&account.id))
+    }
+
+    /// What starts something: nothing here is turned off.
+    pub(crate) fn without_accounts_off(mut self) -> Self {
+        if self.accounts_off.is_empty() {
+            return self;
+        }
+        let off_tools: Vec<String> = self
+            .environments
+            .iter()
+            .map(|environment| environment.via_tool.clone())
+            .filter(|tool| self.tool_is_off(tool))
+            .collect();
+        self.environments
+            .retain(|environment| !off_tools.contains(&environment.via_tool));
+        let off = std::mem::take(&mut self.accounts_off);
+        self.accounts.retain(|account| !off.contains(&account.id));
+        self
+    }
+
+    /// Whether a session of `environment` may sign in with `account`.
+    fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
+        account.tool == environment.via_tool || account.id == environment.account_id
+    }
+
+    /// The accounts of one tool are tried in the order they are kept in.
+    fn sort_accounts(&mut self) {
+        if self.account_order.is_empty() {
+            return;
+        }
+        let order = &self.account_order;
+        self.accounts.sort_by_key(|account| {
+            let place = order.iter().position(|id| *id == account.id);
+            place.unwrap_or(usize::MAX)
+        });
+    }
+
+    /// Carry a new order of one tool's accounts over to the saved order: the
+    /// tool keeps its places there.
+    fn reorder_within_tools(&mut self) {
+        let accounts = &self.accounts;
+        let mut taken = BTreeSet::new();
+        for place in &mut self.account_order {
+            let Some(tool) = accounts.iter().find(|a| a.id == *place).map(|a| &a.tool) else {
+                continue;
+            };
+            let next = accounts
+                .iter()
+                .find(|account| account.tool == *tool && !taken.contains(&account.id));
+            if let Some(next) = next {
+                taken.insert(next.id.clone());
+                place.clone_from(&next.id);
+            }
+        }
+    }
+
+    /// Where the accounts of `tool`, or one of them, stand in the saved order.
+    /// `None` while none was saved.
+    pub(crate) fn place_in_order(&self, tool: &str, account_id: Option<&str>) -> Option<usize> {
+        if self.account_order.is_empty() {
+            return None;
+        }
+        let through = self
+            .environment_for_tool(tool)
+            .map(|environment| &environment.account_id);
+        let place = self.accounts.iter().position(|account| match account_id {
+            Some(id) => account.id == id,
+            None => account.tool == tool || Some(&account.id) == through,
+        });
+        Some(place.unwrap_or(usize::MAX))
     }
 
     pub fn pool_delete_refusal(&self, account_id: &str) -> Option<Refusal> {
         match self.account(account_id) {
             None => Some(Refusal("This account is no longer registered.".into())),
             Some(account) if account.credential_home.is_none() => Some(Refusal(
-                "Sign out in the provider's CLI to disconnect the native account.".into(),
+                "This is the tool's own sign-in. Sign out in the tool itself to remove it.".into(),
             )),
             Some(_) => None,
         }
@@ -413,6 +665,52 @@ impl Store {
             .find_map(|&account| usable(account).map(|launch| (account, launch)))
     }
 
+    /// The contracts of `tool` gwt may choose by itself, in their order. One
+    /// that is billed per request is among them only when the user put it
+    /// first: running out of a plan is no permission to pay more.
+    pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
+        let billed = crate::account_homes::is_billed_by_api_key;
+        let pool = self.accounts.iter().filter(|account| account.tool == tool);
+        let may_bill = pool.clone().next().is_some_and(billed);
+        pool.filter(|account| may_bill || !billed(account))
+            .map(|account| account.id.as_str())
+            .collect()
+    }
+
+    pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
+        let prefs =
+            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+        self.accounts
+            .retain(|account| prefs.uses_sign_in(&account.id));
+        Ok(self.without_accounts_off())
+    }
+
+    /// What a project uses of this computer: nothing starts on the rest.
+    pub(crate) fn used_by(&self, prefs: &crate::IssueMonitorPrefs) -> Self {
+        let mut used = self.clone();
+        used.accounts
+            .retain(|account| prefs.uses_sign_in(&account.id));
+        used.environments
+            .retain(|environment| prefs.uses_environment(&environment.id));
+        used.without_accounts_off()
+    }
+
+    /// Why a project cannot turn `account_id` off, if it cannot: its tool
+    /// would have no sign-in left.
+    pub fn sign_in_off_refusal(&self, account_id: &str, off: &BTreeSet<String>) -> Option<Refusal> {
+        let Some(account) = self.account(account_id) else {
+            return Some(Refusal("This sign-in is no longer registered.".into()));
+        };
+        let another = self.accounts.iter().any(|other| {
+            other.tool == account.tool && other.id != account_id && !off.contains(&other.id)
+        });
+        (!another).then(|| {
+            Refusal(
+                "Keep at least one sign-in on, or turn the whole environment off instead.".into(),
+            )
+        })
+    }
+
     /// A managed account can provide credentials even when the CLI's default
     /// account is signed out.
     pub fn has_signed_in_managed_account(&self, tool: &str) -> bool {
@@ -434,6 +732,8 @@ impl Store {
             return Vec::new();
         };
         let removed = self.accounts.remove(index);
+        self.account_order.retain(|id| id != account_id);
+        self.accounts_off.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -584,6 +884,23 @@ impl Store {
         Ok(())
     }
 
+    /// Put `list` in the machine's order.
+    pub(crate) fn order_environments(
+        &self,
+        list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
+    ) {
+        let registered = self.environments.iter().map(|environment| &environment.id);
+        let listed = self.pm_list();
+        let first = listed.0.then_some(listed.1).into_iter().flatten();
+        let order: Vec<_> = first.map(|e| &e.id).chain(registered).collect();
+        list.sort_by_key(|entry| {
+            order
+                .iter()
+                .position(|id| **id == entry.environment_id)
+                .unwrap_or(usize::MAX)
+        });
+    }
+
     fn record_environment_deletions(&mut self, deleted: &[String]) {
         self.deleted_environment_ids.extend(deleted.iter().cloned());
         for priority in self.agent_priorities.values_mut() {
@@ -601,7 +918,15 @@ impl Store {
     /// The Project Manager's execution environments in priority order, and
     /// whether that list was saved (item 194). A machine that never saved
     /// one shows each account's own environment, in the order registered.
+    ///
+    /// Once the accounts have one order, the list is made from it and leaves
+    /// none out.
     pub fn pm_list(&self) -> (bool, Vec<&ExecutionEnvironment>) {
+        if !self.account_order.is_empty() {
+            let mut all: Vec<_> = self.environments.iter().collect();
+            all.sort_by_key(|environment| self.place_in_order(&environment.via_tool, None));
+            return (true, all);
+        }
         let saved: Vec<_> = self
             .pm_environment_ids
             .iter()
@@ -630,6 +955,17 @@ impl Store {
         }
         self.validate_priority_ids(environment_ids)?;
         self.pm_environment_ids = environment_ids.to_vec();
+        let place = |id: &String| {
+            let account = self.account(id)?;
+            environment_ids.iter().position(|environment| {
+                self.environment(environment)
+                    .is_some_and(|environment| self.runs_in(account, environment))
+            })
+        };
+        let mut order = self.account_order.clone();
+        order.sort_by_key(|id| place(id).unwrap_or(usize::MAX));
+        self.account_order = order;
+        self.sort_accounts();
         Ok(())
     }
 
@@ -696,17 +1032,18 @@ impl Store {
         }
         if let Some(mut runtime) = runtime {
             let saved = &environment.runtime;
-            if (runtime.skip_permissions && !saved.skip_permissions)
-                || (runtime.fast_mode && !saved.fast_mode)
-            {
-                return Err(Refusal(
-                    "Skip permissions and Fast mode cannot be turned on here. Fast mode is set on each agent: open Agents and choose Speed.".into(),
-                ));
-            }
             runtime.model = runtime
                 .model
                 .map(|model| model.trim().to_string())
                 .filter(|model| !model.is_empty());
+            if (runtime.model.is_some() && runtime.model != saved.model)
+                || (runtime.skip_permissions && !saved.skip_permissions)
+                || (runtime.fast_mode && !saved.fast_mode)
+            {
+                return Err(Refusal(
+                    "Model, Skip permissions and Fast mode cannot be set here. Model and Fast mode are set on each agent: open Agents and choose Model and Speed.".into(),
+                ));
+            }
             environment.runtime = runtime;
         }
         Ok(environment)
@@ -728,7 +1065,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
         Err(error) => return Err(error),
     };
-    let store: Store = serde_json::from_str(&content)
+    let mut store: Store = serde_json::from_str(&content)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if store.schema_version > SCHEMA_VERSION {
         return Err(io::Error::new(
@@ -736,6 +1073,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
             "execution environments were saved by a newer gwt",
         ));
     }
+    store.sort_accounts();
     Ok(store)
 }
 
@@ -760,6 +1098,30 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
         crate::issue_monitor::durable_atomic_write(&path(), &bytes)?;
     }
     Ok((store, result))
+}
+
+fn model_server_ids() -> io::Result<Vec<String>> {
+    let servers = model_servers::list().map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(servers.into_iter().map(|server| server.id).collect())
+}
+
+/// Every account of this computer in the order of use.
+pub fn account_order(store: &Store) -> Vec<String> {
+    let servers = model_server_ids().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved model servers could not be read");
+        Vec::new()
+    });
+    store.account_order(&servers)
+}
+
+/// Save the order the accounts of this computer are used in.
+pub fn set_account_order(account_ids: &[String]) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_order(account_ids, &model_server_ids()?)?)).map(|_| ())
+}
+
+/// Use an account on this computer, or stop using it.
+pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_used(account_id, on, &model_server_ids()?)?)).map(|_| ())
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -793,6 +1155,12 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
     adopt_default_accounts(&ADOPTABLE_TOOLS)
 }
 
+/// The definitions as the project at `root` uses them: without the sign-ins it
+/// turned off. Nothing is removed from this computer.
+pub fn load_for_project(root: &Path) -> io::Result<Store> {
+    load()?.for_project(root)
+}
+
 /// Discover a native sign-in before registering the isolated account so its
 /// priority does not depend on whether the Accounts view finished loading.
 pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
@@ -802,7 +1170,7 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     let tool = tool_command(tool).expect("supported pool tool");
     if tool == "gh" {
         return Err(io::Error::other(
-            "Enter a fine-grained token in Accounts to add a Copilot account.",
+            "Enter a fine-grained token in Execution environments to add a Copilot sign-in.",
         ));
     }
     adopt_default_accounts(&[&tool])?;
@@ -918,14 +1286,14 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
 /// session (item 78 (3): a change takes effect from the next session).
 ///
 /// A value set on the environment wins. An unset one keeps the candidate's
-/// own value, so an environment nobody edited changes no launch. An automatic
-/// tier chooses its own model, which the environment does not replace.
+/// own value, so an environment nobody edited changes no launch. A model
+/// that the Issue's level chose is not replaced.
 pub fn apply_runtime(
     profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
     runtime: &RuntimeOptions,
-    model_chosen_by_tier: bool,
+    model_is_chosen: bool,
 ) {
-    if !model_chosen_by_tier {
+    if !model_is_chosen {
         if let Some(model) = &runtime.model {
             profile.model = Some(model.clone());
         }
@@ -950,43 +1318,113 @@ pub fn apply_runtime(
     }
 }
 
-/// A launch candidate as its session starts: the agent's fixed traits first
-/// (Issue #7647), then the runtime options of the execution environment it
-/// runs on. The agent's own speed and Runtime win over what that environment
-/// saved (Issue #4777). Definitions that cannot be read
-/// change nothing, so a damaged file never stops a launch.
+/// Why `tool` gives `model` no faster speed within the plan, or `None` when it
+/// does. Claude Code's Fast mode is paid from usage credits even while the plan
+/// has room, and it answers with an older model where the requested one has no
+/// fast version; of the series only Fable has one now.
+pub(crate) fn paid_speed(tool: &str, model: Option<&str>, allowed: bool) -> Option<&'static str> {
+    if tool_command(tool).as_deref() != Some("claude") {
+        return None;
+    }
+    if !allowed {
+        return Some("Fast mode in Claude Code is paid from usage credits, and that is turned off");
+    }
+    (!model.is_some_and(|model| model.to_ascii_lowercase().contains("fable")))
+        .then_some("Claude Code has no Fast mode for the model this work needs")
+}
+
+/// Keep a saved or chosen Fast mode off where [`paid_speed`] forbids it.
+pub(crate) fn hold_paid_speed(
+    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    allowed: bool,
+) {
+    profile.fast_mode &= paid_speed(&profile.agent_id, profile.model.as_deref(), allowed).is_none();
+}
+
+/// A launch candidate as its session starts: the model and reasoning of the
+/// Issue's own level (Issue #9052), then the runtime options of the execution
+/// environment it runs on and the project's own Docker values for it. The
+/// agent's own Runtime wins over what that environment saved (Issue #4777).
+///
+/// The level and reasoning saved on the agent are not read, only its speed. A
+/// model saved on an environment is kept for the user and not read either:
+/// nobody chooses a model.
+/// Work without an Issue starts at the values nobody decided. A candidate that
+/// names no agent keeps its saved model until someone decides the Issue's
+/// level. Definitions that cannot be read change nothing, so a damaged file
+/// never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
-    model_chosen_by_tier: bool,
+    issue_number: Option<u64>,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
-    crate::agent_names::apply_member_traits(prefs, &mut profile);
+    let store = load();
+    let work = prefs.work_to_start(
+        store.as_ref().ok(),
+        issue_number.unwrap_or_default(),
+        Some(&profile.agent_id),
+    );
+    let is_agent = profile.agent_member_id.is_some();
+    let model_is_chosen = is_agent || work.level_decided;
+    if model_is_chosen {
+        profile.model = match model_for(&profile.agent_id, work.level) {
+            RankedModel::Model(model) => Some(model),
+            // Selection skips an environment without the level's model, so only
+            // a list that changed since then ends here, and the launch check
+            // refuses it as stale.
+            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+        };
+    }
+    if is_agent || work.reasoning_decided || work.kind.is_some() {
+        crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
+    }
+    crate::agent_names::apply_member_speed(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
     let own_runtime = member_id
         .and_then(|id| prefs.agent_registry_profiles.get(id))
         .and_then(|core| core.runtime_target);
     let own_speed = prefs.agent_roster.iter().any(|roster| {
         roster.members.iter().any(|member| {
-            Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
+            Some(member.agent_member_id.as_str()) == member_id
+                && prefs.project_crew.traits(member).speed.is_some()
         })
     });
-    match load() {
+    let paid_speed_allowed = store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
+    match store {
         Ok(store) => {
-            if let Some(environment) =
-                environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
+            // Issue #4777: Docker services differ by project, so these come
+            // from the project's own list and not from the environment.
+            let tool = tool_command(&profile.agent_id);
+            let list = prefs
+                .followed_environments(&store)
+                .unwrap_or_else(|| prefs.execution_environments.clone());
+            if let Some((entry, service)) = list
+                .iter()
+                .find(|entry| Some(&entry.tool) == tool.as_ref())
+                .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
+                .and_then(|entry| Some((entry, entry.docker_service.clone()?)))
             {
+                profile.docker_service = Some(service);
+                if let Some(lifecycle) = entry.docker_lifecycle_intent {
+                    profile.docker_lifecycle_intent = lifecycle;
+                }
+            }
+            if let Some(environment) = environment_for_candidate(&store, &list, &profile.agent_id) {
                 let mut runtime = environment.runtime.clone();
                 runtime.fast_mode &= !own_speed;
                 runtime.runtime_target = runtime
                     .runtime_target
                     .map(|environment| own_runtime.unwrap_or(environment));
-                apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
+                apply_runtime(&mut profile, &runtime, model_is_chosen);
             }
         }
         Err(error) => tracing::warn!(
             error = %error,
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
+    }
+    if model_is_chosen {
+        hold_paid_speed(&mut profile, paid_speed_allowed);
     }
     profile
 }
@@ -1016,6 +1454,9 @@ pub fn project_list(
     store: &Store,
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
 ) -> (bool, Vec<crate::issue_monitor::ProjectExecutionEnvironment>) {
+    if let Some(followed) = prefs.followed_environments(store) {
+        return (true, followed);
+    }
     let saved = crate::issue_monitor::normalize_project_execution_environments(
         prefs.execution_environments.clone(),
     );
@@ -1036,6 +1477,7 @@ pub fn project_list(
                 .environment_for_tool(&tool)
                 .map_or_else(|| tool.clone(), |environment| environment.id.clone()),
             tool,
+            ..Default::default()
         })
         .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
         .collect();
@@ -1131,6 +1573,78 @@ pub fn read_tool_settings(tool: &str, home: &Path) -> ToolSettings {
     }
 }
 
+/// A mistake that stops a tool from reading its own settings file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolSettingsProblem {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// What is wrong, without any text of the file: it can hold a key.
+    pub reason: String,
+}
+
+/// The mistake in the settings file of `tool` under `home`, if there is one.
+/// Only files whose format is strict are checked: OpenCode and OpenClaw also
+/// accept comments, so gwt cannot tell a mistake there.
+pub fn read_tool_settings_problem(tool: &str, home: &Path) -> Option<ToolSettingsProblem> {
+    let agent = gwt_agent::resolve_agent_id(tool)?;
+    let path = home.join(match agent {
+        gwt_agent::AgentId::Codex => ".codex/config.toml",
+        gwt_agent::AgentId::ClaudeCode => ".claude/settings.json",
+        gwt_agent::AgentId::Hermes => ".hermes/config.yaml",
+        _ => return None,
+    });
+    let text = match fs::read(&path) {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            return Some(ToolSettingsProblem {
+                path: path.display().to_string(),
+                line: None,
+                reason: "gwt could not open it. Check who may read it.".into(),
+            })
+        }
+    };
+    let (line, reason) = match text.as_deref() {
+        None => (None, "It is not saved as UTF-8 text."),
+        Some(text) => {
+            let text = text.trim_start_matches('\u{feff}');
+            let line = match agent {
+                gwt_agent::AgentId::Codex => text.parse::<toml::Table>().err().map(|error| {
+                    error
+                        .span()
+                        .and_then(|span| text.get(..span.start))
+                        .map(|before| before.matches('\n').count() + 1)
+                }),
+                gwt_agent::AgentId::Hermes => serde_yaml::from_str::<serde_yaml::Value>(text)
+                    .err()
+                    .map(|error| error.location().map(|place| place.line())),
+                // An empty file is no settings at all, not a mistake.
+                _ if text.trim().is_empty() => None,
+                _ => serde_json::from_str::<serde_json::Value>(text)
+                    .err()
+                    .map(|error| Some(error.line())),
+            }?;
+            let reason = match agent {
+                gwt_agent::AgentId::Codex => "It does not follow the TOML format.",
+                gwt_agent::AgentId::Hermes => "It does not follow the YAML format.",
+                _ => "It does not follow the JSON format.",
+            };
+            (line, reason)
+        }
+    };
+    Some(ToolSettingsProblem {
+        path: path.display().to_string(),
+        line,
+        reason: reason.into(),
+    })
+}
+
+/// [`read_tool_settings_problem`] for the signed-in user's home directory.
+pub fn tool_settings_problem(tool: &str) -> Option<ToolSettingsProblem> {
+    read_tool_settings_problem(tool, &home_dir()?)
+}
+
 /// [`read_tool_settings`] for the signed-in user's home directory.
 pub fn tool_settings(tool: &str) -> ToolSettings {
     home_dir().map_or_else(ToolSettings::default, |home| {
@@ -1150,6 +1664,52 @@ mod tests {
         store
     }
 
+    /// runtime-environment-model FR-020: a project uses every sign-in but the
+    /// ones it turned off, and at least one per tool.
+    #[test]
+    fn a_project_does_not_use_the_sign_ins_it_turned_off() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ids = Vec::new();
+        mutate(|store| {
+            store.register_account("codex");
+            ids.push("codex".to_string());
+            ids.push(store.add_pool_account("codex")?.id);
+            Ok(())
+        })
+        .unwrap();
+        let used = |root: &Path| {
+            let store = load_for_project(root).unwrap();
+            store
+                .accounts
+                .iter()
+                .map(|account| account.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(used(&root), ids);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let off = BTreeSet::from([ids[0].clone()]);
+        crate::mutate_issue_monitor_prefs(&path, |prefs| prefs.sign_ins_off = off.clone()).unwrap();
+        assert_eq!(used(&root), ids[1..]);
+        let store = load().unwrap();
+        assert_eq!(store.accounts.len(), 2, "this computer keeps both");
+        assert!(store.sign_in_off_refusal(&ids[1], &off).is_some());
+        assert!(store
+            .sign_in_off_refusal(&ids[1], &BTreeSet::new())
+            .is_none());
+        // A sign-in added later is used without asking.
+        mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
+        assert_eq!(used(&root).len(), 2);
+        // Unless the project takes nothing new.
+        crate::mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.environments_known = Some(ids.iter().cloned().collect());
+        })
+        .unwrap();
+        assert_eq!(used(&root), ids[1..]);
+    }
+
     #[test]
     fn registering_an_account_creates_its_own_environment_once() {
         let mut store = Store::default();
@@ -1163,6 +1723,34 @@ mod tests {
         assert_eq!(environment.via_tool, "claude");
         assert_eq!(store.kind(environment), EnvironmentKind::Set);
         assert_eq!(environment.runtime, RuntimeOptions::default());
+    }
+
+    #[test]
+    fn a_plan_is_offered_only_where_its_provider_allows_it() {
+        let allowed = |tool, via| plan_refusal(tool, via).is_none();
+        for via in ["hermes", "openclaw", "opencode"] {
+            assert!(!allowed("claude", via), "{via}");
+            assert!(allowed("codex", via), "{via}");
+            assert!(!allowed("grok", via), "{via}");
+            assert_eq!(allowed("gh", via), via == "opencode", "{via}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_sign_in_renames_the_environment_only_while_it_is_the_only_one() {
+        let mut store = store_with(&["claude", "codex"]);
+        store.rename_account("claude", "  Work  ").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Work");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
+        assert!(store.rename_account("claude", " ").is_err());
+        assert!(store.rename_account("gone", "x").is_err());
+
+        let mut second = store.account("claude").unwrap().clone();
+        second.id = "claude-2".into();
+        store.accounts.push(second);
+        store.rename_account("claude", "Home").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Home");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
     }
 
     #[test]
@@ -1203,7 +1791,7 @@ mod tests {
     fn refused_pool_tools_leave_the_store_unchanged() {
         let mut store = store_with(&["agy"]);
         let before = store.clone();
-        for tool in ["agy", "qwen", "hermes"] {
+        for tool in ["agy", "qwen", "hermes", "muse", "zcode"] {
             assert!(Store::pool_add_refusal(tool).is_some());
             assert!(store.add_pool_account(tool).is_err());
         }
@@ -1290,6 +1878,167 @@ mod tests {
             .unwrap()
             .pm_environment_ids
             .is_empty());
+    }
+
+    fn with_accounts(store: &mut Store, added: &[(&str, &str)]) {
+        for (id, tool) in added {
+            store.accounts.push(Account {
+                id: id.to_string(),
+                tool: tool.to_string(),
+                name: id.to_string(),
+                credential_home: Some(format!("/accounts/{id}")),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+            });
+        }
+    }
+
+    /// tools-and-accounts FR-020 and AC-015.
+    #[test]
+    fn the_accounts_have_one_order_made_from_the_two_saved_before() {
+        let mut store = store_with(&["claude", "codex", "grok"]);
+        with_accounts(&mut store, &[("claude-2", "claude"), ("codex-2", "codex")]);
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        let servers = ids(&["model-server-1"]);
+        let before = store.clone();
+        assert_eq!(
+            store.account_order(&servers),
+            ids(&[
+                "codex",
+                "codex-2",
+                "claude",
+                "claude-2",
+                "grok",
+                "model-server-1"
+            ])
+        );
+        assert_eq!(store, before, "looking at the order saves nothing");
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
+
+        // Accounts of different tools can stand between each other.
+        let moved = ids(&[
+            "claude-2",
+            "codex",
+            "model-server-1",
+            "claude",
+            "grok",
+            "codex-2",
+        ]);
+        store.set_account_order(&moved, &servers).unwrap();
+        assert_eq!(store.account_order(&servers), moved);
+        assert_eq!(
+            store.pm_environment_ids, before.pm_environment_ids,
+            "what was saved before stays"
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["claude", "codex", "grok"]));
+        assert_eq!(
+            store.accounts_without_extra_charge("claude"),
+            ["claude-2", "claude"]
+        );
+        let content = serde_json::to_string(&store).unwrap();
+        assert_eq!(serde_json::from_str::<Store>(&content).unwrap(), store);
+
+        // One added later comes last, and one deleted leaves no hole.
+        with_accounts(&mut store, &[("grok-2", "grok")]);
+        store.delete_account("codex");
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "claude", "grok", "codex-2", "grok-2"])
+        );
+    }
+
+    #[test]
+    fn the_project_manager_uses_the_accounts_from_the_top_across_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let places = |store: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        assert_eq!(places(&store), ["claude", "claude-2", "codex"]);
+        let moved = ids(&["claude-2", "codex", "claude"]);
+        store.set_account_order(&moved, &[]).unwrap();
+        assert_eq!(places(&store), moved);
+    }
+
+    /// tools-and-accounts FR-021 and AC-016.
+    #[test]
+    fn an_account_that_is_turned_off_starts_nothing_and_keeps_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let servers = ids(&["model-server-1"]);
+        let order = ids(&["codex", "claude", "claude-2", "model-server-1"]);
+        store.set_account_order(&order, &servers).unwrap();
+        let places = |store: &Store| -> Vec<String> {
+            let used = store.used_by(&Default::default());
+            crate::pm_registry::project_manager_places(&used, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+
+        store.set_account_used("claude", false, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude-2"]);
+        assert!(!store.tool_is_off("claude"));
+        store.set_account_used("claude-2", false, &servers).unwrap();
+        assert!(store.tool_is_off("claude") && !store.tool_is_off("codex"));
+        assert_eq!(places(&store), ["codex"]);
+        let last = store.set_account_used("codex", false, &servers);
+        assert!(last.unwrap_err().0.contains("Keep at least one"));
+        store
+            .set_account_used("model-server-1", false, &servers)
+            .unwrap();
+        assert!(store.set_account_used("gone", false, &servers).is_err());
+
+        let content = serde_json::to_string(&store).unwrap();
+        let mut store = serde_json::from_str::<Store>(&content).unwrap();
+        assert_eq!(store.accounts_off.len(), 3);
+        store.set_account_used("claude", true, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude"]);
+        assert_eq!(store.account_order(&servers), order);
+    }
+
+    #[test]
+    fn an_order_that_misses_or_invents_an_account_is_refused() {
+        let mut store = store_with(&["claude", "codex"]);
+        let before = store.clone();
+        for order in [
+            ids(&["codex"]),
+            ids(&["codex", "claude", "gone"]),
+            ids(&["codex", "codex"]),
+            ids(&[]),
+        ] {
+            let refused = store.set_account_order(&order, &[]).unwrap_err();
+            assert!(refused.0.contains("changed meanwhile"), "{refused}");
+        }
+        assert_eq!(store, before);
+    }
+
+    #[test]
+    fn the_screens_of_before_move_the_same_one_order() {
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        store
+            .set_account_order(&ids(&["claude", "codex", "claude-2"]), &[])
+            .unwrap();
+        store.move_pool_account("claude-2", true).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "codex", "claude"])
+        );
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["codex", "claude-2", "claude"])
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
     }
 
     #[test]
@@ -1451,15 +2200,14 @@ mod tests {
         let mut store = store_with(&["claude"]);
         store.register_via("claude", "hermes", None).unwrap();
         let runtime = RuntimeOptions {
-            model: Some("  opus ".into()),
+            model: Some("opus".into()),
             ..RuntimeOptions::default()
         };
 
         let saved = store
-            .update_environment("claude", Some("Work"), Some(runtime.clone()))
+            .update_environment("claude", Some("Work"), Some(RuntimeOptions::default()))
             .expect("the account's own tool is editable");
         assert_eq!(saved.name, "Work");
-        assert_eq!(saved.runtime.model.as_deref(), Some("opus"));
 
         let refusal = store
             .update_environment("claude:hermes", None, Some(runtime))
@@ -1479,6 +2227,7 @@ mod tests {
     #[test]
     fn an_empty_model_means_the_tool_default() {
         let mut store = store_with(&["codex"]);
+        store.environments[0].runtime.model = Some("gpt-5.5".into());
         let runtime = RuntimeOptions {
             model: Some("   ".into()),
             ..RuntimeOptions::default()
@@ -1627,10 +2376,96 @@ mod tests {
         assert_eq!(profile.model.as_deref(), Some("sonnet"));
         assert!(profile.skip_permissions && profile.fast_mode);
 
-        let mut tiered = untouched.clone();
-        apply_runtime(&mut tiered, &runtime, true);
-        assert_eq!(tiered.model.as_deref(), Some("opus"), "the tier chose it");
-        assert!(tiered.skip_permissions && tiered.fast_mode);
+        let mut chosen = untouched.clone();
+        apply_runtime(&mut chosen, &runtime, true);
+        assert_eq!(chosen.model.as_deref(), Some("opus"), "the level chose it");
+        assert!(chosen.skip_permissions && chosen.fast_mode);
+    }
+
+    /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
+    /// Issue's level chooses the model, the reasoning step fits that model,
+    /// and a model saved on the environment earlier changes nothing.
+    #[test]
+    fn an_issue_starts_with_the_model_of_its_level() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            for tool in ["claude", "codex", "grok"] {
+                store.register_account(tool);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let start = |tool: &str, member: Option<&str>, work: serde_json::Value| {
+            let mut prefs = crate::IssueMonitorPrefs::default();
+            if work != serde_json::json!({}) {
+                prefs
+                    .set_issue_work_settings(
+                        42,
+                        serde_json::from_value(work).unwrap(),
+                        crate::issue_monitor::WorkSettingsAuthor::Pm,
+                    )
+                    .unwrap();
+            }
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": tool, "agent_member_id": member, "model": "saved",
+            }))
+            .unwrap();
+            let profile = candidate_as_started(&prefs, candidate, Some(42));
+            (profile.model, profile.reasoning)
+        };
+        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work);
+        let of =
+            |model: &str, reasoning: &str| (Some(model.to_string()), Some(reasoning.to_string()));
+
+        for (level, claude, codex) in [
+            ("level_1", "sonnet", "gpt-6.1-terra"),
+            ("level_2", "opus", "gpt-6.1-sol"),
+            ("level_3", "fable", "gpt-6.3-astra"),
+        ] {
+            for (kind, reasoning) in [("implementation", "medium"), ("design", "high")] {
+                let work = serde_json::json!({"level": level, "kind": kind});
+                assert_eq!(
+                    start("claude", Some("m"), work.clone()),
+                    of(claude, reasoning)
+                );
+                assert_eq!(
+                    start("codex", None, work),
+                    of(codex, reasoning),
+                    "a decided level holds for any candidate"
+                );
+            }
+        }
+        let max = |level: &str| serde_json::json!({"level": level, "reasoning": "max"});
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
+        assert_eq!(
+            started("claude", max("level_1")),
+            of("sonnet", "high"),
+            "the step fits the chosen model, not the saved one"
+        );
+        assert_eq!(
+            started("grok", max("level_1")).0.as_deref(),
+            Some("grok-4.7")
+        );
+        // Never chosen for work it has no model for, so it gets none.
+        assert_eq!(started("grok", max("level_3")).0, None);
+        // Nobody decided: an agent starts at the first values, and a saved
+        // candidate that names no agent starts as it was saved.
+        let nobody = || serde_json::json!({});
+        assert_eq!(started("claude", nobody()), of("opus", "medium"));
+        assert_eq!(
+            start("claude", None, nobody()),
+            (Some("saved".to_string()), None)
+        );
+
+        mutate(|store| {
+            for environment in &mut store.environments {
+                environment.runtime.model = Some("sonnet".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
     }
 
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment
@@ -1665,7 +2500,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::IssueMonitorPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
@@ -1685,26 +2520,34 @@ mod tests {
             .into(),
             ..Default::default()
         };
+        let level_3 = serde_json::from_value(serde_json::json!({"level": "level_3"})).unwrap();
+        prefs
+            .set_issue_work_settings(4777, level_3, crate::WorkSettingsAuthor::Pm)
+            .unwrap();
         let started = |member: &str| {
             let profile = serde_json::from_value(
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
             )
             .unwrap();
-            let started = candidate_as_started(&prefs, profile, false);
+            let started = candidate_as_started(&prefs, profile, None);
             (started.skip_permissions, started.fast_mode)
         };
 
         assert_eq!(started("own"), (true, false), "the agent's speed wins");
-        assert_eq!(started("unset"), (true, true), "earlier launches are kept");
+        assert_eq!(
+            started("unset"),
+            (true, false),
+            "a saved Fast mode is paid, so it waits for the user's word"
+        );
 
         // What the launch really carries, not the profile on the way to it.
-        let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+        let launch = |member: &str, issue: Option<u64>, row_skips: bool| {
             let row = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member,
-                "skip_permissions": tier_row.unwrap_or_default(),
+                "skip_permissions": row_skips,
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, row, tier_row.is_some());
+            let started = candidate_as_started(&prefs, row, issue);
             let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
                 crate::LaunchWizardContext {
                     selected_branch: crate::BranchListEntry {
@@ -1746,31 +2589,29 @@ mod tests {
             assert_eq!(config.linked_issue_number, issue);
             config
         };
-        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
-            launch(member, issue, tier_row)
+        let skips = |member: &str, issue: Option<u64>, row_skips: bool| {
+            launch(member, issue, row_skips)
                 .args
                 .contains(&"--dangerously-skip-permissions".to_string())
         };
-        // `None` is the agent's own profile, `Some` an Auto tier row, which
-        // carries its own permissions.
         for environment_skips in [true, false] {
             mutate(|store| {
                 store.environments[0].runtime.skip_permissions = environment_skips;
                 Ok(())
             })
             .unwrap();
-            for tier_row in [None, Some(true), Some(false)] {
+            for row_skips in [true, false] {
                 for member in ["own", "skips", "unset"] {
                     assert_eq!(
-                        skips(member, None, tier_row),
-                        environment_skips || tier_row == Some(true),
-                        "{member}: {tier_row:?}"
+                        skips(member, None, row_skips),
+                        environment_skips || row_skips,
+                        "{member}: {row_skips:?}"
                     );
                     // issue-auto-improve-monitor FR-029: work on an Issue never
                     // waits at a permission prompt.
                     assert!(
-                        skips(member, Some(4777), tier_row),
-                        "{member}: {tier_row:?}"
+                        skips(member, Some(4777), row_skips),
+                        "{member}: {row_skips:?}"
                     );
                 }
             }
@@ -1779,7 +2620,7 @@ mod tests {
         // Speed holds with and without a linked Issue. What the environment
         // saved earlier reaches only the agent that chose no speed.
         let is_fast = |member: &str, issue: Option<u64>| {
-            let config = launch(member, issue, None);
+            let config = launch(member, issue, false);
             assert_eq!(
                 config.fast_mode,
                 config.args.iter().any(|arg| arg == "--settings"),
@@ -1788,50 +2629,66 @@ mod tests {
             );
             config.fast_mode
         };
-        for environment_is_fast in [true, false] {
+        // Fast mode is paid, so it also needs the user's word, and a model that
+        // has it: Issue 4777 is Level 3, work without an Issue is not.
+        for (environment_is_fast, allowed) in
+            [(true, true), (false, true), (true, false), (false, false)]
+        {
             mutate(|store| {
                 store.environments[0].runtime.fast_mode = environment_is_fast;
+                store.paid_speed_allowed = allowed;
                 Ok(())
             })
             .unwrap();
-            for issue in [None, Some(4777)] {
-                assert!(is_fast("fast", issue), "fast: {issue:?}");
-                assert!(!is_fast("own", issue), "normal: {issue:?}");
-                assert_eq!(is_fast("unset", issue), environment_is_fast);
+            assert_eq!(is_fast("fast", Some(4777)), allowed);
+            assert_eq!(is_fast("unset", Some(4777)), environment_is_fast && allowed);
+            assert!(!is_fast("own", Some(4777)));
+            for member in ["fast", "own", "unset"] {
+                assert!(!is_fast(member, None), "{member}");
             }
         }
     }
 
     /// Issue #4777, runtime-environment-model FR-008: an environment no longer
-    /// takes these two. A value saved earlier can only be cleared.
+    /// takes these three. A value saved earlier can only be cleared.
     #[test]
     fn an_environment_refuses_new_agent_settings_and_can_clear_saved_ones() {
         let mut store = store_with(&["claude"]);
         let on = RuntimeOptions {
+            model: Some("opus".into()),
             skip_permissions: true,
             fast_mode: true,
             ..RuntimeOptions::default()
         };
-        let refusal = store
-            .update_environment("claude", None, Some(on.clone()))
-            .unwrap_err();
-        assert!(refusal.0.contains("each agent"), "{refusal}");
-        // Agents offer Speed only (agent-registry FR-042).
-        assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
-        assert_eq!(
-            store.environment("claude").unwrap().runtime,
-            RuntimeOptions::default()
-        );
+        let model_only = |model: &str| RuntimeOptions {
+            model: Some(model.into()),
+            ..RuntimeOptions::default()
+        };
+        for new in [on.clone(), model_only("opus")] {
+            let refusal = store
+                .update_environment("claude", None, Some(new))
+                .unwrap_err();
+            assert!(refusal.0.contains("choose Model and Speed"), "{refusal}");
+            // Agents offer no Permissions (agent-registry FR-042).
+            assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
+            assert_eq!(
+                store.environment("claude").unwrap().runtime,
+                RuntimeOptions::default()
+            );
+        }
 
         store.environments[0].runtime = on.clone();
-        let with_model = RuntimeOptions {
-            model: Some("opus".into()),
+        store
+            .update_environment("claude", None, Some(model_only("sonnet")))
+            .expect_err("a saved model cannot be replaced");
+        let docker = RuntimeOptions {
+            runtime_target: Some(gwt_agent::LaunchRuntimeTarget::Docker),
             ..on
         };
         let saved = store
-            .update_environment("claude", None, Some(with_model.clone()))
-            .expect("changing the model keeps what was saved");
-        assert_eq!(saved.runtime, with_model);
+            .update_environment("claude", None, Some(docker.clone()))
+            .expect("changing where it runs keeps what was saved");
+        assert_eq!(saved.runtime, docker);
         let cleared = store
             .update_environment("claude", None, Some(RuntimeOptions::default()))
             .unwrap();
@@ -1871,36 +2728,34 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let started = |member: &str, saved: &str, in_auto: bool| {
+        let started = |member: &str, saved: &str| {
             let candidate = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member, "runtime_target": saved,
                 "docker_service": "app", "windows_shell": "command_prompt",
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, candidate, in_auto);
+            let started = candidate_as_started(&prefs, candidate, None);
             assert_eq!(started.docker_service.as_deref(), Some("app"));
             (started.runtime_target, started.windows_shell)
         };
 
-        for in_auto in [false, true] {
-            save(serde_json::json!({}));
-            assert_eq!(
-                started("unset", "Docker", in_auto),
-                (Docker, Some(CommandPrompt)),
-                "nothing set on the environment"
-            );
-            save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
-            assert_eq!(
-                started("unset", "Host", in_auto),
-                (Docker, Some(PowerShell7)),
-                "the environment decides"
-            );
-            assert_eq!(
-                started("own", "Host", in_auto).0,
-                Host,
-                "the agent's own Runtime wins"
-            );
-        }
+        save(serde_json::json!({}));
+        assert_eq!(
+            started("unset", "Docker"),
+            (Docker, Some(CommandPrompt)),
+            "nothing set on the environment"
+        );
+        save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
+        assert_eq!(
+            started("unset", "Host"),
+            (Docker, Some(PowerShell7)),
+            "the environment decides"
+        );
+        assert_eq!(
+            started("own", "Host").0,
+            Host,
+            "the agent's own Runtime wins"
+        );
     }
 
     /// Issue #4777: a tool that reads its own settings still runs where gwt
@@ -1975,6 +2830,7 @@ mod tests {
         let list = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "gone".into(),
             tool: "hermes".into(),
+            ..Default::default()
         }];
 
         let unsaved = environment_for_candidate(&store, &[], "Hermes Agent").unwrap();
@@ -1990,6 +2846,42 @@ mod tests {
             "claude"
         );
         assert!(environment_for_candidate(&store, &[], "codex").is_none());
+    }
+
+    /// launch-profile-candidate-pool FR-4153: the file, the line and what is
+    /// wrong are named, and never what the file says.
+    #[test]
+    fn a_mistake_in_a_tools_settings_file_is_named_without_its_text() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = home.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let problem = |tool: &str| read_tool_settings_problem(tool, home.path());
+        assert_eq!(problem("codex"), None, "no file is no mistake");
+        write(".codex/config.toml", "model = \"x\"\n");
+        write(".claude/settings.json", "{}");
+        write(".hermes/config.yaml", "model:\n  default: x\n");
+        for tool in ["codex", "claude", "hermes", "opencode"] {
+            assert_eq!(problem(tool), None, "{tool}");
+        }
+        write(".codex/config.toml", "model = \"x\"\nkey = secret-value\n");
+        write(".claude/settings.json", "{\n\"a\": 1,\n}");
+        write(".hermes/config.yaml", "model: x\nkey: [secret-value\n");
+        for (tool, file) in [
+            ("codex", ".codex/config.toml"),
+            ("claude", ".claude/settings.json"),
+            ("hermes", ".hermes/config.yaml"),
+        ] {
+            let found = problem(tool).expect(tool);
+            assert!(found.path.ends_with(file), "{found:?}");
+            assert!(found.line.is_some_and(|line| line >= 2), "{found:?}");
+            assert!(!found.reason.contains("secret-value"));
+        }
+        assert_eq!(problem("codex").unwrap().line, Some(2));
+        write(".claude/settings.json", "\n");
+        assert_eq!(problem("claude"), None);
     }
 
     #[test]
@@ -2077,6 +2969,7 @@ mod tests {
         prefs.execution_environments = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "claude".into(),
             tool: "claude".into(),
+            ..Default::default()
         }];
         assert_eq!(ids(&prefs), (true, vec!["claude".to_string()]));
     }

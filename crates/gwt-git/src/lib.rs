@@ -9,6 +9,7 @@ pub mod branch_protection;
 pub mod commit;
 pub mod diff;
 pub mod gh_rest;
+pub mod integration_base;
 pub mod issue;
 pub mod merge_conflict;
 mod merge_verdict_cache;
@@ -19,16 +20,20 @@ pub mod pr_status;
 pub mod refs;
 pub mod release_status;
 pub mod repository;
+pub mod repository_writers;
 pub mod worktree;
 mod worktree_inventory;
 
 pub use branch::{
-    delete_local_branch, detect_cleanable_target, detect_cleanable_target_with_remote_names,
+    delete_local_branch_at, detect_cleanable_target, detect_cleanable_target_with_remote_names,
     git_divergence, is_branch_merged_into, is_protected_branch, list_gone_branches,
-    list_remote_names, Branch, DivergenceInfo, MergeTarget, MergeTargetRef,
+    list_remote_names, Branch, BranchDeletion, DivergenceInfo, MergeTarget, MergeTargetRef,
 };
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};
+pub use integration_base::{
+    integration_base_branch, integration_base_ref, known_integration_base_branch,
+};
 pub use issue::{Issue, IssueCache};
 pub use merge_conflict::{
     measure_pr_conflict, remote_tracking_ref, PrConflictReport, CONFLICT_FILE_LIST_CAP,

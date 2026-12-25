@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, path::Path};
 
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -152,7 +152,7 @@ pub(super) fn run<E: CliEnv>(
                 if !panes_observed { return Err("orphan termination requires a complete current pane observation".into()); }
                 terminate_orphan(row, target)
             } else {
-                Err("Monitor-only rows have no process or pane to close; use issue.monitor lifecycle operations".into())
+                Err("Monitor-only rows have no process or pane to close; use the scheduler lifecycle operations".into())
             }
         })();
         match result {
@@ -461,7 +461,7 @@ fn terminate_orphan_process_tree(row: &Value, target: &FleetTarget) -> Result<Va
 }
 
 fn config_error(message: impl Into<String>) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(message.into()))
+    SpecOpsError::Operation(message.into())
 }
 
 #[cfg(test)]
@@ -663,7 +663,6 @@ fn main() {
                     crate::issue_monitor::IssueMonitorLaunchConfirmation {
                         window_id: "old-window".into(),
                         claim_id: Some("new-claim".into()),
-                        tier: None,
                         delivery_id: None,
                         confirmed_at: "2026-10-23T00:00:00Z".into(),
                     },

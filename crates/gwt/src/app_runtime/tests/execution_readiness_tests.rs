@@ -1413,6 +1413,9 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
             control_budget,
             |_| {},
         );
+        // Compare the committed prefs, not the file: the file is a mirror that a
+        // commit publishes after the Agent registry, so its bytes may still be
+        // the previous ones once the commit is observable.
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
         let id = fixture.captured.id.clone();
         let incarnation = fixture.captured.incarnation;
@@ -1460,12 +1463,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .block_on(fixture.owner.probe(&id, incarnation))
                     .unwrap();
                 assert!(current.monitor_startup_at.is_none());
-                let before = fs::read(&prefs_path).unwrap();
+                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(fs::read(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
                 assert!(current.pty.try_wait().unwrap().is_none());
             } else {
                 fixture
@@ -1489,12 +1492,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     raw,
                     super::pane_control_tests::control_launch_config(root, 2360),
                 );
-                let before = fs::read(&prefs_path).unwrap();
+                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(fs::read(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
                 let current = fixture
                     .executor
                     .block_on(fixture.owner.probe(&id, successor.incarnation))
@@ -1656,13 +1659,32 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
         drop(holder);
         drop(held_prefs_budget);
         if deferred {
-            fixture
-                .executor
-                .block_on(fixture.owner.command(OwnerCommand::Close {
-                    id: id.clone(),
-                    incarnation,
-                }))
-                .unwrap();
+            // The finite control budget exists for the refusal above. Under load
+            // the same budget can expire before this Close is acknowledged, and
+            // that outcome is unknown, not refused: replay it as production does.
+            let replays = gwt_core::deadline_budget::HANG_GUARD
+                .div_duration_f64(control_budget)
+                .ceil() as usize;
+            let mut unknown = Vec::new();
+            for _ in 0..replays {
+                match fixture
+                    .executor
+                    .block_on(fixture.owner.command(OwnerCommand::Close {
+                        id: id.clone(),
+                        incarnation,
+                    })) {
+                    Ok(_) => {
+                        unknown.clear();
+                        break;
+                    }
+                    Err(error) if error.contains("publish ack timeout") => unknown.push(error),
+                    Err(error) => panic!("{failure}: replayed Close was refused: {error}"),
+                }
+            }
+            assert!(
+                unknown.is_empty(),
+                "{failure}: Close was never acknowledged: {unknown:?}"
+            );
         }
         let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
         assert!(
@@ -1787,9 +1809,10 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 .unwrap();
             let mut retry = owner_monitor_read(root, 2359);
             retry.synchronize_agent_issue_schedule(root).unwrap();
-            assert!(
-                retry.agent_schedule_launch_exclusion(2359).is_none(),
-                "the retired startup must leave the Issue schedulable"
+            assert_eq!(
+                retry.agent_schedule_launch_exclusion(2359),
+                None,
+                "a startup fault is no work failure, so the queued Issue starts again without a new decision"
             );
             let retry_at = retry
                 .autonomous_record(2359)
@@ -3478,15 +3501,21 @@ fn fresh_execution_generic_close_preserves_activated_or_replaced_candidate() {
 
 #[test]
 fn automatic_resume_successor_created_installs_active_authority_before_pty_spawn() {
-    automatic_resume_capability_install(false);
+    automatic_resume_capability_install(false, false);
+}
+
+/// FR-004 of SPEC core/agent-interruption-lifecycle.
+#[test]
+fn only_an_automatic_restore_keeps_the_interruption_count() {
+    automatic_resume_capability_install(false, true);
 }
 
 #[test]
 fn automatic_resume_capability_install_failure_reaches_unbound_pty() {
-    automatic_resume_capability_install(true);
+    automatic_resume_capability_install(true, false);
 }
 
-fn automatic_resume_capability_install(fail_install: bool) {
+fn automatic_resume_capability_install(fail_install: bool, restored: bool) {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3558,6 +3587,7 @@ fn automatic_resume_capability_install(fail_install: bool) {
     let mut source = gwt_agent::Session::load(&path).unwrap();
     let native_id = uuid::Uuid::new_v4().to_string();
     source.agent_session_id = Some(native_id.clone());
+    source.consecutive_interruptions = 1;
     source.save(&sessions).unwrap();
     let rollouts = codex_home.join("sessions");
     fs::create_dir_all(&rollouts).unwrap();
@@ -3581,6 +3611,10 @@ fn automatic_resume_capability_install(fail_install: bool) {
         "this is the Automatic continuation intent of an explicit Resume, not a startup restore"
     );
     assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    let config = gwt_agent::LaunchConfig {
+        automatic_restore: restored,
+        ..config
+    };
     let executor = tokio::runtime::Runtime::new().unwrap();
     executor.block_on(async {
         let checkpoint = owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall).await.unwrap();
@@ -3595,7 +3629,14 @@ fn automatic_resume_capability_install(fail_install: bool) {
         assert!(captured.pty.is_none(), "authority must be installed before any physical child exists");
         assert!(owner.probe(&target_id, captured.incarnation).await.is_err());
         let successor = captured.session.as_ref().expect("actual persisted resume Session");
+        assert_eq!(successor.consecutive_interruptions, u8::from(restored));
         let grant = captured.grant.as_ref().expect("actual owner-issued resume capability");
+        if restored {
+            checkpoint.release();
+            // Only the restore command carries the source this would retire.
+            assert!(launch.await.unwrap().is_err());
+            return;
+        }
         if fail_install {
             assert_ne!(successor.id, source_id);
             assert!(successor.execution_binding.is_none());
@@ -3882,6 +3923,7 @@ fn production_codex_health_failure_runs_once_before_managed_asset_or_session_mut
         "canonical health must be the only Codex version invocation",
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline A lower bound on the real probe; load only lengthens it.
         elapsed >= gwt_agent::DIRECT_RUNNER_PROBE_TIMEOUT - std::time::Duration::from_secs(1),
         "production launch must not return before the canonical probe deadline: {elapsed:?}",
     );

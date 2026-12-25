@@ -537,8 +537,13 @@ impl IssueMonitorState {
     /// Match the seats that could be waiting for a restore against their saved
     /// evidence. This reads files, so it runs before the prefs lock is taken
     /// and the judgement below only consumes the result. Only windows the
-    /// current canvas lacks are read.
+    /// current canvas lacks are read. The same pass notes whether the host that
+    /// published the canvas is still there.
     pub fn observe_restore_candidates(&mut self, root: &Path) {
+        self.window_snapshot_host_ended =
+            self.window_snapshot_host.is_some_and(|(pid, identity)| {
+                crate::process::host_process_start_time(pid) != Some(identity)
+            });
         let Some(snapshot) = self.window_snapshot.as_ref() else {
             self.restore_candidates.clear();
             return;
@@ -1105,8 +1110,11 @@ mod tests {
             self.restore_into(false)
         }
 
-        fn restore_into(&self, worktree_reserved: bool) -> Option<String> {
-            let mut restore = crate::project_runtime::installation::OwnerSavedSessionRestore {
+        fn owner_restore(
+            &self,
+            worktree_reserved: bool,
+        ) -> crate::project_runtime::installation::OwnerSavedSessionRestore {
+            crate::project_runtime::installation::OwnerSavedSessionRestore {
                 request: serde_json::Value::Null,
                 source: gwt_agent::Session::load(&self.sessions.join(format!("{SESSION}.toml")))
                     .unwrap(),
@@ -1125,7 +1133,11 @@ mod tests {
                 member_reservation: None,
                 pm_prior_assignment: None,
                 refusal: None,
-            };
+            }
+        }
+
+        fn restore_into(&self, worktree_reserved: bool) -> Option<String> {
+            let mut restore = self.owner_restore(worktree_reserved);
             let mut config =
                 gwt_agent::AgentLaunchBuilder::new(self.session.agent_id.clone()).build();
             let result = crate::project_runtime::installation::prepare_owner_saved_session_restore(
@@ -1173,6 +1185,103 @@ mod tests {
         );
         fixture.save_monitor();
         assert_eq!(fixture.restore(), None);
+    }
+
+    /// A normal quit ends the seats and then the host, while gwtd keeps
+    /// scanning. The canvas that host left behind says nothing about the seat,
+    /// so the row stays for the host that restores it.
+    #[test]
+    fn the_last_canvas_of_an_ended_host_requeues_nothing() {
+        for stopped_pane_shown in [true, false] {
+            let mut fixture = Fixture::new();
+            fixture.replace_host(-1500);
+            let windows = stopped_pane_shown
+                .then(|| fixture.pane(WindowState::Stopped))
+                .into_iter()
+                .collect::<Vec<_>>();
+            let last_canvas = fixture.at(0);
+            fixture.show_canvas(&last_canvas, windows);
+            // The host process is gone from here on.
+            fixture.host = None;
+            for offset_secs in [5, 130, 310, 590, 1200] {
+                let now = fixture.at(offset_secs);
+                let settlements = refresh_issue_monitor_execution_observations(
+                    &mut fixture.monitor,
+                    &fixture.root,
+                );
+                let expired = fixture.monitor.expire_stale_unbound_launches(&now);
+                let idle = fixture.monitor.reconcile_idle_windows(&settlements, &now);
+                assert!(
+                    expired.is_empty() && idle.requeued.is_empty() && idle.released.is_empty(),
+                    "{offset_secs}s after the quit (pane shown: {stopped_pane_shown}): \
+                     {expired:?} {idle:?}"
+                );
+                assert!(fixture.monitor.launched_windows.contains_key(&ISSUE));
+            }
+
+            // The next host finds the row and keeps it until its restore.
+            fixture.host_pid = std::process::id();
+            fixture.host = Some(Fixture::host_started_at(
+                std::process::id(),
+                fixture.start + 1300,
+            ));
+            assert!(fixture.waits_at(1380));
+        }
+    }
+
+    /// Issue #8623: a conversation its account may not continue is refused the
+    /// same way every time, so the PM must not wait for a retry of it.
+    #[test]
+    fn an_account_refusal_is_final_and_other_failures_are_retried() {
+        let mut session = gwt_agent::Session::new("/repo", "", gwt_agent::AgentId::ClaudeCode);
+        let missing = crate::account_switch::claude_conversation_resumable(&session).unwrap_err();
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude-default".into(),
+            env_key: crate::account_homes::home_env_key("claude").unwrap().into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        let unconfirmed =
+            crate::account_switch::claude_conversation_resumable(&session).unwrap_err();
+        assert_ne!(missing, unconfirmed);
+        for (detail, retryable) in [
+            (missing, false),
+            (unconfirmed, false),
+            ("the agent could not be started", true),
+        ] {
+            let fixture = Fixture::new();
+            let mut restore = fixture.owner_restore(false);
+            assert_eq!(
+                restore.outcome(detail)["restore_refusal"]["retryable"],
+                retryable,
+                "{detail}"
+            );
+            crate::project_runtime::installation::finish_owner_restore_failure(
+                &fixture.root,
+                &fixture.sessions,
+                &mut restore,
+                detail,
+            )
+            .unwrap();
+            assert_eq!(restore.refusal.unwrap().retryable, retryable, "{detail}");
+        }
+    }
+
+    /// AC-018 of SPEC core/agent-interruption-lifecycle.
+    #[test]
+    fn only_a_second_interruption_in_a_row_stops_the_automatic_restore() {
+        for (count, refusal) in [(1, None), (2, Some("interrupted_repeatedly"))] {
+            let mut fixture = Fixture::new();
+            assert!(fixture.tick(80).is_empty());
+            fixture.save_monitor();
+            gwt_agent::update_session(&fixture.sessions, SESSION, |session| {
+                session.consecutive_interruptions = count - 1;
+                session.record_interruption();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fixture.restore().as_deref(), refusal);
+        }
     }
 
     #[test]

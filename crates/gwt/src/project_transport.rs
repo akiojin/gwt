@@ -63,6 +63,8 @@ pub enum DispatchTarget {
 #[derive(Debug, Clone)]
 pub enum KnowledgeWireMetadata {
     SemanticRetry(crate::KnowledgeSemanticRetry),
+    /// The search completed without its semantic rows and no retry helps.
+    SemanticUnavailable,
     NonSemanticError,
 }
 
@@ -86,6 +88,10 @@ pub struct OutboundEvent {
     /// serialized at). Never serialized; the client queue uses it to skip
     /// streamed chunks that a queued snapshot already contains.
     pub terminal_stream_seq: Option<u64>,
+    /// The Project whose pane a terminal event sent to one client shows. Set
+    /// by the runtime that owns the pane; never serialized or inferred from
+    /// the client. A mobile client accepts no terminal event without it.
+    pub terminal_project: Option<gwt_core::repo_hash::ProjectKey>,
     /// Error provenance only; never serialized or inferred from dispatch targets.
     pub error_origin: Option<crate::error_report::ErrorOrigin>,
     /// First cache response timing across the GUI dispatch queue; never serialized.
@@ -99,6 +105,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -127,6 +134,9 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettings { .. }
                     | BackendEvent::SystemSettingsUpdated { .. }
                     | BackendEvent::SystemSettingsError { .. }
+                    | BackendEvent::MachineSettings { .. }
+                    | BackendEvent::SetupChecks { .. }
+                    | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
                     | BackendEvent::AutostartError { .. }
                     | BackendEvent::SupportedAgentList { .. }
@@ -147,6 +157,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -169,6 +180,7 @@ impl OutboundEvent {
             },
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: Some(crate::error_report::ErrorOrigin::Host),
             knowledge_load_timing: None,
         }
@@ -187,6 +199,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -197,6 +210,30 @@ impl OutboundEvent {
         event: BackendEvent,
         semantic_retry: Option<crate::KnowledgeSemanticRetry>,
     ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+        )
+    }
+
+    /// A search completion that says its semantic rows are missing for good.
+    pub fn reply_with_knowledge_semantic_unavailable(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+    ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            Some(KnowledgeWireMetadata::SemanticUnavailable),
+        )
+    }
+
+    fn reply_with_knowledge_search(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+        knowledge_wire_metadata: Option<KnowledgeWireMetadata>,
+    ) -> Self {
         assert!(
             matches!(event, BackendEvent::KnowledgeSearchResults { .. }),
             "knowledge semantic retry metadata requires KnowledgeSearchResults"
@@ -204,8 +241,9 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::Client(client_id.into()),
             event,
-            knowledge_wire_metadata: semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+            knowledge_wire_metadata,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -231,9 +269,16 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: Some(KnowledgeWireMetadata::NonSemanticError),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
+    }
+
+    /// Name the Project that owns the pane of a terminal event.
+    pub fn with_terminal_project(mut self, project: gwt_core::repo_hash::ProjectKey) -> Self {
+        self.terminal_project = Some(project);
+        self
     }
 
     /// Attach the pane stream position of a `terminal_output` /
@@ -276,12 +321,18 @@ impl TransportState {
     pub fn send_mobile_input(&self, request: Arc<crate::mobile_connection::MobileInputRequest>) {
         self.send(TransportEvent::MobileInput(request));
     }
+
+    /// Host-only: ask the runtime to project one mobile client's Project.
+    pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
+        self.send(TransportEvent::MobileResync(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
         client_id: String,
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
+    MobileResync(crate::mobile_transport::MobileResync),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -612,13 +663,15 @@ fn prepare_outbound_with_payload(
 fn terminal_source_project(
     outbound: &OutboundEvent,
 ) -> Option<Arc<gwt_core::repo_hash::ProjectKey>> {
-    match (&outbound.target, &outbound.event) {
-        (
-            DispatchTarget::Project(project),
-            BackendEvent::TerminalOutput { .. }
-            | BackendEvent::TerminalSnapshot { .. }
-            | BackendEvent::TerminalPreview { .. },
-        ) => Some(Arc::new(project.clone())),
+    let project = match &outbound.target {
+        DispatchTarget::Project(project) => Some(project),
+        DispatchTarget::Client(_) => outbound.terminal_project.as_ref(),
+        _ => None,
+    };
+    match &outbound.event {
+        BackendEvent::TerminalOutput { .. }
+        | BackendEvent::TerminalSnapshot { .. }
+        | BackendEvent::TerminalPreview { .. } => project.cloned().map(Arc::new),
         _ => None,
     }
 }
@@ -653,6 +706,18 @@ pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
             object.insert(
                 "semantic_retry".to_string(),
                 serde_json::to_value(semantic_retry).expect("knowledge semantic retry value"),
+            );
+        }
+        KnowledgeWireMetadata::SemanticUnavailable => {
+            if !matches!(
+                outbound.event,
+                crate::BackendEvent::KnowledgeSearchResults { .. }
+            ) {
+                return prepared;
+            }
+            object.insert(
+                "semantic_unavailable".to_string(),
+                serde_json::Value::Bool(true),
             );
         }
         KnowledgeWireMetadata::NonSemanticError => {
@@ -738,6 +803,8 @@ pub enum DrainStep<Payload = String> {
     Message {
         payload: Payload,
         kind: &'static str,
+        /// What the message replaces an older one of, when it replaces any.
+        target: Option<String>,
         /// Host-supplied Project of a Project-targeted terminal event. Consumers
         /// still check the payload and current client authorization.
         source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
@@ -755,11 +822,13 @@ impl DrainStep<Arc<str>> {
             Self::Message {
                 payload,
                 kind,
+                target,
                 source_project,
                 repair_panes,
             } => DrainStep::Message {
                 payload: payload.to_string(),
                 kind,
+                target,
                 source_project,
                 repair_panes,
             },
@@ -780,6 +849,7 @@ pub struct ClientQueue {
     input_close_requested: std::sync::atomic::AtomicBool,
     native_input_permits:
         Mutex<Vec<std::sync::Weak<crate::mobile_input_permit::NativeInputPermit>>>,
+    sent: crate::perf::developer::SentLedger,
 }
 
 impl Default for ClientQueue {
@@ -790,6 +860,7 @@ impl Default for ClientQueue {
             input_liveness: std::sync::RwLock::new(true),
             input_close_requested: std::sync::atomic::AtomicBool::new(false),
             native_input_permits: Mutex::default(),
+            sent: Default::default(),
         }
     }
 }
@@ -1023,6 +1094,17 @@ impl ClientQueue {
         self.try_next_shared().map(DrainStep::into_owned)
     }
 
+    /// For Developer Mode, just before a taken message goes to the socket.
+    fn record_sent(
+        &self,
+        kind: &'static str,
+        target: Option<&str>,
+        content: &str,
+        wire_bytes: usize,
+    ) {
+        crate::perf::developer::record_sent(&self.sent, kind, target, content, wire_bytes);
+    }
+
     fn try_next_shared(&self) -> Option<DrainStep<Arc<str>>> {
         let mut state = self
             .state
@@ -1041,10 +1123,12 @@ impl ClientQueue {
         // Materialization can encode a large patch or wait for another
         // client's shared encoding. Never hold the producer's queue mutex.
         drop(state);
+        let payload = Arc::clone(entry.payload.serialized());
         Some(DrainStep::Message {
-            payload: Arc::clone(entry.payload.serialized()),
+            payload,
             source_project: entry.source_project,
             kind: entry.kind,
+            target: entry.coalesce_key,
             repair_panes,
         })
     }
@@ -1180,10 +1264,16 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
+/// The terminal size a browser of the Project gave each pane last. A mobile
+/// client cannot size a terminal, so it draws at this one.
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
+const MAX_PANE_GRIDS: usize = 1024;
+
 #[derive(Clone, Default)]
 pub struct ClientHub {
     clients: Arc<Mutex<HashMap<String, ClientRegistration>>>,
     browser_generation: Arc<AtomicU64>,
+    pane_grids: Arc<Mutex<PaneGrids>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1192,6 +1282,9 @@ pub struct ClientHub {
 struct ClientRegistration {
     queue: Arc<ClientQueue>,
     receives_broadcasts: bool,
+    /// A page a person can look at. A PM operation hears the same broadcasts
+    /// but never counts as someone being there.
+    browser: bool,
     scope: ClientScope,
 }
 
@@ -1301,7 +1394,41 @@ impl ClientHub {
     }
 
     pub fn register_scoped(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, true, scope)
+        self.register_with_broadcasts(client_id, true, true, scope)
+    }
+
+    /// A connection for one PM operation (Issue #7518): it is answered like a
+    /// browser of that scope without being one.
+    pub fn register_operation(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
+        self.register_with_broadcasts(client_id, true, false, scope)
+    }
+
+    /// Remember the size a Project browser sent for one of its panes.
+    pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return;
+        };
+        let mut grids = self
+            .pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Closed panes leave entries behind; a lost one only means the default.
+        if grids.len() >= MAX_PANE_GRIDS {
+            grids.clear();
+        }
+        grids.insert((project, pane.to_owned()), (cols, rows));
+    }
+
+    pub fn pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+    ) -> Option<(u16, u16)> {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .copied()
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {
@@ -1319,7 +1446,7 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, client)| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
             .map(|(id, _)| id.clone())
@@ -1332,23 +1459,24 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .any(|client| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
     }
 
     fn register_pane(&self, client_id: String) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, false, ClientScope::Hub)
+        self.register_with_broadcasts(client_id, false, false, ClientScope::Hub)
     }
 
     fn register_with_broadcasts(
         &self,
         client_id: String,
         receives_broadcasts: bool,
+        browser: bool,
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
-        if receives_broadcasts {
+        if browser {
             self.browser_generation.fetch_add(1, Ordering::Relaxed);
         }
         let previous = self
@@ -1360,6 +1488,7 @@ impl ClientHub {
                 ClientRegistration {
                     queue: queue.clone(),
                     receives_broadcasts,
+                    browser,
                     scope,
                 },
             );
@@ -1406,8 +1535,24 @@ impl ClientHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-            .any(|client| client.receives_broadcasts);
+            .any(|client| client.browser);
         (self.browser_generation.load(Ordering::Relaxed), connected)
+    }
+
+    /// The Hub and each project that a browser window shows now, once each.
+    pub fn browser_scopes(&self) -> Vec<ClientScope> {
+        let mut scopes = Vec::new();
+        for client in self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            if client.receives_broadcasts && !scopes.contains(&client.scope) {
+                scopes.push(client.scope.clone());
+            }
+        }
+        scopes
     }
 
     /// SPEC-3107: lightweight queue pressure snapshot for runtime health.
@@ -3168,7 +3313,7 @@ async fn client_session_with_scope(
             }
             step = outbound.next_shared() => {
                 match step {
-                    DrainStep::Message { payload, kind, repair_panes, .. } => {
+                    DrainStep::Message { payload, kind, target, repair_panes, .. } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
@@ -3186,6 +3331,8 @@ async fn client_session_with_scope(
                             let Some((seq, delta)) = splices.prepare(channel, &payload) else {
                                 break;
                             };
+                            let wire_bytes = delta.as_ref().map_or(payload.len(), |delta| delta.len());
+                            outbound.record_sent(kind, target.as_deref(), &payload, wire_bytes);
                             let message = match delta {
                                 Some(delta) => Message::Binary(delta.into()),
                                 None => Message::Text(payload.to_string().into()),
@@ -3195,6 +3342,7 @@ async fn client_session_with_scope(
                             let Some(payload) = scope.filter_outbound(payload.to_string()) else {
                                 continue;
                             };
+                            outbound.record_sent(kind, target.as_deref(), &payload, payload.len());
                             let name_result = if pending_names.is_empty() { None } else {
                                 pane_name_correlation(&payload, "pane_name_result")
                             };
@@ -3812,9 +3960,8 @@ mod tests {
             ClientScope::Project(ProjectKey::parse("fedcba9876543210").unwrap()),
         );
         assert_eq!(clients.project_browser_client_ids(&key), ["a"]);
-        assert!(clients.has_project_browser_clients(&key));
         clients.unregister("a");
-        assert!(!clients.has_project_browser_clients(&key));
+        assert!(clients.project_browser_client_ids(&key).is_empty());
     }
     #[tokio::test]
     async fn project_projection_splices_are_opt_in_with_independent_text_bases() {
@@ -3860,6 +4007,11 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+        // SPEC developer-mode AC-002: recording changes nothing in what arrives,
+        // and every record has the size that went over the wire.
+        crate::perf::developer::start_capture(crate::perf::developer::CaptureScope::Sent, 60)
+            .unwrap();
+        let mut arrived = Vec::new();
         for mode in ["text", "1", "2", "2"] {
             let (mut socket, _) =
                 tokio_tungstenite::connect_async(format!("ws://{address}/{mode}"))
@@ -3903,6 +4055,7 @@ mod tests {
                         .unwrap()
                         .unwrap()
                         .unwrap();
+                    arrived.push(received.len() as u64);
                     if mode != "text" && seq == 2 {
                         let WireMessage::Binary(bytes) = received else {
                             panic!("expected splice frame");
@@ -3924,9 +4077,12 @@ mod tests {
                     roster: crate::AgentRosterView {
                         tuning_choices: None,
                         project_key: project_a().to_string(),
+                        project_name: "project".into(),
+                        repository: None,
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
+                        project_crew: None,
                         capacity: 0,
                         total_enabled: 0,
                         recommended_capacity: None,
@@ -3935,6 +4091,7 @@ mod tests {
                             name: "日本語🫧".repeat(64),
                             kind: "implementation".into(),
                             issue_numbers: vec![42],
+                            other_repository_issue_numbers: Vec::new(),
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
@@ -3953,6 +4110,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 if mode == "2" && seq == 2 {
                     let WireMessage::Binary(bytes) = received else {
                         panic!("expected a v2 roster splice");
@@ -3983,11 +4141,17 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 assert!(matches!(received, WireMessage::Text(text) if text.as_str() == raw_usage));
             }
             socket.close(None).await.unwrap();
         }
         server.abort();
+        let recorded: Vec<_> = crate::perf::developer::stop_and_list()
+            .into_iter()
+            .filter_map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(recorded, arrived);
     }
 
     fn project_a() -> ProjectKey {
@@ -3999,6 +4163,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -5211,7 +5376,7 @@ mod tests {
     // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
     // mutates a model the UI never re-reads must survive a lossy flood.
     // Dropping one left the surface waiting until the next reconnect.
-    const REQUEST_TERMINAL_RESPONSES: [&str; 14] = [
+    const REQUEST_TERMINAL_RESPONSES: [&str; 16] = [
         "branch_cleanup_result",
         "clone_project_done",
         "clone_project_parent_selected",
@@ -5224,6 +5389,8 @@ mod tests {
         "system_settings_updated",
         "ui_trace_saved",
         "hook_doctor",
+        "bug_report",
+        "developer_mode",
         "orphan_daemon_result",
         "project_closed",
     ];
@@ -5712,6 +5879,37 @@ mod tests {
     }
 
     #[test]
+    fn a_search_without_its_semantic_rows_says_so_on_the_wire() {
+        let hub = ClientHub::default();
+        let queue = hub.register("knowledge-client".to_string());
+        hub.dispatch(vec![
+            OutboundEvent::reply_with_knowledge_semantic_unavailable(
+                "knowledge-client",
+                knowledge_search_results(),
+            ),
+            OutboundEvent::reply_with_knowledge_semantic_retry(
+                "knowledge-client",
+                knowledge_search_results(),
+                None,
+            ),
+        ]);
+
+        let (payloads, _) = drain_all(&queue);
+        let values: Vec<serde_json::Value> = payloads
+            .iter()
+            .map(|payload| serde_json::from_str(payload).expect("knowledge search wire payload"))
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0]["semantic_unavailable"], true);
+        assert!(values[0].get("semantic_retry").is_none(), "{}", values[0]);
+        assert!(
+            values[1].get("semantic_unavailable").is_none(),
+            "a complete search says nothing: {}",
+            values[1]
+        );
+    }
+
+    #[test]
     fn outbound_marks_correlated_nonsemantic_knowledge_errors_on_the_private_wire() {
         let outbound = OutboundEvent::reply_with_nonsemantic_knowledge_error(
             "knowledge-client",
@@ -5928,6 +6126,7 @@ mod tests {
                 semantic_retry_directive(),
             )),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         };
@@ -6980,6 +7179,7 @@ mod tests {
                     event: lossless_error("scope"),
                     knowledge_wire_metadata: None,
                     terminal_stream_seq: None,
+                    terminal_project: None,
                     error_origin: None,
                     knowledge_load_timing: None,
                 },

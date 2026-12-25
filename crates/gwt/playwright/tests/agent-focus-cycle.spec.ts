@@ -23,6 +23,37 @@ test.describe("Agent-prioritized focus cycling", () => {
   test.setTimeout(60_000);
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 900 } });
 
+  test("a session link from Home opens that session and leaves a plain project address", async ({ page }) => {
+    await openFixture(page, "?issue=12&window=agent-waiting");
+    await expect(page.locator(".works-full-name")).toHaveText(agentNames["agent-waiting"]);
+    await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("");
+  });
+
+  test("a roster link opens the exact Session, and an ended Session leads to its Issue", async ({ page }) => {
+    await openFixture(page, "?issue=4777&session=agent-waiting-session");
+    await expect(page.locator(".works-full-name")).toHaveText(agentNames["agent-waiting"]);
+    await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("");
+    // A window ID is not a Session ID: nothing similar may open instead.
+    await openFixture(page, "?issue=4777&session=agent-waiting");
+    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(agentTile(page, "agent-waiting")).toBeHidden();
+    expect(new URL(page.url()).search).toBe("");
+  });
+
+  test("a session link waits for the project's windows when the project list arrives first", async ({ page }) => {
+    await page.addInitScript(() => { (window as any).__agentFocusCycleHubFirst = true; });
+    for (const query of ["window=agent-waiting", "session=agent-waiting-session"]) {
+      await openFixture(page, `?issue=4777&${query}`);
+      await expect(page.locator(".works-full-name")).toHaveText(agentNames["agent-waiting"]);
+      await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    }
+    await openFixture(page, "?issue=4777&session=ended-session");
+    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(agentTile(page, "agent-waiting")).toBeHidden();
+  });
+
   test("cycles canonical live Works in runtime priority order and reuses the native terminal", async ({ page }, testInfo) => {
     const problems = recordErrors(page);
     await openFixture(page);
@@ -52,7 +83,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     await page.evaluate(() => (window as any).__agentFocusCycleSocket().emit({
       kind: "terminal_output", id: "agent-running", data_base64: btoa("LIVE AFTER BACK\r\n"),
     }));
-    await expect(page.locator('.work-row[data-window-id="agent-running"] .work-tail > pre')).toContainText("LIVE AFTER BACK");
+    await expect(page.locator('.work-row[data-window-id="agent-running"] .work-tail .terminal-text-preview')).toContainText("LIVE AFTER BACK");
     await pressFocusCycle(page, "ArrowRight", "Control"); await expectAgentWorkFocus(page, "agent-starting-hidden");
     await pressFocusCycle(page, "ArrowLeft", "Meta"); await expectAgentWorkFocus(page, "agent-running");
     expect(await agentTile(page, "agent-running").locator(".xterm").evaluate(node => node === (window as any).__focusCycleTerminal)).toBe(true);
@@ -114,10 +145,10 @@ test.describe("Agent-prioritized focus cycling", () => {
   });
 });
 
-async function openFixture(page: Page): Promise<void> {
+async function openFixture(page: Page, search = ""): Promise<void> {
   if (!process.env.GWT_PLAYWRIGHT_BASE_URL) await installEmbeddedRoutes(page);
   await installFocusCycleBackend(page);
-  await page.goto(focusAppUrl);
+  await page.goto(`${focusAppUrl}${search}`);
 }
 
 function recordErrors(page: Page): string[] {
@@ -329,7 +360,11 @@ async function installFocusCycleBackend(page: Page): Promise<void> {
         setTimeout(() => {
           this.readyState = FixtureWebSocket.OPEN;
           this.dispatchEvent(new Event("open"));
-          this.emit(workspaceState());
+          if ((window as any).__agentFocusCycleHubFirst) {
+            this.emit({ kind: "hub_state", hub: { app_version: "playwright", recent_projects: [], projects: [{ id: "tab-1",
+              title: "Agent Focus Cycle Fixture", kind: "git", project_key: location.pathname.split("/").filter(Boolean).at(-1) }] } });
+          }
+          setTimeout(() => this.emit(workspaceState()), (window as any).__agentFocusCycleHubFirst ? 300 : 0);
           this.emit({ kind: "active_work_projection", projection: { id: "focus-fixture-local-live", active_works: [], local_agent_activity: {
             project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "focus-fixture", observed_at: new Date().toISOString(), agents: [
               { window_id: "pm-window", session_id: "pm-window-session", runtime_incarnation: 1, is_pm: true, issue_number: null },

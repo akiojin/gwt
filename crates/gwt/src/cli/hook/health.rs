@@ -78,6 +78,16 @@ pub struct ManagedHookHealthInput {
 }
 
 impl ManagedHookHealthInput {
+    /// The browser's hooks belong to the worktree around `repo_path`; every
+    /// other purpose looks at `repo_path` itself.
+    pub(crate) fn for_doctor(repo_path: &Path, purpose: Option<HookDoctorPurpose>) -> Self {
+        if purpose == Some(HookDoctorPurpose::ManagedBrowser) {
+            Self::new(gwt_core::paths::resolve_current_worktree_root(repo_path))
+        } else {
+            Self::new(repo_path)
+        }
+    }
+
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),
@@ -131,6 +141,18 @@ pub struct HookConfigObservation {
     pub state: HookConfigReadState,
     pub error: Option<String>,
     pub event_binaries: Vec<HookEventBinaryObservation>,
+    /// Hooks that look like gwt's but aren't in a form gwt writes. gwt leaves
+    /// them as they are, so the report names where they sit.
+    pub unverified_hooks: Vec<UnverifiedHookObservation>,
+}
+
+/// Where one unverified hook sits. The command itself is not returned.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct UnverifiedHookObservation {
+    pub event: String,
+    pub group: usize,
+    pub handler: usize,
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,6 +205,7 @@ fn observe_hook_config(provider: &'static str, path: PathBuf) -> HookConfigObser
         state: HookConfigReadState::Present,
         error: None,
         event_binaries: Vec::new(),
+        unverified_hooks: Vec::new(),
     };
     let raw = match fs::read_to_string(&observation.path) {
         Ok(raw) => raw,
@@ -204,6 +227,7 @@ fn observe_hook_config(provider: &'static str, path: PathBuf) -> HookConfigObser
             return observation;
         }
     };
+    observation.unverified_hooks = unverified_hooks(&root);
     for event in MANAGED_EVENTS {
         let commands = root
             .get("hooks")
@@ -1337,6 +1361,29 @@ fn audit_managed_git_hooks(
     }
 }
 
+fn unverified_hooks(root: &Value) -> Vec<UnverifiedHookObservation> {
+    use gwt_skills::settings_local::{is_generated_hook_command, mentions_gwt_hook};
+    let mut found = Vec::new();
+    for (event, groups) in root["hooks"].as_object().into_iter().flatten() {
+        for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
+            for (handler, hook) in entry["hooks"].as_array().into_iter().flatten().enumerate() {
+                let Some(command) = hook["command"].as_str() else {
+                    continue;
+                };
+                if mentions_gwt_hook(command) && !is_generated_hook_command(command, event) {
+                    found.push(UnverifiedHookObservation {
+                        event: event.clone(),
+                        group,
+                        handler,
+                        reason: "The command mentions a gwt hook but isn't one gwt writes. gwt leaves it as it is.",
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The binary a config at `path` is expected to fall back to.
 ///
 /// Use the same destination policy as generation and trust registration.
@@ -1867,6 +1914,30 @@ mod tests {
             Some(gwt_skills::CANONICAL_HOOK_BIN)
         );
         assert!(super::expected_hook_bin_for_config_path(&path, None).is_none());
+    }
+
+    #[test]
+    fn hooks_that_only_look_like_gwts_are_reported_with_their_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({"hooks": {"Stop": [
+                {"matcher": "*", "hooks": [{"type": "command", "command": "'gwtd' hook forward"}]},
+                {"matcher": "*", "hooks": [
+                    {"type": "command", "command": "./notify.sh"},
+                    {"type": "command", "command": "gwtd hook forward; ./notify.sh"}
+                ]}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        let places: Vec<_> = super::observe_hook_config("codex", path)
+            .unverified_hooks
+            .into_iter()
+            .map(|hook| (hook.event, hook.group, hook.handler))
+            .collect();
+        assert_eq!(places, [("Stop".to_string(), 1, 1)]);
     }
 
     #[test]

@@ -287,8 +287,19 @@ pub fn search_project_index(
         selected_worktree_hash,
         match_mode,
         auto_build,
+        RepairHost::ThisProcess,
     )
     .map_err(IndexSearchAttemptError::into_public)
+}
+
+/// Where a search runs the rebuild of a missing or damaged scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepairHost {
+    /// On a thread of a process that stays.
+    ThisProcess,
+    /// In a detached worker: `search` exits once it has answered, and a
+    /// rebuild on its own thread would end with it.
+    DetachedWorker,
 }
 
 pub(crate) fn search_project_index_attempt(
@@ -298,6 +309,7 @@ pub(crate) fn search_project_index_attempt(
     selected_worktree_hash: Option<&str>,
     match_mode: IndexSearchMatchMode,
     auto_build: bool,
+    repair_host: RepairHost,
 ) -> Result<ProjectIndexSearchOutcome, IndexSearchAttemptError> {
     let query = query.trim();
     if query.is_empty() {
@@ -381,9 +393,10 @@ pub(crate) fn search_project_index_attempt(
                     .and_then(Value::as_f64)
                     .and_then(|ms| Duration::try_from_secs_f64(ms / 1_000.0).ok())
                 {
-                    crate::perf::record_route_phase(
+                    crate::perf::record_route_phase_part(
                         crate::perf::PerfRoute::Search,
-                        &format!("runner.{phase}"),
+                        "runner",
+                        phase,
                         elapsed,
                     );
                 }
@@ -430,7 +443,7 @@ pub(crate) fn search_project_index_attempt(
         // (GUI, watcher owns builds) the typed retryable error returns
         // promptly while the repair proceeds in the background.
         let mut rebuilding =
-            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref());
+            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
         if !auto_build {
             return Err(not_ready_error(&broken, 0, &rebuilding).into());
         }
@@ -496,7 +509,8 @@ pub(crate) fn search_project_index_attempt(
                 }
                 Err(error) => return Err(error),
             }
-            rebuilding = queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref());
+            rebuilding =
+                queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
         }
     }
     let payload = payload.ok_or_else(|| {
@@ -513,7 +527,12 @@ pub(crate) fn search_project_index_attempt(
         .map(|scope| (scope.scope.clone(), scope.reason.clone()))
         .collect();
     if !repairable.is_empty() {
-        let _ = queue_scope_rebuilds(project_root, &repairable, worktree_hash_arg.as_deref());
+        let _ = queue_scope_rebuilds(
+            project_root,
+            &repairable,
+            worktree_hash_arg.as_deref(),
+            repair_host,
+        );
     }
 
     // FR-387 stale-while-revalidate: verified results return immediately;
@@ -538,7 +557,14 @@ pub(crate) fn search_project_index_attempt(
             .iter()
             .map(|scope| (scope.clone(), "stale".to_string()))
             .collect();
-        let _ = queue_scope_rebuilds(project_root, &stale_pairs, worktree_hash_arg.as_deref());
+        // Every Issue write makes `issues` stale, so a stale scope starts no
+        // worker of its own; the running gwt polls the same sources.
+        let _ = queue_scope_rebuilds(
+            project_root,
+            &stale_pairs,
+            worktree_hash_arg.as_deref(),
+            RepairHost::ThisProcess,
+        );
         true
     };
 
@@ -556,10 +582,8 @@ pub(crate) fn search_project_index_attempt(
         append_scope_suggestions(&mut suggestions, *scope, sub_payload, &board_scope);
     }
 
-    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    suggestions.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    results.truncate(INDEX_SEARCH_LIMIT);
-    suggestions.truncate(INDEX_SEARCH_LIMIT);
+    rank_results(&mut results, INDEX_SEARCH_LIMIT);
+    rank_results(&mut suggestions, INDEX_SEARCH_LIMIT);
     phases.mark("assemble");
     if let Some(model_load) = model_load.get() {
         crate::perf::record_route(
@@ -994,6 +1018,7 @@ fn queue_scope_rebuilds(
     project_root: &Path,
     scopes: &[(String, String)],
     worktree_hash: Option<&str>,
+    host: RepairHost,
 ) -> Vec<String> {
     let mut rebuilding = Vec::new();
     let repair_repo_root = crate::index_worker::resolve_project_index_repo_root(project_root)
@@ -1023,6 +1048,12 @@ fn queue_scope_rebuilds(
             scope: scope_label.clone(),
             worktree_hash: worktree.clone(),
         };
+        if host == RepairHost::DetachedWorker
+            && hand_over_repair(&project_root, &key, rebuild_scope)
+        {
+            rebuilding.push(scope_label);
+            continue;
+        }
         let job_label = scope_label.clone();
         let spawned = spawn_tracked_repair_with(
             key.clone(),
@@ -1054,6 +1085,54 @@ fn queue_scope_rebuilds(
         }
     }
     rebuilding
+}
+
+static HANDED_OVER_REPAIRS: OnceLock<Mutex<HashSet<RepairKey>>> = OnceLock::new();
+
+/// Leave one rebuild to a detached worker. A rebuild that is already running
+/// anywhere on the host is not started twice, so repeated searches cannot pile
+/// up workers. `false` when no worker could be started.
+fn hand_over_repair(
+    project_root: &Path,
+    key: &RepairKey,
+    scope: crate::index_worker::IndexRebuildScope,
+) -> bool {
+    let mut handed_over = HANDED_OVER_REPAIRS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let worktree_hash = key.worktree_hash.as_deref();
+    if handed_over.contains(key)
+        || crate::index_worker::detect_repo_hash(&key.repo_root).is_some_and(|repo_hash| {
+            crate::index_worker::rebuild_job_is_live(repo_hash.as_str(), scope, worktree_hash)
+        })
+    {
+        return true;
+    }
+    match crate::cli::index::submit_detached_rebuild(project_root, &key.scope, worktree_hash) {
+        Ok(()) => {
+            handed_over.insert(key.clone());
+            true
+        }
+        Err(error) => {
+            tracing::warn!(target: "gwt::index", scope = %key.scope, %error,
+                "search repair worker could not start; repairing in this process");
+            false
+        }
+    }
+}
+
+/// The worker side of [`hand_over_repair`]: `<scope>` or `<scope>@<worktree hash>`.
+pub(crate) fn run_handed_over_repair(project_root: &Path, target: &str) -> Result<(), String> {
+    let (name, worktree_hash) = match target.split_once('@') {
+        Some((name, hash)) => (name, Some(hash)),
+        None => (target, None),
+    };
+    let scope = rebuild_scope_for_name(name).ok_or_else(|| format!("unknown scope {name}"))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        Instant::now() + Duration::from_millis(search_repair_budget_ms()),
+    );
+    crate::index_worker::default_rebuild_runner(project_root, scope, worktree_hash)
 }
 
 /// Per-scope sub-payload of a batch response; falls back to the merged
@@ -1341,9 +1420,10 @@ fn run_batch_scope_search(
     // Issue #8112 AC-1: the same wait again under the holder that caused it,
     // only for a search that actually waited.
     if let Some(cause) = waited_behind {
-        crate::perf::record_route_phase(
+        crate::perf::record_route_phase_part(
             crate::perf::PerfRoute::Search,
-            &format!("admission.{}", cause.as_str()),
+            "admission",
+            cause.as_str(),
             admission,
         );
     }
@@ -1680,25 +1760,41 @@ fn issue_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Issue { number },
     })
 }
 
 fn spec_result(item: &Value) -> Option<IndexSearchResult> {
-    let spec_id = value_u64(item.get("spec_id")?)?;
     let title = value_str(item.get("title")).unwrap_or_default();
+    // A result that names its Issues is a file; the others are SPEC Issues.
+    let (title, subtitle, target) = if let Some(numbers) = item.get("issue_numbers") {
+        let path = value_str(item.get("dir_name"))?;
+        let target = IndexSearchTarget::SpecFile {
+            id: value_str(item.get("spec_id"))?,
+            path: path.clone(),
+            issue_numbers: numbers.as_array()?.iter().filter_map(value_u64).collect(),
+        };
+        (title, path, target)
+    } else {
+        let spec_id = value_u64(item.get("spec_id")?)?;
+        let phase = value_str(item.get("phase"))
+            .filter(|phase| !phase.is_empty())
+            .unwrap_or_else(|| "spec".to_string());
+        let title = format!("SPEC #{spec_id} {title}");
+        (title, phase, IndexSearchTarget::Spec { spec_id })
+    };
     Some(IndexSearchResult {
         scope: IndexSearchScope::Specs,
-        title: format!("SPEC #{spec_id} {title}"),
-        subtitle: value_str(item.get("phase"))
-            .filter(|phase| !phase.is_empty())
-            .unwrap_or_else(|| "spec".to_string()),
+        title,
+        subtitle,
         preview: value_str(item.get("matched_section")).unwrap_or_default(),
         distance: item.get("distance").and_then(Value::as_f64),
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
-        target: IndexSearchTarget::Spec { spec_id },
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
+        target,
     })
 }
 
@@ -1727,6 +1823,7 @@ fn memory_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Memory {
             heading,
             date,
@@ -1788,7 +1885,10 @@ fn report_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Report {
+            board_entry_id: (item.get("source").and_then(Value::as_str) == Some("pm_report"))
+                .then(|| crate::pm_report_board::board_entry_id_for(&report_id)),
             report_id,
             created_at,
             report_type,
@@ -1817,7 +1917,13 @@ fn work_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
-        target: IndexSearchTarget::Work { work_id },
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
+        target: IndexSearchTarget::Work {
+            work_id,
+            issue_number: crate::cli::workspace::owner_issue_number(
+                value_str(item.get("owner")).as_deref(),
+            ),
+        },
     })
 }
 
@@ -1839,6 +1945,7 @@ fn discussion_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Discussion { heading, date },
     })
 }
@@ -1851,8 +1958,9 @@ fn board_result(
         return None;
     }
     let entry_id = value_str(item.get("entry_id"))?;
-    let title = value_str(item.get("title_summary"))
-        .filter(|value| !value.is_empty())
+    let title = ["title", "title_summary"]
+        .into_iter()
+        .find_map(|field| value_str(item.get(field)).filter(|value| !value.is_empty()))
         .or_else(|| value_str(item.get("body_preview")))
         .unwrap_or_else(|| "Board entry".to_string());
     let kind = value_str(item.get("kind")).unwrap_or_else(|| "board".to_string());
@@ -1870,6 +1978,7 @@ fn board_result(
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Board { entry_id },
     })
 }
@@ -1891,6 +2000,7 @@ fn file_result(scope: IndexSearchScope, item: &Value) -> Option<IndexSearchResul
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::File { path },
     })
 }
@@ -1967,6 +2077,19 @@ fn value_u64(value: &Value) -> Option<u64> {
 
 fn distance_key(result: &IndexSearchResult) -> f64 {
     result.distance.unwrap_or(f64::INFINITY)
+}
+
+/// Nearest first, cut to `limit`. A result found by its words alone has no
+/// distance and sorts last, so a third of the page stays open for those:
+/// other scopes must not push out a specification that holds every word.
+fn rank_results(results: &mut Vec<IndexSearchResult>, limit: usize) {
+    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
+    let ranked = results.partition_point(|result| result.distance.is_some());
+    let kept_unranked = (results.len() - ranked).min((limit / 3).max(limit.saturating_sub(ranked)));
+    if ranked + kept_unranked > limit {
+        results.drain(limit - kept_unranked..ranked);
+    }
+    results.truncate(limit);
 }
 
 fn payload_error(payload: &Value) -> String {
@@ -2237,7 +2360,7 @@ mod tests {
         let result = resident_search_request(
             directory.path(),
             &json!({"query": "検索"}),
-            Instant::now() + Duration::from_secs(10),
+            gwt_core::test_support::hang_deadline(),
         );
         assert!(matches!(
             result,
@@ -2247,7 +2370,7 @@ mod tests {
         assert!(resident_search_request(
             directory.path(),
             &json!({}),
-            Instant::now() + Duration::from_secs(10)
+            gwt_core::test_support::hang_deadline()
         )
         .is_none());
     }
@@ -2309,6 +2432,7 @@ mod tests {
         let result = resident_search_request(
             directory.path(),
             &json!({}),
+            // test-hygiene: allow-wall-clock-deadline Real expiry: the fixture never answers, so it always ends here.
             Instant::now() + Duration::from_millis(500),
         );
         assert!(matches!(
@@ -2350,8 +2474,10 @@ mod tests {
             match_mode: None,
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target: IndexSearchTarget::Work {
                 work_id: title.to_string(),
+                issue_number: None,
             },
         }
     }
@@ -2410,6 +2536,7 @@ mod tests {
                     "title": "ログイン認証のバグ修正",
                     "intent": "login auth bug",
                     "status": "done",
+                    "owner": "SPEC-2359",
                     "distance": 0.07,
                 }]
             }),
@@ -2422,7 +2549,8 @@ mod tests {
         assert_eq!(results[0].preview, "login auth bug");
         assert!(matches!(
             results[0].target,
-            IndexSearchTarget::Work { ref work_id } if work_id == "work-feature-auth-abc123"
+            IndexSearchTarget::Work { ref work_id, issue_number: Some(2359) }
+                if work_id == "work-feature-auth-abc123"
         ));
     }
 
@@ -2434,7 +2562,7 @@ mod tests {
             &mut results,
             scope,
             &json!({"reportResults": [{
-                "report_id": "qa-1", "kind": "qa", "report_type": "qa",
+                "report_id": "qa-1", "source": "user_instruction", "kind": "qa", "report_type": "qa",
                 "created_at": "2026-10-16T00:00:00Z", "question": "検索は正常？",
                 "body": "Issue #5429 で検索を修正します。", "issue_numbers": [5429],
                 "distance": 0.07
@@ -2447,8 +2575,24 @@ mod tests {
         let target = serde_json::to_value(&results[0].target).unwrap();
         assert_eq!(target["kind"], "report");
         assert_eq!(target["report_id"], "qa-1");
+        assert!(
+            target.get("board_entry_id").is_none(),
+            "only a PM report has a Board post"
+        );
         assert_eq!(target["issue_numbers"], json!([5429]));
         assert_eq!(target["body"], "Issue #5429 で検索を修正します。");
+
+        let mut report = Vec::new();
+        append_scope_results(
+            &mut report,
+            IndexSearchScope::Reports,
+            &json!({"reportResults": [{
+                "report_id": "r-1", "source": "pm_report", "kind": "progress", "body": "Done."
+            }]}),
+            &BoardAudienceScope::All,
+        );
+        let target = serde_json::to_value(&report[0].target).unwrap();
+        assert_eq!(target["board_entry_id"], "pm-report-r-1");
     }
 
     #[test]
@@ -2465,6 +2609,55 @@ mod tests {
     }
 
     #[test]
+    fn results_found_by_their_words_alone_keep_a_place_on_a_full_page() {
+        let page = |ranked: usize, unranked: usize| {
+            let mut results: Vec<_> = (0..ranked)
+                .map(|at| advisory_item(IndexSearchScope::Issues, "near", Some(at as f64 / 100.0)))
+                .chain((0..unranked).map(|_| advisory_item(IndexSearchScope::Specs, "word", None)))
+                .collect();
+            results.reverse();
+            rank_results(&mut results, 9);
+            let near = results.iter().filter(|result| result.distance.is_some());
+            assert!(near.clone().map(distance_key).is_sorted());
+            (near.count(), results.len())
+        };
+        assert_eq!(page(20, 5), (6, 9));
+        assert_eq!(page(20, 0), (9, 9));
+        assert_eq!(page(4, 20), (4, 9));
+        assert_eq!(page(2, 3), (2, 5));
+    }
+
+    #[test]
+    fn a_spec_result_that_names_its_issues_is_a_file_of_the_repository() {
+        let mut results = Vec::new();
+        append_scope_results(
+            &mut results,
+            IndexSearchScope::Specs,
+            &json!({"specResults": [
+                {"spec_id": "logs-window", "title": "Logs", "dir_name": "specs/gui/logs-window.md",
+                 "matched_section": "## Filters", "issue_numbers": [2019, 2011], "distance": 0.2},
+                {"spec_id": "new-window", "title": "New", "dir_name": "specs/gui/new-window.md",
+                 "issue_numbers": [], "distance": null},
+            ]}),
+            &BoardAudienceScope::All,
+        );
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "Logs");
+        assert_eq!(results[0].subtitle, "specs/gui/logs-window.md");
+        assert_eq!(results[0].preview, "## Filters");
+        assert_eq!(
+            serde_json::to_value(&results[0].target).unwrap(),
+            json!({"kind": "spec_file", "id": "logs-window", "path": "specs/gui/logs-window.md",
+                   "issue_numbers": [2019, 2011]})
+        );
+        assert_eq!(results[1].distance, None);
+        assert_eq!(
+            serde_json::to_value(&results[1].target).unwrap(),
+            json!({"kind": "spec_file", "id": "new-window", "path": "specs/gui/new-window.md"})
+        );
+    }
+
+    #[test]
     fn append_scope_results_formats_issue_spec_memory_discussion_and_file_targets() {
         let mut results = Vec::new();
         let board_scope = BoardAudienceScope::All;
@@ -2478,6 +2671,7 @@ mod tests {
                     "title": "Search index",
                     "state": "open",
                     "labels": ["enhancement", "index"],
+                    "excerpt": "Search the index.",
                     "distance": 0.4
                 }]
             }),
@@ -2541,6 +2735,8 @@ mod tests {
         assert_eq!(results.len(), 5);
         assert_eq!(results[0].title, "#42 Search index");
         assert_eq!(results[0].preview, "enhancement, index");
+        assert_eq!(results[0].excerpt.as_deref(), Some("Search the index."));
+        assert_eq!(results[1].excerpt, None);
         assert!(matches!(
             results[0].target,
             IndexSearchTarget::Issue { number: 42 }
@@ -3411,6 +3607,7 @@ mod tests {
         let foreign_root = temp.path().join("foreign-project");
         heavy.record_runner_context(&foreign_root, "index-issues", "background");
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            // test-hygiene: allow-wall-clock-deadline Real expiry: the foreign holder never leaves, so it always ends here.
             Instant::now() + Duration::from_millis(100),
         );
 
@@ -3545,7 +3742,7 @@ mod tests {
         let _pre_spawn = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_PRESPAWN_MS", "100");
         let _deadline = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "150");
 
-        let started = Instant::now();
+        // The probe never ends by itself, so the search returns only at its deadline.
         let error = search_project_index_attempt(
             temp.path(),
             "deadline git context",
@@ -3553,14 +3750,10 @@ mod tests {
             None,
             IndexSearchMatchMode::Semantic,
             false,
+            RepairHost::ThisProcess,
         )
         .expect_err("a hanging git context probe must not escape the attempt deadline");
 
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "git context probe exceeded the absolute search budget: {:?}",
-            started.elapsed()
-        );
         assert!(
             matches!(error, IndexSearchAttemptError::Unavailable(_)),
             "{error:?}"
@@ -3584,6 +3777,7 @@ mod tests {
             None,
             IndexSearchMatchMode::Semantic,
             false,
+            RepairHost::ThisProcess,
         )
         .expect_err("git spawn failure must be retryable infrastructure failure");
 
@@ -3640,6 +3834,7 @@ mod tests {
             &project_root,
             &[("specs".to_string(), "missing".to_string())],
             None,
+            RepairHost::ThisProcess,
         );
         assert!(wait_for_index_search_repairs(Duration::from_secs(10)));
         let log = std::fs::read_to_string(output.path()).expect("read repair log");
@@ -3724,6 +3919,7 @@ mod tests {
             worktree_hash: None,
         };
         let (budget_tx, budget_rx) = std::sync::mpsc::channel();
+        // test-hygiene: allow-wall-clock-deadline Compared with the budget the worker reports, not waited for.
         let search_expiry = Instant::now() + Duration::from_millis(150);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(search_expiry);
 
@@ -3741,9 +3937,10 @@ mod tests {
         );
 
         assert!(spawned);
-        let budget = budget_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the repair worker must observe a deadline decision");
+        let budget = gwt_core::test_support::recv_event(
+            &budget_rx,
+            "the repair worker observes a deadline decision",
+        );
         let budget = budget.expect("the repair budget must stay finite (Issue #3866)");
         assert!(
             budget >= search_expiry + Duration::from_secs(60),
@@ -3769,6 +3966,7 @@ mod tests {
         // The search deadline is far shorter than the repair budget: only the
         // budget may end the repair process.
         let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "600");
+        // test-hygiene: allow-wall-clock-deadline Real expiry, which the repair must outlive.
         let expires_at = Instant::now() + Duration::from_millis(150);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(expires_at);
 
@@ -3810,18 +4008,15 @@ mod tests {
 
         assert!(spawned);
         let started = Instant::now();
-        let bounded_result = result_rx.recv_timeout(Duration::from_secs(3));
-        if bounded_result.is_err() {
-            // Let an unbounded child finish before failing so the process and
-            // the global repair tracker cannot leak into other tests.
-            let _ = result_rx.recv_timeout(Duration::from_secs(5));
-        }
-        let process_result = bounded_result.expect("repair process must settle at its own budget");
+        // The child ends by itself long after the budget, with a success.
+        let process_result =
+            gwt_core::test_support::recv_event(&result_rx, "the repair process settles");
         assert!(
             matches!(process_result, Err(std::io::ErrorKind::TimedOut)),
             "repair process must be killed by the repair budget: {process_result:?}"
         );
         assert!(
+            // test-hygiene: allow-wall-clock-deadline A lower bound on the real budget; load only lengthens it.
             started.elapsed() >= Duration::from_millis(400),
             "the repair process died at the interactive search deadline instead of its budget"
         );
@@ -3867,24 +4062,21 @@ mod tests {
         // materially slower than an idle production runner, so the budget has
         // to cover a cold start. The search deadline stays far below it: the
         // budget alone may end the rebuild.
-        let repair_budget = Duration::from_secs(8);
         let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "8000");
+        // test-hygiene: allow-wall-clock-deadline Real expiry, which the rebuild must outlive.
         let search_expiry = Instant::now() + Duration::from_secs(1);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(search_expiry);
 
         let started = Instant::now();
-        queue_scope_rebuilds(&repo, &[("specs".to_string(), "missing".to_string())], None);
+        queue_scope_rebuilds(
+            &repo,
+            &[("specs".to_string(), "missing".to_string())],
+            None,
+            RepairHost::ThisProcess,
+        );
 
-        let marker_wait_started = Instant::now();
-        while !marker.exists() && marker_wait_started.elapsed() < repair_budget {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let settled = wait_for_index_search_repairs(repair_budget + Duration::from_secs(4));
-        if !settled {
-            // Let an unbounded child finish before failing, keeping the
-            // singleton tracker clean for the rest of the test process.
-            let _ = wait_for_index_search_repairs(Duration::from_secs(20));
-        }
+        // The child never exits by itself, so only the budget settles this.
+        let settled = wait_for_index_search_repairs(gwt_core::deadline_budget::HANG_GUARD);
         let settled_after = started.elapsed();
 
         assert!(
@@ -3893,6 +4085,7 @@ mod tests {
         );
         assert!(settled, "queued rebuild outlived its own repair budget");
         assert!(
+            // test-hygiene: allow-wall-clock-deadline A lower bound on the real budget; load only lengthens it.
             settled_after >= Duration::from_secs(3),
             "the queued rebuild was cut short by the interactive search deadline \
              (settled after {settled_after:?})"

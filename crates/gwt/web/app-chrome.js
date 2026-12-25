@@ -2,14 +2,14 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar } from "./agent-avatar.js";
 
-// Issue #7740 (SPEC #7007 slice F-1): the header and footer every page shares.
+// Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
+// the navigation on the left, the footer, and the tabs of a phone.
 // Rendered by the React surfaces in `AppChrome.jsx` (crates/gwt/web-react);
-// this host owns the one definition of the header's destinations.
+// this host owns the one definition of the destinations.
 //
-// A later slice puts a screen in the header by adding one row to
-// HEADER_DESTINATIONS (or HEADER_MENU) and passing a handler with the same id
-// from the page that owns the screen. Nothing else changes: the order is the
-// definition's order. The team entries stay visible while the other controls scroll.
+// A screen joins the frame by adding one row to DESTINATIONS and passing a
+// handler with the same id from the page that owns the screen. Nothing else
+// changes: `place` says which part draws it and the order is the definition's.
 //
 // A destination with no handler is never hidden. It stays in place, disabled,
 // and says why (design item 80).
@@ -18,23 +18,41 @@ import { agentAvatar } from "./agent-avatar.js";
 const COPY = {
   brand: "gwt",
   navLabel: "App",
+  sideLabel: "Screens",
+  machineLabel: "This machine",
   pm: {
     title: "Project Manager",
     waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
     none: "no decisions waiting",
+  },
+  // Mock v4: people have one entry for everything that waits for them.
+  decisions: {
+    title: "Decisions waiting for you",
+    unknown: "Decision count unavailable",
+    partial: count => `At least ${count} decision${count === 1 ? "" : "s"} waiting; some projects could not be checked`,
   },
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
     unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
+    decisions: { label: "Needs you", title: "Decisions waiting for you" },
     pm: { label: "PM", title: "Project Manager" },
     notifications: { label: "Notifications", title: "Notifications" },
     projects: { label: "Projects", title: "Projects" },
     agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
     environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
-    menu: { label: "Menu ▾", title: "Menu" },
+    updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
+    bug: { label: "Report a bug", title: "Report a bug in gwt: you see everything before it is sent" },
     settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
+    home: { label: "Home", title: "Home: talk with the Project Manager" },
+    themes: { label: "Themes", title: "Themes: groups of issues and how far each has come" },
+    issues: { label: "Issues", title: "Issues: what is waiting, running and done" },
+    works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
+    board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents" },
+    specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
+    index: { label: "Search", title: "Search: find issues, specs, conversations and files in this project" },
+    more: { label: "More", title: "All screens" },
   },
   unavailable: {
     needsProject: "Open a project to use this.",
@@ -45,22 +63,39 @@ const COPY = {
   } },
 };
 
-// The tab row, in display order. `surface` marks the entry while that
-// surface is showing.
-const HEADER_DESTINATIONS = Object.freeze([
-  { id: "notifications", kind: "notifications" },
-  { id: "projects", surface: "projects" },
-  { id: "environments", surface: "environments" },
-  { id: "menu", kind: "menu" },
-  { id: "pm", kind: "pm", surface: "home", pinned: true },
-  { id: "agents", surface: "agents", pinned: true },
+// The entries, in display order. `place` is the part of the frame that draws
+// it, and `surface` marks the entry while that surface is showing. `opens`
+// names the handler when a second entry leads to the same screen, so that each
+// data-destination stays one element. `needsProject` entries are drawn only on
+// pages without a project's own rail.
+const DESTINATIONS = Object.freeze([
+  { id: "decisions", kind: "decisions", surface: "decisions", place: "head" },
+  { id: "notifications", kind: "notifications", surface: "notifications", place: "head" },
+  { id: "home", surface: "home", place: "main", opens: "pm" },
+  { id: "side-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "main", opens: "decisions" },
+  { id: "themes", surface: "themes", place: "project" },
+  { id: "issues", surface: "issues", place: "project" },
+  { id: "works", surface: "works", place: "project" },
+  { id: "board", surface: "board", place: "project" },
+  { id: "specs", surface: "specs", place: "project" },
+  { id: "side-notifications", copy: "notifications", surface: "notifications", place: "project", opens: "notifications" },
+  { id: "index", surface: "index", place: "project" },
+  { id: "projects", surface: "projects", place: "machine" },
+  { id: "environments", surface: "environments", place: "machine" },
+  { id: "agents", surface: "agents", place: "machine" },
+  { id: "updates", surface: "updates", place: "machine" },
+  { id: "bug", place: "machine" },
+  { id: "settings", surface: "settings", place: "page-machine" },
+  { id: "pm", kind: "pm", surface: "home", place: "pm" },
+  { id: "tab-home", copy: "home", surface: "home", place: "tabs", opens: "pm" },
+  { id: "tab-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "tabs", opens: "decisions" },
+  { id: "tab-issues", copy: "issues", surface: "issues", place: "tabs", opens: "issues" },
+  { id: "tab-works", copy: "works", surface: "works", place: "tabs", opens: "works" },
+  { id: "tab-more", copy: "more", kind: "more", place: "tabs", opens: "more" },
 ]);
 
-// Entries of the header menu. Settings lives here, not in the tab row
-// (design item 155).
-const HEADER_MENU = Object.freeze([
-  { id: "settings", surface: "settings" },
-]);
+// On a phone every screen without a tab of its own is reached through More.
+const TAB_SURFACES = DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface);
 
 const BADGE_MAX = 99;
 
@@ -72,12 +107,14 @@ function countOf(value) {
 // decided here, from the definition, the page's handlers and the live state.
 function chromeView(state, handlers) {
   const entry = destination => {
-    const copy = COPY.destinations[destination.id];
-    const reason = destination.kind === "menu" || typeof handlers[destination.id] === "function"
+    const copy = COPY.destinations[destination.copy || destination.id];
+    const reason = destination.kind === "more" || typeof handlers[destination.opens || destination.id] === "function"
       ? "" : COPY.unavailable.needsProject;
     return {
       id: destination.id,
-      pinned: Boolean(destination.pinned),
+      place: destination.place,
+      icon: destination.copy || destination.id,
+      opens: destination.opens || destination.id,
       kind: destination.kind || "screen",
       label: copy.label,
       title: reason || copy.title,
@@ -87,7 +124,7 @@ function chromeView(state, handlers) {
     };
   };
   const pmName = String(state.pmName || "").trim();
-  const entries = HEADER_DESTINATIONS.map(destination => {
+  const entries = DESTINATIONS.map(destination => {
     const view = entry(destination);
     if (destination.kind === "pm") {
       const waiting = countOf(state.decisions);
@@ -95,15 +132,26 @@ function chromeView(state, handlers) {
       const avatar = agentAvatar({ name: view.label, avatar: state.pmAvatar });
       view.avatar = avatar.glyph;
       if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
-      view.count = waiting;
       if (!view.reason) {
         view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
+    } else if (destination.kind === "decisions") {
+      // Unknown is never drawn as zero (gui-full-refresh, edge cases): an
+      // unreadable project leaves a dash, or the readable part as a minimum.
+      const unknown = state.decisions == null;
+      const atLeast = unknown ? countOf(state.decisionsAtLeast) : countOf(state.decisions);
+      view.count = unknown ? (atLeast ? `${atLeast}+` : "—") : atLeast;
+      view.unknown = unknown || undefined;
+      if (!view.reason) {
+        view.title = unknown ? (atLeast ? COPY.decisions.partial(atLeast) : COPY.decisions.unknown)
+          : atLeast ? COPY.pm.waiting(atLeast) : "No decisions waiting";
+        view.ariaLabel = `${view.label}: ${view.title}`;
+      }
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
       const decisions = countOf(state.unreadDecisions);
-      // The notification drawer and its tests address the entry by this id.
+      // The notification screen and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
@@ -115,14 +163,20 @@ function chromeView(state, handlers) {
         view.title = COPY.notifications.unread(unread, decisions, view.hasError);
         view.ariaLabel = view.title;
       }
-    } else if (destination.kind === "menu") {
-      view.items = HEADER_MENU.map(entry);
+    } else if (destination.kind === "more") {
+      view.expanded = Boolean(state.navigationOpen);
+      view.current = Boolean(state.surface) && ![...TAB_SURFACES, "pm"].includes(state.surface);
     }
     return view;
   });
   return {
     brand: COPY.brand,
+    device: state.device,
+    project: state.project,
     navLabel: COPY.navLabel,
+    sideLabel: COPY.sideLabel,
+    machineLabel: COPY.machineLabel,
+    navigationOpen: state.navigationOpen,
     entries,
     footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
   };
@@ -149,28 +203,61 @@ export function projectPm(roster, pmWindow) {
 export function createAppChrome({ document, handlers = {} }) {
   let state = {
     connection: "unavailable",
-    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
+    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
     state = { ...state, ...patch };
     model.update(() => chromeView(state, handlers));
   };
+  // On a phone the navigation is a sheet over the page. components.css shows
+  // it while the More tab says it is expanded.
+  const setNavigationOpen = open => {
+    if (open !== state.navigationOpen) set({ navigationOpen: open });
+  };
+  const choose = opens => {
+    setNavigationOpen(opens === "more" && !state.navigationOpen);
+    if (opens !== "more") handlers[opens]?.();
+  };
+  const closeOnEscape = () => document.addEventListener("keydown", event => {
+    if (event.key === "Escape") setNavigationOpen(false);
+  });
+  // The skeleton's own rail buttons close the sheet like the shared entries.
+  const adoptSide = side => {
+    side.addEventListener("click", event => {
+      if (event.target.closest?.(".op-rail__surface")) setNavigationOpen(false);
+    });
+    closeOnEscape();
+  };
   const mount = (name, container, props = {}) => {
-    mountIsland(name, container, { ...props, store: model, onChoose: id => handlers[id]?.() });
+    mountIsland(name, container, { ...props, store: model, onChoose: choose });
     return container;
   };
   return {
-    // A page that ships the header and footer skeleton in its HTML mounts
-    // only the parts that change.
-    mountNav: container => mount("app-header-nav", container, { teamHost: document.getElementById("app-head-team") }),
+    // A page that ships the frame's skeleton in its HTML mounts only the
+    // parts that change. It draws its project's screens itself.
+    mountNav: container => {
+      adoptSide(document.getElementById("workspace-tools"));
+      return mount("app-header-nav", container, { hosts: Object.fromEntries(["head", "main", "machine", "pm", "tabs"]
+        .map(place => [place, document.getElementById(`app-side-${place}`)])) });
+    },
+    mountContext: container => mount("app-header-context", container),
     mountFooterPm: container => mount("app-footer-pm", container),
-    // Any other page gets the whole header and footer to place around its content.
-    mountPage: () => ({
-      header: mount("app-header", createDetachedIslandContainer(document)),
-      footer: mount("app-footer", createDetachedIslandContainer(document)),
-    }),
-    setPm: ({ name = "", decisions = null, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
+    // Any other page gets the whole frame to place around its content.
+    // `theme` (a store and a setter) adds the theme switch beside the PM.
+    mountPage: ({ theme } = {}) => {
+      closeOnEscape();
+      const part = (name, props) => mount(name, createDetachedIslandContainer(document), props);
+      return { header: part("app-header"), side: part("app-side", { theme }), footer: part("app-footer"), tabs: part("app-tabs") };
+    },
+    setPm: ({ name = "", decisions = null, decisionsAtLeast = 0, avatar = null } = {}) =>
+      set({ pmName: name, decisions, decisionsAtLeast, pmAvatar: avatar }),
+    // The machine this page is served from; several can be open in one browser.
+    setDevice: device => { if ((device || "") !== state.device) set({ device: device || "" }); },
+    // The project this page shows and its one-word state, or null on `/`.
+    setProject: project => {
+      if (JSON.stringify(project) !== JSON.stringify(state.project)) set({ project });
+    },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),

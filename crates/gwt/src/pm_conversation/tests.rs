@@ -57,6 +57,7 @@ fn native_record_excerpts_project_only_visible_conversation_text() {
                     text: user_text.into(),
                     timestamp: None,
                     source_key: Some(source_key.clone()),
+                    author: None,
                 },
                 PmConversationMessage {
                     id: assistant_id.into(),
@@ -64,6 +65,7 @@ fn native_record_excerpts_project_only_visible_conversation_text() {
                     text: "Assistant reply".into(),
                     timestamp: None,
                     source_key: None,
+                    author: None,
                 },
             ],
             "{agent:?} must exclude internal records while preserving text block order"
@@ -264,6 +266,111 @@ fn missing_conversation_and_unsupported_provider_have_explicit_states() {
         read_for_session(&session).availability,
         PmConversationAvailability::Unsupported
     );
+}
+
+/// The tools whose own store gwt does not read: the hooks keep the words.
+#[test]
+fn a_pm_on_any_tool_has_its_conversation_on_home() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    std::fs::create_dir_all(&worktree).unwrap();
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let hook = |session: &Session, provider: &str, event: &str, input: serde_json::Value| {
+        crate::cli::hook::provider_event::handle_with_input(
+            provider,
+            event,
+            &input.to_string(),
+            &worktree,
+            Some(&session.id),
+        )
+        .unwrap();
+    };
+    for (agent, provider, asked, answered) in [
+        (
+            AgentId::OpenCode,
+            "opencode",
+            "chat.message",
+            "session.idle",
+        ),
+        (
+            AgentId::OpenClaw,
+            "openclaw",
+            "before_prompt_build",
+            "agent_end",
+        ),
+        (AgentId::Hermes, "hermes", "pre_llm_call", "post_llm_call"),
+    ] {
+        let conversation = format!("ses_{provider}");
+        let mut session = Session::new(&worktree, "work/pm", agent.clone());
+        session.agent_session_id = Some(conversation.clone());
+        session.save(&sessions).unwrap();
+        assert_eq!(
+            read_for_session(&session).availability,
+            PmConversationAvailability::Waiting
+        );
+        let start = crate::pm_registry::pm_bootstrap_prompt(&agent);
+        for (words, answer) in [
+            (start, "Ready."),
+            ("進み具合は？", "**2件**が終わりました。"),
+        ] {
+            hook(
+                &session,
+                provider,
+                asked,
+                json!({"session_id": conversation, "prompt": words}),
+            );
+            // OpenClaw reports the end of a turn more than once.
+            for _ in 0..2 {
+                hook(
+                    &session,
+                    provider,
+                    answered,
+                    json!({"session_id": conversation, "last_assistant_message": answer}),
+                );
+            }
+        }
+        let snapshot = read_for_session(&session);
+        assert_eq!(snapshot.availability, PmConversationAvailability::Ready);
+        let words = snapshot
+            .messages
+            .iter()
+            .map(|message| (message.role.clone(), message.text.as_str()))
+            .collect::<Vec<_>>();
+        // gwt starting the PM is not something the user said.
+        assert_eq!(
+            words,
+            [
+                (PmConversationRole::Assistant, "Ready."),
+                (PmConversationRole::User, "進み具合は？"),
+                (PmConversationRole::Assistant, "**2件**が終わりました。"),
+            ],
+            "{provider}"
+        );
+        assert!(snapshot.messages.iter().all(|m| m.timestamp.is_some()));
+    }
+
+    // An agent's own worktree keeps nothing.
+    let agent = Session::new(&repo, "work/issue-1", AgentId::OpenCode);
+    agent.save(&sessions).unwrap();
+    recorded::keep(&agent.id, "ses_agent", PmConversationRole::User, "Go").unwrap();
+    let records = worktree.parent().unwrap().join("conversations");
+    assert_eq!(std::fs::read_dir(records).unwrap().count(), 3);
+}
+
+#[test]
+fn a_record_that_was_cut_short_loses_only_its_last_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ses.jsonl");
+    std::fs::write(&file, "{\"conversation\":\"ses\",\"id\"").unwrap();
+    // The broken line cannot be read as JSON, so the reader would refuse the
+    // whole store. The writer drops it.
+    recorded::append(&file, "ses", PmConversationRole::User, "Still here").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("Still here"));
 }
 
 #[test]
@@ -520,6 +627,62 @@ fn reader_only_parses_appended_complete_records() {
         (first.len() + answer.len()) as u64,
         "only new complete record bytes are parsed"
     );
+}
+
+/// One record gwt cannot read hides itself, not the conversation, and the
+/// reader does not go back to the start of the file for it.
+#[test]
+fn an_unreadable_record_hides_only_itself() {
+    use std::io::Write;
+    let _env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let answer = lines(&[claude_message(
+        "a",
+        "assistant",
+        json!([{"type":"text","text":"Answer"}]),
+    )]);
+    let oversized = lines(&[claude_message(
+        "big",
+        "user",
+        json!([{"type":"tool_result","content":"x".repeat(2 * MAX_RECORD_BYTES as usize)}]),
+    )]);
+    for unreadable in [oversized, b"{broken\n".to_vec()] {
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
+        let dir = home.path().join("projects/project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conversation.jsonl");
+        let mut written = lines(&[claude_message("u", "user", json!("Question"))]);
+        written.extend(&unreadable[..unreadable.len() - 1]);
+        std::fs::write(&path, &written).unwrap();
+        let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
+        session.agent_session_id = Some("conversation".to_owned());
+        let mut reader = PmConversationReader::default();
+        let half_written = reader.read_for_session(&session);
+        assert_eq!(half_written.messages.len(), 1);
+        assert_eq!(
+            half_written.detail, None,
+            "a record being written is not lost"
+        );
+
+        let mut output = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        output.write_all(b"\n").unwrap();
+        output.write_all(&answer).unwrap();
+        let shown = reader.read_for_session(&session);
+        assert_eq!(shown.availability, PmConversationAvailability::Ready);
+        assert_eq!(shown.messages.len(), 2);
+        assert!(shown.detail.unwrap().contains("not shown"));
+        assert_eq!(
+            reader.processed_bytes,
+            (written.len() + 1 + answer.len()) as u64,
+            "every complete record is read once"
+        );
+    }
 }
 
 #[test]

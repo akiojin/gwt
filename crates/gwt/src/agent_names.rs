@@ -3,9 +3,9 @@
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::OpenOptions,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -44,6 +44,14 @@ pub struct AgentMember {
     /// agent, so a tool change never touches it.
     #[serde(default, skip_serializing_if = "AgentAvatar::is_unset")]
     pub avatar: AgentAvatar,
+    /// The only projects that use this agent (settings-and-profiles FR-035).
+    /// Empty for an agent of this computer.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub only_projects: BTreeSet<String>,
+    /// The project this roster was read for does not use this agent. It is
+    /// worked out for each project and never saved with the agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
 }
 
 /// Preset avatars an agent can choose (SPEC #7007 item 96). The GUI draws
@@ -73,7 +81,14 @@ pub struct AgentAvatar {
     /// only in this machine's ledger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// The color behind the initial, 1 to [`AVATAR_COLOR_COUNT`]. Without one
+    /// the initial is drawn plain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
 }
+
+/// Colors the GUI can draw behind an initial.
+pub const AVATAR_COLOR_COUNT: u8 = 6;
 
 /// Largest uploaded avatar PNG the ledger keeps, in decoded bytes.
 pub const AVATAR_IMAGE_MAX_BYTES: usize = 64 * 1024;
@@ -85,12 +100,21 @@ impl AgentAvatar {
     }
 
     /// Refuse an avatar the GUI cannot draw.
-    fn validated(self) -> Result<Self, String> {
+    pub(crate) fn validated(self) -> Result<Self, String> {
         match self.kind {
-            AgentAvatarKind::Default => Ok(Self::default()),
+            AgentAvatarKind::Default => match self.color {
+                Some(color) if !(1..=AVATAR_COLOR_COUNT).contains(&color) => {
+                    Err("Choose one of the colors".into())
+                }
+                color => Ok(Self {
+                    color,
+                    ..Self::default()
+                }),
+            },
             AgentAvatarKind::Preset => match self.preset_id.as_deref() {
                 Some(id) if AVATAR_PRESET_IDS.contains(&id) => Ok(Self {
                     image: None,
+                    color: None,
                     ..self
                 }),
                 _ => Err("Choose one of the preset avatars".into()),
@@ -123,6 +147,7 @@ impl AgentAvatar {
                     kind: AgentAvatarKind::Upload,
                     preset_id: None,
                     image: self.image,
+                    color: None,
                 })
             }
         }
@@ -161,7 +186,7 @@ pub enum PresetKind {
     Verification,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Proficiency {
     #[serde(rename = "level_1")]
     Level1,
@@ -197,7 +222,7 @@ impl AgentTraits {
 
     /// Trim the personality and refuse one over the cap. The text is
     /// otherwise passed through as written (item 180).
-    fn normalized(mut self) -> Result<Self, String> {
+    pub(crate) fn normalized(mut self) -> Result<Self, String> {
         self.personality = self
             .personality
             .map(|text| text.trim().to_string())
@@ -215,27 +240,66 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed traits.
+/// Start a registered agent's candidate with that agent's fixed speed. The
+/// reasoning belongs to the Issue (Issue #9052).
 ///
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
-pub fn apply_member_traits(
+pub(crate) fn apply_member_speed(
     prefs: &crate::IssueMonitorPrefs,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
-    let traits = profile.agent_member_id.as_deref().and_then(|member_id| {
-        prefs
-            .agent_roster
-            .as_ref()?
-            .members
-            .iter()
-            .find(|member| member.agent_member_id == member_id)
-            .map(|member| &member.traits)
-    });
+    let traits = profile
+        .agent_member_id
+        .as_deref()
+        .and_then(|member_id| member_traits(prefs, member_id));
     if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_traits(profile, traits);
+        crate::launch_wizard::apply_agent_speed(profile, &traits);
     }
+}
+
+/// What to say when an agent that is set to work fast starts at the standard
+/// speed (Issue #9052, launch-resolver FR-023).
+pub fn standard_speed_reason(
+    project_root: &Path,
+    member_id: &str,
+    config: &gwt_agent::LaunchConfig,
+) -> Option<String> {
+    if config.fast_mode || config.codex_speed != gwt_agent::CodexSpeed::Off {
+        return None;
+    }
+    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+    let speed = member_traits(&prefs, member_id)?.speed?;
+    if speed == TraitSpeed::Normal {
+        return None;
+    }
+    let allowed = crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+    let reason = crate::execution_environments::paid_speed(
+        config.agent_id.command(),
+        config.model.as_deref(),
+        allowed,
+    )
+    .map_or_else(
+        || format!("{} has no faster speed", config.agent_id.display_name()),
+        str::to_string,
+    );
+    Some(format!("Working at the standard speed: {reason}."))
+}
+
+/// The traits a registered agent works with in this project.
+pub(crate) fn member_traits(
+    prefs: &crate::IssueMonitorPrefs,
+    member_id: &str,
+) -> Option<AgentTraits> {
+    prefs
+        .agent_roster
+        .as_ref()?
+        .members
+        .iter()
+        .find(|member| member.agent_member_id == member_id)
+        .map(|member| prefs.project_crew.traits(member))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,11 +396,30 @@ impl AgentMemberAssignment {
             })
     }
 
+    /// Whether this machine made the reservation. macOS renames a machine whose
+    /// name is taken on the network, so another name alone does not make it
+    /// another machine: the runtime record that the same process left here, with
+    /// its pid and start time, shows it is this one.
+    fn is_from_this_machine(&self, sessions_dir: &Path) -> bool {
+        self.host_id.is_empty()
+            || self.host_id == crate::process::current_hostname()
+            || self
+                .seat_session()
+                .filter(|id| gwt_agent::validate_session_id_path_component(id).is_ok())
+                .zip(self.host_started_at.filter(|started| *started > 0))
+                .is_some_and(|(id, started)| {
+                    let path =
+                        gwt_agent::runtime_state_path_for_pid(sessions_dir, self.host_pid, id);
+                    gwt_agent::SessionRuntimeState::load(&path)
+                        .is_ok_and(|runtime| runtime.host_started_at == Some(started))
+                })
+    }
+
     /// Whether the end of its Session left this seat to be restored: the host
     /// that ran it is gone, or an earlier step already noted the wait.
     fn is_left_for_restore(&self) -> bool {
         self.role == AgentAssignmentRole::Implementation
-            && (self.host_id.is_empty() || self.host_id == crate::process::current_hostname())
+            && self.is_from_this_machine(&gwt_core::paths::gwt_sessions_dir())
             && (self.is_waiting_seat() || !self.reserving_host_is_alive())
     }
 
@@ -351,7 +434,7 @@ impl AgentMemberAssignment {
 }
 
 impl AgentMember {
-    fn holds_pm_role(&self) -> bool {
+    pub(crate) fn holds_pm_role(&self) -> bool {
         self.traits.dedicated_pm
             || self.pm_project_key.is_some()
             || self
@@ -360,12 +443,18 @@ impl AgentMember {
                 .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
     }
 
+    /// An agent its project leaves out takes nothing new; work it already has
+    /// is finished.
     pub fn implementation_eligible(&self) -> bool {
         !self.holds_pm_role()
-            && self
-                .assignment
-                .as_ref()
-                .is_none_or(|assignment| assignment.role == AgentAssignmentRole::Implementation)
+            && match &self.assignment {
+                Some(assignment) => assignment.role == AgentAssignmentRole::Implementation,
+                None => !self.left_out,
+            }
+    }
+
+    pub fn belongs_to_another_project(&self, key: &str) -> bool {
+        !self.only_projects.is_empty() && !self.only_projects.contains(key)
     }
 }
 
@@ -448,7 +537,8 @@ pub struct MemberTuning {
     pub runtime_target: Option<Option<gwt_agent::LaunchRuntimeTarget>>,
 }
 
-fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+/// Tells a field that is `null` (`Some(None)`) from one that is absent.
+pub(crate) fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -472,7 +562,19 @@ impl AgentRoster {
         // the workforce cap while excluding it from implementation selection.
         self.members
             .iter()
-            .filter(|member| !member.holds_pm_role())
+            .filter(|member| {
+                !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
+            })
+            .count()
+    }
+
+    /// Agents a project could use, with the ones it leaves out itself.
+    fn workforce(&self) -> usize {
+        self.members
+            .iter()
+            .filter(|member| {
+                !member.holds_pm_role() && (!member.left_out || member.only_projects.is_empty())
+            })
             .count()
     }
 
@@ -549,6 +651,8 @@ impl AgentRoster {
             assignment: None,
             traits: Default::default(),
             avatar: Default::default(),
+            only_projects: Default::default(),
+            left_out: false,
         });
         Ok(())
     }
@@ -560,7 +664,7 @@ impl AgentRoster {
         history: &Path,
         agent_id: &str,
     ) -> Result<(), String> {
-        while self.implementation_enabled_count() < size {
+        while self.workforce() < size {
             self.add(history, Some(canonical_tool(agent_id)?), None)?;
         }
         self.validate()
@@ -661,9 +765,14 @@ fn synchronize_roster_tools(
         .map(|profile| canonical_tool(&profile.agent_id))
         .collect::<Result<_, _>>()?;
     // Issue #7647: an agent may be running any of the project's environments.
-    let listed = crate::issue_monitor::normalize_project_execution_environments(
-        prefs.execution_environments.clone(),
-    );
+    let listed = crate::execution_environments::load()
+        .ok()
+        .and_then(|store| prefs.followed_environments(&store))
+        .unwrap_or_else(|| {
+            crate::issue_monitor::normalize_project_execution_environments(
+                prefs.execution_environments.clone(),
+            )
+        });
     let Some(roster) = prefs.agent_roster.as_mut() else {
         return Ok(());
     };
@@ -805,7 +914,7 @@ pub fn validate_registered_profiles(
         };
         if registered_tool != tool {
             return Err(RegisteredProfileError(format!(
-                "Agent {name} has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply {name} ({registered_tool})."
+                "Agent {name} uses {registered_tool}, but this project's saved launch settings start it with {tool}. Ask the Project Manager to save the launch settings for {name} with {registered_tool}."
             )));
         }
     }
@@ -1057,6 +1166,8 @@ pub(crate) fn observed_project_member_seeds(
                 }),
                 traits: Default::default(),
                 avatar: Default::default(),
+                only_projects: Default::default(),
+                left_out: false,
             });
     }
     Ok(members)
@@ -1167,6 +1278,10 @@ pub fn mutate_project_roster_snapshot(
                         state: SeatRestoreState::Waiting,
                     });
                     assignment.session_id = assignment.seat_session().map(str::to_string);
+                    // The wait outlasts the runtime record that showed whose it is.
+                    if !assignment.host_id.is_empty() {
+                        assignment.host_id = crate::process::current_hostname();
+                    }
                 }
             }
             apply_roster_action(
@@ -1322,7 +1437,7 @@ fn assignment_busy_probe(
     if !assignment_belongs_to(root, assignment) {
         return Decided(true);
     }
-    if !assignment.host_id.is_empty() && assignment.host_id != crate::process::current_hostname() {
+    if !assignment.is_from_this_machine(sessions_dir) {
         return Decided(true);
     }
     let Some(session_id) = &assignment.session_id else {
@@ -1565,10 +1680,7 @@ fn dead_project_assignments(
         .collect();
     // Missing recovery is deferred inside an existing Session operation;
     // Session leases always precede the prefs writer lock.
-    let host = crate::process::current_hostname();
-    let local = |assignment: &AgentMemberAssignment| {
-        assignment.host_id.is_empty() || assignment.host_id == host
-    };
+    let local = |assignment: &AgentMemberAssignment| assignment.is_from_this_machine(sessions_dir);
     let recover_missing = !gwt_agent::current_thread_holds_session_lease();
     let ids: std::collections::BTreeSet<_> = assignments
         .iter()
@@ -1927,10 +2039,8 @@ pub(crate) fn reserve_review_member(
                     && m.implementation_eligible()
                     && !excluded.contains(id)
                     && ensure_available_initial(&m.name, active).is_ok()
-                    && prefs.member_environment_allows_tool(id, &tool)
-                    && (m.agent_id.as_ref() == Some(&tool)
-                        || prefs.environment_lists_tool(&tool)
-                        || prefs.member_environment_overrides_tool(id, &tool))
+                    && prefs.environment_allows_tool(&tool)
+                    && (m.agent_id.as_ref() == Some(&tool) || prefs.environment_lists_tool(&tool))
                     && !prefs
                         .agent_issue_schedule
                         .reservations
@@ -2038,7 +2148,7 @@ fn reserve_project_member_inner(
     };
     // A replacement materializer keeps the member but may choose a different
     // tool. Record only this attempt's choice and notify on its ACK.
-    let record_switch = |prefs: &mut crate::IssueMonitorPrefs, member_id: &str| -> io::Result<()> {
+    let record_switch = |prefs: &mut crate::IssueMonitorPrefs| -> io::Result<()> {
         if let (Some(number), Some(delivery), Some(tool)) =
             (issue_number, delivery_id, requested_tool.as_deref())
         {
@@ -2047,7 +2157,7 @@ fn reserve_project_member_inner(
             }) {
                 let store = crate::execution_environments::load()?;
                 prefs.pending_launch_deliveries[index].environment_switch =
-                    prefs.environment_switch(&store, member_id, tool);
+                    prefs.environment_switch(&store, number, tool);
             }
         }
         Ok(())
@@ -2080,7 +2190,7 @@ fn reserve_project_member_inner(
                             && claim.owner == pending.claim_owner
                     })
             });
-            if !prefs.enabled || prefs.launch_auto || !confirmed_delivery
+            if !prefs.enabled || !confirmed_delivery
                 || intent.source.assignment.host_id != host
                 || !intent.runtime_exit_confirmed
                 || intent.checkpoint.is_none()
@@ -2102,17 +2212,14 @@ fn reserve_project_member_inner(
         };
         let inherited_member_id = resume.as_ref().map(|(_, member)| member.as_str()).or(inherited_member_id);
         let (dead, waiting) = settle_dead_assignments(prefs, &dead);
-        let listed = requested_tool.as_deref().is_some_and(|tool| {
-            prefs.environment_lists_tool(tool)
-                || selected_member_id.is_some_and(|id| prefs.member_environment_overrides_tool(id, tool))
-        });
+        let listed = requested_tool.as_deref().is_some_and(|tool| prefs.environment_lists_tool(tool));
         let matches_tool = |member: &AgentMember| matches_tool(member, listed);
         let runs = |profile: &crate::IssueMonitorLaunchProfile, tool: &String| listed || &profile.agent_id == tool;
         if !listed && selected_member_id.is_some_and(|id| {
             !requested_tool.as_ref().is_some_and(|tool| {
                 prefs.launch_profile_pool().iter().any(|profile| {
                     profile.agent_member_id.as_deref() == Some(id) && runs(profile, tool)
-                }) || prefs.member_launch_candidate(id).is_some_and(|profile| runs(&profile, tool))
+                }) || prefs.member_launch_candidate(id, issue_number).is_some_and(|profile| runs(&profile, tool))
             })
         }) {
             return Err(std::io::Error::other("Selected registered Agent profile changed; wait and reload before launching"));
@@ -2185,7 +2292,7 @@ fn reserve_project_member_inner(
             }
             let result = roster.members[index].clone();
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, true, &host);
-            record_switch(prefs, &result.agent_member_id)?;
+            record_switch(prefs)?;
             return Ok(result);
         }
         let existing = roster.members.iter().position(|member| {
@@ -2237,7 +2344,7 @@ fn reserve_project_member_inner(
             if resume.is_none() {
                 prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
             }
-            record_switch(prefs, &result.agent_member_id)?;
+            record_switch(prefs)?;
             return Ok(result);
         }
         for member in &mut roster.members {
@@ -2381,7 +2488,7 @@ succeeded_sessions: Vec::new(),
         } else {
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
         }
-        record_switch(prefs, &result.agent_member_id)?;
+        record_switch(prefs)?;
         Ok(result)
     })
     .map_err(|error| error.to_string())?;
@@ -2610,6 +2717,29 @@ pub(crate) fn keep_seat_for_restore(
     )
 }
 
+/// This process now runs the agent of `session_id`, whose former host is gone
+/// (Issue #9051). The member keeps its assignment as if nothing happened, also
+/// when a reader already noted a wait for its restore.
+#[cfg(unix)]
+pub(crate) fn take_over_seat(root: &Path, session_id: &str) -> Result<bool, String> {
+    let started = crate::process::host_process_start_time(std::process::id());
+    let host = crate::process::current_hostname();
+    update_seats(
+        root,
+        |assignment| {
+            assignment.seat_session() == Some(session_id) && assignment.is_left_for_restore()
+        },
+        |mut assignment| {
+            assignment.session_id = Some(session_id.to_string());
+            assignment.restore = None;
+            assignment.host_id.clone_from(&host);
+            assignment.host_pid = std::process::id();
+            assignment.host_started_at = started;
+            Some(assignment)
+        },
+    )
+}
+
 /// Return the seat of a restore that ended before its window was installed.
 pub(crate) fn return_unopened_seat(root: &Path, reservation_id: &str) -> Result<bool, String> {
     update_seats(
@@ -2765,6 +2895,8 @@ pub fn adopt_project_member_session(
             }),
         traits: Default::default(),
         avatar: Default::default(),
+        only_projects: Default::default(),
+        left_out: false,
     };
     let mut seed = initial_project_members(root, &path, sessions_dir)?;
     if !seed
@@ -3243,7 +3375,12 @@ pub(crate) fn release_reaped_project_member(
                             "Saved Work return requires the captured reaped runtime and terminal Session",
                         ));
                     }
-                    Ok(intent.request.operation_id.clone())
+                    let stage = if intent.stop.is_some() {
+                        AgentSwitchStage::Completed
+                    } else {
+                        AgentSwitchStage::Returned
+                    };
+                    Ok((intent.request.operation_id.clone(), stage))
                 })
                 .transpose()?;
             member.assignment = None;
@@ -3251,13 +3388,9 @@ pub(crate) fn release_reaped_project_member(
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
-            if let Some(operation) = returned_operation {
+            if let Some((operation, stage)) = returned_operation {
                 prefs
-                    .transition_agent_switch(
-                        &operation,
-                        AgentSwitchStage::Returned,
-                        None,
-                    )
+                    .transition_agent_switch(&operation, stage, None)
                     .map_err(std::io::Error::other)?;
             }
             Ok(())
@@ -3469,6 +3602,24 @@ fn choose(
     }
 }
 
+/// Names to propose for `count` new agents, with different initials. Nothing
+/// is reserved: the person may change every one before anything is saved.
+pub fn suggest(count: usize) -> Vec<String> {
+    let language = gwt_config::Settings::load()
+        .map(|settings| settings.ai.effective_language())
+        .unwrap_or("en");
+    let mut names = HashSet::new();
+    let mut proposed = Vec::with_capacity(count);
+    while proposed.len() < count {
+        let Ok(name) = choose(language, &HashSet::new(), &names) else {
+            break;
+        };
+        names.insert(name.clone());
+        proposed.push(name);
+    }
+    proposed
+}
+
 struct HistoryLock(std::fs::File);
 
 impl Drop for HistoryLock {
@@ -3490,16 +3641,38 @@ fn locked_history(path: &Path) -> Result<(HistoryLock, HashSet<String>), String>
         .map_err(|error| error.to_string())?;
     file.try_lock_exclusive()
         .map_err(|error| format!("Agent name history is busy: {error}; retry assignment"))?;
-    let file = HistoryLock(file);
+    let mut file = HistoryLock(file);
+    let mut content = Vec::new();
+    file.0
+        .read_to_end(&mut content)
+        .map_err(|error| error.to_string())?;
     let mut used = HashSet::new();
-    for line in BufReader::new(&file.0).lines() {
-        let line = line.map_err(|error| error.to_string())?;
-        let name: String = serde_json::from_str(&line)
-            .map_err(|error| format!("Agent name history is corrupt: {error}"))?;
-        if name.trim().is_empty() {
-            return Err("Agent name history contains an empty identity".into());
+    let mut unreadable = 0;
+    // The file is append-only, so a line that cannot be read never becomes
+    // readable again. Its name is lost either way; refusing the whole history
+    // for it would leave the project without any new name for good.
+    for line in content
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        match serde_json::from_slice::<String>(line) {
+            Ok(name) if !name.trim().is_empty() => {
+                used.insert(name.to_lowercase());
+            }
+            _ => unreadable += 1,
         }
-        used.insert(name.to_lowercase());
+    }
+    if unreadable > 0 {
+        tracing::warn!(
+            path = %path.display(),
+            unreadable,
+            "agent name history has unreadable lines; the other names are kept"
+        );
+    }
+    // A write that was cut short leaves no line end. The next name must not
+    // become part of that line.
+    if content.last().is_some_and(|byte| *byte != b'\n') {
+        file.0.write_all(b"\n").map_err(|error| error.to_string())?;
     }
     Ok((file, used))
 }
@@ -3533,8 +3706,8 @@ pub fn remember(history_path: &Path, names: &HashSet<String>) -> Result<(), Stri
     Ok(())
 }
 
-/// Reserve the name durably before publishing it. Busy/corrupt history fails
-/// closed; callers may retry without inventing or reusing a visible identity.
+/// Reserve the name durably before publishing it. Busy history fails closed;
+/// callers may retry without inventing or reusing a visible identity.
 pub fn allocate(
     history_path: &Path,
     language: &str,
@@ -3554,6 +3727,22 @@ pub fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One line cut short must not leave the project without names for good.
+    #[test]
+    fn an_unreadable_history_line_costs_only_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent-names.jsonl");
+        let mut content = b"\"Maple\"\n\xff\xfe\n\"  \"\n\"Oak\"\n\"Ced".to_vec();
+        std::fs::write(&path, &content).unwrap();
+
+        remember(&path, &HashSet::from(["Birch".to_string()])).unwrap();
+
+        content.extend_from_slice(b"\n\"Birch\"\n");
+        assert_eq!(std::fs::read(&path).unwrap(), content);
+        let (_lock, used) = locked_history(&path).unwrap();
+        assert_eq!(used, ["maple", "oak", "birch"].map(str::to_string).into());
+    }
 
     #[test]
     fn rename_preserves_member_and_session_facts_and_rejects_invalid_or_stale_drafts() {
@@ -3865,6 +4054,82 @@ mod tests {
         let dead = dead_project_assignments(&root, &path, &sessions).unwrap();
         assert!(dead.assignments.is_empty(), "both Sessions are live");
         assert_eq!(snapshots() - before, 1);
+    }
+
+    #[test]
+    fn a_renamed_machine_still_frees_the_members_its_ended_sessions_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        // Both were reserved by a gwt process that is gone, under another
+        // machine name. Only the first left its runtime record here.
+        let (gone_pid, gone_since) = (4_000_000_000, 1);
+        let mut members = Vec::new();
+        let mut ended = Vec::new();
+        for token in ["ours", "elsewhere"] {
+            let member =
+                reserve_project_member(&root, &sessions, token, None, None, None, None).unwrap();
+            let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+            session.save(&sessions).unwrap();
+            bind_project_member_session(&root, &member.agent_member_id, token, &session.id)
+                .unwrap();
+            members.push(member.agent_member_id);
+            ended.push(session);
+        }
+        assert_ne!(members[0], members[1]);
+        for session in &mut ended {
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped);
+        runtime.host_started_at = Some(gone_since);
+        runtime.child_pid = Some(gone_pid + 1);
+        runtime.child_started_at = Some(gone_since);
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                gone_pid,
+                &ended[0].id,
+            ))
+            .unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                let Some(assignment) = member.assignment.as_mut() else {
+                    continue;
+                };
+                assignment.host_id = "old-name".into();
+                assignment.host_pid = gone_pid;
+                assignment.host_started_at = Some(gone_since);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let held = |id: &String| {
+            roster
+                .members
+                .iter()
+                .find(|member| &member.agent_member_id == id)
+                .unwrap()
+                .assignment
+                .is_some()
+        };
+        assert!(!held(&members[0]), "its Session ended on this machine");
+        assert!(
+            held(&members[1]),
+            "nothing here shows that the other machine's Session ended"
+        );
     }
 
     #[test]
@@ -4544,6 +4809,7 @@ mod tests {
                 vec![crate::issue_monitor::ProjectExecutionEnvironment {
                     environment_id: "codex".into(),
                     tool: "codex".into(),
+                    ..Default::default()
                 }];
             Ok(())
         })
@@ -4584,6 +4850,7 @@ mod tests {
                 .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
                     environment_id: tool.into(),
                     tool: tool.into(),
+                    ..Default::default()
                 })
                 .to_vec();
             prefs.pending_launch_deliveries.push(
@@ -4624,11 +4891,24 @@ mod tests {
                 .remove(0)
         };
         assert_eq!(pending().environment_switch, None);
+        let hold = |held: bool| {
+            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                prefs.provider_quota_holds.clear();
+                if held {
+                    let until = "2999-01-01T00:00:00Z".to_string();
+                    prefs.provider_quota_holds.insert("codex".into(), until);
+                }
+                Ok(())
+            })
+            .unwrap();
+        };
+        hold(true);
         assert_eq!(reserve("claude").unwrap(), first);
         assert_eq!(
             pending().environment_switch,
             Some(("codex".into(), "claude".into()))
         );
+        hold(false);
         assert_eq!(reserve("codex").unwrap(), first);
         assert_eq!(pending().environment_switch, None);
     }
@@ -5819,6 +6099,7 @@ mod tests {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: "codex".into(),
                 tool: "codex".into(),
+                ..Default::default()
             }];
             Ok(())
         })
@@ -5944,12 +6225,10 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_busy_history_refuses_without_reusing_an_identity() {
+    fn busy_history_refuses_without_reusing_an_identity() {
         use fs2::FileExt;
         let temp = tempfile::tempdir().unwrap();
         let history = temp.path().join("names.jsonl");
-        std::fs::write(&history, "broken record\n").unwrap();
-        assert!(allocate(&history, "en", &HashSet::new(), &HashSet::new()).is_err());
         std::fs::write(&history, "").unwrap();
         let lock = std::fs::File::open(&history).unwrap();
         lock.lock_exclusive().unwrap();
@@ -5974,6 +6253,7 @@ mod tests {
             kind: AgentAvatarKind::Upload,
             preset_id: None,
             image,
+            ..Default::default()
         };
         let accepted = upload(Some(encode(&png))).validated().unwrap();
         assert_eq!(accepted.image, Some(encode(&png)));
@@ -5996,6 +6276,7 @@ mod tests {
             kind: AgentAvatarKind::Preset,
             preset_id: Some("fox".into()),
             image: Some(encode(&png)),
+            ..Default::default()
         };
         assert_eq!(preset.validated().unwrap().image, None);
         let default = AgentAvatar {

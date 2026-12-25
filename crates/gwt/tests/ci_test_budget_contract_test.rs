@@ -399,6 +399,24 @@ fn consolidated_environment_helpers_use_the_shared_core_lock() {
 }
 
 /// The `test:` job body: from its header up to the next top-level job.
+/// A regression step needs its prebuilt binaries and nothing else, so one run
+/// reports every failure instead of hiding the later ones behind the first.
+const AFTER_BUILD: &str = "${{ !cancelled() && steps.build.outcome == 'success' }}";
+
+/// A module-wide filter must fail when tests disappear or are ignored, but a
+/// new test must not hold back a release candidate.
+fn assert_passed_floor(run: &str, log: &str, floor: u32) {
+    let count = format!(
+        r#"passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/{log}")""#
+    );
+    let gate = format!(r#"[[ "${{passed:-0}}" -ge {floor} ]]"#);
+    assert!(run.contains(&count), "{log}: {run}");
+    assert_eq!(
+        run.trim_end().lines().last().map(str::trim),
+        Some(gate.as_str())
+    );
+}
+
 fn rust_job(workflow: &str) -> &str {
     let start = workflow
         .find(RUST_JOB)
@@ -502,7 +520,7 @@ fn hosted_windows_startup_selects_only_the_native_command_contract() {
         .expect("Windows startup contract step");
     assert!(step.contains("run: node scripts/ci-windows-tests.mjs run-runtime gwt test startup_tray_performance startup_metric_and_native_command_contract -- --exact --test-threads=1 --nocapture"));
     assert_eq!(timeout_minutes(&step), Some(1));
-    assert!(!step.contains("if:"));
+    assert!(step.contains(&format!("if: {AFTER_BUILD}")));
     assert!(
         !step.contains("--ignored"),
         "the selected test is not ignored"
@@ -530,7 +548,7 @@ fn startup_git_budget_is_required_on_linux_and_windows() {
         .expect("Windows must run the existing 1500-session Git budget test");
     assert!(step.contains("run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::workspace_resume_tests::startup_restore_update_marker_1500_sessions_bounds_git_spawns -- --exact --test-threads=1"));
     assert!(!step.contains("continue-on-error:"));
-    assert!(!step.contains("if:"));
+    assert!(step.contains(&format!("if: {AFTER_BUILD}")));
 }
 
 /// Issue #5564: slices must stay independent and their union must remain required.
@@ -921,9 +939,9 @@ fn linux_infrastructure_regressions_run_beside_the_workspace_suite() {
     assert!(job.contains("cargo-nextest@"));
     assert!(job.contains("scripts/ci-apt.sh gtk-deps"));
     assert!(job.contains("needs: source-sync"));
-    assert!(
-        job.contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
-    );
+    assert!(job.contains(
+        "if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}"
+    ));
     let prepare = job
         .find("cargo test -p gwt --all-features --lib --test cli_contracts --no-run")
         .expect("a fresh job must build the guarded gwtd and stress harness");
@@ -991,63 +1009,13 @@ node() {
     assert!(
         required.contains("needs: [test, test-linux-infrastructure, test-linux-live, source-sync]")
     );
-    assert!(required
-        .contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}"));
+    assert!(required.contains(
+        "if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}"
+    ));
     assert!(required.contains("RUST_RESULT: ${{ needs.test.result }}"));
     assert!(required.contains("INFRA_RESULT: ${{ needs.test-linux-infrastructure.result }}"));
     assert!(required.contains("test \"$RUST_RESULT\" = success"));
     assert!(required.contains("test \"$INFRA_RESULT\" = success"));
-}
-
-#[test]
-fn paired_windows_timings_preserve_evidence_outside_the_pr_path() {
-    let pr_workflow = read(TEST_WORKFLOW);
-    assert!(!pr_workflow.contains("test-windows-verify-timings"));
-    assert!(!pr_workflow.contains("verify_timings"));
-    let workflow = read(NIGHTLY_WORKFLOW);
-    assert!(workflow.contains("schedule:"));
-    assert!(workflow.contains("workflow_dispatch:"));
-    assert!(!workflow.contains("pull_request:"));
-    let job = job_body(&workflow, "  test-windows-verify-timings:");
-    assert!(job.contains("runs-on: windows-latest"));
-    assert!(job.contains("ref: develop"));
-    assert!(job.contains("fetch-depth: 0"));
-    assert!(job.contains("cargo-nextest@0.9.146"));
-    assert!(job.contains("timeout-minutes: 120"));
-    let (_, build) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Build the paired measurement suite")
-        .expect("compile the complete suite outside the measurement budget");
-    assert!(build.contains("cargo test -p gwt --lib --all-features --no-run"));
-    assert!(build.contains("timeout-minutes: 45"));
-    assert!(!build.contains("continue-on-error"));
-    assert!(!build.contains("if:"));
-    assert!(
-        job.find("Build the paired measurement suite").unwrap()
-            < job
-                .find("Measure serial and grouped derived gwt-lib schedules")
-                .unwrap()
-    );
-    let (_, measure) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Measure serial and grouped derived gwt-lib schedules")
-        .expect("both schedules run in one step on the same host");
-    assert!(measure.contains("python scripts/ci_verify_timings.py --output target/verify-timings"));
-    assert!(measure.contains("timeout-minutes: 90"));
-    assert!(!measure.contains("continue-on-error"));
-    assert!(!measure.contains("if:"));
-    let (_, upload) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Upload both measurements even on failure")
-        .expect("preserve raw evidence when a measurement fails");
-    assert!(upload.contains("if: always()"));
-    assert!(upload.contains("path: target/verify-timings/"));
-    assert!(upload.contains("if-no-files-found: error"));
-    let report = job_body(&workflow, "  report-nightly-failure:");
-    assert!(report
-        .lines()
-        .any(|line| line.contains("needs:") && line.contains("test-windows-verify-timings")));
-    assert!(report.contains("if: failure()"));
 }
 
 #[test]
@@ -1112,6 +1080,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             Some("0")
         );
         assert!(steps[build]["if"].is_null());
+        assert_eq!(steps[build]["id"].as_str(), Some("build"));
         // Issue #1921 T453: exact acceptance precedes each slice's broader
         // regressions and cannot pass with a renamed or ignored test.
         let exact = &steps[build + 1];
@@ -1120,7 +1089,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             .unwrap()
             .starts_with("Run T453 exact Windows"));
         assert_eq!(exact["shell"].as_str(), Some("bash"));
-        assert!(exact["if"].is_null());
+        assert_eq!(exact["if"].as_str(), Some(AFTER_BUILD));
         assert!(exact["continue-on-error"].is_null());
         let exact_run = exact["run"].as_str().unwrap();
         assert!(exact_run.contains("\"$@\" | tee \"$RUNNER_TEMP/t453-exact.log\""));
@@ -1151,11 +1120,11 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 "the exact-head library slice must execute the new feedback tests"
             );
             assert_eq!(feedback["shell"].as_str(), Some("bash"));
-            assert!(feedback["if"].is_null());
+            assert_eq!(feedback["if"].as_str(), Some(AFTER_BUILD));
             assert!(feedback["continue-on-error"].is_null());
             let feedback_run = feedback["run"].as_str().unwrap();
             assert!(feedback_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/feedback-ownership.log\""));
-            assert!(feedback_run.contains("grep -Fq 'test result: ok. 41 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/feedback-ownership.log\""));
+            assert_passed_floor(feedback_run, "feedback-ownership.log", 43);
             assert_eq!(
                 steps[build + 3]["name"].as_str(),
                 Some("Run native fleet orphan process handle contracts"),
@@ -1182,11 +1151,11 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             );
             assert_eq!(issuer["shell"].as_str(), Some("bash"));
             assert_eq!(issuer["timeout-minutes"].as_u64(), Some(5));
-            assert!(issuer["if"].is_null());
+            assert_eq!(issuer["if"].as_str(), Some(AFTER_BUILD));
             assert!(issuer["continue-on-error"].is_null());
             let issuer_run = issuer["run"].as_str().unwrap();
             assert!(issuer_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/diagnostic-issuer.log\""));
-            assert!(issuer_run.contains("grep -Fq 'test result: ok. 7 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/diagnostic-issuer.log\""));
+            assert_passed_floor(issuer_run, "diagnostic-issuer.log", 7);
         }
         for (index, step) in steps.iter().enumerate() {
             if step["uses"].as_str() == Some("Swatinem/rust-cache@v2") {
@@ -1205,7 +1174,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                     assert!(lib);
                     assert_eq!(
                         step["if"],
-                        "${{ needs.source-sync.outputs.quit_subscriber_changed != 'false' }}"
+                        "${{ !cancelled() && steps.build.outcome == 'success' && needs.source-sync.outputs.quit_subscriber_changed != 'false' }}"
                     );
                     assert!(step["continue-on-error"].is_null());
                     assert_eq!(step["shell"], "bash");
@@ -1214,9 +1183,10 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                         run.contains("grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;'")
                     );
                 } else {
-                    assert!(
-                        step["if"].is_null(),
-                        "all default regression filters run unconditionally"
+                    assert_eq!(
+                        step["if"].as_str(),
+                        Some(AFTER_BUILD),
+                        "every default regression filter runs, whatever failed before it"
                     );
                 }
                 assert_eq!(&capture[1], command);
@@ -1263,7 +1233,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 .is_some_and(|run| run.contains("verification_driver_cli_test::"))
         })
         .expect("five workers must retain all ten real-artifact repetitions");
-    assert!(driver["if"].is_null());
+    assert_eq!(driver["if"].as_str(), Some(AFTER_BUILD));
     assert!(driver["continue-on-error"].is_null());
     assert_eq!(driver["timeout-minutes"].as_u64(), Some(20));
     let driver_run = driver["run"].as_str().unwrap();

@@ -5,11 +5,15 @@ members = [
     "crates/gwt-agent",
     "crates/gwt-ai",
     "crates/gwt-clipboard",
+    "crates/gwt-compare",
     "crates/gwt-config",
     "crates/gwt-core",
+    "crates/gwt-decisions",
     "crates/gwt-docker",
     "crates/gwt-git",
     "crates/gwt-github",
+    "crates/gwt-lanes",
+    "crates/gwt-records",
     "crates/gwt-skills",
     "crates/gwt-terminal",
     "crates/gwt-voice",
@@ -30,11 +34,15 @@ authors = ["akiojin"]
 gwt-agent = { path = "crates/gwt-agent" }
 gwt-ai = { path = "crates/gwt-ai" }
 gwt-clipboard = { path = "crates/gwt-clipboard" }
+gwt-compare = { path = "crates/gwt-compare" }
 gwt-config = { path = "crates/gwt-config" }
 gwt-core = { path = "crates/gwt-core" }
+gwt-decisions = { path = "crates/gwt-decisions" }
 gwt-docker = { path = "crates/gwt-docker" }
 gwt-git = { path = "crates/gwt-git" }
 gwt-github = { path = "crates/gwt-github" }
+gwt-lanes = { path = "crates/gwt-lanes" }
+gwt-records = { path = "crates/gwt-records" }
 gwt-skills = { path = "crates/gwt-skills" }
 gwt-terminal = { path = "crates/gwt-terminal" }
 
@@ -133,6 +141,9 @@ pulldown-cmark = "0.13.6"
 ammonia = "4.1.4"
 
 [profile.release]
+# The formal release uses these values. Release candidates override both in
+# release.yml, because this build keeps a macOS runner on one core for about an
+# hour (docs/build-profiles.md).
 lto = true
 codegen-units = 1
 strip = true

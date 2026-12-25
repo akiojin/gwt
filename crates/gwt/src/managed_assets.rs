@@ -11,11 +11,11 @@ use std::{
 use crate::cli::gwtd_resolver::default_installed_candidates;
 use crate::native_app::{GUI_FRONT_DOOR_BINARY_NAME, INTERNAL_DAEMON_BINARY_NAME};
 use gwt_agent::AgentId;
-use gwt_skills::pm_guidance::{generate_pm_guidance_for_claude, generate_pm_guidance_for_codex};
+use gwt_skills::overall_pm_guidance::generate_overall_pm_guidance;
+use gwt_skills::pm_guidance::generate_pm_guidance_for;
 use gwt_skills::{
-    generate_codex_hooks_for_mode, generate_coordination_guidance_for_claude,
-    generate_coordination_guidance_for_codex, generate_hermes_hooks, generate_openclaw_hooks,
-    generate_opencode_hooks, generate_settings_local, update_git_exclude,
+    generate_codex_hooks_for_mode, generate_coordination_guidance_for, generate_hermes_hooks,
+    generate_openclaw_hooks, generate_opencode_hooks, generate_settings_local, update_git_exclude,
     update_git_exclude_for_targets, CodexHookDiscoveryMode, ManagedAssetTarget,
 };
 
@@ -288,6 +288,19 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
     })
 }
 
+/// Codex hooks below `worktree` whose review by a person would be lost with
+/// it (Issue #5767). A relative process home is a config gwt never locates,
+/// so nothing is known to be lost there.
+pub fn reviewed_codex_hooks_in_worktree(worktree: &Path) -> io::Result<Vec<String>> {
+    match process_stable_codex_config_path_with(
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
+    ) {
+        Some(config_path) => gwt_skills::reviewed_codex_hooks_in_worktree(worktree, &config_path),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Collect missing generated hooks in the process-stable shared Codex config.
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
@@ -339,6 +352,7 @@ pub fn refresh_managed_gwt_assets_for_worktree(worktree: &Path) -> io::Result<()
             &ManagedAssetTarget::ALL,
             MANAGED_CODEX_HOOK_DISCOVERY_MODE,
             worktree_is_ephemeral(worktree),
+            &[],
         )?;
         with_shared_repo_asset_lock(worktree, || {
             update_git_exclude(worktree).map_err(|error| {
@@ -380,11 +394,15 @@ fn refresh_pm_runtime_assets(
     let runtime = crate::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree)?;
     let snapshot = PmManagedAssetSnapshot::capture(&runtime)?;
     let refresh = (|| {
+        if targets.contains(&ManagedAssetTarget::ClaudeCode) {
+            discard_unreadable_pm_runtime_settings(&runtime)?;
+        }
         let hook_bin = materialize_managed_gwt_assets_for_targets(
             &runtime,
             targets,
             CodexHookDiscoveryMode::WorktreeLocal,
             false,
+            &[],
         )?;
         materialize_pm_project_policy(worktree, &runtime, targets)?;
         gwt_skills::materialize_managed_git_hooks(worktree)?;
@@ -404,6 +422,35 @@ fn refresh_pm_runtime_assets(
                 "{error}; restoring prior PM managed assets also failed: {restore_error}"
             ))),
         },
+    }
+}
+
+/// A user's hook config that does not parse is reported and left alone, but the
+/// PM runtime holds only what gwt generated there, so a damaged copy is rebuilt.
+/// The caller's snapshot puts the file back when the refresh fails.
+fn discard_unreadable_pm_runtime_settings(runtime: &Path) -> io::Result<()> {
+    let settings = runtime.join(".claude/settings.local.json");
+    let content = match fs::read(&settings) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&content).is_ok() {
+        return Ok(());
+    }
+    remove_pm_managed_asset_node(&settings)
+}
+
+/// Issue #9171: which project the PM's guidance is written for. The rules for
+/// developing gwt go only to the checkout whose `origin` is gwt itself.
+fn pm_guidance_scope(worktree: &Path) -> gwt_skills::pm_guidance::PmGuidanceScope {
+    let repository = crate::pm_registry::pm_worktree_for_runtime_dir(worktree)
+        .unwrap_or_else(|| worktree.to_path_buf());
+    let origin = gwt_core::repo_hash::configured_origin_url(&repository)
+        .map(|url| gwt_core::repo_hash::normalize_origin_url(&url));
+    gwt_skills::pm_guidance::PmGuidanceScope {
+        integration_branch: gwt_git::integration_base_branch(&repository),
+        is_gwt: origin.as_deref() == Some("github.com/akiojin/gwt"),
     }
 }
 
@@ -463,17 +510,14 @@ fn materialize_pm_project_policy(
     if policy.is_empty() {
         return Ok(());
     }
-    for (target, root) in [
-        (ManagedAssetTarget::ClaudeCode, ".claude/skills"),
-        (ManagedAssetTarget::Codex, ".codex/skills"),
-    ] {
-        if targets.contains(&target) {
-            gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
-                &runtime.join(root),
-                target,
-                &policy,
-            )?;
-        }
+    let scope = pm_guidance_scope(worktree);
+    for &target in targets {
+        gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
+            &runtime.join(target.skills_root()),
+            target,
+            &policy,
+            &scope,
+        )?;
     }
     Ok(())
 }
@@ -951,8 +995,8 @@ fn pm_generated_asset_paths(worktree: &Path) -> Vec<PathBuf> {
         worktree.join(gwt_skills::settings_local::CLAUDE_SETTINGS_PATH),
         worktree.join(gwt_skills::settings_local::CODEX_HOOKS_PATH),
     ]);
-    for root in [".claude/skills", ".codex/skills"] {
-        let root = worktree.join(root);
+    for target in ManagedAssetTarget::ALL {
+        let root = worktree.join(target.skills_root());
         paths.extend(gwt_skills::coordination_guidance::managed_paths(&root));
         paths.extend(gwt_skills::pm_guidance::managed_paths(&root));
     }
@@ -1009,14 +1053,15 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
     }
     // The Hermes credential bridge replaces links without following them.
     // Its parent is checked above; .env/auth.json remain valid link leaves.
-    for relative in [
-        ".claude/skills",
-        ".codex/skills",
-        ".gwt/hermes/skills",
-        ".claude/commands",
-        ".claude/hooks/scripts",
-        ".codex/hooks/scripts",
-    ] {
+    for relative in ManagedAssetTarget::ALL
+        .map(ManagedAssetTarget::skills_root)
+        .into_iter()
+        .chain([
+            ".claude/commands",
+            ".claude/hooks/scripts",
+            ".codex/hooks/scripts",
+        ])
+    {
         let root = worktree.join(relative);
         preflight_pm_managed_asset_path(worktree, &root, "write/prune")?;
         if !root.exists() {
@@ -1031,7 +1076,7 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
     }
     // Use the writer's canonical names too: on case-insensitive filesystems
     // an existing GWT-execute directory is also the gwt-execute write target.
-    for relative in [".claude/skills", ".codex/skills", ".gwt/hermes/skills"] {
+    for relative in ManagedAssetTarget::ALL.map(ManagedAssetTarget::skills_root) {
         for entry in gwt_skills::assets::CLAUDE_SKILLS.dirs() {
             let name = entry.path().file_name().unwrap_or_default();
             if name.to_string_lossy().starts_with("gwt-") {
@@ -1039,16 +1084,18 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
             }
         }
     }
-    for relative in [".claude/skills", ".codex/skills"] {
+    for relative in ManagedAssetTarget::ALL.map(ManagedAssetTarget::skills_root) {
         for name in ["gwt-pm", "gwt-coordination"] {
             preflight_pm_managed_asset_tree(&worktree.join(relative).join(name))?;
         }
     }
-    // Commands also contain non-gwt names (currently release.md). Their
-    // existing tracked files are preserved by distribution; the command root
-    // and its ancestors have already been checked above.
+    // Distribution writes only the `gwt-` commands and preserves the tracked
+    // ones; the command root and its ancestors have already been checked above.
     let tracked_paths = gwt_skills::distribute::tracked_gwt_asset_paths(worktree);
     for entry in gwt_skills::assets::CLAUDE_COMMANDS.entries() {
+        if !entry.path().to_string_lossy().starts_with("gwt-") {
+            continue;
+        }
         let path = worktree.join(".claude/commands").join(entry.path());
         if entry.as_file().is_some()
             && path.exists()
@@ -1583,11 +1630,18 @@ pub fn refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode(
             );
         }
         let targets = refresh_targets_for_agent(worktree, agent_id);
+        let launched = managed_targets_for_agent(agent_id);
+        let others: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|target| Some(*target) != launched)
+            .collect();
         let hook_bin = materialize_managed_gwt_assets_for_targets(
             worktree,
             &targets,
             codex_hook_discovery_mode,
             is_ephemeral,
+            &others,
         )?;
         let exclude_targets = detect_existing_managed_asset_targets(worktree);
         with_shared_repo_asset_lock(worktree, || {
@@ -1615,6 +1669,7 @@ pub fn refresh_existing_managed_gwt_assets_for_worktree(worktree: &Path) -> io::
             &targets,
             MANAGED_CODEX_HOOK_DISCOVERY_MODE,
             worktree_is_ephemeral(worktree),
+            &[],
         )?;
         with_shared_repo_asset_lock(worktree, || {
             update_git_exclude_for_targets(worktree, &targets).map_err(|error| {
@@ -1655,11 +1710,13 @@ fn managed_asset_distribution_plan(
 
 /// Materialize managed assets, returning the fallback binary the regenerated
 /// hook commands were pinned to (`None` when no hook config was generated).
+/// The hook settings of an `optional` target may fail to be written.
 fn materialize_managed_gwt_assets_for_targets(
     worktree: &Path,
     targets: &[ManagedAssetTarget],
     codex_hook_discovery_mode: CodexHookDiscoveryMode,
     is_ephemeral: bool,
+    optional: &[ManagedAssetTarget],
 ) -> io::Result<Option<String>> {
     // Fail fast with a clear, attributed error when the worktree was not
     // properly created (e.g. branch/worktree materialization failed). Without
@@ -1710,29 +1767,27 @@ fn materialize_managed_gwt_assets_for_targets(
     // handed the PM contract by an ambient value.
     let is_pm = crate::pm_registry::is_canonical_pm_worktree(worktree)
         || crate::pm_registry::pm_worktree_for_runtime_dir(worktree).is_some();
-    let hook_bin =
-        regenerate_managed_hook_configs_for_targets(worktree, targets, codex_hook_discovery_mode)?;
-    if targets.contains(&ManagedAssetTarget::ClaudeCode) {
-        generate_coordination_guidance_for_claude(worktree).map_err(|error| {
+    let is_overall_pm = is_pm && crate::overall_pm::is_home_worktree(worktree);
+    let hook_bin = regenerate_managed_hook_configs_for_targets(
+        worktree,
+        targets,
+        codex_hook_discovery_mode,
+        optional,
+    )?;
+    for &target in targets {
+        generate_coordination_guidance_for(worktree, target).map_err(|error| {
             io::Error::other(format!(
-                "failed to generate Claude coordination skill: {error}"
+                "failed to generate {target:?} coordination skill: {error}"
             ))
         })?;
         if is_pm {
-            generate_pm_guidance_for_claude(worktree).map_err(|error| {
-                io::Error::other(format!("failed to generate Claude PM skill: {error}"))
-            })?;
-        }
-    }
-    if targets.contains(&ManagedAssetTarget::Codex) {
-        generate_coordination_guidance_for_codex(worktree).map_err(|error| {
-            io::Error::other(format!(
-                "failed to generate Codex coordination skill: {error}"
-            ))
-        })?;
-        if is_pm {
-            generate_pm_guidance_for_codex(worktree).map_err(|error| {
-                io::Error::other(format!("failed to generate Codex PM skill: {error}"))
+            if is_overall_pm {
+                generate_overall_pm_guidance(worktree, target)
+            } else {
+                generate_pm_guidance_for(worktree, target, &pm_guidance_scope(worktree))
+            }
+            .map_err(|error| {
+                io::Error::other(format!("failed to generate {target:?} PM skill: {error}"))
             })?;
         }
     }
@@ -1755,6 +1810,7 @@ pub fn regenerate_existing_managed_hook_configs(worktree: &Path) -> io::Result<(
             worktree,
             &targets,
             MANAGED_CODEX_HOOK_DISCOVERY_MODE,
+            &[],
         )
         .map(|_| ())
     })
@@ -1766,22 +1822,24 @@ fn regenerate_managed_hook_configs_for_targets(
     worktree: &Path,
     targets: &[ManagedAssetTarget],
     codex_hook_discovery_mode: CodexHookDiscoveryMode,
+    optional: &[ManagedAssetTarget],
 ) -> io::Result<Option<String>> {
     if targets.is_empty() {
         return Ok(None);
     }
     let (_hook_bin_guard, hook_bin) = install_hook_bin_override()?;
     if targets.contains(&ManagedAssetTarget::ClaudeCode) {
-        generate_settings_local(worktree).map_err(|error| {
+        let result = generate_settings_local(worktree).map_err(|error| {
             io::Error::other(format!(
                 "failed to regenerate Claude hook settings: {error}"
             ))
-        })?;
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::ClaudeCode, optional, result)?;
     }
     if targets.contains(&ManagedAssetTarget::Codex) {
         // The workspace-home copy of `.codex/hooks.json` resolves to the main
         // checkout for every linked worktree, so this one write is shared.
-        with_shared_repo_asset_lock(worktree, || {
+        let result = with_shared_repo_asset_lock(worktree, || {
             generate_codex_hooks_for_mode(worktree, codex_hook_discovery_mode).map_err(
                 |error| {
                     io::Error::other(format!("failed to regenerate Codex hook settings: {error}"))
@@ -1804,30 +1862,71 @@ fn regenerate_managed_hook_configs_for_targets(
                 );
             }
             Ok(())
-        })?;
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::Codex, optional, result)?;
     }
     if targets.contains(&ManagedAssetTarget::OpenCode) {
-        generate_opencode_hooks(worktree).map_err(|error| {
+        let result = generate_opencode_hooks(worktree).map_err(|error| {
             io::Error::other(format!(
                 "failed to regenerate OpenCode hook settings: {error}"
             ))
-        })?;
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::OpenCode, optional, result)?;
     }
     if targets.contains(&ManagedAssetTarget::OpenClaw) {
-        generate_openclaw_hooks(worktree).map_err(|error| {
+        let result = generate_openclaw_hooks(worktree).map_err(|error| {
             io::Error::other(format!(
                 "failed to regenerate OpenClaw hook settings: {error}"
             ))
-        })?;
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::OpenClaw, optional, result)?;
     }
     if targets.contains(&ManagedAssetTarget::Hermes) {
-        generate_hermes_hooks(worktree).map_err(|error| {
+        let result = generate_hermes_hooks(worktree).map_err(|error| {
             io::Error::other(format!(
                 "failed to regenerate Hermes hook settings: {error}"
             ))
-        })?;
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::Hermes, optional, result)?;
     }
     Ok(Some(hook_bin))
+}
+
+/// Whether gwt's checks on commands, and its reports of what an agent is
+/// doing, reach this tool. The others run without any of gwt's hooks.
+pub fn has_managed_hooks(agent_id: &AgentId) -> bool {
+    managed_targets_for_agent(agent_id).is_some()
+}
+
+/// A launch does not run the hooks of another tool, so their broken settings
+/// file is reported and left as it is instead of stopping the launch.
+fn settle_hook_config(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+    optional: &[ManagedAssetTarget],
+    result: io::Result<()>,
+) -> io::Result<()> {
+    let Err(error) = result else {
+        return Ok(());
+    };
+    if !optional.contains(&target) {
+        return Err(error);
+    }
+    tracing::warn!(worktree = %worktree.display(), %error, "another tool's hooks were not refreshed");
+    let record = gwt_core::error_ledger::ErrorRecord::new(
+        gwt_core::error_ledger::ErrorKind::HookFailure,
+        error.to_string(),
+        gwt_core::error_ledger::ErrorTarget {
+            project_root: Some(worktree.display().to_string()),
+            ..Default::default()
+        },
+    )
+    // The launch went on, so its health is not that of a failed hook.
+    .with_context([("fail_open".to_string(), "true".to_string())].into());
+    if let Err(error) = gwt_core::error_ledger::record(record) {
+        tracing::warn!(%error, "error ledger append failed");
+    }
+    Ok(())
 }
 
 fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
@@ -1838,7 +1937,14 @@ fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
         AgentId::OpenClaw => Some(ManagedAssetTarget::OpenClaw),
         AgentId::Hermes => Some(ManagedAssetTarget::Hermes),
         AgentId::GrokBuild => Some(ManagedAssetTarget::ClaudeCode),
-        AgentId::Antigravity | AgentId::Copilot | AgentId::Custom(_) => None,
+        // Issues #9054, #9072: Muse Code, Qwen Code and ZCode hooks are
+        // not verified yet.
+        AgentId::Antigravity
+        | AgentId::Copilot
+        | AgentId::MuseCode
+        | AgentId::QwenCode
+        | AgentId::ZCode
+        | AgentId::Custom(_) => None,
     }
 }
 
@@ -2087,6 +2193,35 @@ mod tests {
     }
 
     #[test]
+    fn broken_hooks_of_another_tool_do_not_stop_a_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let worktree = temp.path().join("repo");
+        std::fs::create_dir_all(worktree.join(".codex")).unwrap();
+        repoint_git(&worktree, &["init", "--quiet"]);
+        let broken = worktree.join(".codex/hooks.json");
+        std::fs::write(&broken, "{\"hooks\": ").unwrap();
+        let launch = |agent| super::refresh_managed_gwt_assets_for_agent(&worktree, &agent);
+        launch(gwt_agent::AgentId::ClaudeCode).unwrap();
+        assert!(worktree.join(".claude/settings.local.json").is_file());
+        assert!(
+            worktree
+                .join(".claude/skills/gwt-coordination/SKILL.md")
+                .is_file(),
+            "the launched agent still gets its shared guidance"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&broken).unwrap(),
+            "{\"hooks\": ",
+            "a file nobody could read is left as it is"
+        );
+        let recorded = gwt_core::error_ledger::list_since(None).unwrap();
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].context["fail_open"], "true");
+        launch(gwt_agent::AgentId::Codex).expect_err("Codex needs these hooks itself");
+    }
+
+    #[test]
     fn pm_runtime_isolates_project_configuration_and_keeps_project_data_readable() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -2142,6 +2277,23 @@ mod tests {
                 "AC-5a: project data stays readable"
             );
         }
+        // Every tool that can be the PM finds the skill where it looks.
+        for target in gwt_skills::ManagedAssetTarget::ALL {
+            let skills = runtime.join(target.skills_root());
+            for name in ["gwt-pm", "gwt-coordination", "gwt-discussion"] {
+                assert!(skills.join(name).join("SKILL.md").is_file(), "{skills:?}");
+            }
+        }
+        let openclaw: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(runtime.join(".gwt/openclaw/openclaw.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            Path::new(openclaw["skills"]["load"]["extraDirs"][0].as_str().unwrap())
+                .join("gwt-pm/SKILL.md")
+                .is_file(),
+            "{openclaw}"
+        );
         let skill = runtime.join(".claude/skills/gwt-pm/SKILL.md");
         assert!(!std::fs::read_to_string(&skill)
             .unwrap()
@@ -2364,7 +2516,7 @@ mod tests {
     fn pm_refresh_rejects_managed_write_and_prune_symlinks_before_mutation() {
         let mut paths = vec![
             ".codex/skills/gwt-execute/SKILL.md",
-            ".claude/commands/release.md",
+            ".claude/commands/gwt-execute.md",
             ".claude/hooks/scripts/gwt-retired.sh",
             ".gwt/opencode/plugins",
         ];

@@ -33,6 +33,29 @@ const PM_LOOP_MAX_CONSECUTIVE: u32 = 12;
 // not cause the same expensive failed refresh on every cycle (#5391).
 const PM_PROMPT_REFRESH_RETRY_SECS: i64 = 300;
 
+/// Why this prompt must not reach its agent: the PM withdrew the message after
+/// it was typed into the pane and before the agent took it up (#9152).
+pub fn cancelled_delivery(worktree: &Path, input: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(input).ok()?;
+    let (operation_id, _) = value
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(pm_registry::parse_protected_pm_delivery_prompt)?;
+    let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(worktree);
+    match pm_registry::messages::cancelled_pm_message(&receipt_path, &operation_id) {
+        Ok(cancelled) => cancelled.map(|cancelled| {
+            format!(
+                "The PM cancelled this message before it was delivered: {}. Nothing to do.",
+                cancelled.reason
+            )
+        }),
+        Err(error) => {
+            tracing::warn!(%error, operation_id, "PM message cancellation is unreadable");
+            None
+        }
+    }
+}
+
 /// Observe protected input for the exact target Session. Grok's prompt hook
 /// precedes user blocking hooks, so its receipt waits for an accepted-turn event.
 pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
@@ -521,6 +544,7 @@ fn handle_at(
             let status = monitor.agent_status();
             let unconsumed = !status.active_launches.is_empty()
                 || !status.needs_human.is_empty()
+                || !status.assignment_waits.is_empty()
                 || status.inbox.iter().any(|row| row.error_message.is_some());
             (unconsumed, Some(pm_cycle_snapshot_fingerprint(&status)))
         })
@@ -554,6 +578,13 @@ fn handle_at(
         });
     };
     if !monitor_enabled {
+        end_own_chain(&state);
+        return HookOutput::Silent;
+    }
+    // The owner's words from Home go before another round of supervision.
+    if crate::overall_pm::enabled()
+        && crate::overall_pm::delivery::owner_waits_for(&crate::overall_pm::project_key(worktree))
+    {
         end_own_chain(&state);
         return HookOutput::Silent;
     }
@@ -645,7 +676,7 @@ fn handle_at(
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
+         {first_order_clause}{assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
@@ -685,6 +716,15 @@ fn handle_at(
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
         request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+        assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+        first_order_clause = if monitor_prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
+        {
+            format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
+        } else {
+            String::new()
+        },
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     ));
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
@@ -730,6 +770,9 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
     lines.push(format!("queue={}", status.queue.len()));
     lines.push(format!("active={:?}", status.active_launches));
     lines.push(format!("needs_human={:?}", status.needs_human));
+    for wait in &status.assignment_waits {
+        lines.push(format!("assign={}@{}", wait.issue_number, wait.since));
+    }
     for hold in &status.provider_quota_holds {
         lines.push(format!("hold={}@{}", hold.provider, hold.reset_at));
     }
@@ -767,7 +810,7 @@ mod tests {
             // Exercise the same deadline-aware worktree-list route as a
             // prompt and retain its measured spawn/wait stages in evidence.
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                std::time::Instant::now() + std::time::Duration::from_secs(30),
+                gwt_core::test_support::hang_deadline(),
             );
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }

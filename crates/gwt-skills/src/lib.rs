@@ -2,6 +2,7 @@
 
 pub mod asset_io;
 pub mod assets;
+mod codex_config_edit;
 pub mod codex_home;
 pub mod codex_hook_trust;
 pub mod codex_managed_config;
@@ -22,6 +23,7 @@ pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;
+pub mod overall_pm_guidance;
 pub mod pm_guidance;
 pub mod provider_hooks;
 pub mod registry;
@@ -40,9 +42,9 @@ pub use codex_hook_trust::{
     inspect_codex_managed_hook_trust_for_mode_with_expected_bin, register_codex_managed_hook_trust,
     register_codex_managed_hook_trust_for_mode,
     register_codex_managed_hook_trust_for_mode_with_expected_bin,
-    register_codex_managed_project_trust, revoke_codex_managed_project_trust,
-    revoke_codex_managed_project_trust_with_cleanup, CodexHookTrustEntry,
-    CodexHookTrustExpectation, CodexHookTrustReport, CodexProjectTrustReport,
+    register_codex_managed_project_trust, reviewed_codex_hooks_in_worktree,
+    revoke_codex_managed_project_trust, revoke_codex_managed_project_trust_with_cleanup,
+    CodexHookTrustEntry, CodexHookTrustExpectation, CodexHookTrustReport, CodexProjectTrustReport,
 };
 pub use codex_managed_config::{
     ensure_codex_context_management_experimental_mode, CodexFeaturesSchema,
@@ -50,8 +52,7 @@ pub use codex_managed_config::{
     CODEX_CONTEXT_MANAGEMENT_EXPERIMENTAL_MODE_KEY, CODEX_FEATURE_TABLE_MIN_VERSION,
 };
 pub use coordination_guidance::{
-    generate_coordination_guidance, generate_coordination_guidance_for_claude,
-    generate_coordination_guidance_for_codex,
+    generate_coordination_guidance, generate_coordination_guidance_for,
 };
 pub use distribute::{
     distribute_to_worktree, distribute_to_worktree_for_targets,
@@ -1364,7 +1365,7 @@ mod tests {
             assert!(
                 fix_flow.contains("CI pending/queued --> check at most 3 times")
                     && fix_flow.contains("`params.kind:\"status\"`")
-                    && fix_flow.contains("`issue.monitor.wait`"),
+                    && fix_flow.contains("`scheduler.wait`"),
                 "expected bounded CI wait handoff guidance in {relative}"
             );
             assert!(
@@ -1897,10 +1898,10 @@ mod tests {
                     && content.contains("\"operation\":\"pane.list\"")
                     && content.contains("\"operation\":\"pane.read\"")
                     && content.contains("\"operation\":\"pane.close\"")
-                    && content.contains("\"operation\":\"issue.monitor.status\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.move\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.set\"")
-                    && content.contains("\"operation\":\"issue.monitor.config.set\"")
+                    && content.contains("\"operation\":\"scheduler.status\"")
+                    && content.contains("\"operation\":\"scheduler.priority.move\"")
+                    && content.contains("\"operation\":\"scheduler.priority.set\"")
+                    && content.contains("\"operation\":\"scheduler.config.set\"")
                     && content.contains("enabled=true")
                     && content.contains("autonomous_mode=true")
                     && content.contains("including the registered PM")
@@ -1935,10 +1936,10 @@ mod tests {
             command.contains("Board")
                 && command.contains("\"operation\":\"board.post\"")
                 && command.contains("`pane.list`, `pane.read`, or `pane.close`")
-                && command.contains("issue.monitor.status")
-                && command.contains("issue.monitor.priority.move")
-                && command.contains("issue.monitor.priority.set")
-                && command.contains("issue.monitor.config.set")
+                && command.contains("scheduler.status")
+                && command.contains("scheduler.priority.move")
+                && command.contains("scheduler.priority.set")
+                && command.contains("scheduler.config.set")
                 && !command.contains("[message]")
                 && !command.contains("sending"),
             "expected gwt-agent command to route pane operations through JSON and communication through Board"
@@ -1948,10 +1949,10 @@ mod tests {
             let readme = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for operation in [
-                "issue.monitor.status",
-                "issue.monitor.priority.move",
-                "issue.monitor.priority.set",
-                "issue.monitor.config.set",
+                "scheduler.status",
+                "scheduler.priority.move",
+                "scheduler.priority.set",
+                "scheduler.config.set",
             ] {
                 assert!(
                     readme.contains(operation),
@@ -3156,7 +3157,7 @@ mod tests {
                 for required in [
                     "pending alone never counts",
                     "`params.kind:\"status\"`",
-                    "`issue.monitor.wait`",
+                    "`scheduler.wait`",
                     "owner Issue number",
                     "`params.number`",
                     "`resume_condition`",

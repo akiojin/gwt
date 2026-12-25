@@ -1,0 +1,258 @@
+/* SPEC settings-and-profiles FR-024..FR-032, profile-window FR-024..FR-029 and
+ * always-on-performance-measurement FR-023: the machine settings at every
+ * width, with the embedded frontend and a stub backend. */
+import { expect, test } from "@playwright/test";
+import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+
+const WIDTHS = [[1440, 1000], [1024, 900], [390, 844], [360, 800]] as const;
+const SECRET = "fixture-value-nobody-may-see";
+
+test.describe("Machine settings", () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+  let errors: string[] = [];
+
+  test.beforeEach(async ({ page }, info) => {
+    errors = [];
+    page.on("pageerror", error => errors.push(String(error)));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    await installEmbeddedRoutes(page);
+    await page.addInitScript(({ theme, secret }) => {
+      localStorage.setItem("gwt:ui:theme", theme);
+      const sent: any[] = [];
+      (window as any).__settingsSent = sent;
+      const machine: any = { settings_directory: "~/.gwt", terminal_shell: null,
+        terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
+      let notifications: any = { decision: true, report: true, info: true, sound: true,
+        quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
+      const profiles = [
+        { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
+        { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
+          is_default: false, is_active: false, assigned_project_count: 1 },
+      ];
+      const workspace = { kind: "workspace_state", workspace: {
+        app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+        tabs: [{ id: "tab-1", title: "Settings Fixture", project_root: "/fixture", kind: "git", workspace: {
+          viewport: { x: 0, y: 0, zoom: 1 },
+          windows: [{ id: "settings-fixture", title: "Settings", preset: "settings", status: "running", persist: true,
+            z_index: 1, geometry: { x: 40, y: 40, width: 900, height: 760 } }],
+        } }],
+      } };
+      let chosen = ["claude"];
+      const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
+      const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
+        name: `${tools.find(tool => tool[0] === id)![1]} 1` });
+      const environments = () => ({ kind: "execution_environments", view: {
+        model_choices: {}, active_sessions: [], via_options: [], pool_providers: [],
+        accounts: tools.map(([id, name]) => ({ id, tool: id, tool_name: name, name: `${name} 1`, sign_in: "signed_in" })),
+        environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
+          kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),
+        pm: { saved: true, entries: ["claude", "codex"].map(entry) },
+        project: { project_root: "/fixture", saved: true, docker_services: [], entries: chosen.map(entry) },
+      } });
+      const developer: any = { enabled: false, capture_next_start: null, capture: null, recorded: 0,
+        losses: { thinned: 0, busy: 0, log: { overflowed: 0, write_failed: 0 } }, kept_one_in: 1, cpu_percent_limit: 1 };
+      const answers: Record<string, (message: any) => object> = {
+        developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
+          let document;
+          if (action === "set_enabled") developer.enabled = enabled;
+          if (action === "reserve_next_start") developer.capture_next_start = scope;
+          if (action === "start_capture") developer.capture = { scope, seconds, trigger: "user", started_at: new Date().toISOString(), ended: null, entries: 0 };
+          if (action === "stop_capture") Object.assign(developer.capture, { ended: "stopped", entries: 1 });
+          if (action === "discard_capture") developer.capture = null;
+          if (action === "document") document = '{"kind":"gwt_developer_capture","count":1}\n{"source":"sent","name":"status","bytes":42}\n';
+          return { kind: "developer_mode", request_id, status: structuredClone(developer), document };
+        },
+        frontend_ready: () => workspace,
+        get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
+          agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } }),
+        get_machine_settings: () => ({ kind: "machine_settings", ...machine }),
+        update_machine_settings: ({ kind: _kind, ...change }) => {
+          Object.assign(machine, change);
+          machine.terminal_shell ||= null;
+          return { kind: "machine_settings", ...machine };
+        },
+        get_setup_checks: () => ({ kind: "setup_checks", can_continue: false, checks: [
+          { id: "claude", state: "ready" },
+          { id: "github", state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] },
+          { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
+        ] }),
+        get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
+        update_notification_settings: ({ settings }) => {
+          notifications = settings;
+          return { kind: "notification_settings", settings, error: null };
+        },
+        get_autostart_status: () => ({ kind: "autostart_status", enabled: true, mechanism: "LaunchAgent", install_path: "/fixture/gwt.plist" }),
+        get_update_settings: () => ({ kind: "update_settings", project_root: "/fixture", status: {
+          auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
+        check_for_updates: () => ({ kind: "update_check_result", checking: false, offer_update: true, result: { state: "up_to_date" } }),
+        get_execution_environments: () => environments(),
+        set_project_execution_environments: ({ environment_ids }) => { chosen = environment_ids; return environments(); },
+        agent_roster: ({ project_key, request_id }) => ({ kind: "agent_roster", request_id, roster: {
+          project_key, revision: 1, revision_decimal: "1", capacity: 2, by_session: {}, error: null, members: [
+            { agent_member_id: "pm", name: "Mio", traits: { dedicated_pm: true } },
+            { agent_member_id: "m1", name: "Ren", traits: { speed: "fast", personality: "Writes tests first." } },
+            { agent_member_id: "m2", name: "Sora", traits: {} },
+          ] } }),
+        load_profile: message => ({ kind: "profile_snapshot", id: message.id, snapshot: {
+          active_profile: "default", selected_profile: "review", profiles,
+          os_env: [{ key: "HTTP_PROXY", value: secret }, { key: "PATH", value: secret }], merged_preview: [] } }),
+      };
+      class FixtureWebSocket extends EventTarget {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        url: string;
+        readyState = FixtureWebSocket.CONNECTING;
+        constructor(url: string) {
+          super();
+          this.url = url;
+          setTimeout(() => { this.readyState = FixtureWebSocket.OPEN; this.dispatchEvent(new Event("open")); }, 0);
+        }
+        send(raw: string) {
+          const message = JSON.parse(raw);
+          sent.push(message);
+          const answer = answers[message.kind]?.(message);
+          if (answer) setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(answer) })), 0);
+        }
+        close() { this.readyState = FixtureWebSocket.CLOSED; this.dispatchEvent(new CloseEvent("close")); }
+      }
+      Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
+    }, { theme, secret: SECRET });
+    await page.goto(APP_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator('[data-settings-panel="general"]')).toBeVisible({ timeout: 10_000 });
+  });
+  test.afterEach(() => expect(errors, "zero console/page errors").toEqual([]));
+
+  const sent = (page, kind: string) => page.evaluate(kind =>
+    (window as any).__settingsSent.filter((message: any) => message.kind === kind), kind);
+
+  test("each screen fits every width", async ({ page }, info) => {
+    const settings = page.locator(".settings-root");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      for (const tab of ["general", "environment", "board", "metrics", "system", "issues"]) {
+        await settings.locator(`[data-settings-tab="${tab}"]`).click();
+        const panel = settings.locator(`[data-settings-panel="${tab}"]`);
+        await expect(panel).toBeVisible();
+        if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
+        if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
+        if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+          `${tab} keeps the page still at ${width}px`).toBe(true);
+        expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${tab} does not scroll sideways at ${width}px`).toBe(true);
+        expect(await panel.locator(".settings-card .settings-row-title:visible").evaluateAll(titles => titles
+          .filter(title => title.getBoundingClientRect().left < title.closest(".settings-card")!.getBoundingClientRect().left + 8)
+          .map(title => title.textContent)), `${tab} keeps its text off the card's edge at ${width}px`).toEqual([]);
+        const shot = info.outputPath(`settings-${tab}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`settings-${tab}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    }
+  });
+
+  test("a change is saved, and the row follows what the machine answers", async ({ page }) => {
+    const status = page.locator('[data-role="system-settings-status"]');
+    await page.getByLabel("Terminal shell").selectOption({ label: "fish" });
+    await expect(status).toHaveText("Saved.");
+    expect(await sent(page, "update_machine_settings")).toEqual([
+      { kind: "update_machine_settings", terminal_shell: "/opt/homebrew/bin/fish" }]);
+
+    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+    await expect(page.locator("[data-update-check-status]")).toHaveText("Up to date");
+
+    const choice = page.locator(".settings-segment");
+    const other = await page.locator("html").getAttribute("data-theme") === "light" ? "Dark" : "Light";
+    await choice.getByRole("button", { name: other, exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", other.toLowerCase());
+    await expect(page.locator(`#op-theme-toggle [data-theme-value="${other.toLowerCase()}"]`)).toHaveAttribute("aria-checked", "true");
+
+    await page.locator('[data-settings-tab="metrics"]').click();
+    await expect(status).toHaveText("");
+    const measurement = page.getByRole("switch", { name: "Always-on measurement", exact: true });
+    await measurement.click();
+    await expect(measurement).not.toBeChecked();
+    await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
+    await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  test("detailed records are turned on, read in full and only then saved", async ({ page }, info) => {
+    expect(await sent(page, "developer_mode")).toEqual([]);
+    await page.locator('[data-settings-tab="metrics"]').click();
+    const panel = page.locator('[data-settings-panel="metrics"]');
+    const mode = panel.getByRole("switch", { name: "Developer Mode", exact: true });
+    await expect(mode).not.toBeChecked();
+    await mode.click();
+    await expect(mode).toBeChecked();
+
+    await panel.getByLabel("What to record").selectOption("sent");
+    await panel.getByRole("button", { name: "Record", exact: true }).click();
+    await expect(panel.getByText(/^Recording until/)).toBeVisible();
+    await panel.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(panel.getByRole("link", { name: "Save file", exact: true })).toBeHidden();
+    await panel.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(panel.getByLabel("Recorded data")).toContainText('"bytes":42');
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await panel.getByRole("link", { name: "Save file", exact: true }).scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-root .settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `the recorded data does not widen the screen at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-developer-mode-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-developer-mode-${width}`, { path: shot, contentType: "image/png" });
+    }
+    const download = page.waitForEvent("download");
+    await panel.getByRole("link", { name: "Save file", exact: true }).click();
+    expect((await download).suggestedFilename()).toMatch(/^gwt-developer-mode-.*\.jsonl$/);
+    await panel.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(panel.getByRole("button", { name: "Record", exact: true })).toBeVisible();
+  });
+
+  test("the notifications of this computer are read once their tab opens, and saved from there", async ({ page }) => {
+    expect(await sent(page, "native_notification_permission")).toEqual([]);
+    expect(await sent(page, "get_notification_settings")).toEqual([]);
+    await page.locator('[data-settings-tab="board"]').click();
+    const panel = page.locator('[data-settings-panel="board"]');
+    await panel.getByRole("switch", { name: "Quiet hours", exact: true }).check();
+    expect((await sent(page, "update_notification_settings")).at(-1).settings.quiet_hours)
+      .toEqual({ enabled: true, start: "22:00", end: "07:00" });
+    expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
+      .toEqual([{ kind: "native_notification_permission", ask: false }]);
+    await expect(panel.getByText("Posts are kept on this computer.", { exact: true })).toBeVisible();
+  });
+
+  test("this project chooses its environments and shows the agents it shares", async ({ page }) => {
+    await page.locator('[data-settings-tab="issues"]').click();
+    const panel = page.locator('[data-settings-panel="issues"]');
+    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
+    await panel.getByRole("switch", { name: "Codex 1", exact: true }).click();
+    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeEnabled();
+    expect(await sent(page, "set_project_execution_environments")).toEqual([
+      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] }]);
+    const agents = panel.locator(".project-agents");
+    await expect(agents.locator("[data-project-agent]")).toHaveCount(2);
+    await expect(agents).toContainText("a change on the Agents page applies to every project");
+    await expect(agents.getByRole("button")).toHaveText(["Open Agents"]);
+    expect(await sent(page, "change_project_crew")).toEqual([]);
+  });
+
+  test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {
+    expect(await sent(page, "load_profile")).toEqual([]);
+    await page.locator('[data-settings-tab="environment"]').click();
+    const panel = page.locator('[data-settings-panel="environment"]');
+    const token = panel.getByLabel("Set value for SERVICE_TOKEN");
+    await expect(token).toHaveAttribute("type", "password");
+    await panel.locator(".profile-computer summary").click();
+    await expect(panel.locator('[data-env-key="PATH"]')).toBeVisible();
+    expect(await panel.innerText()).not.toContain(SECRET);
+    await panel.getByRole("button", { name: "Show the value of SERVICE_TOKEN" }).click();
+    await expect(token).toHaveAttribute("type", "text");
+    await expect(token).toHaveValue(SECRET);
+    await panel.getByRole("button", { name: "Hide the value of SERVICE_TOKEN" }).click();
+    await expect(token).toHaveAttribute("type", "password");
+  });
+});

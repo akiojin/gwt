@@ -9,6 +9,9 @@ import { createAgentsSurface } from "../agents-surface.js";
 import { projectPm } from "../app-chrome.js";
 import { createAgentRosterModel, createMemberTuningModel } from "../agent-activity-model.js";
 
+// Times follow the reader's clock.
+process.env.TZ = "Asia/Tokyo";
+
 const source = readFileSync(new URL("../agents-surface.js", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/works-agents.css", import.meta.url), "utf8");
 
@@ -181,7 +184,7 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
   assert.equal(f.surface.selectPm(target), true);
   identity.querySelector('[data-action="pm-terminal"]').click();
-  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Monitor");
   identity.querySelector("button.roster-pm-name").click();
   assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
@@ -270,7 +273,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
-  assert.equal(started(f.surface.element), "Started: 2026-10-23 00:15 UTC");
+  assert.equal(started(f.surface.element), "Started: 2026-10-23 09:15");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
   const history = [...f.surface.element.querySelectorAll(".roster-history li")];
@@ -541,6 +544,34 @@ test("Agents reassigns once with captured revisions and waits for canonical read
   assert.equal(f.surface.element.querySelector('.roster-plan[data-issue-number="5002"]')?.dataset.issueNumber, "5002");
 });
 
+test("Issue #8526: Agents assigns a waiting issue once with the revisions it read", async () => {
+  const schedule = planned();
+  schedule.snapshot = { ...schedule.snapshot, unassigned: [{ issue_number: 6001, cause: "undecided", since: "2026-12-24T00:00:00Z" }] };
+  const f = await fixture({ schedule });
+  const row = f.surface.element.querySelector('[aria-label="Waiting for an assignment"] li');
+  const select = row.querySelector("select");
+  select.querySelector('option[value="m2"]').selected = true;
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
+  const button = row.querySelector("button"); button.click(); button.click();
+  assert.deepEqual(f.reassigned, [{ kind: "assign", issue_number: 6001, member_id: "m2", expected_roster_revision: 3,
+    expected_queue_revision: "queue-v1:one", expected_schedule_revision: 7 }]);
+});
+
+test("Issue #8526: Agents does not assign on plans newer than the ones shown", async () => {
+  const schedule = planned();
+  schedule.snapshot = { ...schedule.snapshot, unassigned: [{ issue_number: 6001, cause: "undecided", since: "2026-12-24T00:00:00Z" }] };
+  const f = await fixture({ schedule });
+  const row = f.surface.element.querySelector('[aria-label="Waiting for an assignment"] li');
+  const select = row.querySelector("select");
+  select.querySelector('option[value="m2"]').selected = true;
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
+  f.scheduleModel.update(state => ({ ...state, snapshot: { ...state.snapshot, schedule_revision: 8 } }));
+  row.querySelector("button").click();
+  assert.equal(f.reassigned.length, 0);
+});
+
 test("Agents refuses stale plan controls and preserves plans with Refresh recovery on errors", async () => {
   const f = await fixture({ schedule: planned() });
   const stale = await chooseTarget(f);
@@ -607,6 +638,17 @@ test("Agents add and rest actions target a member and Past shows measured contri
   assert.equal(f.surface.element.querySelectorAll(".roster-past .roster-stat").length, 4);
 });
 
+test("Issue #4777 AC-HO1/AC-HO2: Past names its project and separates another repository's issues", async () => {
+  const f = await fixture();
+  const panel = f.surface.element.querySelector(".roster-past");
+  const author = { ...f.rosterModel.read().past_contributors[0], session_id: "author", other_repository_issue_numbers: [4000] };
+  f.rosterModel.update(state => ({ ...state, project_name: "Alpha", repository: "acme/alpha", past_contributors: [author] }));
+  f.flush();
+  assert.equal(panel.querySelector("[data-history-scope]").textContent, "Project Alpha · acme/alpha");
+  assert.equal(f.surface.element.querySelector(".agent-history [data-history-scope]").textContent, "Project Alpha · acme/alpha");
+  assert.equal(panel.querySelector('td[data-label="Issues"]').textContent, "#4000, #4000 (another repository)");
+});
+
 test("Past keeps a contributor row across updates and releases the panel contents on disposal", async () => {
   const f = await fixture();
   const panel = f.surface.element.querySelector(".roster-past");
@@ -668,7 +710,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "3");
   assert.equal(f.surface.element.querySelector(".roster-capacity-value").textContent, "1");
-  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /In Works/);
+  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Working/);
   const rested = f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]');
   assert.ok(rested, "a legacy member remains registered without a live assignment");
   assert.equal(rested.querySelector(".roster-state").textContent, "Waiting");
@@ -772,7 +814,7 @@ test("an observation timestamp alone preserves roster detail, controls and selec
 });
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
-  const navigated = [], f = await fixture({ onNavigateProject: key => navigated.push(key) });
+  const navigated = [], f = await fixture({ onNavigateProject: (key, work) => navigated.push([key, work]) });
   f.surface.setView("ledger");
   const summaries = [
     { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Recorded Running" },
@@ -788,7 +830,7 @@ test("one member row shows both project assignments without granting foreign ter
   assert.equal(f.surface.element.querySelectorAll('.roster-row[data-member-id="m1"]').length, 1);
   assert.equal(row.querySelectorAll(".roster-purpose").length, 1, "the local current-work control stays distinct");
   foreign.click();
-  assert.deepEqual(navigated, ["project-b"]);
+  assert.deepEqual(navigated, [["project-b", { issue: null, session: "foreign" }]], "the link names the exact Session");
   assert.deepEqual(f.opened, [], "foreign summary only navigates to its own project");
   local.click();
   assert.deepEqual(f.opened, [current], "local input still requires the exact current census");
@@ -893,8 +935,8 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Launching next/);
   progress({ ...intent, stage: "failed", reason: "Launch failed; saved work is retained" });
   const recovery = f.surface.element.querySelector('[data-action="open-saved-work"]');
-  assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
-  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
+  assert.equal(recovery?.textContent, "Open saved work in Monitor"); recovery.click();
+  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Monitor");
   assert.deepEqual(f.saved, []);
   f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
   recovery.click();
@@ -1037,6 +1079,27 @@ test("#8553: the dedicated PM is fixed first and only workers have a preset kind
   choose("reasoning_level", "low");
   root.querySelector('[data-action="save-traits"]').click();
   assert.deepEqual(f.traitsSaved.at(-1), ["m2", { dedicated_pm: true, proficiency: "level_3", reasoning_level: "low" }]);
+  f.surface.dispose();
+});
+
+test("#9052: Traits name the model each tool starts for the chosen proficiency", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, tuning_choices: [
+    { id: "claude", name: "Claude Code", models: [{ value: "opus", label: "Opus" }, { value: "fable", label: "Fable" }], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } },
+    { id: "codex", name: "Codex", models: [], level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null } },
+    { id: "grok", name: "Grok Build", models: [] },
+  ] }));
+  f.flush();
+  const root = f.surface.element, note = root.querySelector("[data-level-models]"), field = root.querySelector('[data-trait="proficiency"]');
+  const choose = value => { [...field.options].find(o => o.value === value).selected = true; field.dispatchEvent(new f.window.Event("change")); };
+  assert.equal(note.previousElementSibling, field.closest("label"), "the models stand right below the level");
+  assert.equal(note.hidden, true);
+  choose("level_2");
+  assert.equal(note.textContent, "Model for Level 2. Claude Code: Opus. Codex: gpt-8-sol. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.");
+  choose("level_3");
+  assert.match(note.textContent, /Claude Code: Fable\. Codex: no model listed now\./);
+  choose("");
+  assert.equal(note.hidden, true);
   f.surface.dispose();
 });
 
@@ -1224,7 +1287,7 @@ test("#8506 PM traits explain profile precedence and reset when the same member 
   changeRole(true);
   const traits = f.surface.element.querySelector(".roster-detail [data-member-traits]");
   const speedDefault = () => traits.querySelector('[data-trait="speed"] option').textContent;
-  assert.match(traits.textContent, /saved profile sets the tool and model/);
+  assert.match(traits.textContent, /saved profile sets the tool, and the model if one is chosen there; otherwise Proficiency sets it/);
   assert.match(traits.textContent, /Traits control reasoning and override profile speed/);
   assert.equal(speedDefault(), "Use profile speed");
   assert.ok(traits.querySelector("[data-effective-reasoning]"), "launch reasoning stays with its setting, outside the avatar row");
@@ -1560,7 +1623,7 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
   const heading = id.closest("header");
   assert.equal(heading.querySelector("h3").textContent, "One");
-  assert.match(id.previousElementSibling.textContent, /^Member since .+ UTC$/);
+  assert.match(id.previousElementSibling.textContent, /^Member since \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   f.surface.dispose();
   assert.ok(!heading.querySelector("h3, .roster-member-id"));
 });

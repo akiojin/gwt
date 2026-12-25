@@ -1,6 +1,23 @@
 import { useModalDialog } from "../hosts/useModalDialog.js";
 
 const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
+const risks = { remote_tracking: "remote-tracking", unmerged: "unmerged", protected_base: "protected base (remote kept)" };
+
+function mergeTargetText(target) {
+  if (!target) return "";
+  if (target.kind === "gone") return "upstream is gone";
+  if (target.kind === "checked") return `Its work is in ${target.reference}, and nothing in it would be lost.`;
+  if (target.kind === "judged_on_run") {
+    return "Checked again before anything is deleted. It stays if its work is not in the base branch or if anything would be lost.";
+  }
+  return target.reference ? `merged to ${target.reference}` : "";
+}
+
+function resultSummary(results) {
+  const counts = { success: 0, partial: 0, failed: 0 };
+  for (const { status } of results || []) counts[status] = (counts[status] || 0) + 1;
+  return `success ${counts.success} · partial ${counts.partial} · failed ${counts.failed}`;
+}
 
 function CloseFooter({ onCancel, primary = false }) {
   return <div className="modal-footer">
@@ -49,7 +66,7 @@ function BranchItem({ branch, execution, status, tone, copy, risks }) {
   </div>;
 }
 
-function Results({ model, resultSummary, onCancel }) {
+function Results({ model, onCancel }) {
   return <>
     <h2>Cleanup result</h2>
     <div className="branch-cleanup-results-summary">{resultSummary(model.results)}</div>
@@ -62,20 +79,41 @@ function Results({ model, resultSummary, onCancel }) {
   </>;
 }
 
-function Confirm({ selectedEntries, model, mergeTargetText, riskLabels, onCancel, onSubmit,
+// What the check before this dialog would leave alone, and why.
+function Kept({ kept }) {
+  if (!kept?.length) return null;
+  return <>
+    <h3 className="branch-cleanup-kept-title">These stay</h3>
+    <div className="branch-cleanup-list" data-cleanup-kept>
+      {kept.map(({ branch, reason }) => <BranchItem key={branch} branch={branch} status="stays" tone="blocked" copy={reason} />)}
+    </div>
+  </>;
+}
+
+function Confirm({ selectedEntries, model, onCancel, onSubmit,
   onDeleteRemoteToggle, onForceFilesystemDeleteToggle }) {
   const count = selectedEntries.length;
   const supportsRemote = selectedEntries.some(entry => entry.cleanup.upstream);
   const protectedBase = selectedEntries.some(entry => entry.cleanup.risks?.includes("protected_base"));
+  const checked = selectedEntries.some(entry => entry.cleanup.merge_target?.kind === "checked");
+  if (count === 0) {
+    return <>
+      <h2>Nothing can be cleaned up</h2>
+      <Kept kept={model.kept} />
+      <CloseFooter primary onCancel={onCancel} />
+    </>;
+  }
   return <>
     <h2>Clean up branches</h2>
-    <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}.</div>
+    <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}{checked ? (count === 1 ? " with its worktree" : ", each with its worktree") : ""}.</div>
+    {checked && <p className="branch-cleanup-item-copy">The local branch goes, and its worktree with it if it has one. The task's own records are copied first, and each one is checked again before it is deleted.</p>}
     <div className="branch-cleanup-list">
       {selectedEntries.map(({ name, cleanup }) =>
         <BranchItem key={name} branch={name} execution={cleanup.execution_branch}
           status={cleanup.availability} tone={cleanup.availability}
-          copy={mergeTargetText(cleanup.merge_target) || "not merged"} risks={riskLabels(cleanup.risks)} />)}
+          copy={mergeTargetText(cleanup.merge_target) || "not merged"} risks={cleanup.risks?.map(risk => risks[risk] || "warning")} />)}
     </div>
+    <Kept kept={model.kept} />
     {supportsRemote && <label className="branch-cleanup-toggle-row">
       <input type="checkbox" disabled={protectedBase} checked={!protectedBase && !!model.deleteRemote}
         onChange={event => onDeleteRemoteToggle(event.target.checked)} />

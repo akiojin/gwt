@@ -41,6 +41,10 @@ pub(crate) struct ImagePasteFile {
 pub(crate) enum ImagePasteError {
     UnsupportedMimeType(String),
     EmptyPayload,
+    SizeMismatch {
+        declared: u64,
+        actual: u64,
+    },
     #[cfg(test)]
     InvalidBase64(String),
     WriteFailed(String),
@@ -53,6 +57,10 @@ impl std::fmt::Display for ImagePasteError {
                 write!(formatter, "unsupported image MIME type: {mime_type}")
             }
             Self::EmptyPayload => formatter.write_str("image paste payload is empty"),
+            Self::SizeMismatch { declared, actual } => write!(
+                formatter,
+                "image paste size mismatch: declared {declared}, received {actual}"
+            ),
             #[cfg(test)]
             Self::InvalidBase64(error) => write!(formatter, "invalid image paste payload: {error}"),
             Self::WriteFailed(error) => write!(formatter, "failed to save pasted image: {error}"),
@@ -219,9 +227,19 @@ fn is_reserved_attachment_basename(filename: &str) -> bool {
     )
 }
 
+/// Host PM providers run from the instruction runtime, not their worktree, so
+/// a path relative to the worktree names nothing for them.
+fn reads_attachments_by_full_path(
+    worktree_path: &Path,
+    runtime_target: gwt_agent::LaunchRuntimeTarget,
+) -> bool {
+    runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+        && gwt::pm_registry::pm_runtime_dir_for_pm_worktree(worktree_path).is_some()
+}
+
 fn attachment_storage_paths(
     worktree_path: &Path,
-    _agent_project_root: &str,
+    runtime_target: gwt_agent::LaunchRuntimeTarget,
     unique_token: &str,
     filename: &str,
 ) -> (PathBuf, String) {
@@ -231,8 +249,11 @@ fn attachment_storage_paths(
         .join(".gwt")
         .join("drop-files")
         .join(&file_name);
-    let relative_path = format!("{FILE_ATTACHMENT_RELATIVE_DIR}/{file_name}");
-    let agent_path = relative_path;
+    let agent_path = if reads_attachments_by_full_path(worktree_path, runtime_target) {
+        storage_path.display().to_string()
+    } else {
+        format!("{FILE_ATTACHMENT_RELATIVE_DIR}/{file_name}")
+    };
     (storage_path, agent_path)
 }
 
@@ -245,14 +266,13 @@ fn validate_file_attachment_size(size: u64, limit: u64) -> Result<(), FileAttach
 
 pub(crate) fn prepare_file_attachment(
     worktree_path: &Path,
-    agent_project_root: &str,
+    _agent_project_root: &str,
     runtime_target: gwt_agent::LaunchRuntimeTarget,
     file: &gwt::FileAttachment,
     unique_token: &str,
     limits: ContentLimits,
     upload_store: &AttachmentUploadStore,
 ) -> Result<PreparedFileAttachment, FileAttachmentError> {
-    let _ = runtime_target;
     match file {
         gwt::FileAttachment::NativePath { path } => {
             let path = path.trim();
@@ -270,7 +290,7 @@ pub(crate) fn prepare_file_attachment(
                 .and_then(|name| name.to_str())
                 .unwrap_or("file");
             let (storage_path, agent_path) =
-                attachment_storage_paths(worktree_path, agent_project_root, unique_token, filename);
+                attachment_storage_paths(worktree_path, runtime_target, unique_token, filename);
             Ok(PreparedFileAttachment {
                 bytes: None,
                 source_path: Some(source),
@@ -299,7 +319,7 @@ pub(crate) fn prepare_file_attachment(
                 });
             }
             let (storage_path, agent_path) =
-                attachment_storage_paths(worktree_path, agent_project_root, unique_token, filename);
+                attachment_storage_paths(worktree_path, runtime_target, unique_token, filename);
             Ok(PreparedFileAttachment {
                 bytes: Some(bytes),
                 source_path: None,
@@ -319,6 +339,7 @@ pub(crate) fn prepare_file_attachment(
                 .map_err(FileAttachmentError::ReadFailed)?
                 .ok_or_else(|| FileAttachmentError::UploadedFileMissing(upload_id.clone()))?;
             if uploaded.size != *size {
+                uploaded.discard();
                 return Err(FileAttachmentError::SizeMismatch {
                     declared: *size,
                     actual: uploaded.size,
@@ -330,7 +351,7 @@ pub(crate) fn prepare_file_attachment(
                 filename.as_str()
             };
             let (storage_path, agent_path) =
-                attachment_storage_paths(worktree_path, agent_project_root, unique_token, filename);
+                attachment_storage_paths(worktree_path, runtime_target, unique_token, filename);
             Ok(PreparedFileAttachment {
                 bytes: None,
                 source_path: Some(uploaded.path),
@@ -614,7 +635,15 @@ pub(crate) fn prepare_uploaded_image_paste_file(
             ImagePasteError::WriteFailed(format!("uploaded image missing: {upload_id}"))
         })?;
     if uploaded.size == 0 || declared_size == 0 {
+        uploaded.discard();
         return Err(ImagePasteError::EmptyPayload);
+    }
+    if uploaded.size != declared_size {
+        uploaded.discard();
+        return Err(ImagePasteError::SizeMismatch {
+            declared: declared_size,
+            actual: uploaded.size,
+        });
     }
     let stem = sanitize_image_paste_stem(filename.or(Some(uploaded.filename.as_str())));
     let file_name = format!("{unique_token}-{stem}.{extension}");
@@ -742,10 +771,7 @@ fn image_attachment_prompt(
     worktree_path: &Path,
     runtime_target: gwt_agent::LaunchRuntimeTarget,
 ) -> String {
-    // Host PM providers run from the instruction runtime, not their worktree.
-    if runtime_target == gwt_agent::LaunchRuntimeTarget::Host
-        && gwt::pm_registry::pm_runtime_dir_for_pm_worktree(worktree_path).is_some()
-    {
+    if reads_attachments_by_full_path(worktree_path, runtime_target) {
         format!(
             "{IMAGE_PASTE_PROMPT_PREFIX}{}",
             image.storage_path.display()

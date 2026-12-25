@@ -1082,6 +1082,13 @@ pub(crate) fn spawn_per_cell_rebuild_with(
 
     service.spawn_rebuild_with(canonical_project_root, scope, worktree_hash, move || {
         let started_at = gwt_core::timestamp::UtcTimestamp::now();
+        let cell = |state| {
+            Some(gwt::ProjectIndexRebuildCell {
+                scope,
+                worktree_hash: worktree_hash_for_closure.clone(),
+                state,
+            })
+        };
         // Optimistic transition: switch the badge to `repairing(0/1)`
         // immediately so observers see auto-rebuild start before the
         // rebuild actually completes.
@@ -1102,6 +1109,7 @@ pub(crate) fn spawn_per_cell_rebuild_with(
                 scopes: gwt::ProjectIndexScopes::default(),
                 worktrees: std::collections::BTreeMap::new(),
                 coverage: None,
+                rebuild: cell(gwt::ProjectIndexRebuildState::Running),
             }),
         });
 
@@ -1111,13 +1119,17 @@ pub(crate) fn spawn_per_cell_rebuild_with(
             worktree_hash_for_closure.as_deref(),
         );
 
-        let final_view = match &result {
+        let mut final_view = match &result {
             Ok(()) => final_status_for_closure(&project_root_for_closure),
             Err(error) => gwt::ProjectIndexStatusView::new(
                 gwt::ProjectIndexStatusState::Error,
                 format!("Rebuild {} failed: {error}", scope.label()),
             ),
         };
+        final_view.rebuild = cell(match result {
+            Ok(()) => gwt::ProjectIndexRebuildState::Done,
+            Err(_) => gwt::ProjectIndexRebuildState::Failed,
+        });
         proxy_for_closure.send(UserEvent::ProjectIndexStatus {
             project_root: project_root_label.clone(),
             status: Box::new(final_view),
@@ -1275,6 +1287,19 @@ fn ensure_project_index_runtime_for_rebuild() -> Result<(), String> {
 /// a few-second poll keeps admission latency small without busy-waiting.
 const REFRESH_BROKER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long after the start of one look for changed index sources the next one
+/// starts. Looking lists and stats every file of every open project, so a host
+/// with more files looks less often and the share of a core it costs stays
+/// below 0.3% (Issue #8121). While an index waits for its sources to stay
+/// quiet, or after a look that failed, the wait stays at the quiet period.
+fn source_poll_wait(last_poll: Option<Duration>, settling: bool) -> Duration {
+    let quiet = gwt_core::index::broker::DEFAULT_REFRESH_QUIET_PERIOD;
+    match last_poll {
+        Some(last_poll) if !settling => (last_poll * 400).clamp(quiet, Duration::from_secs(300)),
+        _ => quiet,
+    }
+}
+
 /// Request a fresh snapshot without carrying state from a completed worker.
 pub(crate) fn request_project_index_refresh(proxy: &AppEventProxy, project_root: PathBuf) {
     let project_key = gwt_core::paths::resolve_project_scope(&project_root).hash;
@@ -1314,13 +1339,19 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
         }
     };
     let mut source_poll = Instant::now();
+    let mut last_poll = None;
     loop {
         thread::sleep(REFRESH_BROKER_POLL_INTERVAL);
-        if source_poll.elapsed() >= Duration::from_secs(30) {
+        let settling = gwt::index_worker::registered_project_index_is_settling(&broker);
+        if source_poll.elapsed() >= source_poll_wait(last_poll, settling) {
             source_poll = Instant::now();
-            if let Err(error) = gwt::index_worker::poll_registered_project_index_sources(&broker) {
-                tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
-            }
+            last_poll = match gwt::index_worker::poll_registered_project_index_sources(&broker) {
+                Ok(()) => Some(source_poll.elapsed()),
+                Err(error) => {
+                    tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
+                    None
+                }
+            };
         }
         let claim = match gwt::index_worker::claim_registered_project_index_refresh(&broker) {
             Ok(Some(claim)) => claim,
@@ -1408,6 +1439,20 @@ mod tests {
             );
             std::thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn a_slow_source_poll_waits_longer_before_the_next_one() {
+        let wait = |millis, settling| {
+            super::source_poll_wait(Some(Duration::from_millis(millis)), settling).as_secs()
+        };
+        assert_eq!(wait(0, false), 30);
+        assert_eq!(wait(75, false), 30);
+        assert_eq!(wait(250, false), 100);
+        assert_eq!(wait(5_000, false), 300);
+        // The sources are looked at before a quiet deadline admits an index.
+        assert_eq!(wait(5_000, true), 30);
+        assert_eq!(super::source_poll_wait(None, false).as_secs(), 30);
     }
 
     #[test]
@@ -2191,6 +2236,10 @@ mod tests {
             gwt::ProjectIndexStatusState::Ready,
         );
         assert_eq!(final_view.detail, "ready after IPC rebuild");
+        assert_eq!(
+            final_view.rebuild.expect("rebuilt cell").state,
+            gwt::ProjectIndexRebuildState::Done
+        );
         assert_eq!(runner_calls.load(Ordering::SeqCst), 1);
 
         // The transient Repairing event must have been emitted before the
@@ -2210,6 +2259,14 @@ mod tests {
                     saw_repairing_before_ready = true;
                     let progress = status.progress.expect("progress on repairing");
                     assert_eq!(progress.scopes_total, 1);
+                    assert_eq!(
+                        status.rebuild,
+                        Some(gwt::ProjectIndexRebuildCell {
+                            scope: IndexRebuildScope::Files,
+                            worktree_hash: Some("wtAhash".to_string()),
+                            state: gwt::ProjectIndexRebuildState::Running,
+                        })
+                    );
                 }
                 if status.state == gwt::ProjectIndexStatusState::Ready {
                     assert!(
@@ -2271,6 +2328,9 @@ mod tests {
             "detail should carry the failure reason: {}",
             final_view.detail
         );
+        let cell = final_view.rebuild.expect("failed cell");
+        assert_eq!(cell.scope, IndexRebuildScope::Specs);
+        assert_eq!(cell.state, gwt::ProjectIndexRebuildState::Failed);
     }
 
     #[test]

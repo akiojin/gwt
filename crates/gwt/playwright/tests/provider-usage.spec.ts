@@ -8,6 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const liveUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 
@@ -33,20 +34,18 @@ test.describe("Execution environments", () => {
   }
   const surface = (page: any) => page.locator(".exec-env");
 
-  test("Issue #8713 shares six tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
+  test("Issue #8713 shares the tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const nav = page.getByRole("navigation", { name: "Tool sections" });
     const current = async (label: string) => {
       await expect(nav).toHaveCount(1);
-      await expect(nav.locator("button")).toHaveText(["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+      await expect(nav.locator("button")).toHaveText(["Agents", "Tools", "Execution environments", "Distribution", "Hooks"]);
       await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
     };
     await current("Execution environments");
     await expect(nav.getByText("Distribution")).toBeDisabled();
-    await nav.getByText("Accounts").click();
-    await current("Accounts");
     await nav.getByText("Agents").click();
     await current("Agents");
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
@@ -61,17 +60,17 @@ test.describe("Execution environments", () => {
     await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
     await nav.getByText("Execution environments").click();
     await current("Execution environments");
-    await page.locator('#op-rail [data-surface="agents"]').click();
+    await chooseInNavigation(page, '#op-rail [data-surface="agents"]');
     await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
     await expect(nav).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
-  test("the top bar opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
+  test("the navigation opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    const entry = page.locator(".project-bar").getByRole("button", { name: "Environments" });
+    const entry = page.locator(".workspace-tools").getByRole("button", { name: "Environments" });
     await expect(entry).not.toHaveAttribute("aria-current", "page");
     await entry.click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
@@ -80,24 +79,22 @@ test.describe("Execution environments", () => {
     const cards = surface(page).locator("[data-environment]");
     await expect(cards).toHaveCount(2);
     const codex = surface(page).locator('[data-environment="codex"]');
-    await expect(codex).toContainText("Available");
-    await expect(codex).toContainText("Using Codex 1 · 1 account in pool · Via Codex");
-    await expect(codex).toContainText("96% used · resets");
-    await expect(codex.locator(".exec-env__usage")).toHaveAttribute("data-severity", "danger");
-    await expect(codex.locator("time")).toHaveAttribute("datetime", "2030-01-02T03:04:05Z");
+    await expect(codex).toContainText("Codex × ChatGPT sign-in");
+    await expect(codex.locator(".op-usage-win").nth(0)).toContainText(/5-hour\s*96%/);
+    await expect(codex.locator(".op-usage-bar__fill").first()).toHaveAttribute("data-severity", "danger");
     const claude = surface(page).locator('[data-environment="claude"]');
-    await expect(claude).toContainText("80% used");
-    await expect(claude.locator(".exec-env__usage")).toHaveAttribute("data-severity", "warning");
+    await expect(claude).toContainText(/Weekly\s*80%/);
+    await expect(claude.locator(".op-usage-bar__fill")).toHaveAttribute("data-severity", "warning");
 
     // A limit reported by the backend reaches the environment row as it is.
     await emitProviderUsage(page, [{ provider: "codex", plan: "pro", limit_reached: true,
       windows: [{ kind: "weekly", used_percent: 100, resets_at: "2030-01-06T03:04:05Z" }], state: { kind: "ok" } }]);
-    // An environment is a definition: it stays when its account stops reporting usage.
+    // An environment is a definition: it stays when its usage is no longer reported.
     await expect(cards).toHaveCount(2);
-    await expect(claude).toHaveAttribute("data-availability", "unknown");
-    await expect(codex).toHaveAttribute("data-availability", "limit");
-    await expect(codex.locator(".exec-env__chip")).toHaveText("Limit reached");
-    await expect(codex).toContainText("100% used · resets");
+    await expect(claude).toHaveAttribute("data-state", "unknown");
+    await expect(codex).toHaveAttribute("data-state", "limit");
+    await expect(codex.locator(".gwt-env__state")).toHaveText("Limit reached");
+    await expect(codex).toContainText(/Weekly\s*100%/);
 
     const overflow = await page.evaluate(() =>
       document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
@@ -106,21 +103,13 @@ test.describe("Execution environments", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("every account opens its detail with usage, reset and limit state (AC-2)", async ({ page }, info) => {
+  test("every environment opens its detail with usage, reset and limit state (AC-2)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
-    await surface(page).getByRole("button", { name: "Accounts", exact: true }).click();
-    const heading = surface(page).getByRole("heading", { level: 1, name: "Accounts" });
-    await expect(heading).toBeFocused();
-    const rows = surface(page).locator("[data-account]");
-    await expect(rows).toHaveCount(2);
-    for (const row of await rows.all()) await expect(row.getByRole("button", { name: /^Details for the / })).toBeVisible();
-    await expect(surface(page).locator('[data-account="codex"]')).toContainText("Codex · pro · Signed in · Up to date");
-    await page.screenshot({ path: info.outputPath("accounts.png"), fullPage: true });
-
-    await surface(page).getByRole("button", { name: "Details for the Codex 1 account" }).click();
-    await expect(surface(page).getByRole("heading", { level: 1, name: "Codex 1 account" })).toBeFocused();
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: "Details for Codex 1" }).click();
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Codex 1" })).toBeFocused();
+    await expect(surface(page).getByRole("region", { name: "Tool and connection" })).toContainText("Signed in · pro");
     const card = surface(page).locator('.op-usage-card[data-provider="codex"]');
     await expect(card).toHaveCount(1);
     const windows = card.locator(".op-usage-win");
@@ -128,7 +117,7 @@ test.describe("Execution environments", () => {
     await expect(windows.nth(0).locator(".op-usage-win__reset")).not.toBeEmpty();
     await expect(windows.nth(0).locator(".op-usage-bar__fill")).toHaveAttribute("data-severity", "danger");
     await expect(windows.nth(1)).toContainText(/Weekly\s*29%/);
-    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await expect(surface(page).getByRole("region", { name: "Usage and limits" }).getByRole("checkbox")).toHaveCount(0);
 
     // The open detail follows the next snapshot: limit state and sessions.
     await emitProviderUsage(page, [{ provider: "codex", plan: "pro", limit_reached: true,
@@ -142,24 +131,21 @@ test.describe("Execution environments", () => {
     await expect(session).toHaveCount(1);
     await expect(session.locator(".op-usage-sess__model")).toHaveText("gpt-6-astra");
     await expect(session.locator(".op-usage-sess__ctx")).toHaveText("75% left");
-    await page.screenshot({ path: info.outputPath("account-detail.png"), fullPage: true });
+    await page.screenshot({ path: info.outputPath("environment-detail.png"), fullPage: true });
 
-    await surface(page).getByRole("button", { name: "← Accounts" }).click();
-    await expect(surface(page).locator('[data-account="codex"] .exec-env__chip--limit')).toHaveText("Limit reached");
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeFocused();
+    await expect(surface(page).locator('[data-environment="codex"] .gwt-env__state')).toHaveText("Limit reached");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // Issue #7841 AC-1/AC-2/AC-3: one row per account, grouped by pool, each
+  // Issue #7841 AC-1/AC-2/AC-3: one row per sign-in, next to the others of its tool, each
   // with its own usage, sign-in and limit state; a tool without an official
   // usage source says so and keeps the last limit gwt saw.
-  test("accounts are listed per pool with their own usage, sign-in and limits (Issue #7841)", async ({ page }, info) => {
+  test("two sign-ins of a tool are two rows with their own usage, sign-in and limits (Issue #7841)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, false, true);
-    await page.locator('.app-head [data-destination="environments"]').click();
-    const claudeEnvironment = surface(page).locator('[data-environment="claude"]');
-    await expect(claudeEnvironment).toContainText("Using Claude Code 1 · 2 accounts in pool · Via Claude Code");
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await emitProviderUsage(page, [
       { provider: "codex", pool_account_id: "codex", plan: "pro",
         windows: [{ kind: "weekly", used_percent: 29, resets_at: "2030-01-06T03:04:05Z" }], state: { kind: "ok" } },
@@ -171,31 +157,29 @@ test.describe("Execution environments", () => {
         state: { kind: "unknown", reason: "no official usage source" },
         last_limit: { detected_at: "2026-11-24T02:00:00Z", resets_at: "2099-11-24T06:00:00Z" } },
     ]);
-    await surface(page).getByRole("button", { name: "Accounts", exact: true }).click();
-    const pools = surface(page).locator("[data-pool]");
-    await expect(pools).toHaveCount(3);
-    const claudePool = surface(page).locator('[data-pool="claude"]');
-    await expect(claudePool).toContainText("2 accounts in pool, in priority order");
-    const second = claudePool.locator('[data-account="claude-2"]');
-    await expect(second).toContainText("Claude Code · second@example.test · pro · Not signed in");
-    await expect(second).toContainText("100% used · resets");
-    await expect(second.locator(".exec-env__chip--limit")).toHaveText("Limit reached");
-    await expect(claudePool.locator('[data-account="claude"]')).toContainText("In use");
-    const grok = surface(page).locator('[data-account="grok"]');
-    await expect(grok).toContainText("Usage unknown (no official usage source)");
-    await expect(grok.locator("[data-last-limit] time").first()).toHaveAttribute("datetime", "2026-11-24T02:00:00Z");
-    await expect(grok.locator(".exec-env__chip--limit")).toHaveText("Limit reached");
+    const rows = surface(page).locator("[data-environment]");
+    await expect.poll(() => rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.environment)))
+      .toEqual(["claude", "claude-2", "codex", "grok"]);
+    const second = rows.nth(1);
+    await expect(second.locator(".gwt-env__state")).toHaveText("Sign-in needed");
+    await expect(second).toContainText(/5-hour\s*100%/);
+    const grok = surface(page).locator('[data-environment="grok"]');
+    await expect(grok.locator(".gwt-env__state")).toHaveText("Limit reached");
+    await expect(surface(page)).toContainText("Sign-ins of the same tool stay next to each other.");
     const overflow = await page.evaluate(() =>
       document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     expect(overflow, "no horizontal page overflow").toBe(false);
-    await page.screenshot({ path: info.outputPath("account-pools.png"), fullPage: true });
+    await page.screenshot({ path: info.outputPath("environment-sign-ins.png"), fullPage: true });
 
     // SPEC #7347 AC-1 / AC-2 / AC-7: every built-in provider is listed with
     // its label; unreadable usage is n/a with the reason as its tooltip.
-    const listed = surface(page).getByRole("region", { name: "Usage by provider" }).locator("[data-provider]");
-    await expect(listed).toHaveCount(8);
+    const providers = surface(page).locator("details.exec-env__providers");
+    await providers.getByText("Usage of every tool").click();
+    const listed = providers.locator("[data-provider]");
+    await expect(listed).toHaveCount(11);
     await expect(listed.locator(".exec-env__provider-name")).toHaveText([
       "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "OpenClaw", "Hermes Agent", "GitHub Copilot",
+      "Muse Code", "Qwen Code", "ZCode",
     ]);
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("CX");
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("29% used");
@@ -207,26 +191,27 @@ test.describe("Execution environments", () => {
       const area = await surface(page).boundingBox();
       expect(box && area && box.x + box.width <= area.x + area.width + 1, "provider rows stay inside the screen").toBe(true);
     }
-    await surface(page).getByRole("region", { name: "Usage by provider" })
+    await providers
       .screenshot({ path: info.outputPath("usage-by-provider.png") });
 
-    await surface(page).getByRole("button", { name: "Details for the Claude Code 2 account" }).click();
-    await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 2 account" })).toBeFocused();
+    await surface(page).getByRole("button", { name: "Details for Claude Code 2" }).click();
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 2" })).toBeFocused();
     await expect(surface(page).locator('.op-usage-card[data-provider="claude_code"] .op-usage-win')).toContainText(/5-hour\s*100%/);
-    await surface(page).getByRole("button", { name: "← Accounts" }).click();
-    await surface(page).getByRole("button", { name: "Details for the Grok Build 1 account" }).click();
+    await surface(page).getByRole("button", { name: "← Execution environments" }).click();
+    await surface(page).getByRole("button", { name: "Details for Grok Build 1" }).click();
+    await expect(surface(page).locator('[data-last-limit] time').first()).toHaveAttribute("datetime", "2026-11-24T02:00:00Z");
     await expect(surface(page).locator(".op-usage-card")).toHaveCount(0);
     await expect(surface(page)).toContainText("Usage unknown (no official usage source)");
     await expect(surface(page)).toContainText("Last limit hit");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("Claude usage collection lives in its account detail and follows snapshots", async ({ page }) => {
+  test("Claude usage collection lives in the environment detail and follows snapshots", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
-    await surface(page).getByRole("button", { name: "Open the Claude Code 1 account" }).click();
-    const checkbox = surface(page).getByRole("checkbox", { name: "Show Claude Code account usage" });
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    const checkbox = surface(page).getByRole("checkbox", { name: "Read how much of the Claude plan is left" });
     await expect(checkbox).toBeChecked();
     await checkbox.focus();
     await emitProviderUsage(page, [{ provider: "claude_code", windows: [], state: { kind: "disabled" } }]);
@@ -239,7 +224,7 @@ test.describe("Execution environments", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("usage is shown nowhere else: no status-strip summary, Settings only links to Accounts (AC-3)", async ({ page }, info) => {
+  test("usage is shown nowhere else: no status-strip summary, Settings only links to the environments (AC-3)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await expect(page.locator(".op-status-strip")).toBeVisible();
@@ -252,9 +237,9 @@ test.describe("Execution environments", () => {
     await expect(panel.getByRole("checkbox")).toHaveCount(0);
     await expect(panel.locator(".op-usage-card")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("settings-usage-link.png"), fullPage: true });
-    await panel.getByRole("button", { name: "Open Accounts" }).click();
-    await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
-    await expect(surface(page).locator("[data-account]")).toHaveCount(2);
+    await panel.getByRole("button", { name: "Open execution environments" }).click();
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
+    await expect(surface(page).locator("[data-environment]")).toHaveCount(2);
 
     // Tool management stays in Settings; the screen only links to it.
     await surface(page).getByRole("button", { name: "Tool management" }).click();
@@ -286,59 +271,61 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const cards = surface(page).locator("[data-environment]");
     await expect(cards).toHaveCount(2);
 
-    // An account's own environment came with the account: Delete is there, disabled, with the reason.
-    const own = surface(page).locator('[data-environment="claude"]');
-    await expect(own).toHaveAttribute("data-kind", "set");
-    const ownDelete = own.getByRole("button", { name: "Delete Claude Code 1" });
-    await expect(ownDelete).toBeDisabled();
-    await expect(own).toContainText("It is deleted when the account is deleted.");
-    await expect(own).toContainText("Used by Usage Fixture");
+    // A tool's own sign-in stays: Delete is there, disabled, with the reason.
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
+    await expect(surface(page)).toContainText("This is the tool's own sign-in.");
+    await expect(surface(page).locator("[data-used-by]")).toContainText("Usage Fixture");
+    await surface(page).getByRole("button", { name: "← Execution environments" }).click();
 
     await surface(page).getByRole("button", { name: "Add an execution environment" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Add an execution environment" })).toBeFocused();
-    const tool = surface(page).getByLabel("Tool to go through");
-    await expect(tool).toHaveValue("hermes");
-    await expect(tool.locator('option[value="opencode"]')).toHaveAttribute("disabled", "");
-    await expect(surface(page).locator('[data-blocked-tool="opencode"]')).toContainText("OpenCode is not installed");
-    await expect(surface(page).getByLabel("Name")).toHaveValue("Claude Code 1 (via Hermes Agent)");
+    const tools = surface(page).getByRole("group", { name: "Tool" });
+    await expect(tools.getByRole("radio", { name: /^Antigravity CLI/ })).toBeDisabled();
+    await tools.getByRole("radio", { name: "Hermes Agent" }).check();
+    const connections = surface(page).getByRole("group", { name: "Connect Hermes Agent to" });
+    await expect(connections.getByRole("radio", { name: /^Claude plan/ })).toBeDisabled();
+    await expect(connections).toContainText("Anthropic allows a Claude plan only in its own apps.");
+    await expect(connections.getByRole("radio", { name: /^ChatGPT plan/ })).toBeChecked();
+    await expect(surface(page).getByLabel("Name")).toHaveValue("ChatGPT (Hermes Agent)");
     await page.screenshot({ path: info.outputPath("environment-add.png"), fullPage: true });
-    await surface(page).getByRole("button", { name: "Register" }).click();
+    await surface(page).getByRole("button", { name: "Add", exact: true }).click();
 
     await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeFocused();
     await expect(cards).toHaveCount(3);
-    const through = surface(page).locator('[data-environment="claude:hermes"]');
-    await expect(through).toHaveAttribute("data-kind", "via");
-    await expect(through).toContainText("Account Claude Code 1 · Via Hermes Agent");
-    await expect(through).toContainText("Not on any project's list");
+    const through = surface(page).locator('[data-environment="codex:hermes"]');
+    await expect(through).toContainText("Hermes Agent × ChatGPT plan, set up in Hermes Agent");
+    await expect(through).toContainText("The Project Manager does not use this one.");
     expect(await sent(page, "add_execution_environment")).toEqual([
-      { kind: "add_execution_environment", account_id: "claude", via_tool: "hermes", name: "Claude Code 1 (via Hermes Agent)" },
+      { kind: "add_execution_environment", account_id: "codex", via_tool: "hermes", name: "ChatGPT (Hermes Agent)" },
     ]);
 
     // Its runtime options are the tool's own: shown, never editable.
-    await through.getByRole("button", { name: "Details for Claude Code 1 (via Hermes Agent)" }).click();
-    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await through.getByRole("button", { name: "Details for ChatGPT (Hermes Agent)" }).click();
+    await expect(surface(page).getByRole("region", { name: "Runtime options" })).toHaveCount(0);
     const settings = surface(page).getByRole("region", { name: "Current settings" });
     await expect(settings).toContainText("zai");
     await expect(settings).toContainText("glm-4.6");
     await expect(settings).toContainText("reads these from its own settings file");
     // Issue #4777: where it runs is gwt's own option, whatever the tool.
+    await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page).getByLabel("Runs on")).toBeEnabled();
     await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
 
     // Once a project lists it, the confirmation names that project.
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
-    await page.evaluate(() => (window as any).__setProjectEnvironments(["codex", "claude:hermes"]));
-    await expect(through).toContainText("Used by Usage Fixture");
-    await through.getByRole("button", { name: "Delete Claude Code 1 (via Hermes Agent)" }).click();
-    await expect(surface(page).getByRole("heading", { level: 1, name: "Delete this execution environment?" })).toBeFocused();
-    await expect(surface(page).locator('[data-project="Usage Fixture"]')).toContainText("priority 2");
-    await expect(surface(page)).toContainText("The Claude Code 1 account and its other environments stay.");
-    await page.screenshot({ path: info.outputPath("environment-delete.png"), fullPage: true });
+    await page.evaluate(() => (window as any).__setProjectEnvironments(["codex", "codex:hermes"]));
+    await through.getByRole("button", { name: "Details for ChatGPT (Hermes Agent)" }).click();
     await surface(page).getByRole("button", { name: "Delete", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Delete ChatGPT (Hermes Agent)?" });
+    await expect(confirm).toContainText("The sign-in inside Hermes Agent stays.");
+    await expect(confirm).toContainText("Taken off the list of Usage Fixture.");
+    await page.screenshot({ path: info.outputPath("environment-delete.png"), fullPage: true });
+    await confirm.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(cards).toHaveCount(2);
     await expect(through).toHaveCount(0);
     const overflow = await page.evaluate(() =>
@@ -347,61 +334,33 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("#8925 suggests Claude families and keeps Codex versions separate", async ({ page }) => {
-    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
-    await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
-    const editor = surface(page);
-    for (const [name, expected] of [
-      ["Claude Code 1", ["opus", "fable", "sonnet", "haiku"]],
-      ["Codex 1", ["gpt-6.3-astra", "gpt-6.2-astra"]],
-    ] as const) {
-      await editor.getByRole("button", { name: `Edit ${name}` }).click();
-      const input = editor.getByLabel("Model", { exact: true });
-      await expect(input).toBeVisible();
-      expect(await input.evaluate((node: HTMLInputElement) =>
-        Array.from(node.list?.options ?? [], option => option.value))).toEqual(expected);
-      await editor.getByRole("button", { name: "← Execution environments" }).click();
-    }
-    expect(await sent(page, "update_execution_environment")).toEqual([]);
-  });
-
   test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
-    await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
-    await expect(surface(page).getByRole("heading", { level: 1, name: "Edit Claude Code 1" })).toBeFocused();
-    await expect(surface(page)).toContainText("Changes are saved as you make them. Running sessions are not affected.");
-
-    // Issue #4777: Fast mode is set on the agent.
-    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
-    await expect(surface(page)).toContainText("Fast mode is set on each agent.");
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 1" })).toBeFocused();
+    await surface(page).getByText("Advanced", { exact: true }).click();
+    // Issue #4777: no model is chosen here, and nothing was saved here earlier.
+    await expect(surface(page).getByLabel("Model")).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
-    const model = surface(page).getByLabel("Model");
-    await model.fill("sonnet");
-    await model.press("Enter");
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false } },
-    ]);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
     // Issue #4777: where it runs is saved with the environment.
     await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
     await surface(page).getByLabel("Runs on").selectOption("Docker");
     await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect((await sent(page, "update_execution_environment")).at(-1)).toEqual(
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
-    );
+    expect(await sent(page, "update_execution_environment")).toEqual([
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
+    ]);
     await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
     // The saved values are what the screen shows when it is opened again.
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
-    await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
-    await expect(surface(page).getByLabel("Model")).toHaveValue("sonnet");
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -411,50 +370,49 @@ test.describe("Execution environment definitions", () => {
     const errors = captureUsageErrors(page);
     await open(page);
     await page.evaluate(() => (window as any).__setEnvironmentRuntime("claude", { model: "opus", skip_permissions: true, fast_mode: true }));
-    await page.locator('.app-head [data-destination="environments"]').click();
-    await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
-    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
-    await expect(surface(page)).toContainText("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
-    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    await surface(page).getByText("Advanced", { exact: true }).click();
+    await expect(surface(page)).toContainText("Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
+    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
     await expect(surface(page)).not.toContainText("Saved here earlier");
-    await expect(surface(page).getByLabel("Model")).toHaveValue("opus");
     expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "opus", skip_permissions: false, fast_mode: false } },
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false } },
     ]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("a project reorders, removes and adds its available execution environments (AC-2)", async ({ page }, info) => {
+  // SPEC settings-and-profiles FR-034: a project chooses; the order is this computer's.
+  test("a project turns its available execution environments on and off (AC-2)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page, true);
     await page.locator('[data-settings-tab="issues"]').click();
     const list = page.locator("[data-settings-environments]");
     const names = list.locator(".project-environments__name");
-    await expect(names).toHaveText(["1. Codex 1", "2. Claude Code 1"]);
-    await expect(list).toContainText("This is the order the project launches with today.");
-    await expect(list.getByRole("button", { name: "Move up Codex 1" })).toBeDisabled();
+    const claude = list.getByRole("switch", { name: "Claude Code 1", exact: true });
+    const codex = list.getByRole("switch", { name: "Codex 1", exact: true });
+    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
+    await expect(list).toContainText("Nothing is chosen for this project yet.");
+    await expect(list.getByRole("button", { name: /^Move / })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("project-environments.png"), fullPage: true });
 
-    await list.getByRole("button", { name: "Move down Codex 1" }).click();
-    await expect(names).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
-    await expect(list).not.toContainText("launches with today");
+    // The row follows the saved answer, not the click.
+    await codex.click();
+    await expect(codex).not.toBeChecked();
+    await expect(list).not.toContainText("Nothing is chosen");
+    // The last one cannot be turned off, and the row says why.
+    await expect(claude).toBeDisabled();
+    await expect(list).toContainText("At least one stays on.");
 
-    await list.getByRole("button", { name: "Remove Codex 1" }).click();
-    await expect(names).toHaveText(["1. Claude Code 1"]);
-    // The last one cannot be removed, and the row says why.
-    await expect(list.getByRole("button", { name: "Remove Claude Code 1" })).toBeDisabled();
-    await expect(list).toContainText("Keep at least one.");
-
-    await expect(list.getByLabel("Add an execution environment")).toHaveValue("codex");
-    await list.getByRole("button", { name: "Add to the end" }).click();
-    await expect(names).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
-    await expect(list).toContainText("Every execution environment is already on the list.");
+    await codex.click();
+    await expect(codex).toBeChecked();
+    await expect(claude).toBeEnabled();
+    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
     expect(await sent(page, "set_project_execution_environments")).toEqual([
-      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] },
       { kind: "set_project_execution_environments", environment_ids: ["claude"] },
       { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] },
     ]);
@@ -464,26 +422,58 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // Issue #7648 AC-6: the open project's priority list is edited on the
+  // Issue #4777 AC-DK1: the same Docker fields on both screens.
+  test("a project sets the Docker service and lifecycle of an environment (Issue #4777)", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await page.locator('[data-settings-tab="issues"]').click();
+    const settings = page.locator("[data-settings-environments]");
+    const service = settings.getByLabel("Docker service for Codex 1");
+    const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
+    await expect(lifecycle).toBeDisabled();
+    await service.selectOption("db");
+    await expect(lifecycle).toBeEnabled();
+    await lifecycle.selectOption("Recreate");
+    await expect(lifecycle).toHaveValue("Recreate");
+    // The project kept its own order until the next choice.
+    await expect(settings.locator("[data-own-order]")).toContainText("Codex 1, Claude Code 1");
+    await expect(service).toHaveValue("db");
+    await service.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-settings.png"), fullPage: true });
+
+    await settings.getByRole("button", { name: "Manage execution environments" }).click();
+    const list = surface(page).locator('[data-environment-list="project"]');
+    await expect(list.getByLabel("Docker service for Codex 1")).toHaveValue("db");
+    await list.getByLabel("Docker service for Codex 1").selectOption("");
+    await expect(list.getByLabel("Docker lifecycle for Codex 1")).toBeDisabled();
+    await list.getByLabel("Docker service for Claude Code 1").selectOption("app");
+    await expect(list.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
+    expect(await sent(page, "set_project_environment_docker")).toEqual([
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_lifecycle_intent: "Recreate" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null },
+      { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app" },
+    ]);
+    await list.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-environments.png"), fullPage: true });
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // Issue #7648 AC-6: the open project's choice is made on the
   // Execution environments screen itself.
-  test("the screen edits the open project's priority list (Issue #7648 AC-6)", async ({ page }, info) => {
+  test("the screen changes which environments the open project uses (Issue #7648 AC-6)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const list = surface(page).locator('[data-environment-list="project"]');
     const names = list.locator(".project-environments__name");
-    await expect(names).toHaveText(["1. Codex 1", "2. Claude Code 1"]);
+    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
     await expect(list.getByRole("button", { name: "Manage execution environments" })).toHaveCount(0);
-    await list.getByRole("button", { name: "Move down Codex 1" }).click();
-    await expect(names).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
-    // The environment rows follow the saved order.
-    await expect(surface(page).locator('[data-environment="codex"]')).toContainText("Used by Usage Fixture");
-    await list.getByRole("button", { name: "Remove Codex 1" }).click();
-    await expect(names).toHaveText(["1. Claude Code 1"]);
-    await expect(surface(page).locator('[data-environment="codex"]')).toContainText("Not on any project's list");
+    await list.getByRole("switch", { name: "Codex 1", exact: true }).click();
+    await expect(list.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
     expect(await sent(page, "set_project_execution_environments")).toEqual([
-      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] },
       { kind: "set_project_execution_environments", environment_ids: ["claude"] },
     ]);
     await page.screenshot({ path: info.outputPath("environments-priority.png"), fullPage: true });
@@ -495,7 +485,7 @@ test.describe("Execution environment definitions", () => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    await page.locator('[data-settings-tab="system"]').click();
+    await page.locator('[data-settings-tab="pm"]').click();
     const list = page.locator("[data-settings-pm-environments]");
     await expect(list.getByRole("group", { name: "Project Manager execution environments" })).toBeVisible();
     const names = list.locator(".project-environments__name");
@@ -527,7 +517,8 @@ test.describe("Execution environment definitions", () => {
     // The project's own list is a different list and did not move.
     await page.locator('[data-settings-tab="issues"]').click();
     await expect(page.locator("[data-settings-environments] .project-environments__name"))
-      .toHaveText(["1. Codex 1", "2. Claude Code 1"]);
+      .toHaveText(["Codex 1", "Claude Code 1"]);
+    await expect(page.locator("[data-settings-environments]").getByRole("switch", { checked: true })).toHaveCount(2);
     expect(await sent(page, "set_project_execution_environments")).toEqual([]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -594,6 +585,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ["openclaw", "OpenClaw", "OW", "none", "openclaw"],
       ["hermes", "Hermes Agent", "HA", "none", "hermes"],
       ["copilot", "GitHub Copilot", "GH", "none", "gh"],
+      ["muse_code", "Muse Code", "MC", "none", "muse"],
+      ["qwen_code", "Qwen Code", "QC", "none", "qwen"],
+      ["zcode", "ZCode", "ZC", "none", "zcode"],
     ].map(([provider, display_name, short_label, acquisition, default_account_id]) =>
       ({ provider, display_name, short_label, acquisition, default_account_id }));
     const usageSnapshot = {
@@ -668,8 +662,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     // Issue #7741: the execution environment definitions and this project's
     // priority list, kept the way the backend keeps them.
     const TOOL_NAMES: Record<string, string> = {
-      claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", openclaw: "OpenClaw", opencode: "OpenCode",
+      claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", openclaw: "OpenClaw", opencode: "OpenCode", grok: "Grok Build", agy: "Antigravity CLI",
     };
+    const SERVICE_NAMES: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "xAI", agy: "Google" };
     const environmentState = {
       accounts: [
         { id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1", sign_in: "signed_in" },
@@ -684,9 +679,11 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       environments: [
         { id: "claude", name: "Claude Code 1", account_id: "claude", via_tool: "claude", runtime: {} as any },
         { id: "codex", name: "Codex 1", account_id: "codex", via_tool: "codex", runtime: {} as any },
+        ...(withPools ? [{ id: "grok", name: "Grok Build 1", account_id: "grok", via_tool: "grok", runtime: {} as any }] : []),
       ],
       saved: false,
       list: ["codex", "claude"],
+      docker: {} as Record<string, any>,
       pmSaved: false,
       pmList: ["claude", "codex"],
     };
@@ -700,7 +697,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           account_name: environmentState.accounts.find(account => account.id === environment.account_id)!.name,
           via_tool_name: TOOL_NAMES[environment.via_tool],
           tool_installed: true,
-          delete_blocked_reason: own ? "Created with the account. It is deleted when the account is deleted." : undefined,
+          delete_blocked_reason: own ? "This is the tool's own sign-in. Sign out in the tool itself to remove it." : undefined,
           runtime_read_only_reason: own ? undefined
             : `${TOOL_NAMES[environment.via_tool]} reads these from its own settings file. Change them there.`,
           tool_settings: own ? undefined : { path: "/home/fixture/.hermes/config.yaml",
@@ -711,17 +708,17 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       return {
         kind: "execution_environments",
         view: {
-          model_choices: {
-            claude: ["", "opus", "fable", "sonnet", "haiku"].map(value => ({ value, label: value || "Default" })),
-            codex: ["gpt-6.3-astra", "gpt-6.2-astra"].map(value => ({ value, label: value })),
-          },
-          accounts: environmentState.accounts,
+          accounts: environmentState.accounts.map(account => ({ ...account, service_name: SERVICE_NAMES[account.tool],
+            delete_blocked_reason: account.id === account.tool ? "This is the tool's own sign-in. Sign out in the tool itself to remove it." : undefined })),
+          active_sessions: [],
+          pool_providers: ["claude", "codex", "agy"].map(tool => ({ tool, tool_name: TOOL_NAMES[tool], service_name: SERVICE_NAMES[tool],
+            blocked_reason: tool === "agy" ? "This tool is not installed. Install it first." : undefined })),
           environments,
           via_options: environmentState.accounts.flatMap(account => ["hermes", "openclaw", "opencode"].map(tool => {
             const taken = environmentState.environments.find(environment => environment.via_tool === tool);
             return {
               account_id: account.id, via_tool: tool, via_tool_name: TOOL_NAMES[tool],
-              blocked_reason: taken ? `${TOOL_NAMES[tool]} is already registered as "${taken.name}". It uses the provider set in its own settings.`
+              blocked_reason: account.tool === "claude" ? "Anthropic allows a Claude plan only in its own apps." : taken ? `${TOOL_NAMES[tool]} is already registered as "${taken.name}". It uses the provider set in its own settings.`
                 : tool === "opencode" ? "OpenCode is not installed. Install it in Tool management." : undefined,
             };
           })),
@@ -733,10 +730,11 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
             }),
           },
           project: {
-            project_root: "/fixture", saved: environmentState.saved,
+            project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"],
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
-              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name };
+              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name,
+                ...environmentState.docker[id] };
             }),
           },
         },
@@ -778,6 +776,15 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "set_project_execution_environments":
           environmentState.list = message.environment_ids;
+          environmentState.saved = true;
+          break;
+        case "set_project_environment_docker":
+          environmentState.docker[message.environment_id] = {
+            ...environmentState.docker[message.environment_id],
+            ...("docker_service" in message ? { docker_service: message.docker_service ?? undefined } : {}),
+            ...("docker_lifecycle_intent" in message ? { docker_lifecycle_intent: message.docker_lifecycle_intent ?? undefined } : {}),
+            ...(message.docker_service === null ? { docker_lifecycle_intent: undefined } : {}),
+          };
           environmentState.saved = true;
           break;
         default:

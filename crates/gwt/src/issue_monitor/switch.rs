@@ -1,5 +1,10 @@
 //! Durable, fail-closed safe-switch intentions; execution belongs to the Host.
 use super::*;
+use gwt_core::timestamp::UtcTimestamp;
+
+/// Verifying, committing and pushing takes the source minutes; a turn that
+/// ended without the acknowledgement by then has none to give.
+const CHECKPOINT_ANSWER_LIMIT: time::Duration = time::Duration::minutes(15);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +105,16 @@ pub struct AgentSwitchResumeCondition {
     pub next_action: String,
 }
 
+/// Issue #9165: a save that a stop asked for. Nothing blocks the Issue, so
+/// nothing has to resume it: the seat ends once its work is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSwitchStop {
+    pub reason: String,
+    /// The Project stop this belongs to; none when one seat was asked to stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_deadline_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSwitchIntent {
     pub request: AgentSwitchRequest,
@@ -116,6 +131,8 @@ pub struct AgentSwitchIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_condition: Option<AgentSwitchResumeCondition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<AgentSwitchStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_delivery_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_agent_id: Option<String>,
@@ -123,6 +140,9 @@ pub struct AgentSwitchIntent {
     pub runtime_exit_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_input_revision: Option<u64>,
+    /// When the source was asked to save; a switch waits for its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_requested_at: Option<UtcTimestamp>,
 }
 
 /// User-facing state intentionally omits the execution proof and filesystem identity.
@@ -144,6 +164,9 @@ pub struct AgentSwitchView {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_work_id: Option<String>,
+    /// The commit that holds the saved work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_head: Option<String>,
     #[serde(default)]
     pub can_resume_saved: bool,
 }
@@ -156,7 +179,28 @@ pub struct AgentSwitchSnapshot {
     pub request_id: Option<String>,
 }
 
+/// One Project stop asks one Session once, whichever process looks at it.
+fn project_stop_operation(deadline_ms: i64, session_id: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(format!("project-stop:{deadline_ms}:{session_id}"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
 impl AgentSwitchIntent {
+    /// The source was asked to save long enough ago. The caller also has to see
+    /// it idle: a turn still at work may yet answer.
+    pub fn checkpoint_is_overdue(&self, now: UtcTimestamp) -> bool {
+        self.stage == AgentSwitchStage::Checkpointing
+            && self
+                .checkpoint_requested_at
+                .or_else(|| self.created_at.parse().ok())
+                .is_some_and(|asked| now - asked >= CHECKPOINT_ANSWER_LIMIT)
+    }
+
     pub(crate) fn accepts_runtime_exit_receipt(&self) -> bool {
         self.stage == AgentSwitchStage::StoppingCurrent
             || (self.stage == AgentSwitchStage::Unknown
@@ -245,7 +289,7 @@ impl IssueMonitorState {
             reasons.push(format!("launch_admission_held: {hold:?}"));
         }
         if !proposed.retry_ready_for_saved_profile(target, &now) {
-            reasons.push("target_retry_or_tier_held: wait for the normal launch policy".into());
+            reasons.push("target_retry_held: wait for the normal launch policy".into());
         }
         if let Some(record) = proposed.permission_readiness_block_for_launch(target, &now) {
             reasons.push(format!("permission_readiness: {}", record.reason));
@@ -348,53 +392,9 @@ fn mutate_project_agent_switch_inner(
             // Retries are about the original operation, never a new Session incarnation.
             None
         } else {
-            let session_id = preview
-                .source
-                .assignment
-                .session_id
-                .as_deref()
-                .ok_or("Source Session is unavailable")?;
-            let session =
-                gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
-                    .map_err(|error| error.to_string())?;
-            let session_root = session
-                .project_state_root
-                .as_deref()
-                .unwrap_or(&session.worktree_path);
-            if session.id != session_id
-                || crate::issue_monitor_prefs_path_for_repo_path(session_root) != path
-                || crate::pm_registry::pane_is_pm(
-                    root,
-                    Some(&session.worktree_path),
-                    Some(&session.id),
-                )
-            {
-                return Err("Source must be an implementation Session in this project".into());
-            }
-            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)?
-                .ok_or("Source execution identity is unavailable")?;
-            let stop = crate::monitor_duplicate_runtime::capture_stop_request(
-                root,
-                preview
-                    .source
-                    .assignment
-                    .issue_number
-                    .ok_or("Source Issue is unavailable")?,
-                &preview.source.window_id,
-                Some(session_id),
-                &preview.created_at,
-            )
-            .map_err(|error| error.to_string())?
-            .ok_or("Exact source runtime is unavailable; keep the current Session")?;
-            if stop.execution_identity != identity || !stop_matches_source(&preview.source, &stop) {
-                return Err("Source runtime changed before switch request".into());
-            }
-            Some((
-                preview,
-                stop,
-                session.agent_id.command().to_owned(),
-                return_observations,
-            ))
+            let (stop, source_agent_id) =
+                capture_switch_source(root, sessions_dir, &path, &preview)?;
+            Some((preview, stop, source_agent_id, return_observations))
         }
     } else {
         None
@@ -445,9 +445,16 @@ fn mutate_project_agent_switch_inner(
                     "Save-and-return cancellation requires the registered project PM",
                 ));
             }
-            prefs
-                .cancel_agent_switch(operation)
-                .map_err(io::Error::other)?;
+            let interrupted = prefs
+                .agent_switch_intents
+                .get(operation)
+                .is_some_and(|intent| intent.stage == AgentSwitchStage::Unknown);
+            if interrupted {
+                prefs.cancel_interrupted_agent_switch(operation, &host, switch_runtime_ended)
+            } else {
+                prefs.cancel_agent_switch(operation)
+            }
+            .map_err(io::Error::other)?;
         }
         Ok(())
     })
@@ -457,6 +464,116 @@ fn mutate_project_agent_switch_inner(
         return Err("Switch operation changed during readback; read its status before retrying (the request may already be saved)".into());
     }
     Ok(readback.agent_switch_snapshot(&project))
+}
+
+/// The exact runtime behind the saved assignment, and the agent it runs.
+fn capture_switch_source(
+    root: &Path,
+    sessions_dir: &Path,
+    path: &Path,
+    preview: &AgentSwitchIntent,
+) -> Result<(IssueMonitorRuntimeStopRequest, String), String> {
+    let session_id = preview
+        .source
+        .assignment
+        .session_id
+        .as_deref()
+        .ok_or("Source Session is unavailable")?;
+    let session = gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
+        .map_err(|error| error.to_string())?;
+    let session_root = session
+        .project_state_root
+        .as_deref()
+        .unwrap_or(&session.worktree_path);
+    if session.id != session_id
+        || crate::issue_monitor_prefs_path_for_repo_path(session_root) != path
+        || crate::pm_registry::pane_is_pm(root, Some(&session.worktree_path), Some(&session.id))
+    {
+        return Err("Source must be an implementation Session in this project".into());
+    }
+    let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)?
+        .ok_or("Source execution identity is unavailable")?;
+    let stop = crate::monitor_duplicate_runtime::capture_stop_request(
+        root,
+        preview
+            .source
+            .assignment
+            .issue_number
+            .ok_or("Source Issue is unavailable")?,
+        &preview.source.window_id,
+        Some(session_id),
+        &preview.created_at,
+    )
+    .map_err(|error| error.to_string())?
+    .ok_or("Exact source runtime is unavailable; keep the current Session")?;
+    if stop.execution_identity != identity || !stop_matches_source(&preview.source, &stop) {
+        return Err("Source runtime changed before switch request".into());
+    }
+    Ok((stop, session.agent_id.command().to_owned()))
+}
+
+/// Issue #9165: ask the seat of one Issue to save its work and end. Answers the
+/// operation that carries the request, also when the seat was asked before.
+///
+/// Only the intention is written here. The Host types it once into an idle
+/// seat, and ends the seat only after its saved checkpoint was verified.
+pub(crate) fn request_save_before_stop(
+    root: &Path,
+    sessions_dir: &Path,
+    issue_number: u64,
+    stop: AgentSwitchStop,
+) -> Result<String, String> {
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let host = crate::process::current_hostname();
+    let observed = load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
+    let preview = match observed
+        .clone()
+        .request_agent_stop(issue_number, &stop, &host)?
+    {
+        AgentStopRequest::Asked(operation) => return Ok(operation),
+        AgentStopRequest::New(preview) => preview,
+    };
+    let (proof, source_agent_id) = capture_switch_source(root, sessions_dir, &path, &preview)?;
+    let (_, operation) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let accepted = match prefs
+            .request_agent_stop(issue_number, &stop, &host)
+            .map_err(io::Error::other)?
+        {
+            AgentStopRequest::Asked(operation) => return Ok(operation),
+            AgentStopRequest::New(accepted) => accepted,
+        };
+        if accepted.source != preview.source {
+            return Err(io::Error::other(
+                "The seat changed before the save request; nothing was asked",
+            ));
+        }
+        let operation = accepted.request.operation_id.clone();
+        let intent = prefs
+            .agent_switch_intents
+            .get_mut(&operation)
+            .expect("request inserted operation");
+        intent.runtime_stop = Some(proof.clone());
+        intent.source_agent_id = Some(source_agent_id.clone());
+        Ok(operation)
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(operation)
+}
+
+enum AgentStopRequest {
+    /// The seat was asked before; nothing is asked again.
+    Asked(String),
+    New(Box<AgentSwitchIntent>),
+}
+
+/// Whether the gwt that ran the switch and the Session it was stopping are both
+/// provably gone. A process that took the same number later does not count.
+fn switch_runtime_ended(stop: &IssueMonitorRuntimeStopRequest) -> bool {
+    let host_ended = crate::process::host_process_liveness(stop.host_pid) == Some(false)
+        || crate::process::host_process_start_time(stop.host_pid)
+            .is_some_and(|started| started != stop.host_started_at);
+    host_ended
+        && !crate::process::exact_pty_process_tree_is_alive(stop.child_pid, stop.child_started_at)
 }
 
 fn stop_matches_source(source: &AgentSwitchSource, stop: &IssueMonitorRuntimeStopRequest) -> bool {
@@ -666,10 +783,12 @@ impl IssueMonitorPrefs {
             runtime_stop: None,
             checkpoint: None,
             resume_condition: None,
+            stop: None,
             resume_delivery_id: None,
             source_agent_id: None,
             runtime_exit_confirmed: false,
             source_input_revision: None,
+            checkpoint_requested_at: None,
         };
         match intent.request.disposition {
             AgentSwitchDisposition::SwitchToTarget => {
@@ -693,6 +812,119 @@ impl IssueMonitorPrefs {
         Ok(intent)
     }
 
+    /// The seats of this Project stop on `host` that were not asked to save yet,
+    /// or only those that one gwt process runs.
+    pub fn seats_to_ask_before_stop(&self, host: &str, host_pid: Option<u32>) -> Vec<u64> {
+        let Some(deadline) = self.stop_deadline_ms.filter(|_| !self.enabled) else {
+            return Vec::new();
+        };
+        self.agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .filter_map(|member| member.assignment.as_ref())
+            .filter(|assignment| {
+                assignment.host_id == host && host_pid.is_none_or(|pid| assignment.host_pid == pid)
+            })
+            .filter_map(|assignment| {
+                let number = assignment.issue_number?;
+                let session = assignment.session_id.as_deref()?;
+                (self
+                    .launched_issues
+                    .iter()
+                    .any(|launched| launched.issue_number == number)
+                    && !self
+                        .agent_switch_intents
+                        .contains_key(&project_stop_operation(deadline, session)))
+                .then_some(number)
+            })
+            .collect()
+    }
+
+    /// Call under the preferences writer lock. Only an intention is written.
+    fn request_agent_stop(
+        &mut self,
+        issue_number: u64,
+        stop: &AgentSwitchStop,
+        host: &str,
+    ) -> Result<AgentStopRequest, String> {
+        if !self.agent_stop_is_wanted(stop) {
+            return Err("The Project is not stopping any more".into());
+        }
+        let roster = self
+            .agent_roster
+            .as_ref()
+            .ok_or("No agent is launched for this Issue")?;
+        let member = roster
+            .members
+            .iter()
+            .find(|member| {
+                member.assignment.as_ref().is_some_and(|assignment| {
+                    assignment.issue_number == Some(issue_number)
+                        && assignment.project_key.as_deref().is_none_or(|key| {
+                            self.agent_registry_project_key.as_deref() == Some(key)
+                        })
+                })
+            })
+            .ok_or("No agent is launched for this Issue")?;
+        let source = self.resolve_agent_switch_source(&member.agent_member_id, host)?;
+        let session = source.assignment.session_id.as_deref().unwrap_or_default();
+        let operation_id = match stop.project_deadline_ms {
+            Some(deadline) => project_stop_operation(deadline, session),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        if self.agent_switch_intents.contains_key(&operation_id) {
+            return Ok(AgentStopRequest::Asked(operation_id));
+        }
+        if let Some(pending) = self.agent_switch_intents.values().find(|intent| {
+            intent.request.member_id == member.agent_member_id
+                && !matches!(
+                    intent.stage,
+                    AgentSwitchStage::Completed
+                        | AgentSwitchStage::Cancelled
+                        | AgentSwitchStage::Failed
+                )
+        }) {
+            return if pending.stop.is_some() && pending.source == source {
+                Ok(AgentStopRequest::Asked(
+                    pending.request.operation_id.clone(),
+                ))
+            } else {
+                Err("This member already has an unresolved switch request".into())
+            };
+        }
+        let intent = AgentSwitchIntent {
+            request: AgentSwitchRequest {
+                operation_id: operation_id.clone(),
+                member_id: member.agent_member_id.clone(),
+                expected_roster_revision: roster.revision,
+                disposition: AgentSwitchDisposition::SaveAndReturn,
+                target_issue_number: None,
+            },
+            source,
+            stage: AgentSwitchStage::Requested,
+            created_at: UtcTimestamp::now().to_rfc3339(),
+            reason: None,
+            runtime_stop: None,
+            checkpoint: None,
+            resume_condition: None,
+            stop: Some(stop.clone()),
+            resume_delivery_id: None,
+            source_agent_id: None,
+            runtime_exit_confirmed: false,
+            source_input_revision: None,
+            checkpoint_requested_at: None,
+        };
+        self.agent_switch_intents
+            .insert(operation_id, intent.clone());
+        Ok(AgentStopRequest::New(Box::new(intent)))
+    }
+
+    /// A Project that was started again takes its own request back.
+    fn agent_stop_is_wanted(&self, stop: &AgentSwitchStop) -> bool {
+        stop.project_deadline_ms
+            .is_none_or(|deadline| !self.enabled && self.stop_deadline_ms == Some(deadline))
+    }
+
     pub fn agent_switch_source_unchanged(&self, intent: &AgentSwitchIntent, host: &str) -> bool {
         self.resolve_agent_switch_source(&intent.request.member_id, host)
             .ok()
@@ -707,7 +939,10 @@ impl IssueMonitorPrefs {
         target > 0 && intent.source.assignment.issue_number != Some(target)
             && self.agent_roster.as_ref().is_some_and(|roster| roster.members.iter().any(|member| member.agent_member_id == intent.request.member_id && member.implementation_eligible() && member.assignment.as_ref().is_some_and(|assignment| assignment.host_id == host && assignment.project_key.as_deref().is_none_or(|key| self.agent_registry_project_key.as_deref() == Some(key)))))
             && self.agent_issue_schedule.validate().is_ok()
-            && self.agent_issue_schedule.reservations.iter().any(|reservation| reservation.host_id == host && reservation.agent_member_id == intent.request.member_id && reservation.issue_number == target)
+            && match self.agent_issue_schedule.reservations.iter().find(|reservation| reservation.issue_number == target) {
+                Some(reservation) => reservation.host_id == host && reservation.agent_member_id == intent.request.member_id,
+                None => self.queued_issue_is_decided(host, target),
+            }
             && self.terminal_queues.get(host).is_some_and(|queue| queue.entries.iter().filter(|entry| entry.number == target).count() == 1)
             && !self.pending_effects.iter().any(|effect| matches!(effect.payload, IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } if issue_number == target))
             && !self.launching_issues.iter().any(|entry| entry.issue_number == target)
@@ -734,6 +969,10 @@ impl IssueMonitorPrefs {
             AgentSwitchDisposition::SwitchToTarget => {
                 self.agent_switch_target_available(intent, host)
             }
+            AgentSwitchDisposition::SaveAndReturn if intent.stop.is_some() => intent
+                .stop
+                .as_ref()
+                .is_some_and(|stop| self.agent_stop_is_wanted(stop)),
             AgentSwitchDisposition::SaveAndReturn => self
                 .validate_agent_switch_return_condition(
                     root,
@@ -756,9 +995,6 @@ impl IssueMonitorPrefs {
             claim_is_active, claim_is_queued, extract_claim_comments,
         };
 
-        if self.launch_auto {
-            return Err("Save-and-return requires Manual Agent launch settings".into());
-        }
         let owner = intent
             .source
             .assignment
@@ -914,16 +1150,6 @@ impl IssueMonitorPrefs {
             })
     }
 
-    pub(crate) fn agent_switch_admission_exclusion(
-        &self,
-        number: Option<u64>,
-        member: &str,
-        inherited: bool,
-        host: &str,
-    ) -> Option<String> {
-        self.agent_switch_admission_exclusion_except(number, member, inherited, host, None)
-    }
-
     pub(crate) fn agent_switch_admission_exclusion_except(
         &self,
         number: Option<u64>,
@@ -971,6 +1197,26 @@ impl IssueMonitorPrefs {
         }
     }
 
+    /// The gwt that wrote this request ended. A save before a stop that never
+    /// reached its seat leaves nothing behind, so the next gwt may ask; one that
+    /// was typed stays on record and is never typed again.
+    pub(crate) fn cancel_agent_switch_of_ended_host(
+        &mut self,
+        operation: &str,
+    ) -> Result<(), String> {
+        if self
+            .agent_switch_intents
+            .get(operation)
+            .is_some_and(|intent| {
+                intent.stop.is_some() && intent.stage == AgentSwitchStage::Requested
+            })
+        {
+            self.agent_switch_intents.remove(operation);
+            return Ok(());
+        }
+        self.cancel_agent_switch(operation).map(|_| ())
+    }
+
     pub fn cancel_agent_switch(&mut self, operation: &str) -> Result<AgentSwitchIntent, String> {
         let intent = self
             .agent_switch_intents
@@ -989,6 +1235,48 @@ impl IssueMonitorPrefs {
         }
         intent.stage = AgentSwitchStage::Cancelled;
         intent.reason = Some("Cancelled before stopping the current Session".into());
+        Ok(intent.clone())
+    }
+
+    /// A switch whose gwt ended half way pins its member and both Issues until
+    /// somebody resumes the saved work, which a closed source Issue or a missing
+    /// checkpoint makes impossible. Once nothing of it can still be running, an
+    /// explicit cancel releases the pin; no stop or launch is replayed.
+    fn cancel_interrupted_agent_switch(
+        &mut self,
+        operation: &str,
+        host: &str,
+        runtime_ended: impl FnOnce(&IssueMonitorRuntimeStopRequest) -> bool,
+    ) -> Result<AgentSwitchIntent, String> {
+        let intent = self
+            .agent_switch_intents
+            .get(operation)
+            .ok_or("Unknown switch operation")?;
+        if intent.stage != AgentSwitchStage::Unknown {
+            return Err("Switch was not interrupted".into());
+        }
+        if intent.source.assignment.host_id != host {
+            return Err("Only the machine that ran this switch can tell that it has ended".into());
+        }
+        if intent.request.target_issue_number.is_some_and(|target| {
+            self.scheduled_issue_has_pending_claim(target)
+                || self.scheduled_issue_in_flight(target)
+                || self
+                    .launch_bindings
+                    .values()
+                    .any(|number| *number == target)
+        }) {
+            return Err("The switch's target Issue is still being launched".into());
+        }
+        if !intent.runtime_stop.as_ref().is_some_and(runtime_ended) {
+            return Err("The switch or its source Session may still be running".into());
+        }
+        let intent = self
+            .agent_switch_intents
+            .get_mut(operation)
+            .expect("switch was checked");
+        intent.stage = AgentSwitchStage::Cancelled;
+        intent.reason = Some("Cancelled after the switch was interrupted and had ended".into());
         Ok(intent.clone())
     }
 
@@ -1028,8 +1316,9 @@ impl IssueMonitorPrefs {
                         Resuming,
                         Returned | Completed
                     )
-            ) || (matches!(next, Failed | Unknown)
-                && !matches!(current, Completed | Cancelled | Failed | Unknown)))
+            ) || (intent.stop.is_some() && (current, next) == (StoppingCurrent, Completed))
+                || (matches!(next, Failed | Unknown)
+                    && !matches!(current, Completed | Cancelled | Failed | Unknown)))
         {
             return Err("Unsafe switch stage transition".into());
         }
@@ -1045,12 +1334,15 @@ impl IssueMonitorPrefs {
                 || match intent.request.disposition {
                     AgentSwitchDisposition::SwitchToTarget => !self
                         .agent_switch_target_available(intent, &intent.source.assignment.host_id),
-                    AgentSwitchDisposition::SaveAndReturn => intent.resume_condition.is_none(),
+                    AgentSwitchDisposition::SaveAndReturn => {
+                        intent.resume_condition.is_none() && intent.stop.is_none()
+                    }
                 })
         {
             return Err("Switch checkpoint, source, or target changed before stop".into());
         }
-        if matches!(next, LaunchingNext | Returned | Resuming)
+        if (matches!(next, LaunchingNext | Returned | Resuming)
+            || (next == Completed && intent.stop.is_some()))
             && (!intent.runtime_exit_confirmed || intent.checkpoint.is_none())
         {
             return Err("Current runtime exit has not been physically confirmed".into());
@@ -1066,6 +1358,9 @@ impl IssueMonitorPrefs {
             .agent_switch_intents
             .get_mut(operation)
             .expect("operation was checked");
+        if next == Checkpointing && intent.stage != Checkpointing {
+            intent.checkpoint_requested_at = Some(UtcTimestamp::now());
+        }
         intent.stage = next;
         intent.reason = reason;
         Ok(intent.clone())
@@ -1127,6 +1422,12 @@ impl IssueMonitorPrefs {
                 return Err(
                     "Target switch requires an eligible target and no resume condition".into(),
                 );
+            }
+            AgentSwitchDisposition::SaveAndReturn if intent.stop.is_some() => {
+                if resume.is_some() {
+                    return Err("A save before a stop takes no resume condition".into());
+                }
+                None
             }
             AgentSwitchDisposition::SaveAndReturn => {
                 let (condition, root, observations) =
@@ -1197,6 +1498,10 @@ impl IssueMonitorPrefs {
                     .checkpoint
                     .as_ref()
                     .map(|checkpoint| checkpoint.work_id.clone()),
+                saved_head: intent
+                    .checkpoint
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.verified_head.clone()),
                 can_resume_saved: self.can_resume_agent_switch_source(intent, &host),
             })
             .collect();
@@ -1269,6 +1574,8 @@ mod tests {
                 assignment: Some(intent.source.assignment.clone()),
                 traits: Default::default(),
                 avatar: Default::default(),
+                only_projects: Default::default(),
+                left_out: false,
             }],
         });
         prefs.launched_issues.push(IssueMonitorLaunchedIssue {
@@ -1547,22 +1854,6 @@ mod tests {
             "permission incompatible",
             !exclusions(&unsupported).is_empty(),
         ));
-        let mut automatic = monitor.clone();
-        automatic.launch_auto = true;
-        automatic.launch_tiers = vec![
-            automatic.launch_profiles.clone(),
-            vec![serde_json::from_value(serde_json::json!({"agent_id":"claude"})).unwrap()],
-        ];
-        automatic.launch_profiles.clear();
-        automatic
-            .provider_quota_holds
-            .insert("claude".into(), "9999-01-01T00:00:00Z".into());
-        holds.push(("SPEC tier unavailable", !exclusions(&automatic).is_empty()));
-        automatic.provider_quota_holds.clear();
-        assert!(
-            exclusions(&automatic).is_empty(),
-            "a healthy automatic tier is usable without a legacy profile pool"
-        );
         let mut closed = monitor.clone();
         let mut closed_issue = issue.clone();
         closed_issue.state = IssueMonitorIssueState::Closed;
@@ -1675,6 +1966,49 @@ mod tests {
             window_id: "target".into(),
         });
         assert!(!changed.agent_switch_target_available(&intent, "host"));
+    }
+
+    /// Nothing else releases a member whose switch was interrupted when the
+    /// source Issue has closed since, or nothing was saved.
+    #[test]
+    fn an_interrupted_switch_is_cancelled_only_once_it_has_provably_ended() {
+        let (mut prefs, request, mut intent) = fixture();
+        let operation = request.operation_id.clone();
+        intent.stage = AgentSwitchStage::Unknown;
+        intent.runtime_stop = Some(stop_fixture());
+        prefs.agent_switch_intents.insert(operation.clone(), intent);
+        assert!(prefs
+            .agent_switch_admission_exclusion_except(Some(41), "member", false, "host", None)
+            .is_some());
+        for (host, ended) in [("remote", true), ("host", false)] {
+            assert!(prefs
+                .cancel_interrupted_agent_switch(&operation, host, |_| ended)
+                .is_err());
+        }
+        let mut launching = prefs.clone();
+        launching.launch_bindings.insert("window".into(), 42);
+        assert!(launching
+            .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+            .is_err());
+        let mut unproven = prefs.clone();
+        unproven
+            .agent_switch_intents
+            .get_mut(&operation)
+            .unwrap()
+            .runtime_stop = None;
+        assert!(unproven
+            .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+            .is_err());
+        assert_eq!(
+            prefs
+                .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+                .unwrap()
+                .stage,
+            AgentSwitchStage::Cancelled
+        );
+        assert!(prefs
+            .agent_switch_admission_exclusion_except(Some(41), "member", false, "host", None)
+            .is_none());
     }
 
     #[test]
@@ -1815,6 +2149,187 @@ mod tests {
                 .can_resume_saved,
             "saved work recovery stays available while a target is waiting"
         );
+    }
+
+    fn project_stop(deadline: i64) -> AgentSwitchStop {
+        AgentSwitchStop {
+            reason: "The Project is stopping".into(),
+            project_deadline_ms: Some(deadline),
+        }
+    }
+
+    fn asked(request: AgentStopRequest) -> Option<String> {
+        match request {
+            AgentStopRequest::Asked(operation) => Some(operation),
+            AgentStopRequest::New(_) => None,
+        }
+    }
+
+    /// Issue #9165 AC-1 and AC-2: one Project stop asks a seat once, also when
+    /// gwt starts again while the stop is pending.
+    #[test]
+    fn a_project_stop_asks_each_seat_to_save_once() {
+        let (mut prefs, _, _) = fixture();
+        let seats = |prefs: &IssueMonitorPrefs| prefs.seats_to_ask_before_stop("host", Some(1));
+        prefs.enabled = true;
+        assert!(seats(&prefs).is_empty(), "nothing is stopping");
+        prefs.enabled = false;
+        assert!(seats(&prefs).is_empty(), "off without a pending stop");
+        prefs.stop_deadline_ms = Some(500);
+        assert_eq!(seats(&prefs), [41]);
+        assert!(prefs.seats_to_ask_before_stop("host", Some(2)).is_empty());
+        assert!(prefs.seats_to_ask_before_stop("other", None).is_empty());
+
+        let stop = project_stop(500);
+        let AgentStopRequest::New(first) = prefs.request_agent_stop(41, &stop, "host").unwrap()
+        else {
+            panic!("the first look asks");
+        };
+        let operation = first.request.operation_id.clone();
+        assert!(seats(&prefs).is_empty());
+        assert_eq!(
+            asked(prefs.request_agent_stop(41, &stop, "host").unwrap()),
+            Some(operation.clone())
+        );
+
+        // gwt ended before the request was typed: the next one asks.
+        prefs.cancel_agent_switch_of_ended_host(&operation).unwrap();
+        assert_eq!(seats(&prefs), [41]);
+        prefs.request_agent_stop(41, &stop, "host").unwrap();
+        prefs
+            .agent_switch_intents
+            .get_mut(&operation)
+            .unwrap()
+            .runtime_stop = Some(stop_fixture());
+        prefs
+            .transition_agent_switch(&operation, AgentSwitchStage::Checkpointing, None)
+            .unwrap();
+        // It ended after that: the seat has read it, and reads it once.
+        prefs.cancel_agent_switch_of_ended_host(&operation).unwrap();
+        assert_eq!(
+            prefs.agent_switch_intents[&operation].stage,
+            AgentSwitchStage::Cancelled
+        );
+        assert!(seats(&prefs).is_empty());
+        assert!(asked(prefs.request_agent_stop(41, &stop, "host").unwrap()).is_some());
+
+        // Another stop, later, is another request.
+        prefs.stop_deadline_ms = Some(900);
+        assert_eq!(seats(&prefs), [41]);
+        assert!(prefs.request_agent_stop(41, &stop, "host").is_err());
+    }
+
+    /// Issue #9165 AC-3 and AC-4: the seat ends only behind a verified save, and
+    /// a Project that was started again keeps it.
+    #[test]
+    fn a_seat_ends_only_after_its_save_and_only_while_the_stop_stands() {
+        for deadline in [Some(500), None] {
+            let (mut prefs, _, _) = fixture();
+            prefs.enabled = false;
+            prefs.stop_deadline_ms = Some(500);
+            let stop = AgentSwitchStop {
+                reason: "stop".into(),
+                project_deadline_ms: deadline,
+            };
+            prefs.request_agent_stop(41, &stop, "host").unwrap();
+            let operation = prefs.agent_switch_intents.keys().next().unwrap().clone();
+            assert_eq!(
+                asked(prefs.request_agent_stop(41, &stop, "host").unwrap()),
+                Some(operation.clone()),
+                "a repeated ask answers the first request"
+            );
+            prefs
+                .agent_switch_intents
+                .get_mut(&operation)
+                .unwrap()
+                .runtime_stop = Some(stop_fixture());
+            prefs
+                .transition_agent_switch(&operation, AgentSwitchStage::Checkpointing, None)
+                .unwrap();
+            assert!(prefs
+                .transition_agent_switch(&operation, AgentSwitchStage::StoppingCurrent, None)
+                .is_err());
+
+            let mut restarted = prefs.clone();
+            restarted.enabled = true;
+            restarted.stop_deadline_ms = None;
+            let intent = restarted.agent_switch_intents[&operation].clone();
+            assert_eq!(
+                restarted.agent_switch_destination_available(Path::new("/repo"), &intent, "host"),
+                deadline.is_none(),
+                "starting the Project again takes back its own request only"
+            );
+
+            let head = "a".repeat(40);
+            prefs
+                .verify_agent_switch_checkpoint(
+                    &operation,
+                    AgentSwitchCheckpoint {
+                        verified_head: head.clone(),
+                        work_id: "work".into(),
+                        board_entry_id: "board".into(),
+                    },
+                    stop_fixture(),
+                    "host",
+                    None,
+                )
+                .unwrap();
+            prefs
+                .transition_agent_switch(&operation, AgentSwitchStage::StoppingCurrent, None)
+                .unwrap();
+            assert!(
+                prefs
+                    .transition_agent_switch(&operation, AgentSwitchStage::Completed, None)
+                    .is_err(),
+                "the runtime has not ended"
+            );
+            prefs
+                .agent_switch_intents
+                .get_mut(&operation)
+                .unwrap()
+                .runtime_exit_confirmed = true;
+            prefs
+                .transition_agent_switch(&operation, AgentSwitchStage::Completed, None)
+                .unwrap();
+            let view = prefs.agent_switch_snapshot("project");
+            assert_eq!(view.intents[0].saved_head.as_deref(), Some(head.as_str()));
+            assert!(
+                prefs.saved_switch_resume(41).is_none(),
+                "nothing to wait for"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_switch_waits_a_bounded_time_for_the_source_to_save() {
+        let (mut prefs, _, mut intent) = fixture();
+        let operation = intent.request.operation_id.clone();
+        intent.runtime_stop = Some(stop_fixture());
+        let requested_only = intent.clone();
+        prefs.agent_switch_intents.insert(operation.clone(), intent);
+        let asked = prefs
+            .transition_agent_switch(&operation, AgentSwitchStage::Checkpointing, None)
+            .unwrap();
+        let since = asked.checkpoint_requested_at.unwrap();
+        let after = |minutes| since + time::Duration::minutes(minutes);
+        assert!(!asked.checkpoint_is_overdue(after(14)));
+        assert!(asked.checkpoint_is_overdue(after(15)));
+        assert!(!requested_only.checkpoint_is_overdue(after(60)));
+
+        // Saying again why it waits does not start the wait over.
+        let explained = prefs
+            .transition_agent_switch(
+                &operation,
+                AgentSwitchStage::Checkpointing,
+                Some("Waiting".into()),
+            )
+            .unwrap();
+        assert_eq!(explained.checkpoint_requested_at, Some(since));
+        // A switch saved by an earlier version has only its start.
+        let mut saved = explained;
+        saved.checkpoint_requested_at = None;
+        saved.created_at = since.to_rfc3339();
+        assert!(saved.checkpoint_is_overdue(after(15)));
     }
 
     #[test]
@@ -1974,18 +2489,6 @@ mod tests {
             .recover_agent_switches_after_restart("host")
             .is_empty());
         assert_eq!(prefs.agent_switch_intents[&operation], resuming);
-    }
-
-    #[test]
-    fn agent_switch_save_and_return_rejects_auto_before_source_stop() {
-        let (mut prefs, _, mut intent) = fixture();
-        intent.request.disposition = AgentSwitchDisposition::SaveAndReturn;
-        intent.request.target_issue_number = None;
-        prefs.launch_auto = true;
-        assert_eq!(
-            prefs.validate_agent_switch_return_condition(Path::new("."), &intent, None, None),
-            Err("Save-and-return requires Manual Agent launch settings".into()),
-        );
     }
 
     #[test]

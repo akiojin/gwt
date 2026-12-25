@@ -23,8 +23,6 @@ pub struct OwnerLaunchMetadata {
     pub launch_feedback_context: Option<LaunchFeedbackContext>,
     pub manual_successor: Option<ManualSuccessorChoice>,
     #[serde(default)]
-    pub monitor_requested_tier: Option<u8>,
-    #[serde(default)]
     pub deliver_pending_autonomous_answer: bool,
 }
 
@@ -88,6 +86,8 @@ pub struct ProcessLaunch {
     /// through the start gate before the target runs. `None` keeps the direct
     /// spawn route (Shell panes, or isolation disabled).
     pub resource_policy: Option<gwt_terminal::pty::ProcessPolicy>,
+    /// Keeps the worktree until the process that works in it exists.
+    pub worktree_hold: Option<crate::launch_runtime::LaunchWorktreeHold>,
 }
 
 fn private_launch_env_key(key: &str) -> bool {
@@ -100,6 +100,10 @@ fn private_launch_env_key(key: &str) -> bool {
             | crate::account_homes::COPILOT_TOKEN_ENV
             | "GH_TOKEN"
             | "GITHUB_TOKEN"
+            | gwt_agent::model_connection::CODEX_KEY_ENV
+            | "ANTHROPIC_API_KEY"
+            | "ANTHROPIC_AUTH_TOKEN"
+            | "OPENAI_API_KEY"
     )
 }
 
@@ -231,7 +235,7 @@ impl std::fmt::Display for AgentLaunchError {
 
 pub type AgentLaunchResult = Result<AgentLaunchCompletion, AgentLaunchError>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActiveAgentSession {
     pub window_id: String,
     pub session_id: String,

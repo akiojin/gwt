@@ -102,6 +102,8 @@ pub struct PerfRecord {
     startup: Option<super::startup::StartupSample>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dispatch: Option<super::dispatch::DispatchSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    developer_mode: Option<super::developer::Stage>,
 }
 
 impl PerfRecord {
@@ -127,6 +129,7 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            developer_mode: super::developer::stage(),
         }
     }
 
@@ -153,10 +156,17 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            developer_mode: super::developer::stage(),
         }
     }
 
-    pub fn dispatch(event: &str, summary: super::dispatch::DispatchSummary) -> Self {
+    /// `developer_mode` is the detail the window ran under, not the one in
+    /// force when the worker writes it.
+    pub fn dispatch(
+        event: &str,
+        summary: super::dispatch::DispatchSummary,
+        developer_mode: Option<super::developer::Stage>,
+    ) -> Self {
         let mut record = Self::sample(
             summary.window_ended_at,
             PerfStream::Ui,
@@ -169,6 +179,7 @@ impl PerfRecord {
             PerfUnit::Milliseconds,
         );
         record.record_type = PerfRecordType::GuiDispatchSummary;
+        record.developer_mode = developer_mode;
         record.dispatch = Some(summary);
         record
     }

@@ -353,6 +353,27 @@ pub struct ExecutionAccount {
     pub owner_identity: Option<String>,
 }
 
+impl ExecutionAccount {
+    /// Stands for the variable of a credential home where the work runs on a
+    /// model server, which has none.
+    const MODEL_SERVER: &'static str = "GWT_MODEL_SERVER";
+
+    pub fn model_server(id: impl Into<String>) -> Self {
+        Self {
+            account_id: id.into(),
+            env_key: Self::MODEL_SERVER.into(),
+            credential_home: None,
+            owner_identity: None,
+        }
+    }
+
+    /// Whether this is a server the user gave the address of. What was said
+    /// there never goes on at a maker's service by itself.
+    pub fn is_model_server(&self) -> bool {
+        self.env_key == Self::MODEL_SERVER
+    }
+}
+
 /// Reason the account changed when starting a session again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,6 +389,16 @@ pub struct AccountSwitch {
     pub to: String,
     pub reason: AccountSwitchReason,
     pub at: UtcTimestamp,
+}
+
+/// Another model than the requested one ran in a session (Issue #9052).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSubstitution {
+    /// A model name, or the series of a level the tool did not list.
+    pub requested: String,
+    /// `None` while only the tool knows which model it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<String>,
 }
 
 /// Represents a single agent session.
@@ -393,6 +424,19 @@ pub struct Session {
     /// Project roster identity, preserved across provider conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_member_id: Option<String>,
+    /// Issue #9052: the proficiency level that chose `model`, with the
+    /// revision of the table that named it. Absent when something else did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_rank: Option<String>,
+    /// The gwt Session whose unfinished work this one took over because the
+    /// tool before it reached its usage limit (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over_from: Option<String>,
+    /// Issue #9052: the last time another model stood in for the requested
+    /// one, by a downgrade gwt was allowed or by the tool itself. Kept after
+    /// the requested model returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_substitution: Option<ModelSubstitution>,
     pub agent_session_id: Option<String>,
     /// Forward-only history of agent-tool conversation sessions (the Session
     /// level of Workspace → Work → Session). Appended by
@@ -616,6 +660,21 @@ pub struct SessionRuntimeState {
 }
 
 impl Session {
+    /// What the session asked for when it runs another model now, given the
+    /// model its transcript names (Issue #9052).
+    pub fn model_substituted_for(&self, observed: Option<&str>) -> Option<String> {
+        // A downgrade is known from the launch, whatever runs since.
+        if let Some(recorded) = self
+            .model_substitution
+            .as_ref()
+            .filter(|recorded| self.model.as_ref() != Some(&recorded.requested))
+        {
+            return Some(recorded.requested.clone());
+        }
+        let requested = self.model.as_deref()?;
+        gwt_core::usage::runs_another_model(requested, observed?).then(|| requested.to_string())
+    }
+
     /// Current persisted session schema version. SPEC-1921 Phase 53 / FR-066.
     /// Bump when adding a new migration in `migrate_legacy_launch_args` and
     /// ensure the new migration is idempotent relative to this value.
@@ -641,6 +700,9 @@ impl Session {
             agent_id,
             agent_name: None,
             agent_member_id: None,
+            model_rank: None,
+            took_over_from: None,
+            model_substitution: None,
             agent_session_id: None,
             session_history: Vec::new(),
             status: AgentStatus::Unknown,
@@ -839,10 +901,16 @@ impl Session {
     /// Persist with the existing Session update transaction before retrying.
     pub fn record_interruption(&mut self) {
         self.consecutive_interruptions = self.consecutive_interruptions.saturating_add(1).min(2);
-        if self.consecutive_interruptions == 2 {
+        if self.interrupted_repeatedly() {
             self.restore_window_on_startup = false;
         }
         self.update_status(AgentStatus::Interrupted);
+    }
+
+    /// The conversation was interrupted again right after its one automatic
+    /// resume. Only a person may resume it now.
+    pub fn interrupted_repeatedly(&self) -> bool {
+        self.consecutive_interruptions >= 2
     }
 
     /// Carry the retry budget into an exact automatic-resume successor before spawn.
@@ -1131,6 +1199,23 @@ impl Session {
     /// `load` must not silently rewrite `launch_args`. Callers that need
     /// legacy migration applied should use [`Session::load_and_migrate`].
     pub fn load(path: &Path) -> std::io::Result<Self> {
+        let stamp = SessionFileStamp::read(path);
+        if let Some(session) = stamp
+            .as_ref()
+            .and_then(|stamp| loaded_sessions().get(path, stamp))
+        {
+            return Ok(session);
+        }
+        let session = Self::parse_file(path)?;
+        if let Some(stamp) = stamp.filter(SessionFileStamp::is_settled) {
+            loaded_sessions().insert(path, stamp, session.clone());
+        }
+        Ok(session)
+    }
+
+    fn parse_file(path: &Path) -> std::io::Result<Self> {
+        #[cfg(test)]
+        SESSION_FILE_PARSES.with(|count| count.set(count.get() + 1));
         let content = std::fs::read_to_string(path)?;
         let mut session: Self = toml::from_str(&content).map_err(|error| {
             tracing::warn!(path = %path.display(), %error, "Cannot load session; leaving it unchanged");
@@ -3336,6 +3421,81 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
     }
 }
 
+/// Which version of a Session file was read. Session files are replaced by
+/// rename; on Unix the inode and the change time also tell apart a rewrite
+/// that keeps the length and the modification time.
+#[derive(Clone, PartialEq, Eq)]
+struct SessionFileStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    version: (u64, u64, i64, i64),
+}
+
+impl SessionFileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            version: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        })
+    }
+
+    /// A file written a moment ago can be written again under the same stamp,
+    /// on a filesystem with coarse timestamps.
+    fn is_settled(&self) -> bool {
+        self.modified
+            .elapsed()
+            .is_ok_and(|age| age >= Duration::from_secs(2))
+    }
+}
+
+/// Sessions as last parsed. The periodic readers of the live seats load the
+/// same few files several times every few seconds (Issue #8121). Every load
+/// compares the file's stamp again, so a write by any process is read.
+#[derive(Default)]
+struct LoadedSessions(std::collections::HashMap<PathBuf, (SessionFileStamp, Session)>);
+
+const LOADED_SESSIONS: usize = 256;
+
+fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
+    static LOADED: std::sync::LazyLock<std::sync::Mutex<LoadedSessions>> =
+        std::sync::LazyLock::new(Default::default);
+    LOADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl LoadedSessions {
+    fn get(&self, path: &Path, stamp: &SessionFileStamp) -> Option<Session> {
+        self.0
+            .get(path)
+            .filter(|(known, _)| known == stamp)
+            .map(|(_, session)| session.clone())
+    }
+
+    fn insert(&mut self, path: &Path, stamp: SessionFileStamp, session: Session) {
+        if self.0.len() >= LOADED_SESSIONS && !self.0.contains_key(path) {
+            self.0.clear();
+        }
+        self.0.insert(path.to_path_buf(), (stamp, session));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SESSION_FILE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 mod tests {
     use gwt_core::{
@@ -3343,6 +3503,44 @@ mod tests {
     };
 
     use super::*;
+
+    /// Issue #8121: an unchanged Session file is parsed once, and every
+    /// change to it is read, whichever process wrote it.
+    #[test]
+    fn an_unchanged_session_file_is_parsed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        session.save(dir.path()).unwrap();
+        let path = dir.path().join(format!("{}.toml", session.id));
+        let age = |seconds: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let load = || {
+            SESSION_FILE_PARSES.with(|count| count.set(0));
+            let loaded = Session::load(&path).unwrap();
+            (loaded, SESSION_FILE_PARSES.with(std::cell::Cell::get))
+        };
+        assert_eq!(load().1, 1);
+        assert_eq!(load().1, 1, "a file written a moment ago");
+        age(60);
+        assert_eq!(load().1, 1);
+        let (kept, parses) = load();
+        assert_eq!(parses, 0);
+        assert_eq!(kept.branch, "main");
+
+        session.branch = "next".into();
+        session.save(dir.path()).unwrap();
+        let (changed, parses) = load();
+        assert_eq!((changed.branch.as_str(), parses), ("next", 1));
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(Session::load(&path).is_err());
+    }
 
     #[test]
     fn new_session_has_uuid_id() {

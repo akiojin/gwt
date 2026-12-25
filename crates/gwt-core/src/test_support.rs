@@ -95,6 +95,79 @@ pub fn recv_event<T>(receiver: &std::sync::mpsc::Receiver<T>, event: &str) -> T 
         }
     }
 }
+
+/// Wait until `probe` holds. For state another thread or process publishes
+/// without a notification a test could receive: the state decides, and the
+/// shared guard only ends a fixture that never gets there.
+#[track_caller]
+pub fn wait_until(event: &str, mut probe: impl FnMut() -> bool) {
+    let guard = hang_deadline();
+    while !probe() {
+        assert!(
+            std::time::Instant::now() < guard,
+            "waiting for {event}: fixture exceeded the hang guard"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// CPU time the calling thread has used. A budget on what a call *computes*
+/// compares two of these: unlike elapsed time, it does not grow while a loaded
+/// host runs something else.
+#[cfg(windows)]
+pub fn thread_cpu_time() -> std::time::Duration {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: all outputs are valid and this current-thread pseudo handle is borrowed.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+    }
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+/// CPU time the calling thread has used. A budget on what a call *computes*
+/// compares two of these: unlike elapsed time, it does not grow while a loaded
+/// host runs something else.
+#[cfg(unix)]
+pub fn thread_cpu_time() -> std::time::Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is valid output storage for the calling thread's CPU clock.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
+        0
+    );
+    std::time::Duration::new(
+        u64::try_from(time.tv_sec).unwrap(),
+        u32::try_from(time.tv_nsec).unwrap(),
+    )
+}
+
+/// The absolute deadline for code under test that requires one while the test
+/// is about something else. Reaching it means the test is wedged.
+pub fn hang_deadline() -> std::time::Instant {
+    std::time::Instant::now() + crate::deadline_budget::HANG_GUARD
+}
+
 #[cfg(windows)]
 use std::{
     collections::HashMap,
@@ -278,6 +351,38 @@ pub fn write_executable_script(path: &Path, contents: &str) -> std::io::Result<(
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     )))
+}
+
+/// Write a fake program for a test, and never through a symbolic link.
+///
+/// Issue #8954: a test wrote its fake Python into the real home. The file there
+/// was a link, so the Python of another application was overwritten. This
+/// panics when `path`, with its links resolved, is outside temporary storage,
+/// and replaces an existing link itself instead of the file behind it.
+#[cfg(unix)]
+#[track_caller]
+pub fn write_fake_program(path: &Path, contents: &str) {
+    let parent = path.parent().expect("fake program parent");
+    gwt_config::home::assert_test_path(parent);
+    std::fs::create_dir_all(parent).expect("create fake program dir");
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("replace {}: {error}", path.display())
+        }
+        _ => {}
+    }
+    write_executable_script(path, contents).expect("write fake program");
+}
+
+/// Put a fake project-index Python where the current and the older runtime of
+/// this test's home look for it.
+#[cfg(unix)]
+#[track_caller]
+pub fn write_fake_project_index_python(contents: &str) {
+    let older = crate::paths::gwt_home().join("runtime/chroma-venv/bin/python3");
+    for python in [older, crate::runtime::project_index_python_path()] {
+        write_fake_program(&python, contents);
+    }
 }
 
 /// Real executable fixture for Windows-only integration tests of the Bun
@@ -1245,6 +1350,16 @@ mod tests {
         recv_event(&rx, "producer ready");
     }
 
+    #[test]
+    fn wait_until_returns_once_the_probe_holds() {
+        let mut probes = 0;
+        wait_until("third probe", || {
+            probes += 1;
+            probes == 3
+        });
+        assert_eq!(probes, 3);
+    }
+
     #[cfg(windows)]
     #[test]
     fn percent_decode_registry_path_handles_non_ascii_without_losing_valid_decoding() {
@@ -1330,6 +1445,44 @@ mod tests {
         }
 
         assert!(gwt_home_override().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_program_replaces_a_link_and_leaves_the_file_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real-python");
+        std::fs::write(&real, "real").unwrap();
+        let link = dir.path().join("bin/python3");
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_fake_program(&link, "#!/bin/sh\nexit 0\n");
+
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "real");
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&link).unwrap(),
+            "#!/bin/sh\nexit 0\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_program_outside_temporary_storage_is_refused() {
+        // The test executable's own directory stands in for a real home.
+        let outside = std::env::current_exe()
+            .unwrap()
+            .with_file_name("gwt-8954-must-not-exist");
+        let direct = outside.join("python3");
+        assert!(std::panic::catch_unwind(|| write_fake_program(&direct, "")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::os::unix::fs::symlink(outside.parent().unwrap(), &bin).unwrap();
+        let through_a_link = bin.join("gwt-8954-must-not-exist/python3");
+        assert!(std::panic::catch_unwind(|| write_fake_program(&through_a_link, "")).is_err());
+        assert!(!outside.exists());
     }
 
     #[cfg(unix)]

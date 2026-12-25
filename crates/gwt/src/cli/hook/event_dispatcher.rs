@@ -9,10 +9,11 @@ use std::{path::Path, time::Instant};
 
 use super::{
     action_obligation_stop_check, autonomous_question_guard, board_reminder, diagnostics,
-    execution_control_stop_check, pm_loop_stop_check, skill_build_spec_stop_check,
-    skill_discussion_stop_check, skill_plan_spec_stop_check, skill_register_spec_stop_check,
-    work_event_settlement_stop_check, workflow_policy, workspace_identity, GwtSessionId,
-    HookAgentSessionId, HookError, HookOutput, IntentBoundaryEvent, RawHookEvent,
+    execution_control_stop_check, pm_loop_stop_check, pm_question_guard,
+    skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
+    skill_register_spec_stop_check, work_event_settlement_stop_check, workflow_policy,
+    workspace_identity, GwtSessionId, HookAgentSessionId, HookError, HookOutput,
+    IntentBoundaryEvent, RawHookEvent,
 };
 use crate::discussion_resume::{
     load_pending_goal, load_pending_goal_from_worktree_files, PendingDiscussionGoal,
@@ -62,6 +63,18 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
+    let nested = run_value(event, "hook-origin", || {
+        super::hook_origin::nested_agent(input)
+    });
+    if let Some(agent) = nested {
+        return handle_nested_event(event, input, worktree_root, agent, started);
+    }
+    // Before any turn state is recorded: a dropped prompt starts no turn.
+    if event == "UserPromptSubmit" {
+        if let Some(reason) = pm_loop_stop_check::cancelled_delivery(worktree_root, input) {
+            return Ok(HookOutput::StopBlock { reason });
+        }
+    }
     *completion = run_value(event, "begin-hook-event", || {
         super::runtime_state::begin_hook_event(worktree_root, event, input)
     });
@@ -76,14 +89,33 @@ fn handle_with_observation(
         "UserPromptSubmit" => {
             handle_user_prompt_submit(event, input, worktree_root, is_pm, completion)
         }
-        "PreToolUse" => handle_pre_tool_use(event, input, completion),
+        "PreToolUse" => {
+            handle_pre_tool_use(event, input, worktree_root, current_session, completion)
+        }
         "PostToolUse" => handle_post_tool_use(event, input, completion),
         "Stop" => handle_stop(event, input, worktree_root, current_session, completion),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
         Some(intent_event) => {
-            append_pm_standing_context(output, intent_event, worktree_root, is_pm)
+            let output = append_pm_standing_context(output, intent_event, worktree_root, is_pm);
+            let context = is_pm
+                .then(|| {
+                    run_value(event, "overall-pm-context", || {
+                        super::overall_pm::context(
+                            intent_event,
+                            input,
+                            worktree_root,
+                            current_session,
+                        )
+                    })
+                })
+                .flatten();
+            let output = append_additional_context(output, intent_event, context);
+            let handover = run_value(event, "conversation-handover", || {
+                conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
+            });
+            append_additional_context(output, intent_event, handover)
         }
         None => output,
     });
@@ -128,6 +160,51 @@ fn handle_with_observation(
         started.elapsed(),
         if result.is_ok() { "ok" } else { "error" },
         diagnostics::event_metrics(additional_context_bytes),
+    );
+    result
+}
+
+/// An event of a CLI that runs inside the session. The refusals and the user's
+/// scripts apply to it like to any other event. The session's state, records
+/// and Stop gates belong to the session's own CLI, so it leaves them alone.
+fn handle_nested_event(
+    event: &str,
+    input: &str,
+    worktree_root: &Path,
+    agent: &str,
+    started: Instant,
+) -> Result<HookOutput, HookError> {
+    let result = match event {
+        "PreToolUse" => run_step(event, "autonomous-question-guard", || {
+            autonomous_question_guard::handle_with_input(input)
+        })
+        .and_then(|guard| {
+            if guard != HookOutput::Silent {
+                return Ok(guard);
+            }
+            run_step(event, "workflow-policy", || {
+                workflow_policy::handle_with_input(input)
+            })
+        }),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => Ok(HookOutput::Silent),
+        other => Err(HookError::InvalidEvent(other.to_string())),
+    };
+    diagnostics::record_unattributed_event(worktree_root, event, agent);
+    if result.is_ok() {
+        run_value(event, "user-hooks", || {
+            crate::user_hooks::run_for_event(worktree_root, event)
+        });
+    }
+    diagnostics::record_event_total(
+        event,
+        started.elapsed(),
+        if result.is_ok() { "ok" } else { "error" },
+        diagnostics::event_metrics(
+            result
+                .as_ref()
+                .map(additional_context_bytes)
+                .unwrap_or_default(),
+        ),
     );
     result
 }
@@ -202,7 +279,9 @@ fn handle_session_start(
     let output = append_additional_context(
         output,
         IntentBoundaryEvent::SessionStart,
-        run_value(event, "agent-personality", agent_personality_context),
+        run_value(event, "agent-personality", || {
+            agent_personality_context(worktree_root)
+        }),
     );
     let pending_goal = run_value(event, "discussion-goal-start", || {
         load_pending_goal_for_hook_worktree(worktree_root)
@@ -217,15 +296,16 @@ fn handle_session_start(
 /// The personality of the registered agent this session runs as, passed
 /// through as its owner wrote it (item 180). An unreadable ledger delivers
 /// nothing rather than stopping the session from starting.
-fn agent_personality_context() -> Option<String> {
+fn agent_personality_context(worktree_root: &Path) -> Option<String> {
     let member_id = gwt_core::env::var("GWT_AGENT_MEMBER_ID").ok()?;
-    let personality = match crate::agent_registry::member_personality(member_id.trim()) {
-        Ok(personality) => personality?,
-        Err(error) => {
-            tracing::warn!(%error, "agent personality is unreadable; none is delivered");
-            return None;
-        }
-    };
+    let personality =
+        match crate::issue_monitor::project_member_personality(worktree_root, member_id.trim()) {
+            Ok(personality) => personality?,
+            Err(error) => {
+                tracing::warn!(%error, "agent personality is unreadable; none is delivered");
+                return None;
+            }
+        };
     Some(format!(
         "# Agent personality\n\nThe owner set this as how you work, whichever tool you run on. Follow it for the whole session.\n\n{personality}"
     ))
@@ -322,6 +402,8 @@ fn handle_user_prompt_submit(
         tests::release_ack_join_lock();
         let ack_started = Instant::now();
         pm_loop_stop_check::handle_delivery_acknowledgement(worktree_root, input);
+        // A cancellation that landed after the first check refused that ACK.
+        let cancelled = pm_loop_stop_check::cancelled_delivery(worktree_root, input);
         let pm_delivery_ack_duration = ack_started.elapsed();
         let prepared_session = run_step(event, "runtime-state", || {
             crate::daemon_runtime::handle_runtime_state_owned(event, input, completion)
@@ -336,7 +418,7 @@ fn handle_user_prompt_submit(
             "ok",
         );
 
-        match prepared_session {
+        let output = match prepared_session {
             Ok(prepared_session) => {
                 run_value(event, "autonomous-answer-receipt", || {
                     if let Err(error) = handle_autonomous_answer_receipt(worktree_root, input) {
@@ -441,6 +523,10 @@ fn handle_user_prompt_submit(
                 );
                 Err(error)
             }
+        };
+        match cancelled {
+            Some(reason) => output.map(|_| HookOutput::StopBlock { reason }),
+            None => output,
         }
     })
 }
@@ -655,6 +741,8 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
 fn handle_pre_tool_use(
     event: &str,
     input: &str,
+    worktree_root: &Path,
+    current_session: Option<&str>,
     completion: Option<&super::runtime_state::HookCompletionContext>,
 ) -> Result<HookOutput, HookError> {
     // Issue #3478 (FR-025): the question guard runs before every other policy.
@@ -666,6 +754,13 @@ fn handle_pre_tool_use(
     })?;
     if question_guard != HookOutput::Silent {
         return Ok(question_guard);
+    }
+    // Issue #9174: refused at the same point, for the same reason.
+    let pm_question = run_step(event, "pm-question-guard", || {
+        pm_question_guard::handle_with_input(input, worktree_root, current_session)
+    })?;
+    if pm_question != HookOutput::Silent {
+        return Ok(pm_question);
     }
     let output = run_step(event, "workflow-policy", || {
         workflow_policy::handle_with_input(input)
@@ -697,7 +792,7 @@ fn handle_post_tool_use(
     Ok(HookOutput::Silent)
 }
 
-/// One lazily-evaluated Stop-check in [`handle_stop`]'s chain.
+/// One Stop-check in [`handle_stop`]'s list.
 type StopCheck<'a> = Box<dyn FnOnce() -> HookOutput + 'a>;
 
 fn handle_stop(
@@ -707,21 +802,37 @@ fn handle_stop(
     current_session: Option<&str>,
     completion: Option<&super::runtime_state::HookCompletionContext>,
 ) -> Result<HookOutput, HookError> {
-    run_step(event, "runtime-state", || {
-        crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
-    })?;
+    // The app looks for what a PM left behind as soon as it learns that the
+    // turn ended, so the answer is recorded first.
+    run_value(event, "overall-pm-answer", || {
+        super::overall_pm::handle_stop(input, worktree_root, current_session)
+    });
+    let publish = || {
+        run_step(event, "runtime-state", || {
+            crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
+        })
+    };
+    // A busy lock costs this Stop neither its checks nor, once they are done,
+    // a second try. Without one the pane reads Running until the next event.
+    let publish_again = match publish() {
+        Err(error) if error.is_lock_wait_expired() => {
+            tracing::warn!(%error, "Stop was not published yet; trying again after the checks");
+            true
+        }
+        published => {
+            published?;
+            completion.is_some_and(|completion| !completion.began())
+        }
+    };
     run_step(event, "forward", || {
         crate::daemon_runtime::handle_forward_for_event(event, input)
     })?;
-    run_step(event, "coordination-event", || {
-        crate::daemon_runtime::handle_coordination_event(event, input)
-    })?;
-
-    let reminder = run_step(event, "board-reminder", || {
-        board_reminder::handle_with_input(event, input)
-    })?;
-    // Evaluate the stop-checks lazily, one at a time: the first StopBlock
-    // wins and the remaining checks must NOT run.
+    // What the person asked in this turn waits for the PM by itself.
+    run_value(event, "pm-request-intake", || {
+        super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
+    });
+    // Every check runs once and one response names everything that holds this
+    // Stop, so settling one reason never uncovers the next one.
     let stop_checks: [(&str, StopCheck<'_>); 11] = [
         (
             "pm-reporting-stop-check",
@@ -819,24 +930,74 @@ fn handle_stop(
         ),
     ];
     let mut stop_warnings = Vec::new();
+    let mut stop_reasons = Vec::new();
     for (handler, check) in stop_checks {
-        let output = run_value(event, handler, check);
-        if let HookOutput::SystemMessage(warning) = &output {
-            stop_warnings.push(warning.clone());
+        // The PM loop continues a turn that has nothing left to settle, and
+        // counts that continuation. It never joins another reason.
+        if handler == "pm-loop-stop-check" && !stop_reasons.is_empty() {
+            continue;
         }
-        if matches!(output, HookOutput::StopBlock { .. }) {
-            run_step(event, "blocked-stop-runtime-state", || {
-                crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
-            })?;
-            return Ok(append_stop_warning(output, stop_warnings));
+        match run_value(event, handler, check) {
+            HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
+            HookOutput::StopBlock { reason } => stop_reasons.push(reason),
+            _ => {}
         }
     }
+    if publish_again {
+        if let Some(completion) = completion.filter(|completion| !completion.began()) {
+            completion.begin_again();
+        }
+        publish()?;
+    }
+    // Some tools report a turn that is over whatever gwt answers. Holding it
+    // would leave a finished pane marked Running.
+    let held = combined_stop_reason(stop_reasons).filter(|_| {
+        let can_be_held = super::provider_event::stop_can_be_held(input);
+        if !can_be_held {
+            tracing::warn!("the turn ended although checks were still open");
+        }
+        can_be_held
+    });
+    if let Some(reason) = held {
+        run_step(event, "blocked-stop-runtime-state", || {
+            crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
+        })?;
+        return Ok(append_stop_warning(
+            HookOutput::stop_block(reason),
+            stop_warnings,
+        ));
+    }
+    // Only a turn that really ends is announced on the Board and gets the
+    // reminder: a held one goes on, and its reminder would never be shown.
+    run_step(event, "coordination-event", || {
+        crate::daemon_runtime::handle_coordination_event(event, input)
+    })?;
+    let reminder = run_step(event, "board-reminder", || {
+        board_reminder::handle_with_input(event, input)
+    })?;
     run_step(event, "completed-stop", || match completion {
         Some(completion) => completion.finish_stop(false).map(|_| ()),
         None => Ok(()),
     })?;
 
     Ok(append_stop_warning(reminder, stop_warnings))
+}
+
+/// One text for every reason that holds a Stop, in the order of the checks.
+fn combined_stop_reason(mut reasons: Vec<String>) -> Option<String> {
+    if reasons.len() < 2 {
+        return reasons.pop();
+    }
+    let count = reasons.len();
+    let list = reasons
+        .iter()
+        .enumerate()
+        .map(|(index, reason)| format!("({}/{count}) {reason}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(format!(
+        "{count} checks hold this Stop. Settle all of them, starting with the first:\n\n{list}"
+    ))
 }
 
 fn append_stop_warning(output: HookOutput, warnings: Vec<String>) -> HookOutput {
@@ -883,7 +1044,10 @@ fn run_value<T>(event: &str, handler: &str, operation: impl FnOnce() -> T) -> T 
 
 fn load_pending_goal_for_hook_worktree(worktree_root: &Path) -> Option<PendingDiscussionGoal> {
     let resolved_worktree_root = gwt_core::paths::resolve_current_worktree_root(worktree_root);
-    load_pending_goal(&resolved_worktree_root).ok().flatten()
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+    load_pending_goal(&resolved_worktree_root, session_id.as_deref())
+        .ok()
+        .flatten()
 }
 
 fn load_pending_goal_for_hook_worktree_with_session(
@@ -891,7 +1055,7 @@ fn load_pending_goal_for_hook_worktree_with_session(
     prepared_session: Option<&gwt_agent::Session>,
 ) -> Option<PendingDiscussionGoal> {
     if let Some(session) = prepared_session {
-        return load_pending_goal_from_worktree_files(&session.worktree_path)
+        return load_pending_goal_from_worktree_files(&session.worktree_path, Some(&session.id))
             .ok()
             .flatten();
     }
@@ -904,6 +1068,7 @@ fn additional_context_bytes(output: &HookOutput) -> usize {
         | HookOutput::PreToolUseAdditionalContext(text) => text.len(),
         HookOutput::PreToolUsePermission { .. }
         | HookOutput::SystemMessage(_)
+        | HookOutput::HermesContext(_)
         | HookOutput::Silent
         | HookOutput::StopBlock { .. } => 0,
     }
@@ -937,6 +1102,33 @@ fn append_pending_discussion_goal_context(
     append_additional_context(output, event, Some(pending_discussion_goal_context(&goal)))
 }
 
+/// What a Session has to know from the conversation it goes on from, and what
+/// one that is about to end is asked to write down.
+fn conversation_handover(
+    event: IntentBoundaryEvent,
+    input: &str,
+    worktree_root: &Path,
+    session: Option<&str>,
+    is_pm: bool,
+) -> Option<String> {
+    use crate::conversation_move;
+    let session = session?;
+    match event {
+        // A conversation that is opened again or was shortened knows it.
+        IntentBoundaryEvent::SessionStart => {
+            let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            if matches!(input["source"].as_str(), Some("resume" | "compact")) {
+                return None;
+            }
+            conversation_move::handover_context(session, worktree_root, is_pm)
+        }
+        IntentBoundaryEvent::UserPromptSubmit => {
+            conversation_move::ask_for_notes(session, gwt_core::timestamp::UtcTimestamp::now())
+        }
+        _ => None,
+    }
+}
+
 fn append_pm_standing_context(
     output: HookOutput,
     event: IntentBoundaryEvent,
@@ -958,10 +1150,25 @@ fn append_pm_standing_context(
         "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()
     });
     let output = append_additional_context(output, event, (!peer.is_empty()).then_some(peer));
+    // Taking the notice spends it, so take it only where it will be shown.
+    let output = if matches!(
+        output,
+        HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+    ) {
+        let overdue = crate::cli::pm::overdue_message_context(worktree_root);
+        append_additional_context(output, event, overdue)
+    } else {
+        output
+    };
+    let session = crate::cli::pm::ambient_session_id();
+    super::pm_request_intake::settle(event, worktree_root, session.as_deref());
+    let current = session
+        .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)
+        .and_then(|session| super::pm_reporting::current_candidate_id(worktree_root, &session));
     append_additional_context(
         output,
         event,
-        super::pm_reporting::request_task_context(worktree_root),
+        super::pm_reporting::request_task_context(worktree_root, current),
     )
 }
 
@@ -1016,6 +1223,34 @@ mod tests {
     use serde_json::Value;
     use std::{collections::BTreeMap, rc::Rc, sync::mpsc, time::Duration};
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
+
+    /// agent-seat-and-conversation FR-031 (Issue #9052): only a conversation
+    /// that starts from nothing is told what the one before it left.
+    #[test]
+    fn a_new_conversation_gets_the_handover_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut session = Session::new(root.path(), "work", AgentId::Codex);
+        session.took_over_from = Some("gone".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let handover = |event, source: &str| {
+            let input = serde_json::json!({"source": source}).to_string();
+            conversation_handover(event, &input, root.path(), Some(&session.id), false)
+        };
+        let start = IntentBoundaryEvent::SessionStart;
+        assert!(handover(start, "startup")
+            .unwrap()
+            .starts_with("# You go on from another conversation"));
+        assert_eq!(handover(start, "resume"), None);
+        assert_eq!(handover(start, "compact"), None);
+        assert_eq!(
+            handover(IntentBoundaryEvent::UserPromptSubmit, "startup"),
+            None
+        );
+    }
 
     fn register_pm(worktree: &Path, session_id: &str) {
         crate::pm_registry::save_pm_prefs(
@@ -2569,6 +2804,63 @@ mod tests {
         assert_eq!(output, HookOutput::Silent);
     }
 
+    /// Issue #9174 AC-1/AC-2: a registered PM is refused before its provider
+    /// opens the screen and gets the call that registers the question. Any
+    /// other session of the same worktree keeps the screen.
+    #[test]
+    fn pre_tool_use_turns_a_pm_question_into_a_decision() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let worktree = gwt_core::paths::gwt_projects_dir().join("0123456789abcdef/pm/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        register_pm(&worktree, "pm-a");
+        let runtime_path = home.path().join("runtime.json");
+        let before = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Idle);
+        before.save(&runtime_path).unwrap();
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-a");
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let _autonomous =
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        for tool in ["AskUserQuestion", "request_user_input"] {
+            let input = serde_json::json!({
+                "tool_name": tool,
+                "tool_input": {"questions": [{"question": "Ship today?",
+                    "options": [{"label": "Ship"}, {"label": "Wait"}]}]}
+            })
+            .to_string();
+            let refused = handle_with_input("PreToolUse", &input, &worktree, Some("pm-a")).unwrap();
+            assert_eq!(
+                refused.summary(),
+                crate::cli::hook::pm_question_guard::PM_QUESTION_SUMMARY
+            );
+            let detail = refused.permission_decision_reason();
+            for part in ["decision.register", "Ship today?", "recommendation"] {
+                assert!(detail.contains(part), "{part}: {detail}");
+            }
+            assert_eq!(
+                gwt_agent::SessionRuntimeState::load(&runtime_path).unwrap(),
+                before,
+                "a refused question is no accepted tool start"
+            );
+            for other in [Some("someone-else"), None] {
+                assert_eq!(
+                    super::super::pm_question_guard::handle_with_input(&input, &worktree, other)
+                        .unwrap(),
+                    HookOutput::Silent
+                );
+            }
+        }
+    }
+
     #[test]
     fn pm_reconciles_reopened_request_across_start_turn_and_cycle() {
         use super::super::pm_reporting::REQUEST_TASK_READ_BUDGET;
@@ -2656,7 +2948,7 @@ mod tests {
             let end = started + USER_PROMPT_SUBMIT_HOOK_DEADLINE;
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(end);
             let _after_receipt = gwt_core::operation_deadline::ScopedOperationClock::set(end);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("revision 4, unfinished 1, review required 1"),
                 "{context}"
@@ -2665,7 +2957,7 @@ mod tests {
         {
             let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
             let _spent = ScopedDeadlineBudget::pin(&REQUEST_TASK_READ_BUDGET, Duration::ZERO);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("Request tasks degraded (deadline)"),
                 "{context}"
@@ -2817,6 +3109,113 @@ mod tests {
             .contains("Standing user instructions unavailable"));
     }
 
+    /// #8152: the owner's words go from Home to a project's PM and its answer
+    /// comes back, with nothing but the hooks both PMs already run.
+    #[test]
+    fn an_answer_travels_back_to_the_overall_pm_through_the_hooks() {
+        use crate::overall_pm::{self, conversation, delivery, record::Sent};
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let overall = overall_pm::prepare_home().unwrap();
+        let checkout = |root: &Path, session: &str| {
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(root);
+            std::fs::create_dir_all(&worktree).unwrap();
+            register_pm(&worktree, session);
+            worktree
+        };
+        let (project_pm, overall_worktree) = (
+            checkout(&project, "project-pm"),
+            checkout(&overall, "overall-pm"),
+        );
+        let hook = |event: &str, worktree: &Path, session: &str, input: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let output =
+                handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap();
+            let mut text = Vec::new();
+            output.serialize_to(&mut text).unwrap();
+            String::from_utf8(text).unwrap()
+        };
+        let prompt = |text: &str| serde_json::json!({"prompt": text});
+        let answer = |text: &str| serde_json::json!({"last_assistant_message": text});
+
+        // While it is off, neither PM notices anything.
+        hook("UserPromptSubmit", &project_pm, "project-pm", prompt("Hi"));
+        hook("Stop", &project_pm, "project-pm", answer("Hello."));
+        assert!(overall_pm::record::conversation()
+            .unwrap()
+            .outcomes
+            .is_empty());
+
+        overall_pm::set_enabled(true).unwrap();
+        let hand_out = |session: &str| {
+            let next = delivery::waiting().unwrap().remove(0);
+            assert!(delivery::claim(&next.id, session).unwrap().is_some());
+            delivery::written(&next.id).unwrap();
+        };
+        let said = conversation::say("Fix the login", None).unwrap();
+        hand_out("overall-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains(&said.id), "{context}");
+        let to = Sent {
+            project: overall_pm::project_key(&project),
+            part: None,
+            theme: None,
+        };
+        conversation::forward(Vec::new(), vec![to], |_| false).unwrap();
+        let stop = hook(
+            "Stop",
+            &overall_worktree,
+            "overall-pm",
+            answer("Passed on."),
+        );
+        assert!(
+            !stop.contains("Q&A report") && !stop.contains("theme decision"),
+            "the overall PM has no Issues to keep them in: {stop}"
+        );
+
+        hand_out("project-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &project_pm,
+            "project-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains("written on Home"), "{context}");
+        hook("Stop", &project_pm, "project-pm", answer("Fixed."));
+
+        let waiting = delivery::waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        let notice = waiting[0].prompt().unwrap();
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt(&notice),
+        );
+        assert!(context.contains("Fixed."), "{context}");
+        let resumed = hook(
+            "SessionStart",
+            &overall_worktree,
+            "overall-pm",
+            serde_json::json!({"source": "compact"}),
+        );
+        assert!(resumed.contains("Passed on."), "{resumed}");
+    }
+
     #[test]
     fn peer_messages_reach_only_registered_pm_prompts_without_consumption() {
         use gwt_core::{
@@ -2889,6 +3288,152 @@ mod tests {
         assert_eq!(
             append_pm_standing_context(HookOutput::Silent, event, &pm, true),
             HookOutput::Silent
+        );
+    }
+
+    /// Issue #9152: one PM message, seen from its agent and from the PM.
+    #[test]
+    fn a_cancelled_pm_message_is_dropped_and_an_unanswered_one_blocks_nothing() {
+        use crate::pm_registry::{self, messages};
+        use serde_json::json;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let pm = pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&pm).unwrap();
+        register_pm(&pm, "the-pm");
+        let receipts = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
+        let sent_at = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(1);
+        // The same steps as `pm.message.send`: record, prepare, type.
+        let send = |id: &str| {
+            let body = format!(
+                "Rebase now{}",
+                messages::pm_message_reply_instruction(id, 900)
+            );
+            messages::record_pm_message(
+                &receipts,
+                &messages::PmMessageRequest {
+                    operation_id: id.into(),
+                    target_window_id: "tab::agent".into(),
+                    text: "Rebase now".into(),
+                    reply_timeout_secs: Some(900),
+                    replaces: None,
+                },
+                sent_at,
+            )
+            .unwrap();
+            pm_registry::prepare_pm_delivery_receipt(
+                &receipts,
+                &pm_registry::PmDeliveryReceipt {
+                    operation_id: id.into(),
+                    recorded_at: sent_at.to_rfc3339_seconds(),
+                    status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+                    principal_session_id: "the-pm".into(),
+                    target_window_id: "tab::agent".into(),
+                    target_session_id: "agent".into(),
+                    body_sha256: pm_registry::pm_delivery_prompt_sha256(&body),
+                    grok_prompt: None,
+                    reason: None,
+                },
+            )
+            .unwrap();
+            pm_registry::protected_pm_delivery_prompt(id, &body).unwrap()
+        };
+        let as_session = |session: &str, worktree: &Path, event: &str, input: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap()
+        };
+        let invoke = |session: &str, worktree: &Path, operation: &str, params: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let command = crate::cli::json_envelope::parse_operation(operation, &params).unwrap();
+            let mut env = crate::cli::env::TestEnv::new(worktree.to_path_buf());
+            crate::cli::run_collect(&mut env, command)
+                .map(|(_, output)| serde_json::from_str::<Value>(&output).unwrap())
+                .map_err(|error| error.to_string())
+        };
+
+        const CANCELLED: &str = "11111111-1111-4111-8111-111111111111";
+        const KEPT: &str = "22222222-2222-4222-8222-222222222222";
+        let cancelled = send(CANCELLED);
+        let cancel = json!({"operation_id": CANCELLED, "reason": "the scope changed"});
+        assert!(invoke("agent", &repo, "pm.message.cancel", cancel.clone()).is_err());
+        let reply = invoke("the-pm", &pm, "pm.message.cancel", cancel).unwrap();
+        assert_eq!(reply["state"], "cancelled");
+        let dropped = as_session(
+            "agent",
+            &repo,
+            "UserPromptSubmit",
+            json!({"prompt": cancelled}),
+        );
+        assert!(
+            matches!(&dropped, HookOutput::StopBlock { reason } if reason.contains("the scope changed")),
+            "{dropped:?}"
+        );
+
+        let kept = send(KEPT);
+        let tools = || {
+            ["pr.create", "execution.complete"].map(|operation| {
+                as_session(
+                    "agent",
+                    &repo,
+                    "PreToolUse",
+                    json!({"tool_name": "Bash", "tool_input": {"command": format!(
+                        "gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON"
+                    )}}),
+                )
+            })
+        };
+        let before = tools();
+        assert_eq!(before, [HookOutput::Silent, HookOutput::Silent]);
+        assert!(!matches!(
+            as_session("agent", &repo, "UserPromptSubmit", json!({"prompt": kept})),
+            HookOutput::StopBlock { .. }
+        ));
+        let late = json!({"operation_id": KEPT, "reason": "too late"});
+        let error = invoke("the-pm", &pm, "pm.message.cancel", late).unwrap_err();
+        assert!(error.contains("already delivered"), "{error}");
+
+        // The deadline has passed. The PM hears of it once, with a turn it
+        // takes anyway, and the agent's delivery goes on.
+        let pm_turn = |session: &str| {
+            let output = as_session(
+                session,
+                &pm,
+                "UserPromptSubmit",
+                json!({"prompt": "progress?"}),
+            );
+            let mut bytes = Vec::new();
+            output.serialize_to(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert!(pm_turn("the-pm").contains(KEPT));
+        register_pm(&pm, "the-next-pm");
+        assert!(!pm_turn("the-next-pm").contains(KEPT));
+        let overdue = invoke(
+            "the-next-pm",
+            &pm,
+            "pm.message.read",
+            json!({"state": "overdue"}),
+        )
+        .unwrap();
+        assert_eq!(overdue["total"], 1, "{overdue}");
+        assert_eq!(overdue["messages"][0]["state"], "awaiting_reply");
+        assert_eq!(tools(), before);
+
+        let answer = json!({"operation_id": KEPT, "outcome": "completed"});
+        assert!(invoke("the-pm", &pm, "pm.message.reply", answer.clone()).is_err());
+        let first = invoke("agent", &repo, "pm.message.reply", answer.clone()).unwrap();
+        assert_eq!(first["state"], "completed");
+        assert_eq!(
+            invoke("agent", &repo, "pm.message.reply", answer).unwrap(),
+            first
         );
     }
 
@@ -3445,6 +3990,83 @@ mod tests {
             !matches!(output, HookOutput::StopBlock { .. }),
             "settled execution must pass Stop, got {output:?}"
         );
+    }
+
+    #[test]
+    fn one_stop_response_names_every_reason_in_order() {
+        assert_eq!(combined_stop_reason(Vec::new()), None);
+        assert_eq!(
+            combined_stop_reason(vec!["only".into()]).as_deref(),
+            Some("only")
+        );
+        let text = combined_stop_reason(vec!["first".into(), "second".into()]).unwrap();
+        assert!(text.starts_with("2 checks hold this Stop."), "{text}");
+        assert!(text.ends_with("(1/2) first\n\n(2/2) second"), "{text}");
+    }
+
+    /// A held Stop used to post "ready for the next instruction" each time, and
+    /// to leave a pane marked Running when the tool could not go on anyway.
+    #[test]
+    fn a_stop_is_announced_only_when_the_turn_really_ends() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let mut session = Session::new(worktree.path(), "feature/demo", AgentId::OpenCode);
+        session.agent_session_id = Some("agent-123".to_string());
+        session.linked_issue_number = Some(7);
+        let session_id = session.id.clone();
+        session.save(&sessions_dir).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        gwt_core::skill_state::save(
+            worktree.path(),
+            "build-spec",
+            &gwt_core::skill_state::SkillState {
+                start_evidence: None,
+                active: true,
+                owner_spec: Some(7),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
+                phase: None,
+                session_id: session_id.clone(),
+            },
+        )
+        .unwrap();
+        let stop = |payload: serde_json::Value| {
+            let output = handle_with_input(
+                "Stop",
+                &payload.to_string(),
+                worktree.path(),
+                Some(&session_id),
+            )
+            .expect("hook output");
+            let runtime = gwt_agent::SessionRuntimeState::load(&runtime_path).unwrap();
+            let announced = gwt_core::coordination::load_snapshot(worktree.path())
+                .unwrap()
+                .board
+                .entries
+                .iter()
+                .filter(|entry| entry.body.contains("ready for the next instruction"))
+                .count();
+            (
+                matches!(output, HookOutput::StopBlock { .. }),
+                runtime.status,
+                announced,
+            )
+        };
+
+        let held = stop(serde_json::json!({ "session_id": "agent-123" }));
+        assert_eq!(held, (true, gwt_agent::AgentStatus::Running, 0));
+        let interrupted = stop(serde_json::json!({
+            "session_id": "agent-123", "native_event": "session.idle", "interrupted": true
+        }));
+        assert_eq!(interrupted, (false, gwt_agent::AgentStatus::Idle, 1));
     }
 
     #[test]

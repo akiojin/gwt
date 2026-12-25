@@ -8,28 +8,6 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
 
-test("Issue #5531: Profile resync reloads a lost read while preserving the draft and its pending save", () => {
-  const source = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8");
-  const createProfileWindowSurface = Function("createUiStateStore",
-    '"use strict"; ' + source.slice(source.indexOf("export function"))
-      .replace("export function", "function") + "; return createProfileWindowSurface;",
-  )(createUiStateStore);
-  const sent = [];
-  const surface = createProfileWindowSurface({ send: message => sent.push(message), windowMap: new Map() });
-  const state = surface.ensureProfileState("profile");
-  surface.requestProfile("profile");
-  state.draft = { name: "unsaved profile" };
-  state.saveTimer = 17;
-  surface.requestProfile("other-project");
-  sent.length = 0;
-
-  surface.resyncProfile(["profile"]);
-
-  assert.deepEqual(sent, [{ kind: "load_profile", id: "profile" }]);
-  assert.equal(state.draft.name, "unsaved profile");
-  assert.equal(state.saveTimer, 17);
-});
-
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
 const html = readFileSync(indexPath, "utf8");
@@ -55,8 +33,7 @@ const liveGwtHelperSource = readFileSync(
   resolve(here, "../../playwright/tests/_helpers/live-gwt.ts"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved from
-// app.js to branches-cleanup-surface.js.
+// SPEC-3064 Phase 3 (E6b): branch cleanup lives in branches-cleanup-surface.js.
 const branchesCleanupSource = readFileSync(
   resolve(here, "../branches-cleanup-surface.js"),
   "utf8",
@@ -73,10 +50,8 @@ const knowledgeKanbanSurfaceSource = readFileSync(
   resolve(here, "../knowledge-kanban-surface.js"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E6e): the Profile window surface moved from app.js
-// to profile-window-surface.js.
-const profileWindowSurfaceSource = readFileSync(
-  resolve(here, "../profile-window-surface.js"),
+const profileWindowSource = readFileSync(
+  resolve(here, "../../web-react/src/surfaces/ProfileWindow.jsx"),
   "utf8",
 );
 // SPEC-3064 Phase 3 (E7): the project & workspace shell chrome (project
@@ -92,7 +67,6 @@ const windowWorktreeFormSource = existsSync(windowWorktreeFormPath)
   ? readFileSync(windowWorktreeFormPath, "utf8")
   : "";
 const branchCleanupSource = readFileSync(resolve(here, "../../web-react/src/surfaces/BranchCleanupModal.jsx"), "utf8");
-const branchListStateSource = readFileSync(resolve(here, "../branch-list-state.js"), "utf8");
 const workspaceOverviewPath = resolve(here, "../issue-other-surface.js");
 const workspaceOverviewSource = existsSync(workspaceOverviewPath)
   ? readFileSync(workspaceOverviewPath, "utf8")
@@ -109,12 +83,12 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
-  assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
+  const sheet = extractMediaBlocks(componentsStyle, "max-width: 860px");
+  assert.match(sheet, /\.workspace-tools \.op-rail__surface,\s*\.workspace-tools \.app-head__item\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
+  assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -439,11 +413,11 @@ test("Command Rail retains navigation and direct surface entries without retired
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
-  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Index"], ["open-profile", "Env vars"]]) {
+  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Search"], ["open-profile", "Env vars"]]) {
     const entry = document.querySelector(`.op-rail__item[data-cmd="${command}"]`);
     assert.ok(entry, `${label} must remain directly reachable`);
     assert.equal(entry.textContent.trim().endsWith(label), true);
@@ -967,7 +941,7 @@ test("Workspace Overview uses the Quiet Work list filter + Detail layout", () =>
 
 test("Workspace Overview root participates in full-window layout", () => {
   const fullWindowRootRule = inlineStyle.match(
-    /\.branch-list-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
+    /\.board-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
   );
   assert.ok(fullWindowRootRule, "expected shared full-window root layout rule");
   assert.match(
@@ -1031,7 +1005,7 @@ test("Workspace Overview exposes user-confirmed cleanup for completed workspaces
   );
   assert.match(
     branchesCleanupSource,
-    /default_delete_remote[\s\S]+deleteRemote\s*:\s*false|deleteRemote\s*:\s*false[\s\S]+default_delete_remote/,
+    /const IDLE = [\s\S]*?deleteRemote:\s*false/,
     "expected Workspace cleanup to default remote deletion off",
   );
   assert.match(
@@ -1077,132 +1051,6 @@ test("Branches preset is removed — branch browsing is part of the Work surface
     `${html}\n${appSource}`,
     /Planning Session|Workspace[- ]card/i,
     "Work surface should not render Planning Session or Workspace-card concepts",
-  );
-});
-
-test("Branches loading state becomes recoverable when the WebSocket disconnects", () => {
-  // SPEC-3064 Phase 3 (E6b): the helper moved into the branches cleanup
-  // surface; app.js setConnectionState keeps the call sites.
-  assert.match(
-    branchesCleanupSource,
-    /function\s+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)/,
-    "expected a dedicated Branches loading connection-loss helper",
-  );
-  // SPEC-2009 FR-064/FR-065: the connection-loss transition lives in the
-  // extracted branch-list-state module (markBranchDetailInterrupted).
-  assert.match(
-    branchListStateSource,
-    /function\s+markBranchDetailInterrupted\(state\)[\s\S]+state\.loading\s*=\s*false[\s\S]+state\.receivedFreshEntries\s*=\s*false/,
-    "expected connection loss to clear stale Branches loading flags",
-  );
-  assert.match(
-    branchListStateSource,
-    /Connection lost while loading branches/,
-    "expected initial branch inventory loss to surface a retryable error",
-  );
-  assert.match(
-    appSource,
-    /function\s+setConnectionState\(connected,\s*recoverSnapshots\s*=\s*false\)[\s\S]+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)[\s\S]+renderBranches\(windowId\)/,
-    "expected socket disconnect to re-render Branches after clearing stale loading",
-  );
-  // SPEC-2009 FR-064: reconnect self-heal re-requests interrupted Branches
-  // windows automatically — no manual Refresh needed.
-  assert.match(
-    appSource,
-    /branchWindowNeedsResync\(state\)[\s\S]+requestBranches\(windowId\)/,
-    "expected reconnect to auto re-hydrate interrupted Branches windows",
-  );
-});
-
-test("Branches detail-check state self-heals and retains last-known cleanup safety", () => {
-  assert.match(
-    branchListStateSource,
-    /export\s+function\s+branchLoadStatusSummary\(state\)/,
-    "expected Branches to derive a status summary from branch load state",
-  );
-  // SPEC-2009 FR-066: the interrupted detail check self-heals on reconnect, so
-  // the copy is reassuring rather than an alarming manual-refresh banner.
-  for (const copy of [
-    "Checking branch details",
-    "Reconnecting branch details",
-    "Recovering automatically",
-  ]) {
-    assert.ok(
-      branchListStateSource.includes(copy),
-      `expected Branches clarity copy: ${copy}`,
-    );
-  }
-  // First-load fallback only; carried-over rows keep their real badge.
-  assert.ok(appSource.includes("Safety unknown"), "expected first-load fallback copy");
-  // FR-066: the manual "Refresh to verify cleanup safety" copy is gone for good.
-  assert.ok(
-    !appSource.includes("Refresh to verify cleanup safety") &&
-      !branchListStateSource.includes("Refresh to verify cleanup safety"),
-    "expected the manual-refresh detail-check banner copy to be removed",
-  );
-  // FR-065: carried last-known badges are flagged stale so destructive
-  // selection stays gated on fresh verification.
-  assert.match(
-    branchListStateSource,
-    /cleanup_stale/,
-    "expected last-known retention to flag carried cleanup badges",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /Cleanup status unavailable/,
-    "Branches rows should explain unknown safety instead of showing an unavailable cleanup placeholder",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /state\.loading\s*\?\s*"loading"\s*:\s*"unknown"/,
-    "Branches cleanup badges should not collapse interrupted hydration into an ambiguous unknown label",
-  );
-  for (const selector of [
-    ".branch-notice-title",
-    ".branch-notice-detail",
-    ".branch-notice-hint",
-  ]) {
-    assert.ok(inlineStyle.includes(selector), `missing Branches status summary CSS: ${selector}`);
-  }
-  assert.match(
-    inlineStyle,
-    /\.branch-notice\[hidden\]\s*\{[\s\S]*display:\s*none/,
-    "hidden Branches notices must not leave an empty status band behind",
-  );
-});
-
-test("Branches detail-check checking state uses motion without animating static states", () => {
-  assert.match(
-    inlineStyle,
-    /@keyframes\s+branch-detail-check-sweep/,
-    "expected Branches checking summary to define a named sweep animation",
-  );
-  assert.match(
-    inlineStyle,
-    /@keyframes\s+branch-cleanup-checking-pulse/,
-    "expected Branches checking badge to define a named pulse animation",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-notice\[data-branch-status="checking"\]::before[\s\S]+animation:\s*branch-detail-check-sweep/,
-    "expected only the checking summary notice to run the progress sweep",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-cleanup-badge\.loading[\s\S]+animation:\s*branch-cleanup-checking-pulse/,
-    "expected only checking cleanup badges to pulse",
-  );
-
-  const reducedMotion = extractMediaBlocks(inlineStyle, "prefers-reduced-motion: reduce");
-  assert.match(
-    reducedMotion,
-    /branch-notice\[data-branch-status="checking"\]::before[\s\S]+animation:\s*none/,
-    "reduced-motion users must not get the checking summary sweep",
-  );
-  assert.match(
-    reducedMotion,
-    /branch-cleanup-badge\.loading[\s\S]+animation:\s*none/,
-    "reduced-motion users must not get the checking badge pulse",
   );
 });
 
@@ -1479,11 +1327,11 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
     "base .wizard-button must be ghost (transparent background)",
   );
-  // Primary stays the single solid accent.
+  // Primary stays the single solid fill.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*var\(--color-state-active\)/,
-    ".wizard-button.primary keeps the solid accent treatment",
+    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*background:\s*var\(--color-button-bg\)/,
+    ".wizard-button.primary keeps the solid button treatment",
   );
   // Destructive becomes a red-tinted ghost on the WCAG-checked blocked token.
   assert.match(
@@ -1888,11 +1736,6 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
       token: "--z-system-context-menu",
     },
     {
-      name: "Board destination popover",
-      rule: inlineStyle.match(/\.board-destination-popover\s*\{[^}]*\}/)?.[0],
-      token: "--z-system-popover",
-    },
-    {
       name: "global surface window",
       rule: componentsStyle.match(/\.op-global-window\s*\{[^}]*\}/)?.[0],
       token: "--z-system-window",
@@ -1925,80 +1768,13 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
 
 });
 
-test("WebView modal text uses native selection and terminal overlays use explicit copy", () => {
+test("WebView modal text uses native selection", () => {
   const modalShellRule = inlineStyle.match(/\.modal-shell\s*\{[\s\S]*?\}/);
   assert.ok(modalShellRule, "expected shared modal shell CSS rule");
   assert.doesNotMatch(
     modalShellRule[0],
     /user-select\s*:\s*none/,
     "modal shells must not disable browser-native text selection",
-  );
-
-  const visibleOverlayRule = inlineStyle.match(
-    /\.terminal-overlay\.visible\s*\{[\s\S]*?\}/,
-  );
-  assert.ok(visibleOverlayRule, "expected visible terminal overlay CSS rule");
-  assert.match(visibleOverlayRule[0], /pointer-events:\s*auto/);
-  assert.match(visibleOverlayRule[0], /user-select:\s*text/);
-
-  const overlayMessageRule = inlineStyle.match(/\.overlay-message\s*\{[\s\S]*?\}/);
-  assert.ok(overlayMessageRule, "expected terminal overlay message CSS rule");
-  assert.match(overlayMessageRule[0], /user-select:\s*text/);
-  assert.match(appSource, /copyButton\.className\s*=\s*"overlay-copy-button"/);
-  assert.match(
-    appSource,
-    /copyButton\.addEventListener\("click"[\s\S]*copyTerminalOverlayMessage\(windowData\.id\)/,
-    "terminal overlays must use an explicit copy button instead of modal-shell auto-copy",
-  );
-});
-
-test("terminal overlay never covers raw terminal status details", () => {
-  const visibleToggle = appSource.match(
-    /overlay\.classList\.toggle\(\s*"visible",\s*([\s\S]*?)\s*\);/,
-  );
-  assert.ok(visibleToggle, "expected terminal overlay visibility toggle");
-  assert.match(
-    visibleToggle[1],
-    /shouldShowOverlay/,
-    "expected terminal overlay visibility to be driven by the named guard",
-  );
-  const overlayVisibilitySource = appSource.match(
-    /const\s+shouldShowOverlay\s*=\s*([\s\S]*?);\s*const\s+shouldSpin/,
-  );
-  assert.ok(overlayVisibilitySource, "expected shouldShowOverlay guard");
-  assert.equal(
-    overlayVisibilitySource[1].trim(),
-    "false",
-    "terminal status details must never add a foreground overlay over the raw TTY",
-  );
-  assert.doesNotMatch(
-    overlayVisibilitySource[1],
-    /runtimeState\s*===\s*"error"/,
-    "error status details must stay in terminal status surfaces instead of an overlay",
-  );
-  assert.doesNotMatch(
-    overlayVisibilitySource[1],
-    /runtimeState\s*===\s*"running"/,
-    "running launch details must not cover the raw terminal TTY with an overlay",
-  );
-  const spinnerSource = appSource.match(
-    /const\s+shouldSpin\s*=\s*([\s\S]*?);\s*const\s+spinner/,
-  );
-  assert.ok(spinnerSource, "expected shouldSpin guard");
-  assert.equal(
-    spinnerSource[1].trim(),
-    "false",
-    "hidden terminal overlays must never run a foreground startup spinner",
-  );
-  assert.doesNotMatch(
-    spinnerSource[1],
-    /runtimeState\s*===\s*"error"/,
-    "error status details must not start a foreground terminal overlay spinner",
-  );
-  assert.doesNotMatch(
-    spinnerSource[1],
-    /runtimeState\s*===\s*"running"/,
-    "running launch details must not start a foreground terminal overlay spinner",
   );
 });
 
@@ -2041,127 +1817,12 @@ test("Every keyframes-driven animation has a prefers-reduced-motion override", (
   }
 });
 
-test("Branch rows are keyboard-navigable with click + dblclick parity", () => {
-  // Branch rows are <div>s with both click (select) and dblclick (open
-  // launch wizard) handlers. Keyboard parity:
-  //   Enter / Space → select (same as click)
-  //   Cmd/Ctrl + Enter → activate (same as dblclick — open wizard)
-  // Without keyboard support, keyboard-only users could Tab to a row
-  // but couldn't pick branches or launch agents from the Branches
-  // surface at all.
-  assert.match(
-    branchesCleanupSource,
-    /row\.tabIndex\s*=\s*0[\s\S]*row\.setAttribute\("role",\s*"button"\)[\s\S]*createBranchRow|createBranchRow[\s\S]*row\.tabIndex\s*=\s*0[\s\S]*row\.setAttribute\("role",\s*"button"\)/,
-    "expected createBranchRow to set tabindex and role=button",
-  );
-  // The keydown handler must distinguish plain Enter/Space (select)
-  // from modified Enter (activate / open wizard).
-  assert.match(
-    branchesCleanupSource,
-    /event\.metaKey\s*\|\|\s*event\.ctrlKey[\s\S]*activate\(\)/,
-    "expected modified Enter to invoke activate (open launch wizard)",
-  );
-});
-
-test("Branches separates row actions from cleanup toolbar action", () => {
-  // SPEC-3064 Phase 3 (E6b): the Branches mount + row renderers moved into
-  // the branches cleanup surface (mountBranchesWindow / createBranchRow).
-  const branchesBlock = branchesCleanupSource
-    .split("function mountBranchesWindow(")
-    .at(1)
-    ?.split("function clearBranchCleanupForWindow(")
-    .at(0);
-
-  assert.ok(branchesBlock, "expected Branches surface render block");
-  assert.match(branchesBlock, /<div class="branch-heading">Repository branches<\/div>/);
-  assert.doesNotMatch(
-    branchesBlock,
-    /double-click to launch/i,
-    "Branches heading should not explain the double-click shortcut",
-  );
-  assert.match(
-    branchesBlock,
-    /data-action="open-branch-cleanup"/,
-    "cleanup remains a toolbar-level selection action",
-  );
-  assert.doesNotMatch(
-    branchesBlock,
-    /data-action="open-branch-resume"|data-action="open-branch-launch"/,
-    "Resume and Launch must not remain toolbar-level selected-branch actions",
-  );
-
-  assert.match(branchesCleanupSource, /branch-row-actions/, "branch rows must render action buttons");
-  assert.match(
-    branchesCleanupSource,
-    /setAttribute\("data-branch-row-action",\s*"resume"\)/,
-    "branch rows must expose a row-level Resume action",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /setAttribute\("data-branch-row-action",\s*"launch"\)/,
-    "branch rows must expose a row-level Launch action",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /entry\.resume\.available[\s\S]{0,500}?resumeButton\.disabled/,
-    "Resume row action must be disabled when the branch is not resumable",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /branchName[\s\S]{0,260}?kind:\s*"resume_branch_latest_agent"|kind:\s*"resume_branch_latest_agent"[\s\S]{0,260}?branchName/,
-    "row Resume action must send its own branch name",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /branchName[\s\S]{0,220}?kind:\s*"open_launch_wizard"|kind:\s*"open_launch_wizard"[\s\S]{0,220}?branchName/,
-    "row Launch action must send its own branch name",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /row\.addEventListener\("dblclick",\s*activate\)/,
-    "branch row double-click remains a Launch Agent shortcut",
-  );
-});
-
-test("Branches row layout responds to minimized window width", () => {
-  assert.match(
-    inlineStyle,
-    /\.branch-list-root\s*{[\s\S]*container-type:\s*inline-size/,
-    "Branches list must own an inline-size container so minimized app windows drive row layout",
-  );
-
-  const minimizedBranchBlock = extractContainerBlocks(inlineStyle, "max-width: 900px");
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-row\s*{[\s\S]*grid-template-columns:\s*auto\s+minmax\(0,\s*1fr\)\s+auto/,
-    "minimized Branches rows should keep branch text wide and reserve one actions column",
-  );
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-meta\s*{[\s\S]*grid-column:\s*2\s*\/\s*4[\s\S]*grid-row:\s*2/,
-    "minimized Branches rows should move metadata below the branch text instead of squeezing it",
-  );
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-row-actions\s*{[\s\S]*grid-column:\s*3[\s\S]*grid-row:\s*1/,
-    "minimized Branches rows should keep Resume/Launch aligned on the top row",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-upstream,\s*\n\.branch-date\s*{[\s\S]*white-space:\s*nowrap[\s\S]*text-overflow:\s*ellipsis/,
-    "branch upstream/date text should truncate instead of wrapping into vertical columns",
-  );
-});
-
 test("Keyboard-navigable rows have :focus-visible outlines", () => {
-  // After PRs #2464/#2465 made file-tree-row and branch-row keyboard-
-  // navigable, the rows could receive focus but had no visible outline
-  // — keyboard users couldn't see where focus was. Project tabs use
-  // the same div+role+tabindex pattern and need the same focus-visible
-  // treatment. Source-of-truth audit: every selector in app.js that
+  // Project tabs use the div+role+tabindex pattern, so keyboard users need
+  // a visible outline on them. Source-of-truth audit: every selector in app.js that
   // sets `tabIndex = 0` and `role="button"` must be in the CSS group.
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  for (const selector of [".project-tab", ".branch-row"]) {
+  for (const selector of [".project-tab"]) {
     const re = new RegExp(`:root\\[data-theme\\] \\${selector}:focus-visible`);
     assert.match(
       css,
@@ -2581,7 +2242,7 @@ test("Selected list rows mark active item with aria-current", () => {
     appAndProjectTabsSource,
     boardLogsSurfaceSource,
     knowledgeKanbanSurfaceSource,
-    profileWindowSurfaceSource,
+    profileWindowSource,
   ].join("\n");
   const setMatches =
     rowSurfacesSource.match(/setAttribute\("aria-current",\s*"(true|page)"\)/g) || [];
@@ -2592,8 +2253,8 @@ test("Selected list rows mark active item with aria-current", () => {
     `expected >= 5 aria-current set calls (project tab + 4 row types), got ${setMatches.length}`,
   );
   assert.ok(
-    removeMatches.length >= 5,
-    `expected >= 5 aria-current remove calls (one per set call), got ${removeMatches.length}`,
+    removeMatches.length >= 4,
+    `expected >= 4 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
   );
 });
 
@@ -2647,9 +2308,9 @@ test("Dynamically-created form fields without surrounding <label> have aria-labe
   // profile window surface.
   const expected = [
     { source: launchWizardSource, selector: 'input\\.setAttribute\\("aria-label", "Branch name"\\)', desc: "wizard branch name" },
-    { source: profileWindowSurfaceSource, selector: 'keyInput\\.setAttribute\\("aria-label", `Environment variable key, row ', desc: "env var key" },
-    { source: profileWindowSurfaceSource, selector: 'modeSelect\\.setAttribute\\("aria-label", `Environment variable mode, row ', desc: "env var mode" },
-    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label", `Set value, row ', desc: "profile env value" },
+    { source: profileWindowSource, selector: 'aria-label="Environment variable key"', desc: "env var key" },
+    { source: profileWindowSource, selector: 'aria-label=\{`Set value for ', desc: "profile env value" },
+    { source: profileWindowSource, selector: 'aria-label="Name of a variable not to pass"', desc: "variable not to pass" },
     { source: launchWizardSource, selector: 'select\\.setAttribute\\("aria-label", label\\)', desc: "launch-field select reuses label" },
   ];
   for (const { source, selector, desc } of expected) {
@@ -3123,22 +2784,6 @@ test("terminal transcript host paints every xterm layer as an opaque dark body (
   }
 });
 
-test("terminal overlay surfaces are opaque and copyable, not translucent glass (SPEC-2356 FR-033)", () => {
-  for (const selector of [".terminal-overlay", ".terminal-overlay.visible"]) {
-    const block = cssBlockContaining(inlineStyle, selector);
-    assert.doesNotMatch(
-      block,
-      /transparent|backdrop-filter|opacity:\s*0\.[0-9]/i,
-      `${selector} must not use translucent readable backgrounds`,
-    );
-    assert.match(
-      block,
-      /background:\s*(?:#0a0d12|var\(\s*--color-canvas-dark\s*\)|var\(\s*--color-surface(?:-elevated)?\s*\)|color-mix\([^;]+var\(\s*--color-canvas-dark\s*\)[^;]+\))/i,
-      `${selector} must use an opaque terminal/text surface background`,
-    );
-  }
-});
-
 test("agent-state telemetry never makes readable workspace windows translucent (SPEC-2356 FR-033)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
   const worksCss = readFileSync(resolve(here, "../styles/works-agents.css"), "utf8");
@@ -3169,11 +2814,11 @@ test("agent-state telemetry never makes readable workspace windows translucent (
 
 test("non-terminal surface bodies still follow the overall theme (FR-013 boundary)", () => {
   // The Dark fix is scoped to .surface-terminal.  Other surfaces (Board /
-  // Logs / File Tree / Branches / Knowledge / Workspace / Agent Kanban /
+  // Logs / File Tree / Knowledge / Workspace / Agent Kanban /
   // Console / Mock / Profile) must keep tracking the active theme via --color-surface so tabbed windows
   // still flip body color when a non-terminal tab is selected.
   const otherSurfaceRule =
-    /(?:\.surface-(?:agent-kanban|branches|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-surface\s*\)/;
+    /(?:\.surface-(?:agent-kanban|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-surface\s*\)/;
   assert.match(
     inlineStyle,
     otherSurfaceRule,
@@ -3189,7 +2834,6 @@ test("mountWindowBody clears every known surface class before applying the activ
   for (const surfaceClass of [
     "surface-terminal",
     "surface-agent-kanban",
-    "surface-branches",
     "surface-board",
     "surface-logs",
     "surface-knowledge",
@@ -3208,7 +2852,6 @@ test("mountWindowBody clears every known surface class before applying the activ
 
 test("every readable non-terminal surface participates in the opaque window chrome grammar", () => {
   for (const surface of [
-    "branches",
     "board",
     "logs",
     "knowledge",
@@ -4150,12 +3793,12 @@ test("body and terminal single click focus the window without moving the camera"
     /bounds/,
     "focusWindowRemotely must never attach bounds",
   );
-  // The non-terminal body click and terminal-root / overlay click all focus
+  // The non-terminal body click and terminal-root click both focus
   // only (no center → no camera move). Pinned as source patterns since these
   // listeners live inside the window mount closures.
   assert.match(
     appSource,
-    /terminalRoot\.addEventListener\("mousedown",\s*\(\)\s*=>\s*\{\s*focusWindowRemotely\(windowData\.id\);\s*\}\)/,
+    /mountIsland\("terminal-host", container, \{\s*id,\s*onPress: \(\) => focusWindowRemotely\(id\),/,
     "terminal click must focus only (no camera move)",
   );
   assert.match(
@@ -4261,14 +3904,12 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
   const chipIndex = statusBody.indexOf("chip.classList.remove(");
-  const overlayIndex = statusBody.indexOf("const overlay = element.querySelector");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
   assert.notEqual(guardIndex, -1, "applyStatus must guard unchanged runtime status");
   for (const [label, index] of [
     ["status chip class writes", chipIndex],
-    ["overlay lookup/writes", overlayIndex],
     ["telemetry recompute", telemetryIndex],
   ]) {
     assert.notEqual(index, -1, `applyStatus must still contain ${label}`);
@@ -4509,34 +4150,6 @@ test("Operator telemetry key avoids JSON stringify allocation", () => {
 });
 
 
-// SPEC-2356 — branch telemetry forwards only `branches` through the guarded
-// applyOperatorTelemetryCounts helper; the dead Sidebar Layers `git` counter is
-// retired (replaces develop's git-coupled branch telemetry assertion).
-test("branch_entries telemetry uses the guarded helper without the retired git layer (SPEC-2356)", () => {
-  const branchCase = appSource.match(/case\s+"branch_entries":[\s\S]*?break;/);
-  assert.ok(branchCase, "expected branch_entries receive case");
-  assert.match(branchCase[0], /branchEntriesViewModel\.update\(/);
-  assert.doesNotMatch(branchCase[0], /renderBranches\(|applyOperatorTelemetryCounts\(/);
-  assert.match(appSource, /branchEntriesViewModel\.subscribe\(state => state, renderBranchEntries\)/);
-  const view = extractFunctionBody(appSource, "renderBranchEntries");
-  assert.match(view, /renderBranches\(windowId\)[\s\S]*applyOperatorTelemetryCounts\(/);
-  assert.match(
-    view,
-    /applyOperatorTelemetryCounts\(\{\s*branches:\s*branchesCount,\s*\}\)/,
-    "branch telemetry must route through the guarded applyOperatorTelemetryCounts helper",
-  );
-  assert.doesNotMatch(
-    view,
-    /git:\s*branchesCount/,
-    "the dead Sidebar Layers git counter must no longer be forwarded",
-  );
-  assert.doesNotMatch(
-    view,
-    /window\.__operatorShell\?\.applyTelemetryCounts/,
-    "branch telemetry must not call applyTelemetryCounts directly",
-  );
-});
-
 test("Branch cleanup progress and result events are routed by app receive", () => {
   const cleanupCase = appSource.match(
     /case\s+"branch_cleanup_result":[\s\S]*?case\s+"branch_error":[\s\S]*?break;/,
@@ -4573,7 +4186,7 @@ test("app.css must not redeclare display for the Workspace overview shell", () =
   assert.match(shellBlock, /display\s*:\s*grid/, "components.css owns the grid layout");
 });
 
-// --- SPEC #3206 v2: notification center (bell + unread badge + drawer) ---
+// --- SPEC #3206: notification center (bell + unread badge + screen) ---
 
 test("SPEC #3206 v2: the notification bell lives in the shared header, not the rail (FR-009, Issue #7740)", () => {
   // app-chrome.test.mjs owns the bell's own contract (id, count, aria state).
@@ -4584,10 +4197,10 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
 });
 
-test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
+test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen, and Esc leaves it (FR-009 / FR-010)", () => {
   assert.match(
     appSource,
     /case "toggle-notifications":\s*\n\s*notificationCenter\.toggle\(\);/,
@@ -4595,20 +4208,20 @@ test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle,
   );
   assert.match(
     appSource,
-    /if \(notificationCenter\.isOpen\(\)\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
-    "Esc closes the drawer through the shared keydown chain",
+    /if \(notificationCenter\.isOpen\(\) && splitSurfaces\.activeSurface\(\) === "notifications"\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
+    "Esc leaves the screen, unless another pane of a split view is in use",
   );
   assert.match(appSource, /import \{ createNotificationCenter \} from "\/notification-center\.js";/);
-  assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{\s*document/);
+  assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{/);
   assert.match(
     appSource,
-    /notificationCenter\.mount\(document\.body\)/,
-    "drawer mounts on body, never inside the rail stacking context",
+    /onNotificationsHost: host => notificationCenter\.setHost\(host\)/,
+    "the screen is one of the hosted surfaces",
   );
   assert.match(
     appSource,
     /const syncNotificationBell = \(\) => appChrome\.setNotifications\(\{[\s\S]{0,300}notificationCenter\.onUnreadChange\(syncNotificationBell\);\s*notificationCenter\.onOpenChange\(syncNotificationBell\);/,
-    "unread and drawer changes re-render the header bell",
+    "unread changes and the shown screen re-render the header bell",
   );
 });
 
@@ -4630,38 +4243,28 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
       assert.ok(defined.has(m[1]), `notification center references undefined token ${m[1]}: ${block.trim().split("\n")[0]}`);
     }
   }
-  // Issue #3979 — triage rows: the rim is driven by the row's severity (which
-  // the level maps onto), not by the level itself, and the same severity also
-  // shapes the marker chip so color is never the only cue.
-  assert.match(frontendStyle, /\.notification-center__item\[data-severity="critical"\]\s*\{[^}]*--color-state-blocked/);
-  assert.match(frontendStyle, /\.notification-center__item\[data-severity="warning"\]\s*\{[^}]*--color-state-needs-input/);
-  assert.match(frontendStyle, /\.notification-center__severity\[data-severity="critical"\]\s*\{[^}]*border-radius/);
+  // Issue #3979: the mark of a failure has its own color as well as its shape.
+  assert.match(frontendStyle, /\.notification-center__severity\[data-icon="error"\]\s*\{[^}]*--color-state-blocked/);
   assert.match(frontendStyle, /\.app-head__error\s*\{[^}]*--color-state-blocked/);
-  // history scrolls inside the drawer body
-  assert.match(frontendStyle, /\.notification-center__body\s*\{[^}]*overflow-y:\s*auto/);
+  // The screen scrolls on its own and covers nothing.
+  assert.match(frontendStyle, /\n\.notification-center\s*\{[^}]*overflow:\s*hidden auto/);
+  assert.doesNotMatch(frontendStyle, /\.notification-center[^{}]*\{[^}]*(?:z-index|position:\s*fixed)/);
   // User ruling 2026-09-04: errors are read in ONE place, so the Issue
   // surface carries no indicator of its own — its CSS must not ship.
   assert.doesNotMatch(frontendStyle, /surface-error-indicator/);
 });
 
-test("SPEC #3206 v2: the --z-* ladder keeps the persistent drawer below the transient notice stack (FR-015)", () => {
+test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the rail and the modals (FR-015)", () => {
   const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
   const bareRoot = tokensCss.match(/(?:^|\n):root\s*\{([^}]*)\}/)?.[1] ?? "";
   const z = {};
   for (const m of bareRoot.matchAll(/(--z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/g)) {
     z[m[1]] = Number(m[2]);
   }
-  for (const name of ["--z-rail", "--z-notification-center", "--z-modal", "--z-notice-stack"]) {
+  for (const name of ["--z-rail", "--z-modal", "--z-notice-stack"]) {
     assert.ok(Number.isFinite(z[name]), `${name} must be defined as a number in the bare :root block`);
   }
-  assert.ok(z["--z-rail"] < z["--z-notification-center"], "drawer sits above the rail");
-  assert.ok(z["--z-notification-center"] < z["--z-modal"], "modals still cover the drawer");
-  assert.ok(z["--z-notification-center"] < z["--z-notice-stack"], "persistent UI never covers transient alerts");
-  assert.match(
-    frontendStyle,
-    /\.notification-center-drawer\s*\{[^}]*z-index:\s*var\(--z-notification-center\)/,
-    "the drawer takes its tier from the token, not a raw number",
-  );
+  assert.ok(z["--z-rail"] < z["--z-notice-stack"], "persistent UI never covers transient alerts");
   assert.match(
     frontendStyle,
     /\.operator-notice-stack\s*\{[^}]*z-index:\s*var\(--z-notice-stack\)/,
@@ -4684,7 +4287,7 @@ test("Issue #7646: the shared header opens the agent ledger", () => {
   assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
   assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
   // Issue #7649: the rail's Agents is the project's agents screen.
-  assert.match(appSource, /surface === "agents" \? openAgents\("project"\) : openSurface\(surface\)/);
+  assert.match(appSource, /surface === "agents" \? openAgents\("project"\)\s*: [\s\S]{0,120}: openSurface\(surface\)/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an
@@ -4697,7 +4300,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
-  assert.match(css, /@media \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
+  assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
   const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);

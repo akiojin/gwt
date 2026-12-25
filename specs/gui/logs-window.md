@@ -2,13 +2,14 @@
 id: logs-window
 title: Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
 area: gui
-version: 1
-revision: 4
+version: 4
+revision: 1
 status: current
 depends_on:
   - notification-error-bus
 issues:
   - 2019
+  - 7007
 supersedes_issues:
   - 2019
   - 2011
@@ -80,7 +81,7 @@ supersedes_issues:
 - **FR-003**: severity レベルによるフィルタリングを提供する（error / warn / info / debug）。
 - **FR-004**: キーワードによるフィルタリングを提供する。
 - **FR-005**: error / warn レベルの通知バッジとジャンプ機能を提供する。
-- **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。
+- **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。ログは固定の画面で、窓の移動、並べ替え、重ねる操作の約束を持たない。削除せず明記して残す）
 - **FR-007**: Logs ウィンドウは Process kind chip フィルタ（`all` / `gh` / `git` / `docker` / `agent` / `runner`）を提供する。
 - **FR-008**: Process kind フィルタは severity / keyword フィルタと直交し AND 結合される。
 - **FR-009**: Process line は live forward で表示され、ring buffer のサイズ上限（kind ごと 5000 行を初期値）を超えた行は古い順に破棄される。
@@ -95,12 +96,26 @@ supersedes_issues:
 - **FR-012**: 転送中の欠落の通知（`log_stream_gap`）を受けて行う自動の読み直しは、利用者の既読操作として扱わない。未読の error / warn は残し、取り戻した error / warn も未読に数える。自動の読み直しの途中で利用者が再読込や範囲の切り替えをしたときは、利用者の読み込みとして扱い、応答の時点で未読を 0 にする。その範囲をまだ一度も読めていないときは、過去の error / warn を未読に数えない。同じ error / warn が live と snapshot の両方で届いても、届く順序によらず 1 件と数え、既読のものを未読に戻さない。両者を同じ 1 件と判定できるように、live の行は、ファイルに書いた時刻と同じ `timestamp` を持つ。読み込み中に欠落の通知が届いたときは、その応答の後に 1 回だけ読み直し、同じウィンドウの読み込みを重ねない。再接続後の読み直しの扱いは変えない。
 - **FR-013**: ログの snapshot は、画面が保持する最新 1000 件だけを canonical log file の末尾から読んで送る。1 日分の全件を読まない。壊れた行の件数は、読んだ範囲だけを数える。読み取りには `gwt-core::logging` の公開 reader を使い、ファイルが伸びても同じ行の `id` は変わらない。
 
+### 全体のモックの反映（2026-12-25、#7007）
+
+- **FR-014**: ログは 1 列の一覧とし、新しいものを上に置く。1 行に、時刻、レベル、出どころ、内容を出す。時刻は利用者の時間帯で秒まで出し、今日でない行には日付を付ける。
+- **FR-015**: 行を押すと、その行の下に、詳しい内容、構造化された項目、日付つきの時刻が開く。もう一度押すと閉じる。別の行を押すと、開くのはその行だけになる。横に並ぶ詳細の欄は置かない。開いている行は、新しいログが届いても、画面の同じ位置に残る。
+- **FR-016**: どこのログかは、このプロジェクト（Project logs）と gwt 全体（gwt logs）の 2 つのボタンで切り替える。レベルは、All、Info and up、Warnings and up、Errors only のボタンで絞り、それぞれに、今のほかの絞り込みに合う件数を出す。処理の種類（FR-007）と文字列（FR-004）の絞り込みは今のまま残す。
+- **FR-017**: 外部の処理の終わりの行には、実行したコマンドと、かかった時間を出す。0 以外の終了コードは、どのレベルの行でも、行を開かずに分かるように出す。
+- **FR-018**: エラーの行と、開いた行から、その行の内容（時刻、レベル、出どころ、内容、詳細、構造化された項目）を 1 回の操作でコピーできる。コピーするのは画面に出している記録だけとし、どこへも送らない。
+- **FR-019**: 未読の error / warn の件数のボタン（FR-005）を押すと、最新の未読の行を開き、画面に出し、そこへフォーカスを移す。今の絞り込みでその行が隠れるときは、絞り込みを解除する。
+- **FR-020**: 絞り込みに合う行が無いときは、そのことと、絞り込みを解除するボタンを出す。まだ記録が無いときと区別する。読めなかったときは、読めなかった理由だけを出し、「記録が無い」とは出さない。
+- **FR-021**: 一覧の下に、画面に出すのは、その日（UTC）の最新の 1000 件までであること、記録が 7 日で消えることを出す。日数は `gwt-core::logging` の既定値と同じにする。
+- **FR-022**: 狭い幅では、1 行目に時刻・レベル・出どころ、2 行目に内容を出す。どの幅でも、画面は横にあふれない。処理の種類と文字列の絞り込みは、狭い幅では別の行に置き、選んだ名前と案内の文字を切らない。
+- **FR-023**: 裏側が無い間は、次のものを画面に出さない：ほかのプロジェクトのログの選択、診断のファイルへの書き出し。
+- **FR-024**: gwt の内部の誤り（panic）は、終わる前に、理由、場所、スレッド、版、呼び出しの並びをログのファイルへ error として書く。次に開いたログの画面で読める。書き込みは、ほかの処理もロックも待たない
+
 ## 受け入れ基準
 
 - **AC-001**: Logs ウィンドウでログのリアルタイム閲覧ができる（原典 SC-001）。
 - **AC-002**: severity レベルとキーワードによるフィルタリングができる（原典 SC-002）。
 - **AC-003**: error / warn 通知のバッジ表示とジャンプができる（原典 SC-003）。
-- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-006 の注記と同じ。削除せず明記して残す）
 - **AC-005**: gh / git / docker / agent / runner の 5 つの kind すべてで live 出力が Logs ウィンドウに表示される（原典 SC-005）。
 - **AC-006**: Process kind フィルタが他 kind のトラフィックを隔離し、選択した kind のみの行が表示される（原典 SC-006）。
 
@@ -113,6 +128,16 @@ supersedes_issues:
 
 - **AC-009**: 欠落の通知による読み直しの後も未読バッジが残り、取り戻した error / warn が未読に加わる。通知が続けて届いても、同じウィンドウで進行中の読み込みは 1 件までで、範囲を切り替えた直後でも古い範囲の応答を表示しない。読み直しの途中の範囲切り替えと再読込、最初の読み込みの失敗の後でも、既読の error / warn が未読に戻らず、再読込で未読が消える（検証方法：`logs-scope-facet.test.mjs` の `log_stream_gap` の 3 件と、`each alert counts once however its file and live copies interleave`、`a scope round trip during a gap re-read keeps old alerts read`、`a refresh during a gap re-read reads the alerts, and a failed refresh does not`、`a gap after a failed first load reads old alerts and keeps live ones unread`、`a gap re-read after a project migration reads the alerts of the new project`、`gwt-core` の `init_writes_tracing_events_as_jsonl_to_gwt_log`）。
 - **AC-010**: 1000 件を超えるログがあるとき、snapshot は最新 1000 件だけを含む（検証方法：`load_log_entries_from_dir_is_bounded_to_the_latest_entries`、`tail_returns_the_latest_entries_without_decoding_older_lines`）。
+
+### 全体のモックの反映（2026-12-25、#7007）
+
+- **AC-011**: 行を押すと詳細がその下に開き、もう一度押すと閉じる。新しいログが届いても、開いた行は開いたまま同じ位置に残る（検証方法：frontend unit、Playwright）（FR-014・FR-015）。
+- **AC-012**: レベルのボタンの件数が、処理の種類と文字列の絞り込みに合う行の数と一致し、押すとその行だけになる（検証方法：frontend unit）（FR-016）。
+- **AC-013**: 0 以外の終了コードが閉じた行でも見え、コピーした文に、その行の時刻・出どころ・内容・構造化された項目が入る（検証方法：frontend unit、Playwright）（FR-017・FR-018）。
+- **AC-014**: 絞り込みで隠れている未読の警告へ飛ぶと、絞り込みが解け、その行が開いて画面に出る（検証方法：frontend unit、Playwright）（FR-019）。
+- **AC-015**: 合う行が無い、記録が無い、読めなかった、の 3 つが別の文で出る（検証方法：frontend unit）（FR-020）。
+- **AC-016**: 幅 1440・1024・390・360 で横にあふれず、切り替え、絞り込み、詳細、コピーが使える（検証方法：Playwright の画像と幅の検査）（FR-022）。
+- **AC-017**: 内部の誤りの直後に強制終了したプロセスの理由と場所が、ログの一覧に error として出る（検証方法：子プロセスの自動テスト）（FR-024）
 
 ## 非機能要件
 
@@ -138,4 +163,7 @@ supersedes_issues:
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目205・212 を統合し、FR-010・FR-011・AC-007・AC-008 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-23、#5016）：T-LGAP の独立レビューで見つかった実害 3 件の修正に合わせ、FR-012・FR-013・AC-009・AC-010 を追加した。既存の FR / AC の文面と ID は変えていない。
 - v1 r4（2026-12-24、#5016）：PR #8965 の独立レビューの指摘 3 件に合わせ、FR-012 と AC-009 に、読み直し中の利用者の操作、最初の読み込みに失敗した後の扱い、同じ警告を 1 件と数えることを追記した。
+- v2 r1（2026-12-25、#7007、全体のモックの反映）：ログの画面を、決まった全体のモックに合わせた（FR-014〜FR-023、AC-011〜AC-016 を追加）。横に並ぶ詳細の欄を、行の下に開く形に替えた。モックの「30日で消えます」は、今の保存日数の 7 日に合わせた。既存の FR / AC の文面と ID は変えていない。
+- v3 r1（2026-12-25、#7007）：意味変更。キャンバスの窓としての約束（FR-006・AC-004）が廃止されたことを明記した。元の文面は変えていない。
+- v4 r1（2026-12-25）：意味変更。gwt の内部の誤りをログに残す決まり（FR-024、AC-017）を足した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。

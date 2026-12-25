@@ -107,9 +107,11 @@ pub enum WorkspaceCommand {
     /// Diagnose the shared host endpoint catalog without resolving stale roots.
     ProjectScan,
     /// Quarantine abandoned machine-local project stores; dry-run by default.
+    /// `ids` picks some of the listed stores; empty means all of them.
     ProjectPrune {
         dry_run: bool,
         manifest_hash: Option<String>,
+        ids: Vec<String>,
     },
     /// Issue #3466 / #3524 (folded into #3606): `workspace.store_consolidate` —
     /// fold project stores that a pre-#3466 build split apart back into the
@@ -442,7 +444,7 @@ fn parse_ensure(args: &[String]) -> Result<WorkspaceCommand, CliParseError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct WorkspaceEnsureInput {
+pub(crate) struct WorkspaceEnsureInput {
     pub agent_session: String,
     pub title_summary: String,
     pub current_focus: Option<String>,
@@ -897,73 +899,6 @@ fn persist_local_workspace_update(
     )
 }
 
-/// Enrich the intent before either local persistence or Host forwarding so
-/// receipt validation compares exactly the summary that was persisted.
-fn terminal_auto_tier_summary(
-    worktree: &Path,
-    session_id: &str,
-    status: Option<WorkspaceStatusCategory>,
-    summary: Option<String>,
-) -> Option<String> {
-    if status != Some(WorkspaceStatusCategory::Done) {
-        return summary;
-    }
-    let enriched = (|| {
-        let execution = crate::cli::execution_state::load(worktree).ok()??;
-        if execution.primary_session_id != session_id {
-            return None;
-        }
-        let target =
-            crate::agent_project_state::resolve_session_work_mutation_target(worktree, session_id)
-                .ok()?;
-        let owner = ExecutionOwnerKey {
-            kind: execution.owner_kind,
-            number: execution.owner_number,
-        }
-        .canonical_work_owner_label();
-        if target.owner.as_deref() != Some(owner.as_str()) {
-            return None;
-        }
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(worktree),
-        )
-        .ok()?;
-        if !prefs.launch_auto {
-            return None;
-        }
-        let tier = prefs
-            .issue_tiers
-            .get(&execution.owner_number)?
-            .launch_tier?;
-        let existing = match summary.as_ref() {
-            Some(summary) => summary.clone(),
-            None => {
-                let works = load_workspace_work_items_from_path(
-                    &gwt_workspace_work_items_path_for_repo_path(&target.project_state_root),
-                )
-                .ok()??;
-                works
-                    .work_items
-                    .iter()
-                    .find(|work| work.id == target.work_id)?
-                    .summary
-                    .clone()
-                    .unwrap_or_default()
-            }
-        };
-        let annotation = format!("Auto launch tier: {tier}; landing tier: {tier}");
-        if existing.lines().any(|line| line == annotation) {
-            return Some(existing);
-        }
-        Some(if existing.is_empty() {
-            annotation
-        } else {
-            format!("{existing}\n{annotation}")
-        })
-    })();
-    enriched.or(summary)
-}
-
 /// Provider-native tool identity, never the inherited gwt Session or a durable
 /// root read back as caller evidence. Only Codex currently establishes actor identity.
 pub(crate) fn native_primary_provider_session_id() -> Option<String> {
@@ -1102,12 +1037,6 @@ pub(super) fn run<E: CliEnv>(
                 return emit_workspace_error(out, &error);
             }
             let legacy_repo_path = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-            let summary = terminal_auto_tier_summary(
-                &legacy_repo_path,
-                &session_id,
-                status_category,
-                summary,
-            );
             let intent = crate::AgentWorkspaceUpdateIntent {
                 title,
                 status_category,
@@ -1355,11 +1284,8 @@ pub(super) fn run<E: CliEnv>(
                 }
             }
             if status_category == Some(WorkspaceStatusCategory::Done) {
-                if let Err(error) = crate::issue_monitor::record_work_done_tier_landing(&target) {
-                    tracing::warn!(
-                        ?error,
-                        "Work done persisted; auto tier landing observation could not be saved"
-                    );
+                if let Err(error) = crate::issue_monitor::record_work_done_landing(&target) {
+                    tracing::warn!(?error, "Work done persisted; its result could not be saved");
                 }
             }
             publish_workspace_change(&target.project_state_root);
@@ -1438,6 +1364,7 @@ pub(super) fn run<E: CliEnv>(
             current_focus,
             title_summary,
         } => {
+            require_own_or_pm_session("workspace.join", env.repo_path(), &agent_session)?;
             transact_workspace_state(env.repo_path(), |projection, work_items, _persisted| {
                 reject_discarded_session_attachment(work_items, &agent_session)?;
                 let Some(item) = work_items
@@ -1511,6 +1438,12 @@ pub(super) fn run<E: CliEnv>(
             split_from,
             boundary,
         } => {
+            if spec.is_some() && issue.is_some() {
+                return Err(core_error(GwtError::Other(
+                    "workspace.create accepts only one of spec or issue".to_string(),
+                )));
+            }
+            require_own_or_pm_session("workspace.create", env.repo_path(), &agent_session)?;
             let workspace_id =
                 transact_workspace_state(env.repo_path(), |projection, existing, _persisted| {
                     reject_discarded_session_attachment(existing, &agent_session)?;
@@ -1796,11 +1729,13 @@ pub(super) fn run<E: CliEnv>(
         WorkspaceCommand::ProjectPrune {
             dry_run,
             manifest_hash,
+            ids,
         } => {
             let report = crate::project_store_maintenance::run(
                 env.repo_path(),
                 dry_run,
                 manifest_hash.as_deref(),
+                &ids,
             )
             .map_err(|error| core_error(error.into()))?;
             out.push_str(
@@ -1819,6 +1754,10 @@ pub(super) fn run<E: CliEnv>(
                 .as_deref()
                 .map(Path::new)
                 .unwrap_or_else(|| env.repo_path());
+            if let (false, Some(session)) = (dry_run, ambient_session_id()) {
+                session_authorizes_project("workspace.work_prune", Some(&session), target)
+                    .map_err(string_error)?;
+            }
             run_work_prune(target, dry_run, &ids, out)
         }
         WorkspaceCommand::WorkRepair { work_id, dry_run } => {
@@ -2057,7 +1996,11 @@ fn run_store_consolidate(
         );
     };
 
-    if let Err(reason) = session_authorizes_project(session_id.as_deref(), project_root) {
+    if let Err(reason) = session_authorizes_project(
+        "workspace.store_consolidate",
+        session_id.as_deref(),
+        project_root,
+    ) {
         return emit_needs_human(project_root, "unauthorized_session", false, &reason, out);
     }
 
@@ -2109,21 +2052,24 @@ fn ambient_session_id() -> Option<String> {
 /// calling Session actually belongs to, established from the persisted Session
 /// record rather than from environment paths the caller controls. An unmanaged
 /// invocation has no authority at all.
-fn session_authorizes_project(session_id: Option<&str>, project_root: &Path) -> Result<(), String> {
+fn session_authorizes_project(
+    operation: &str,
+    session_id: Option<&str>,
+    project_root: &Path,
+) -> Result<(), String> {
     let Some(session_id) = session_id else {
-        return Err(
-            "workspace.store_consolidate moves durable project state and requires a gwt-managed \
-             Session; relaunch this work from gwt and retry"
-                .to_string(),
-        );
+        return Err(format!(
+            "{operation} changes durable project state and requires a gwt-managed Session; \
+             relaunch this work from gwt and retry"
+        ));
     };
     let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
     let session = match gwt_agent::session::Session::load(&path) {
         Ok(session) => session,
         Err(error) => {
             return Err(format!(
-                "Session {session_id} has no readable record, so it cannot authorize a store \
-                 consolidation: {error}"
+                "Session {session_id} has no readable record, so it cannot authorize \
+                 {operation}: {error}"
             ));
         }
     };
@@ -2132,10 +2078,29 @@ fn session_authorizes_project(session_id: Option<&str>, project_root: &Path) -> 
     if session_project != target_project {
         return Err(format!(
             "Session {session_id} belongs to project {session_project}, not to {target_project}; \
-             a Session may only consolidate its own project's stores"
+             a Session may only run {operation} for its own project"
         ));
     }
     Ok(())
+}
+
+/// A Session moves only itself to another Work. The registered PM and a person
+/// at a terminal may move any.
+fn require_own_or_pm_session(
+    operation: &str,
+    repo_path: &Path,
+    agent_session: &str,
+) -> Result<(), SpecOpsError> {
+    match ambient_session_id() {
+        Some(session)
+            if session != agent_session && !super::pm::caller_is_registered_pm(repo_path) =>
+        {
+            Err(string_error(format!(
+                "{operation} agent Session must exactly match ambient GWT_SESSION_ID"
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Render a fail-closed refusal as the structured `needs_human` payload the
@@ -2578,6 +2543,16 @@ pub(super) fn ensure_workspace_for_agent(
         input.issue,
     )
     .map_err(core_error)?;
+    apply_validated_workspace_ensure(recovery, input, owner)
+}
+
+/// Publish one validated `workspace.ensure`. The Session may have changed since
+/// `recovery` was read, so each arm revalidates it inside the held lease.
+fn apply_validated_workspace_ensure(
+    recovery: Option<crate::agent_project_state::ValidatedWorkspaceEnsureSession>,
+    input: WorkspaceEnsureInput,
+    owner: Option<String>,
+) -> Result<WorkspaceEnsureResult, SpecOpsError> {
     let (result, publish_root) = match recovery {
         Some(crate::agent_project_state::ValidatedWorkspaceEnsureSession::Host(recovery)) => {
             let exact_session =
@@ -2598,6 +2573,7 @@ pub(super) fn ensure_workspace_for_agent(
                     &gwt_core::paths::gwt_sessions_dir(),
                     &exact_session,
                     || {
+                        revalidate_workspace_ensure_runtime(&recovery.session)?;
                         // Fence repairs with the same exact owner and Session
                         // identity as the final Work publication.
                         // Issue #3684 AC-2: detach any claim-provenance attach on
@@ -2716,6 +2692,7 @@ pub(super) fn ensure_workspace_for_agent(
                     &gwt_core::paths::gwt_sessions_dir(),
                     &exact_session,
                     || {
+                        revalidate_workspace_ensure_runtime(&recovery.session)?;
                         transact_workspace_state_for_work_event_root_with_preflight(
                             &recovery.project_state_root,
                             &recovery.work_event_root,
@@ -2760,6 +2737,27 @@ pub(super) fn ensure_workspace_for_agent(
     };
     publish_workspace_change(&publish_root);
     Ok(result)
+}
+
+/// Refuse a Session whose runtime was replaced after `validated` was read.
+///
+/// The execution identity fenced by the lease does not carry the runtime target
+/// or the Docker binding, so call this while the Session lease is held (Issue
+/// #3393 T-614).
+fn revalidate_workspace_ensure_runtime(
+    validated: &gwt_agent::Session,
+) -> gwt_core::error::Result<()> {
+    let path = gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", validated.id));
+    let current = gwt_agent::Session::load(&path)?;
+    if current.runtime_target != validated.runtime_target
+        || current.docker_runtime_binding != validated.docker_runtime_binding
+    {
+        return Err(GwtError::Other(format!(
+            "Session {} runtime target or Docker binding changed before workspace.ensure publication; retry workspace.ensure",
+            validated.id
+        )));
+    }
+    Ok(())
 }
 
 /// Side-effect-free prerequisite evaluator shared by `execution.status` and
@@ -3029,6 +3027,17 @@ fn validate_workspace_ensure_recovery_state(
     projection: &WorkspaceProjection,
     existing: &WorkItemsProjection,
 ) -> gwt_core::error::Result<WorkspaceEnsureAuthorityState> {
+    // Issue #3393 T-614: only a Host Session without a Docker binding may
+    // bootstrap or repair. A leftover binding means the runtime is ambiguous.
+    if policy == WorkspaceEnsurePolicy::HostMayBootstrap
+        && (recovery.session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
+            || recovery.session.docker_runtime_binding.is_some())
+    {
+        return Err(GwtError::Other(format!(
+            "Host Session {} still carries a Docker binding, so workspace.ensure cannot trust its runtime; relaunch the Work to start a Session with one runtime",
+            input.agent_session
+        )));
+    }
     let canonical_id = gwt_core::workspace_projection::current_work_id(
         existing,
         &recovery.project_state_root,
@@ -3205,6 +3214,14 @@ fn validate_workspace_ensure_recovery_state(
         )));
     }
     let session_ref = session_refs.first().copied();
+    // Issue #3393 T-613: Docker only confirms an exact existing assignment.
+    // Attaching a missing ref would be a bootstrap, which is Host-only.
+    if session_ref.is_none() && policy == WorkspaceEnsurePolicy::DockerExistingOnly {
+        return Err(GwtError::Other(format!(
+            "Docker workspace.ensure cannot attach the missing Session ref of {} to canonical Work {canonical_id}; the originating launch must remain failed, so relaunch the Work from gwt",
+            input.agent_session
+        )));
+    }
     if let Some(session_ref) = session_ref {
         if !workspace_ensure_agent_identity_matches(
             session_ref.agent_id.as_deref(),
@@ -6143,100 +6160,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn terminal_workspace_update_records_auto_tier_in_work_summary() {
-        let _guard = env_guard();
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedHome::set(home.path());
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        seed_valid_update_target(&repo, "session-auto-tier");
-        save_completed_execution_record(&repo, "session-auto-tier", 3412);
-        let mut execution = crate::cli::execution_state::load(&repo).unwrap().unwrap();
-        execution.status = crate::cli::execution_state::ExecutionControlStatus::Active;
-        execution.settled_at = None;
-        crate::cli::execution_state::save(&repo, &execution).unwrap();
-        let mut prefs = crate::IssueMonitorPrefs {
-            launch_auto: true,
-            ..Default::default()
-        };
-        prefs.record_tier_launch(3412, 1);
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-            &prefs,
-        )
-        .unwrap();
-        let _session = gwt_core::test_support::ScopedEnvOverride::set(
-            gwt_agent::session::GWT_SESSION_ID_ENV,
-            "session-auto-tier",
-        );
-        assert_eq!(
-            terminal_auto_tier_summary(
-                &repo,
-                "session-auto-tier",
-                Some(WorkspaceStatusCategory::Done),
-                None
-            ),
-            Some("Auto launch tier: 1; landing tier: 1".to_string()),
-        );
-        let mut target = crate::agent_project_state::resolve_session_work_mutation_target(
-            &repo,
-            "session-auto-tier",
-        )
-        .unwrap();
-        target.owner = Some("Issue #9999".to_string());
-        crate::issue_monitor::record_work_done_tier_landing(&target).unwrap();
-        target.owner = Some("Issue #3412".to_string());
-        target.session_id = "another-session".to_string();
-        crate::issue_monitor::record_work_done_tier_landing(&target).unwrap();
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo),)
-                .unwrap()
-                .issue_tiers[&3412]
-                .landing_tier,
-            None
-        );
-        let mut env = TestEnv::new(repo.clone());
-        let cmd = parse(&[
-            s("update"),
-            s("--status"),
-            s("done"),
-            s("--summary"),
-            s("Verified implementation"),
-        ])
-        .unwrap();
-        run(&mut env, cmd, &mut String::new()).unwrap();
-        let works = load_workspace_work_items(&repo).unwrap().unwrap();
-        let work = works
-            .work_items
-            .iter()
-            .find(|work| work.id == "work-session")
-            .unwrap();
-        assert_eq!(
-            work.summary.as_deref(),
-            Some("Verified implementation\nAuto launch tier: 1; landing tier: 1")
-        );
-        let event = work
-            .events
-            .iter()
-            .rev()
-            .find(|event| event.kind == WorkEventKind::Done)
-            .unwrap();
-        assert_eq!(event.summary, work.summary);
-        let saved =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap();
-        assert_eq!(saved.issue_tiers[&3412].landing_tier, Some(1));
-        let mut stale_monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
-        stale_monitor.rebase_daemon_driver_prefs(&saved);
-        assert_eq!(
-            stale_monitor.prefs().issue_tiers[&3412].landing_tier,
-            Some(1)
-        );
-    }
-
-    #[test]
     fn terminal_workspace_update_opens_work_event_settlement_obligation() {
         let _guard = env_guard();
         let gwt_home = tempfile::tempdir().expect("gwt home");
@@ -7435,6 +7358,41 @@ pub(crate) mod tests {
         assert_eq!(items.work_items.len(), 1);
         assert_eq!(items.work_items[0].id, workspace_id);
         assert_eq!(items.work_items[0].title, "Work history");
+    }
+
+    #[test]
+    fn workspace_create_refuses_two_owners() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let repo = tempfile::tempdir().expect("repo");
+        let mut env = TestEnv::new(repo.path().to_path_buf());
+        let mut projection = WorkspaceProjection::default_for_project(repo.path());
+        projection.agents.push(unassigned_agent("session-1"));
+        save_workspace_projection(repo.path(), &projection).expect("save projection");
+
+        let error = run(
+            &mut env,
+            WorkspaceCommand::Create {
+                agent_session: "session-1".to_string(),
+                title_summary: "Two owners".to_string(),
+                current_focus: None,
+                spec: Some(2359),
+                issue: Some(42),
+                split_from: None,
+                boundary: None,
+            },
+            &mut String::new(),
+        )
+        .expect_err("one Work has one owner");
+
+        assert!(
+            error.to_string().contains("only one of spec or issue"),
+            "{error}"
+        );
+        assert!(load_workspace_work_items(repo.path())
+            .expect("load works")
+            .is_none_or(|works| works.work_items.is_empty()));
     }
 
     /// SPEC-2359 Phase U-6 (FR-131, FR-134, FR-135, FR-136): a workspace
@@ -10027,6 +9985,9 @@ pub(crate) mod tests {
                 boundary: None,
             },
         ] {
+            // A person asks, since a Session may not move another one.
+            let _person =
+                gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let error = run(&mut env, command, &mut String::new())
                 .expect_err("old Session must stay on discarded predecessor");
             assert!(error.to_string().contains("discarded Work"), "{error}");
@@ -11681,6 +11642,173 @@ pub(crate) mod tests {
         assert_eq!(workspace_recovery_state_bytes(&paths), before);
     }
 
+    fn docker_binding_fixture() -> gwt_agent::DockerRuntimeBinding {
+        gwt_agent::DockerRuntimeBinding {
+            runtime_worktree_path: PathBuf::from("/workspace/repo"),
+            project_state_scope_hash: "0123456789abcdef".to_string(),
+        }
+    }
+
+    fn rewrite_session(session_id: &str, change: impl FnOnce(&mut gwt_agent::Session)) {
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let mut session =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
+                .expect("load Session");
+        change(&mut session);
+        session.save(&sessions_dir).expect("save Session");
+    }
+
+    fn ensure_input(session_id: &str) -> WorkspaceEnsureInput {
+        WorkspaceEnsureInput {
+            agent_session: session_id.to_string(),
+            title_summary: "Runtime authority".to_string(),
+            current_focus: None,
+            spec: None,
+            issue: None,
+            topic: None,
+            boundary: None,
+        }
+    }
+
+    /// Seed the canonical Work through another Session of the same owner, so
+    /// `session_id` has an exact container but no Work ref of its own.
+    fn seed_work_without_session_ref(project_root: &Path, worktree: &Path) -> String {
+        seed_exact_workspace_work(
+            project_root,
+            worktree,
+            "session-predecessor",
+            Some("Issue #3412"),
+            "codex",
+        )
+    }
+
+    // Issue #3393 T-613: a Host Session that still carries a Docker binding has
+    // no trustworthy runtime, so ensure must not bootstrap or repair for it.
+    #[test]
+    fn workspace_ensure_refuses_host_session_with_stale_docker_binding_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        for seeded in [false, true] {
+            let project_root = temp.path().join(format!("workspace-home-{seeded}"));
+            let worktree = project_root.join("work").join("issue-3412");
+            let session_id = format!("session-host-stale-docker-{seeded}");
+            write_bound_projectionless_session(&session_id, &worktree, &project_root, 3412);
+            rewrite_session(&session_id, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            });
+            if seeded {
+                seed_work_without_session_ref(&project_root, &worktree);
+            }
+            let paths = workspace_recovery_state_paths(&project_root, &worktree);
+            let before = workspace_recovery_state_bytes(&paths);
+
+            assert!(
+                !probe_workspace_ensure(&worktree, &ensure_input(&session_id)).executable(),
+                "status must not advertise an ensure that is refused"
+            );
+            let error = ensure_workspace_for_agent(&worktree, ensure_input(&session_id))
+                .expect_err("a Host Session with a Docker binding is not Host authority");
+
+            assert!(error.to_string().contains("Docker binding"), "{error}");
+            assert_eq!(workspace_recovery_state_bytes(&paths), before);
+        }
+    }
+
+    // Issue #3393 T-613 / T-614: the runtime is not part of the execution
+    // identity, so the held lease has to compare it separately.
+    #[test]
+    fn workspace_ensure_refuses_runtime_change_after_validation_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        type Change = fn(&mut gwt_agent::Session);
+        let cases: [(&str, bool, Change); 4] = [
+            ("host-target", false, |session| {
+                session.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+            ("host-binding", false, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+            ("docker-target", true, |session| {
+                session.runtime_target = gwt_agent::LaunchRuntimeTarget::Host;
+            }),
+            ("docker-binding", true, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+        ];
+        for (label, docker, change) in cases {
+            let root = temp.path().join(label);
+            let session_id = format!("session-runtime-change-{label}");
+            if docker {
+                write_docker_session(&session_id, &root);
+                let work_id = seed_exact_workspace_work(
+                    &root,
+                    &root,
+                    &session_id,
+                    Some("Issue #3412"),
+                    "Codex",
+                );
+                let mut projection = WorkspaceProjection::default_for_project(&root);
+                let mut agent = assigned_agent_with_window(&session_id, "window-docker", &root);
+                agent.workspace_id = Some(work_id);
+                projection.agents.push(agent);
+                save_workspace_projection(&root, &projection).expect("save Docker assignment");
+            } else {
+                write_bound_projectionless_session(&session_id, &root, &root, 3412);
+                seed_work_without_session_ref(&root, &root);
+            }
+            let recovery = crate::agent_project_state::validated_workspace_recovery_session(
+                &root,
+                &session_id,
+            )
+            .expect("valid recovery Session");
+            let paths = workspace_recovery_state_paths(&root, &root);
+            let before = workspace_recovery_state_bytes(&paths);
+
+            rewrite_session(&session_id, change);
+            let error = apply_validated_workspace_ensure(
+                recovery,
+                ensure_input(&session_id),
+                Some("Issue #3412".to_string()),
+            )
+            .expect_err(label);
+
+            assert!(error.to_string().contains("runtime"), "{label}: {error}");
+            assert_eq!(workspace_recovery_state_bytes(&paths), before, "{label}");
+        }
+    }
+
+    // Issue #3393 T-613: Docker recovery only confirms an exact existing
+    // assignment; it never writes the missing Session ref of a Work.
+    #[test]
+    fn workspace_ensure_refuses_docker_work_without_session_ref_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        let session_id = "session-docker-zero-ref";
+        write_docker_session(session_id, &repo);
+        let work_id = seed_work_without_session_ref(&repo, &repo);
+        let mut projection = WorkspaceProjection::default_for_project(&repo);
+        let mut agent = assigned_agent_with_window(session_id, "window-docker", &repo);
+        agent.workspace_id = Some(work_id);
+        projection.agents.push(agent);
+        save_workspace_projection(&repo, &projection).expect("save Docker assignment");
+        let paths = workspace_recovery_state_paths(&repo, &repo);
+        let before = workspace_recovery_state_bytes(&paths);
+
+        let error = ensure_workspace_for_agent(&repo, ensure_input(session_id))
+            .expect_err("Docker ensure must not attach a missing Session ref");
+
+        assert!(error.to_string().contains("Session ref"), "{error}");
+        assert_eq!(workspace_recovery_state_bytes(&paths), before);
+    }
+
     #[test]
     fn workspace_ensure_rejects_docker_foreign_owner_without_mutation() {
         let _guard = env_guard();
@@ -12042,8 +12170,8 @@ pub(crate) mod tests {
         let elapsed = started.elapsed();
         println!("workspace.ensure completed in {elapsed:?}");
         assert_eq!(result.workspace_id, work_id);
-        // test-hygiene: allow-wall-clock-deadline AC-3 requires the real workspace.ensure call to return within five seconds without sleeps.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline AC-3 requires the real workspace.ensure call to return within five seconds without sleeps.
             elapsed < Duration::from_secs(5),
             "workspace.ensure took {elapsed:?}"
         );
@@ -13166,6 +13294,77 @@ pub(crate) mod tests {
             !message.contains("Issue #"),
             "the refusal must not send an agent to a tracking Issue that can close: {message}"
         );
+    }
+
+    /// Work is changed by a Session of the project it belongs to, and a
+    /// Session's place in it by that Session. The PM and a person may do both.
+    #[test]
+    fn work_changes_check_the_calling_session() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        write_session_with_project_state_root("session-own", &repo, &repo);
+        seed_same_container_duplicate_fixture(&repo, "session-own");
+        let elsewhere = temp.path().join("elsewhere");
+        write_session_with_project_state_root("session-elsewhere", &elsewhere, &elsewhere);
+        let mut env = TestEnv::new(repo.clone());
+        let mut run_as = |caller: Option<&str>, command: WorkspaceCommand| {
+            let key = gwt_agent::GWT_SESSION_ID_ENV;
+            let _caller = match caller {
+                Some(session) => gwt_core::test_support::ScopedEnvOverride::set(key, session),
+                None => gwt_core::test_support::ScopedEnvOverride::unset(key),
+            };
+            run(&mut env, command, &mut String::new()).map_err(|error| error.to_string())
+        };
+        let prune = |dry_run| WorkspaceCommand::WorkPrune {
+            dry_run,
+            ids: vec!["work-legacy-dup".into()],
+            project_root: None,
+        };
+        let join = || WorkspaceCommand::Join {
+            agent_session: "session-own".into(),
+            workspace_id: "work-missing".into(),
+            current_focus: None,
+            title_summary: None,
+        };
+        let create = || WorkspaceCommand::Create {
+            agent_session: "session-missing".into(),
+            title_summary: "Another".into(),
+            current_focus: None,
+            spec: None,
+            issue: None,
+            split_from: None,
+            boundary: None,
+        };
+        let discarded = || {
+            load_workspace_work_items(&repo)
+                .unwrap()
+                .unwrap()
+                .work_items
+                .iter()
+                .any(|item| item.id == "work-legacy-dup" && item.discarded)
+        };
+
+        run_as(Some("session-elsewhere"), prune(true)).expect("a dry run changes nothing");
+        let refused = run_as(Some("session-elsewhere"), prune(false)).unwrap_err();
+        assert!(refused.contains("belongs to project"), "{refused}");
+        assert!(!discarded());
+        for command in [join(), create()] {
+            let refused = run_as(Some("session-elsewhere"), command).unwrap_err();
+            assert!(refused.contains("must exactly match"), "{refused}");
+        }
+        // Past the check, each stops at what it names.
+        for caller in [Some("session-own"), None] {
+            let missing = run_as(caller, join()).unwrap_err();
+            assert!(missing.contains("workspace not found"), "{missing}");
+        }
+        let missing = run_as(None, create()).unwrap_err();
+        assert!(missing.contains("agent session not found"), "{missing}");
+
+        run_as(Some("session-own"), prune(false)).expect("its own project");
+        assert!(discarded());
     }
 
     /// Issue #4465 AC-3': the accretion shape must be a prune candidate. The

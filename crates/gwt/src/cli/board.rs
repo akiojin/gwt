@@ -9,8 +9,8 @@ use gwt_core::{
         BoardEscalationStore,
     },
     coordination::{
-        normalize_board_mentions, AuthorKind, BoardAudienceScope, BoardEntry, BoardEntryDraft,
-        BoardMention, BoardOrigin, BoardPostOutcome,
+        normalize_board_mentions, AuthorKind, BoardAudienceScope, BoardDiscussionAct, BoardEntry,
+        BoardEntryDraft, BoardMention, BoardOrigin, BoardPostOutcome,
     },
     paths::gwt_sessions_dir,
 };
@@ -28,7 +28,11 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoardCommand {
     /// Best-effort Discussion synchronization, independent of local reads/writes.
-    Sync,
+    /// `retry` skips the pause after a failure and takes up refused posts.
+    Sync { retry: bool },
+    /// `board.show` with `params.discussion`: questions and disagreements of
+    /// one Issue, or of the project.
+    ShowDiscussion { owner: Option<String> },
     /// Explicitly acknowledge one bounded page from the caller's read cursor.
     ShowUnread { limit: usize },
     /// `board.show` with optional audience filters and latest-entry limit.
@@ -77,6 +81,8 @@ pub struct BoardPostCommand {
     /// are meaningful here. Overflowed ids still close via the durable index
     /// (Issue #3690); unknown and already-closed ids are reported separately.
     pub resolves: Vec<String>,
+    /// What this post does to an open question or disagreement.
+    pub discussion: Option<BoardDiscussionAct>,
     pub broadcast: bool,
 }
 
@@ -120,7 +126,7 @@ pub fn parse(args: &[String]) -> Result<BoardCommand, CliParseError> {
             })
         }
         Some("post") => parse_post_args(it.collect::<Vec<_>>().as_slice()),
-        Some("sync") => Ok(BoardCommand::Sync),
+        Some("sync") => Ok(BoardCommand::Sync { retry: false }),
         Some("config") => match it.next().map(String::as_str) {
             Some("show") | None => Ok(BoardCommand::ConfigShow),
             Some(other) => Err(CliParseError::UnknownSubcommand(other.to_string())),
@@ -136,11 +142,28 @@ pub(super) fn run<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let code = match cmd {
-        BoardCommand::Sync => {
-            let report = crate::board_discussion_sync::sync_now(env.repo_path())
-                .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?;
+        BoardCommand::Sync { retry } => {
+            let rendered = match crate::board_discussions::sync_now(env.repo_path(), retry) {
+                Some(report) => {
+                    if report.changed {
+                        publish_board_change(env.repo_path(), report.received);
+                    }
+                    serde_json::to_string_pretty(&report)
+                }
+                None => serde_json::to_string_pretty(
+                    &crate::board_discussion_sync::sync_now(env.repo_path())
+                        .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?,
+                ),
+            };
+            out.push_str(&rendered.map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?);
+            out.push('\n');
+            0
+        }
+        BoardCommand::ShowDiscussion { owner } => {
+            let view = crate::board_discussion_view::load(env.repo_path(), owner.as_deref())
+                .map_err(gwt_error_to_spec_ops_error)?;
             out.push_str(
-                &serde_json::to_string_pretty(&report)
+                &serde_json::to_string_pretty(&view)
                     .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?,
             );
             out.push('\n');
@@ -298,6 +321,7 @@ pub(super) fn run<E: CliEnv>(
                 targets,
                 mentions,
                 resolves,
+                discussion,
                 broadcast,
             } = *command;
             let body = match (body, file) {
@@ -380,6 +404,10 @@ pub(super) fn run<E: CliEnv>(
             draft.target_owners = targets;
             draft.mentions = mentions;
             draft.audience = audience;
+            if let Some(act) = discussion {
+                crate::board_discussion_view::attach(env.repo_path(), &mut draft, act)
+                    .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?;
+            }
             if let Some(session) = current_session.as_ref() {
                 // SPEC-1974 FR-063: record which *form* of worktree the post
                 // came from, so a branchless ephemeral session stays
@@ -452,11 +480,12 @@ pub(super) fn run<E: CliEnv>(
                 targets,
                 mentions,
                 resolves,
+                discussion,
                 broadcast,
             } = *command;
-            if !resolves.is_empty() {
+            if !resolves.is_empty() || discussion.is_some() {
                 return Err(io_as_spec_ops_error(io::Error::other(
-                    "recovery posts do not support escalation resolution",
+                    "recovery posts do not support escalation resolution or discussion acts",
                 )));
             }
             let body = match (body, file) {
@@ -1087,6 +1116,7 @@ fn parse_post_args(args: &[&String]) -> Result<BoardCommand, CliParseError> {
         targets,
         mentions,
         resolves,
+        discussion: None,
         broadcast,
     });
     Ok(match intent_id {
@@ -1219,11 +1249,11 @@ fn format_author(entry: &BoardEntry) -> String {
 }
 
 fn io_as_spec_ops_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 fn gwt_error_to_spec_ops_error(err: gwt_core::GwtError) -> SpecOpsError {
-    SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
+    SpecOpsError::Operation(err.to_string())
 }
 
 #[cfg(test)]
@@ -2406,6 +2436,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             }))
         );
@@ -2439,6 +2470,7 @@ mod tests {
                 targets: vec!["sess-a3f2".into(), "feature/foo".into()],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             }))
         );
@@ -2473,6 +2505,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec!["user:akiojin".into(), "agent:codex".into()],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             }))
         );
@@ -2538,6 +2571,7 @@ mod tests {
                     "workspace:workspace-b".into()
                 ],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: true,
             }))
         );
@@ -2572,6 +2606,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             }))
         );
@@ -2604,6 +2639,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             }))
         );
@@ -2649,6 +2685,7 @@ mod tests {
                 targets: vec!["sess-a3f2".into(), "feature/x".into()],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2692,6 +2729,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec!["user:akiojin".into(), "agent:codex".into()],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2748,6 +2786,7 @@ mod tests {
                     "workspace:ws-2".into(),
                 ],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: true,
             }))
         );
@@ -2778,6 +2817,7 @@ mod tests {
                     "workspace:ws-2".into(),
                 ],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2822,6 +2862,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: true,
             })),
             &mut out,
@@ -2866,6 +2907,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2929,6 +2971,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2980,6 +3023,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut String::new(),
@@ -3008,6 +3052,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: true,
             })),
             &mut String::new(),
@@ -3058,6 +3103,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -3128,6 +3174,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: true,
             })),
             &mut String::new(),
@@ -3213,6 +3260,7 @@ mod tests {
                     "agent:pm".into(),
                 ],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut String::new(),
@@ -3276,6 +3324,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -3325,6 +3374,7 @@ mod tests {
                 targets: vec![],
                 mentions: vec![],
                 resolves: Vec::new(),
+                discussion: None,
                 broadcast: false,
             })),
             &mut out,

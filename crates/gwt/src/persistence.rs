@@ -507,6 +507,61 @@ pub fn save_session_state(path: &Path, state: &PersistedSessionState) -> std::io
     atomic_write(path, content.as_bytes())
 }
 
+/// Load the saved tabs for startup. One file that cannot be read must not keep
+/// gwt from starting: it is set aside and gwt starts without saved tabs.
+pub fn load_startup_session_state(path: &Path) -> std::io::Result<PersistedSessionState> {
+    load_or_set_aside(path, load_session_state, default_session_state)
+}
+
+/// Tries for a file that could not be opened or read, 100 ms apart.
+const PASSING_READ_ERROR_RETRIES: u32 = 10;
+
+/// Load `path`, or move a file whose content cannot be read next to itself and
+/// go on with `fallback`. The next save then cannot overwrite the only copy,
+/// so a file that cannot be moved stays an error.
+///
+/// Only the content says that a file is broken. Any other error (no free
+/// descriptor, a scanner holding the file) can pass, and would cost a project
+/// its windows for a file that is fine, so it is tried again first.
+fn load_or_set_aside<T>(
+    path: &Path,
+    load: impl Fn(&Path) -> std::io::Result<T>,
+    fallback: impl FnOnce() -> T,
+) -> std::io::Result<T> {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+
+    let mut retries = PASSING_READ_ERROR_RETRIES;
+    let error = loop {
+        match load(path) {
+            Ok(state) => return Ok(state),
+            Err(error) if retries == 0 || matches!(error.kind(), InvalidData | UnexpectedEof) => {
+                break error
+            }
+            Err(_) => retries -= 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".unreadable-{}", uuid::Uuid::new_v4().simple()));
+    let set_aside = path.with_file_name(name);
+    std::fs::rename(path, &set_aside).map_err(|rename| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "{} cannot be read ({error}) and could not be set aside: {rename}",
+                path.display()
+            ),
+        )
+    })?;
+    tracing::error!(
+        path = %path.display(),
+        set_aside = %set_aside.display(),
+        %error,
+        "saved state could not be read; it was set aside and gwt goes on without it"
+    );
+    Ok(fallback())
+}
+
 pub fn load_workspace_state(path: &Path) -> std::io::Result<PersistedWindowRegistry> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
@@ -523,7 +578,11 @@ pub fn load_workspace_state(path: &Path) -> std::io::Result<PersistedWindowRegis
 pub fn load_restored_workspace_state(
     project_root: &Path,
 ) -> std::io::Result<PersistedWindowRegistry> {
-    let mut workspace = load_workspace_state(&workspace_state_path(project_root))?;
+    let mut workspace = load_or_set_aside(
+        &workspace_state_path(project_root),
+        load_workspace_state,
+        empty_workspace_state,
+    )?;
     let names = workspace
         .windows
         .iter()
@@ -532,11 +591,18 @@ pub fn load_restored_workspace_state(
         .collect();
     // Reserve legacy identities before a restored window can be closed or renamed
     // by any runtime action, including actions before the first naming tick.
-    crate::agent_names::remember(
+    // The naming tick seeds them again, so a history that cannot be written
+    // now is no reason to keep the project closed.
+    if let Err(error) = crate::agent_names::remember(
         &gwt_core::paths::gwt_project_dir_for_repo_path(project_root).join("agent-names.jsonl"),
         &names,
-    )
-    .map_err(std::io::Error::other)?;
+    ) {
+        tracing::warn!(
+            project_root = %project_root.display(),
+            %error,
+            "restored agent names could not be reserved"
+        );
+    }
     pause_process_windows_for_restore(&mut workspace);
     Ok(workspace)
 }
@@ -1850,6 +1916,77 @@ mod tests {
         let history = gwt_core::paths::gwt_project_dir_for_repo_path(project_root.path())
             .join("agent-names.jsonl");
         assert_eq!(std::fs::read_to_string(history).unwrap(), "\"Alice\"\n");
+    }
+
+    /// One broken file must cost that project its windows, not every project
+    /// its start, and its content must stay on disk.
+    #[test]
+    fn unreadable_saved_state_is_set_aside_and_the_rest_is_restored() {
+        let home = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let set_aside = |path: &Path| -> Vec<String> {
+            std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|entry| {
+                    let name = entry.file_name().unwrap().to_string_lossy();
+                    name.starts_with(&format!(
+                        "{}.unreadable-",
+                        path.file_name().unwrap().to_string_lossy()
+                    ))
+                })
+                .map(|entry| std::fs::read_to_string(entry).unwrap())
+                .collect()
+        };
+        let (broken, healthy) = (tempdir().unwrap(), tempdir().unwrap());
+        save_workspace_state(
+            &workspace_state_path(healthy.path()),
+            &default_workspace_state(),
+        )
+        .unwrap();
+        let broken_path = workspace_state_path(broken.path());
+        std::fs::create_dir_all(broken_path.parent().unwrap()).unwrap();
+        std::fs::write(&broken_path, "{\"windows\": [").unwrap();
+
+        let restored = load_restored_workspace_state(broken.path()).unwrap();
+        assert!(restored.windows.is_empty());
+        assert!(!broken_path.exists());
+        assert_eq!(set_aside(&broken_path), ["{\"windows\": ["]);
+        assert_eq!(
+            load_restored_workspace_state(healthy.path())
+                .unwrap()
+                .windows
+                .len(),
+            default_workspace_state().windows.len()
+        );
+
+        let session_path = home.path().join("session.json");
+        std::fs::write(&session_path, "not json").unwrap();
+        let session = load_startup_session_state(&session_path).unwrap();
+        assert!(session.tabs.is_empty());
+        assert_eq!(set_aside(&session_path), ["not json"]);
+    }
+
+    #[test]
+    fn a_passing_read_error_does_not_cost_the_saved_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, "saved").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let loaded = load_or_set_aside(
+            &path,
+            |path| {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 {
+                    return Err(std::io::Error::other("too many open files"));
+                }
+                std::fs::read_to_string(path)
+            },
+            String::new,
+        )
+        .unwrap();
+        assert_eq!(loaded, "saved");
+        assert!(path.exists(), "a file that is fine stays where it is");
     }
 
     #[test]

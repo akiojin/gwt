@@ -23,7 +23,9 @@ pub enum PmActivity {
 impl PmActivity {
     pub fn from_operation(operation: &str) -> Option<Self> {
         match operation {
-            "issue.monitor.status" | "pm.plan.status" | "pm.plan.apply" => Some(Self::Reconciling),
+            "scheduler.status" | "pm.plan.status" | "pm.plan.receipts" | "pm.plan.apply" => {
+                Some(Self::Reconciling)
+            }
             "pr.current"
             | "pr.list"
             | "pr.view"
@@ -35,7 +37,7 @@ impl PmActivity {
             | "pr.auto_merge.enable" => Some(Self::DrivingPr),
             "issue.create" | "issue.spec.create" => Some(Self::RegisteringIssue),
             "board.post" | "pm.operation.execute" => Some(Self::Deciding),
-            "daemon.subscribe" | "issue.monitor.wait" => Some(Self::Waiting),
+            "daemon.subscribe" | "scheduler.wait" => Some(Self::Waiting),
             _ => None,
         }
     }
@@ -156,7 +158,7 @@ mod tests {
     #[test]
     fn pm_title_activity_comes_only_from_known_operations() {
         for (operation, expected) in [
-            ("issue.monitor.status", PmActivity::Reconciling),
+            ("scheduler.status", PmActivity::Reconciling),
             ("pr.list", PmActivity::DrivingPr),
             ("pr.ready", PmActivity::DrivingPr),
             ("issue.create", PmActivity::RegisteringIssue),
@@ -237,7 +239,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(record_operation(&path, "resident-pm", "issue.monitor.status", 2000).unwrap());
+        assert!(record_operation(&path, "resident-pm", "scheduler.status", 2000).unwrap());
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
         assert!(!pm_wake_stalled(&repo));
         assert_eq!(

@@ -129,6 +129,9 @@ fn issue_monitor_periodic_read_max_age() -> Option<Duration> {
 }
 const ISSUE_MONITOR_AUTHORITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const ISSUE_MONITOR_AUTHORITY_RETRY_LIMIT: u32 = 8;
+/// One control advances the authority epoch a few times at most. Below this
+/// floor an unapplied control cannot have failed on an exhausted epoch.
+const ISSUE_MONITOR_AUTHORITY_EPOCH_TERMINAL_FLOOR: u64 = u64::MAX - 8;
 const DAEMON_RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE: &str =
     "Recovery: preserve the prefs and authority marker, resolve the reported lock or invalid \
@@ -569,6 +572,8 @@ impl OwnerDaemonFixture {
             effect_override: None,
             #[cfg(test)]
             capacity_override: None,
+            #[cfg(test)]
+            grant_override: None,
             #[cfg(test)]
             control_retry_observer: None,
             #[cfg(test)]
@@ -1254,6 +1259,22 @@ fn periodic_scan_guard_ignores_ledger_residue_on_a_disabled_monitor() {
         "ledger residue alone must not drive a disabled monitor's periodic scan"
     );
 
+    // An unconfirmed switch-off keeps running until its pull request settles.
+    prefs.autonomous_records[0].pr_number = Some(1680);
+    for (phase, needed) in [
+        (crate::AutonomousPhase::Reviewing, true),
+        (crate::AutonomousPhase::Delivering, true),
+        (crate::AutonomousPhase::NeedsHuman, false),
+    ] {
+        prefs.autonomous_records[0].phase = phase;
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        assert_eq!(
+            issue_monitor_needs_periodic_scan(&monitor, &prefs_path),
+            needed,
+            "{phase:?}"
+        );
+    }
+
     prefs
         .launched_issues
         .push(crate::issue_monitor::IssueMonitorLaunchedIssue {
@@ -1422,14 +1443,6 @@ async fn run_bound_server(
     let working_set_reader_enabled = test_hooks.working_set_reader;
     #[cfg(not(any(test, feature = "test-gh-guard")))]
     let working_set_reader_enabled = true;
-    // Issue #8651 (FR-8651-5): the project's resident Issues reader. It runs
-    // apart from the scan and never takes the scan's locks.
-    let schedule_reader = working_set_reader_enabled.then(|| {
-        let root = endpoint.scope.project_root.clone();
-        let wake = issue_monitor_working_set_wake(&root);
-        let reader = crate::issue_monitor::ScheduleHistoryReader::install(&root);
-        tokio::spawn(reader.run(root, wake))
-    });
     let working_set_reader = working_set_reader_enabled.then(|| {
         spawn_issue_monitor_working_set_reader(endpoint.scope.clone(), Arc::clone(&shutdown))
     });
@@ -1506,9 +1519,6 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
-    if let Some(reader) = schedule_reader {
-        reader.abort();
-    }
     if let Some(reader) = working_set_reader {
         // A started pass is bounded by its own deadline; stop the loop.
         reader.abort();
@@ -1668,6 +1678,8 @@ struct IssueMonitorWorkerTestHooks {
     effect_override: Option<Arc<IssueMonitorEffectOverride>>,
     #[cfg(test)]
     capacity_override: Option<Arc<IssueMonitorCapacityOverride>>,
+    #[cfg(test)]
+    grant_override: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     #[cfg(any(test, feature = "test-gh-guard"))]
     hold_effects: bool,
     #[cfg(all(test, unix))]
@@ -1804,7 +1816,9 @@ fn issue_monitor_needs_periodic_scan(
     // scan. `claim_identities`, `launch_bindings` and `autonomous_records` are
     // durable ledgers that outlive their launches by design; they are consumed
     // by controls and by the next enabled scan, not by polling GitHub every
-    // poll interval for a project the operator switched off.
+    // poll interval for a project the operator switched off. A pull request in
+    // review or delivery is live: the switch still has to confirm that its
+    // auto-merge is off.
     fn prefs_have_driver_work(prefs: &crate::IssueMonitorPrefs) -> bool {
         prefs.enabled
             || !prefs.pending_effects.is_empty()
@@ -1812,6 +1826,13 @@ fn issue_monitor_needs_periodic_scan(
             || !prefs.autonomous_handoffs.is_empty()
             || !prefs.launched_issues.is_empty()
             || !prefs.launching_issues.is_empty()
+            || prefs.autonomous_records.iter().any(|record| {
+                record.pr_number.is_some()
+                    && matches!(
+                        record.phase,
+                        crate::AutonomousPhase::Reviewing | crate::AutonomousPhase::Delivering
+                    )
+            })
             || prefs
                 .monitor_runtime_counts
                 .values()
@@ -1968,20 +1989,90 @@ fn spawn_issue_monitor_worker_with_lease(
 const ISSUE_MONITOR_WORKING_SET_INTERVAL: Duration = Duration::from_secs(60);
 /// One reader pass, independent of the scan deadline.
 const ISSUE_MONITOR_WORKING_SET_PASS_BUDGET: Duration = Duration::from_secs(120);
+/// How long the reader lets a changed queue settle before it reads.
+const ISSUE_MONITOR_QUEUE_SETTLE: Duration = Duration::from_secs(1);
 
 /// Issue #8651 (FR-8651-8): the per-project signal a published working-set
 /// change sends to that project's Issues scan.
 fn issue_monitor_working_set_wake(project_root: &Path) -> Arc<Notify> {
-    static WAKES: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<Notify>>>,
-    > = std::sync::OnceLock::new();
-    WAKES
+    static WAKES: ProjectWakes = ProjectWakes::new();
+    project_wake(&WAKES, project_root)
+}
+
+type ProjectWakes =
+    std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<Notify>>>>;
+
+fn project_wake(wakes: &ProjectWakes, project_root: &Path) -> Arc<Notify> {
+    wakes
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(project_root.to_path_buf())
         .or_insert_with(|| Arc::new(Notify::new()))
         .clone()
+}
+
+/// The signal that a project's waiting queue may have changed, for its
+/// working-set reader. The reader looks at the queue itself, so a needless
+/// signal costs no GitHub request.
+fn issue_monitor_queue_wake(project_root: &Path) -> Arc<Notify> {
+    static WAKES: ProjectWakes = ProjectWakes::new();
+    project_wake(&WAKES, project_root)
+}
+
+/// What the reader's evidence is bound to besides the Issues: the queue and
+/// its order. `None` when the settings cannot be read just now.
+fn issue_monitor_queue_version(project_root: &Path) -> Option<String> {
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+        project_root,
+    ))
+    .ok()?;
+    Some(crate::issue_monitor_worker::working_set_queue_version(
+        &prefs,
+    ))
+}
+
+/// The queue a pass has read. One that left the work to another reader, or
+/// found the scheduler off, has read none, so the next change starts a pass.
+fn queue_version_read_by(
+    version: Option<String>,
+    pass: &Option<crate::issue_cache::MonitorWorkingSetPass>,
+) -> Option<String> {
+    pass.as_ref().and(version)
+}
+
+/// Wait for the next pass: the interval, or a queue other than the one the
+/// last pass read. `false` on shutdown.
+async fn wait_for_next_working_set_pass(
+    project_root: &Path,
+    read_version: Option<&str>,
+    shutdown: &DaemonShutdown,
+) -> bool {
+    let interval = tokio::time::sleep(ISSUE_MONITOR_WORKING_SET_INTERVAL);
+    tokio::pin!(interval);
+    let queue_wake = issue_monitor_queue_wake(project_root);
+    loop {
+        tokio::select! {
+            _ = shutdown.notified() => return false,
+            _ = &mut interval => return true,
+            _ = queue_wake.notified() => {
+                // Several changes made together need one pass.
+                tokio::select! {
+                    _ = shutdown.notified() => return false,
+                    _ = tokio::time::sleep(ISSUE_MONITOR_QUEUE_SETTLE) => {}
+                }
+                let root = project_root.to_path_buf();
+                let version =
+                    spawn_blocking_with_caller_env(move || issue_monitor_queue_version(&root))
+                        .await
+                        .ok()
+                        .flatten();
+                if version.is_some() && version.as_deref() != read_version {
+                    return true;
+                }
+            }
+        }
+    }
 }
 
 fn spawn_issue_monitor_working_set_reader(
@@ -1991,13 +2082,16 @@ fn spawn_issue_monitor_working_set_reader(
     tokio::spawn(async move {
         loop {
             let project_root = scope.project_root.clone();
+            let mut read_version = None;
             match spawn_blocking_with_caller_env(move || {
-                run_issue_monitor_working_set_pass(&project_root)
+                let version = issue_monitor_queue_version(&project_root);
+                (version, run_issue_monitor_working_set_pass(&project_root))
             })
             .await
             {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => {
+                Ok((version, Ok(pass))) => read_version = queue_version_read_by(version, &pass),
+                Ok((version, Err(error))) => {
+                    read_version = version;
                     tracing::warn!(
                         target: "gwt.issue_monitor.working_set",
                         %error,
@@ -2012,9 +2106,14 @@ fn spawn_issue_monitor_working_set_reader(
                     );
                 }
             }
-            tokio::select! {
-                _ = shutdown.notified() => break,
-                _ = tokio::time::sleep(ISSUE_MONITOR_WORKING_SET_INTERVAL) => {}
+            if !wait_for_next_working_set_pass(
+                &scope.project_root,
+                read_version.as_deref(),
+                &shutdown,
+            )
+            .await
+            {
+                break;
             }
         }
     })
@@ -2075,6 +2174,16 @@ fn run_issue_monitor_working_set_pass(
         "Issues working set pass"
     );
     Ok(Some(pass))
+}
+
+/// Run a settings transaction, which can wait seconds for the file's lock,
+/// without holding up the other connections this runtime thread serves. The
+/// single-threaded runtime of a test has no other thread to give them to.
+fn while_others_run<T>(transaction: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(transaction),
+        _ => transaction(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2325,11 +2434,13 @@ fn spawn_issue_monitor_worker(
         let mut admission_requested = false;
         let mut in_flight_admission: Option<InFlightIssueMonitorScan> = None;
         let mut effect_execution_requested = !monitor.pending_effects().is_empty();
+        let mut effect_turns = IssueMonitorEffectTurns::default();
         let mut in_flight_effect: Option<InFlightIssueMonitorEffect> = None;
         let mut effect_permit = IssueMonitorEffectPermit::new();
         let mut pending_authority_controls: Option<PendingIssueMonitorAuthorityControls> = None;
         let mut deferred_grant_result: Option<CompletedIssueMonitorEffect> = None;
         let mut control_open = true;
+        let mut grant_checks = IssueMonitorGrantChecks::new();
         // Declared after all receipt-owning worker state so unwinding changes
         // the public state to Closed before queued/pending completions drop.
         let mut control_lane_guard = IssueMonitorControlLaneGuard::new_with_authority(
@@ -2430,35 +2541,43 @@ fn spawn_issue_monitor_worker(
                     }
                     break;
                 },
-                control = control_rx.recv(), if control_open && pending_authority_controls.is_none() => {
+                control = next_issue_monitor_control(&mut control_rx, control_open, &mut grant_checks), if (control_open || !grant_checks.is_empty()) && pending_authority_controls.is_none() => {
                     #[cfg(any(test, feature = "test-gh-guard"))]
                     if let Some(observe) = &test_hooks.scan_idle_observer { observe(false); }
-                    match control {
-                        Some(request) => {
+                    let accepted = match control {
+                        NextIssueMonitorControl::Received(request) => {
                             // Issue #7758: where a control's time to ACK goes.
-                            let control_queued = request.accepted_at().elapsed();
+                            let queued = request.accepted_at().elapsed();
                             let (frame, completion) = request.into_parts();
                             let DaemonFrame::Event { payload, .. } = frame else {
                                 completion.reject(IssueMonitorControlQueueError::Rejected);
                                 continue;
                             };
-                            if let Some(control) = decode_issue_monitor_control_in_repo(payload, Some(&scope.project_root)) {
-                                if let IssueMonitorControl::MergedEvidenceReview {
-                                    dispatch, authorization_comment_id, evidence_revision, resident_pm_session, ..
-                                } = &control {
-                                    let scope = scope.clone();
-                                    let dispatch = dispatch.clone();
-                                    let comment_id = *authorization_comment_id;
-                                    let revision = evidence_revision.clone();
-                                    let pm = resident_pm_session.clone();
-                                    let verified = spawn_blocking_with_caller_env(move || {
-                                        verify_merged_evidence_grant(&scope, &dispatch, comment_id, &revision, &pm)
-                                    }).await;
-                                    if !matches!(verified, Ok(true)) {
-                                        completion.reject(IssueMonitorControlQueueError::Rejected);
-                                        continue;
-                                    }
-                                }
+                            let control = decode_issue_monitor_control_in_repo(payload, Some(&scope.project_root));
+                            if let Some(control @ IssueMonitorControl::MergedEvidenceReview { .. }) = control {
+                                // GitHub answers this one, for up to 15 seconds.
+                                // Other controls and a shutdown go on meanwhile.
+                                check_merged_evidence_grant(
+                                    &mut grant_checks,
+                                    &scope,
+                                    control,
+                                    completion,
+                                    #[cfg(test)]
+                                    test_hooks.grant_override.clone(),
+                                );
+                                continue;
+                            }
+                            Some((control, completion, queued))
+                        }
+                        NextIssueMonitorControl::Granted(control, completion) => {
+                            Some((Some(*control), completion, Duration::ZERO))
+                        }
+                        NextIssueMonitorControl::Refused => continue,
+                        NextIssueMonitorControl::Closed => None,
+                    };
+                    match accepted {
+                        Some((control, completion, control_queued)) => {
+                            if let Some(control) = control {
                                 let strict_scan = matches!(&control, IssueMonitorControl::ScanNowIfIdle);
                                 if strict_scan && (scan_requested || periodic_scan_requested || in_flight_scan.is_some()) {
                                     completion.reject(IssueMonitorControlQueueError::ScanAlreadyInFlight);
@@ -2488,6 +2607,7 @@ fn spawn_issue_monitor_worker(
                                     let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
                                     let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
                                     let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
+                                    let project_drain = matches!(&control, IssueMonitorControl::ProjectDrain);
                                     let observation_kind = control.observation_kind();
                                     let previous_policy = monitor.max_active_agents_policy();
                                     let capacity_started = Instant::now();
@@ -2517,7 +2637,7 @@ fn spawn_issue_monitor_worker(
                                         _ => None,
                                     };
                                     let apply_started = Instant::now();
-                                    let outcome = apply_or_queue_issue_monitor_control(
+                                    let outcome = while_others_run(|| apply_or_queue_issue_monitor_control(
                                         &hub,
                                         &prefs_path,
                                         &mut monitor,
@@ -2525,8 +2645,12 @@ fn spawn_issue_monitor_worker(
                                         &mut effect_permit,
                                         &mut pending_authority_controls,
                                         Some(completion),
-                                    );
+                                    ));
                                     let control_apply = apply_started.elapsed();
+                                    if let Some(owner) = native_owner.as_ref().filter(|_| project_drain) {
+                                        // The seats are asked to save now, not at the next wake.
+                                        owner.drive_agent_switch();
+                                    }
                                     if window_snapshot {
                                         if let Some(snapshot) = monitor.fresh_window_snapshot(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()) {
                                             let observed_at = snapshot.observed_at.clone();
@@ -2565,6 +2689,7 @@ fn spawn_issue_monitor_worker(
                                     );
                                     if !launch_authority_unchanged || capacity_policy_changed {
                                         revision = next_revision;
+                                        issue_monitor_queue_wake(&scope.project_root).notify_one();
                                     }
                                     if pending_authority_controls
                                         .as_ref()
@@ -2638,21 +2763,44 @@ fn spawn_issue_monitor_worker(
                     let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                     let authority_epoch_before_retry = monitor.effect_authority_epoch();
                     let retry_baseline = monitor.clone();
-                    let mut retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
+                    let retry_result = while_others_run(|| try_apply_accepted_issue_monitor_control_with_disk_migration(
                         &prefs_path,
                         &mut monitor,
                         accepted,
-                    );
-                    let mut retry_exhausted = false;
+                    ));
+                    let pending = pending_authority_controls
+                        .as_mut()
+                        .expect("authority barrier exists during retry");
+                    let recovering = pending.is_recovering();
                     if retry_result == IssueMonitorControlCommit::RetryableFailure {
-                        let pending = pending_authority_controls
-                            .as_mut()
-                            .expect("authority barrier exists during retry");
-                        pending.retry_failed(Instant::now());
-                        retry_exhausted = pending.is_terminal();
-                        if retry_exhausted {
-                            retry_result = IssueMonitorControlCommit::TerminalFailure;
+                        if recovering {
+                            pending.retry_recovery(Instant::now());
+                        } else {
+                            pending.retry_failed(Instant::now());
+                            if pending.is_terminal() {
+                                // A busy lock or a failed save proves nothing
+                                // about effect authority. Refuse this control
+                                // and keep probing, as startup does, so that
+                                // the lane reopens without a daemon restart.
+                                record_issue_monitor_control_recovery_blocked(
+                                    &prefs_path,
+                                    &mut monitor,
+                                    &pending.front_accepted().expect("pending control").control,
+                                    true,
+                                );
+                                refresh_issue_monitor_agent_status(&hub, &monitor);
+                                hub.mark_issue_monitor_control_recovery_retrying();
+                                pending.begin_recovery(Instant::now(), recovery_retry_delay);
+                                reject_queued_issue_monitor_controls(
+                                    &mut control_rx,
+                                    IssueMonitorControlQueueError::RecoveryBlocked,
+                                );
+                            }
                         }
+                    } else if recovering && retry_result != IssueMonitorControlCommit::TerminalFailure {
+                        monitor.clear_authority_recovery_blocked();
+                        refresh_issue_monitor_agent_status(&hub, &monitor);
+                        hub.resume_issue_monitor_controls();
                     }
                     match retry_result {
                         IssueMonitorControlCommit::Committed {
@@ -2734,7 +2882,7 @@ fn spawn_issue_monitor_worker(
                                 &prefs_path,
                                 &mut monitor,
                                 &pending.front_accepted().expect("pending control").control,
-                                retry_exhausted,
+                                false,
                             );
                             pending_authority_controls
                                 .as_mut()
@@ -2972,11 +3120,11 @@ fn spawn_issue_monitor_worker(
                                             gwt_github::issue_auto_claim::ClaimRenewOutcome::Renewed { .. }
                                         )));
                                 let requests_scan = settled_effect_requests_scan(&completed.outcome);
-                                let transition = try_commit_issue_monitor_effect_result(
+                                let transition = while_others_run(|| try_commit_issue_monitor_effect_result(
                                     &prefs_path,
                                     &mut monitor,
                                     completed,
-                                );
+                                ));
                                 let service_next = transition.as_ref()
                                     .is_ok_and(|settled| *settled || renewal);
                                 let settled = match transition {
@@ -3018,6 +3166,7 @@ fn spawn_issue_monitor_worker(
                 _ = wait_for_issue_monitor_deadline(effect_watchdog_deadline) => {
                     let timed_out_effect = in_flight_effect.as_ref()
                         .map(|effect| effect.effect.clone());
+                    let before = monitor.prefs();
                     if expire_issue_monitor_effect_at_watchdog(
                         &mut in_flight_effect,
                         &mut monitor,
@@ -3040,11 +3189,16 @@ fn spawn_issue_monitor_worker(
                                 },
                             );
                         }
-                        let Some(next_revision) = revision.checked_add(1) else {
-                            tracing::error!("Issues revision exhausted; stopping worker");
-                            break;
-                        };
-                        revision = next_revision;
+                        // A timeout alone changes nothing a scan has read. An
+                        // effect that times out every time must not have every
+                        // scan discarded.
+                        if monitor.prefs() != before {
+                            let Some(next_revision) = revision.checked_add(1) else {
+                                tracing::error!("Issues revision exhausted; stopping worker");
+                                break;
+                            };
+                            revision = next_revision;
+                        }
                         publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
                         // As above, the retry remains queued behind the exact
                         // still-running Attempting tuple; never overlap effects.
@@ -3112,7 +3266,7 @@ fn spawn_issue_monitor_worker(
                     } else if previous_limit != monitor.effective_max_active_agents() {
                         periodic_scan_requested |= issue_monitor_needs_periodic_scan(&monitor, &prefs_path);
                     }
-                    publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+                    publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
                 }
                 _ = working_set_wake.notified() => {
                     periodic_scan_requested = true;
@@ -3227,12 +3381,15 @@ fn spawn_issue_monitor_worker(
                 effect_execution_requested = false;
                 let current_permit = effect_permit.capture_for_project(&scope.project_root);
                 let selection_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                let effect = select_issue_monitor_effect(
-                    &prefs_path,
-                    &mut monitor,
-                    &current_permit,
-                    &selection_now,
-                );
+                let effect = while_others_run(|| {
+                    select_issue_monitor_effect_in_turn(
+                        &prefs_path,
+                        &mut monitor,
+                        &current_permit,
+                        &selection_now,
+                        &mut effect_turns,
+                    )
+                });
                 if let Some((effect, allow_submit)) = effect {
                     let authority_current = effect.authority_epoch
                         == monitor.effect_authority_epoch()
@@ -3263,6 +3420,7 @@ fn spawn_issue_monitor_worker(
                             crate::IssueMonitorEffectPayload::ReleaseClaim { .. }
                             | crate::IssueMonitorEffectPayload::RemoveQueueLabel { .. }
                             | crate::IssueMonitorEffectPayload::DisarmAutoMerge { .. } => true,
+                            crate::IssueMonitorEffectPayload::Unreadable { .. } => false,
                         };
                     let deadline = Instant::now() + operation_timeout;
                     in_flight_effect = Some(spawn_issue_monitor_effect(
@@ -3816,17 +3974,9 @@ enum IssueMonitorControl {
         issue_number: u64,
         position: usize,
     },
-    TerminalQueueAutoRefill {
-        enabled: bool,
-        limit: usize,
-    },
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
-    TierSet {
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: String,
-    },
+    EnvironmentChoice(crate::issue_monitor::ProjectEnvironmentChoice),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
     ScanNow,
@@ -4251,6 +4401,9 @@ struct PendingIssueMonitorAuthorityControls {
     controls: VecDeque<PendingIssueMonitorAuthorityControl>,
     retry_at: Option<Instant>,
     retries_attempted: u32,
+    /// Set once the accepted control has been refused. The queued entry is
+    /// then a probe that reopens the lane, retried at this growing pause.
+    recovery_delay: Option<Duration>,
 }
 
 impl PendingIssueMonitorAuthorityControls {
@@ -4271,6 +4424,7 @@ impl PendingIssueMonitorAuthorityControls {
             }]),
             retry_at: Some(Instant::now() + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY),
             retries_attempted: 0,
+            recovery_delay: None,
         }
     }
 
@@ -4286,6 +4440,7 @@ impl PendingIssueMonitorAuthorityControls {
             }]),
             retry_at: None,
             retries_attempted: 0,
+            recovery_delay: None,
         }
     }
 
@@ -4351,6 +4506,35 @@ impl PendingIssueMonitorAuthorityControls {
             .then(|| now + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY * (1 << self.retries_attempted));
     }
 
+    /// Give up on the accepted controls, but not on the lane: replace them
+    /// with a probe that changes no setting and takes the same transaction.
+    /// An authorizing barrier keeps effects denied until the probe commits.
+    fn begin_recovery(&mut self, now: Instant, delay: Duration) {
+        let authorizing = self.controls.iter().any(|entry| entry.authorizing);
+        self.reject_all(IssueMonitorControlQueueError::RecoveryBlocked);
+        self.controls
+            .push_back(PendingIssueMonitorAuthorityControl {
+                accepted: AcceptedIssueMonitorControl::new(IssueMonitorControl::ScanNow),
+                completion: None,
+                authorizing,
+            });
+        self.recovery_delay = Some(delay);
+        self.retry_at = Some(now + delay);
+    }
+
+    fn is_recovering(&self) -> bool {
+        self.recovery_delay.is_some()
+    }
+
+    fn retry_recovery(&mut self, now: Instant) {
+        let delay = self.recovery_delay.map_or(
+            ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY,
+            next_issue_monitor_authority_recovery_delay,
+        );
+        self.recovery_delay = Some(delay);
+        self.retry_at = Some(now + delay);
+    }
+
     fn terminal_failure(&mut self) {
         self.retry_at = None;
     }
@@ -4387,6 +4571,13 @@ fn close_issue_monitor_control_lane(
     if let Some(mut pending) = pending_authority_controls.take() {
         pending.reject_all(error);
     }
+    reject_queued_issue_monitor_controls(control_rx, error);
+}
+
+fn reject_queued_issue_monitor_controls(
+    control_rx: &mut mpsc::Receiver<IssueMonitorControlRequest>,
+    error: IssueMonitorControlQueueError,
+) {
     while let Ok(request) = control_rx.try_recv() {
         let (_, completion) = request.into_parts();
         completion.reject(error);
@@ -4551,7 +4742,11 @@ fn record_issue_monitor_control_recovery_blocked(
          effect_authority_epoch={epoch}; prefs={} authority_marker={}. {}",
         prefs_path.display(),
         issue_monitor_shutdown_revoke_marker_path(prefs_path).display(),
-        ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE,
+        if retry_exhausted {
+            ISSUE_MONITOR_AUTHORITY_RETRY_GUIDANCE
+        } else {
+            ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE
+        },
     ));
 }
 
@@ -4915,8 +5110,6 @@ fn apply_routine_issue_monitor_control(
         | IssueMonitorControl::ConfigSet { .. }
         | IssueMonitorControl::ProfilesSet { .. }
         | IssueMonitorControl::ProfilesPatch(_)
-        // Tier writes need their CAS result classified inside the writer transaction.
-        | IssueMonitorControl::TierSet { .. }
         | IssueMonitorControl::WaitDeclared { .. } => false,
         // SPEC-3431 FR-006: scan-only; mutating nothing is the contract.
         IssueMonitorControl::ScanNow | IssueMonitorControl::ScanNowIfIdle => true,
@@ -5059,7 +5252,9 @@ fn apply_routine_issue_monitor_control(
             changed_at,
             ..
         } => {
-            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+            if max_active_agents.is_some_and(|size| {
+                size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()
+            }) {
                 return false;
             }
             monitor.set_max_active_agents_override_with_source(
@@ -5070,7 +5265,9 @@ fn apply_routine_issue_monitor_control(
             true
         }
         IssueMonitorControl::MaxActiveAgents(max_active_agents) => {
-            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+            if max_active_agents.is_some_and(|size| {
+                size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()
+            }) {
                 return false;
             }
             monitor.set_max_active_agents_override_with_source(
@@ -5095,31 +5292,36 @@ fn apply_routine_issue_monitor_control(
         IssueMonitorControl::TerminalQueueMove {
             issue_number,
             position,
-        } => monitor.terminal_queue_move(issue_number, position, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
-        IssueMonitorControl::TerminalQueueAutoRefill { enabled, limit } => {
-            monitor.set_terminal_queue_auto_refill(enabled, limit);
-            true
-        }
+        } => monitor.terminal_queue_move(
+            issue_number,
+            position,
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        ),
         IssueMonitorControl::ExecutionEnvironments(list) => {
             monitor.set_execution_environments(list);
             true
         }
+        IssueMonitorControl::EnvironmentChoice(choice) => {
+            monitor.set_environment_choice(choice);
+            true
+        }
         IssueMonitorControl::TerminalQueueRemove(issue_numbers) => {
-            monitor.terminal_queue_remove(&issue_numbers, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
+            monitor.terminal_queue_remove(
+                &issue_numbers,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
             true
         }
         IssueMonitorControl::Launched {
             issue_number,
             window_id,
             delivery_id,
-        } => {
-            monitor.complete_active_launch_delivery_at(
-                issue_number,
-                window_id,
-                delivery_id.as_deref(),
-                Some(now),
-            )
-        }
+        } => monitor.complete_active_launch_delivery_at(
+            issue_number,
+            window_id,
+            delivery_id.as_deref(),
+            Some(now),
+        ),
         IssueMonitorControl::LaunchFailed {
             issue_number,
             message,
@@ -5285,13 +5487,27 @@ fn apply_routine_issue_monitor_control(
                 crate::IssueMonitorProviderQuotaHoldClearOutcome::Cleared { .. }
             )
         }
-        IssueMonitorControl::WindowClosedFromLaunch { window_id, source, classification } => {
-            let crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound { issue_number, .. } = source else { return false; };
-            let target = crate::IssueMonitorStopTarget {
-                issue_number, claim_id: monitor.live_claim_id(issue_number),
-                delivery_id: monitor.pending_launch_delivery_id(issue_number), window_id: Some(window_id),
+        IssueMonitorControl::WindowClosedFromLaunch {
+            window_id,
+            source,
+            classification,
+        } => {
+            let crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound {
+                issue_number,
+                ..
+            } = source
+            else {
+                return false;
             };
-            monitor.requeue_exact_window_classified_at(&target, classification, now).is_some()
+            let target = crate::IssueMonitorStopTarget {
+                issue_number,
+                claim_id: monitor.live_claim_id(issue_number),
+                delivery_id: monitor.pending_launch_delivery_id(issue_number),
+                window_id: Some(window_id),
+            };
+            monitor
+                .requeue_exact_window_classified_at(&target, classification, now)
+                .is_some()
         }
         IssueMonitorControl::WindowClosed {
             target,
@@ -5299,7 +5515,11 @@ fn apply_routine_issue_monitor_control(
             ..
         } => match target {
             Some(target) => monitor
-                .requeue_exact_window_classified_at(&target, classification.unwrap_or_default(), now)
+                .requeue_exact_window_classified_at(
+                    &target,
+                    classification.unwrap_or_default(),
+                    now,
+                )
                 .is_some(),
             // Pre-generation publishers can still be decoded for wire
             // compatibility, but a window id alone is not authority to revoke
@@ -5311,6 +5531,7 @@ fn apply_routine_issue_monitor_control(
             host,
             project_tab_ids,
         } => {
+            monitor.forget_window_snapshot_after(now);
             if let Some((pid, started)) = host {
                 monitor.record_window_snapshot_from_host(snapshot, pid, started, project_tab_ids);
             } else {
@@ -5477,9 +5698,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
     );
     let replacement_control = matches!(
         accepted.control,
-        IssueMonitorControl::ProfilesSet { .. }
-            | IssueMonitorControl::ProfilesPatch(_)
-            | IssueMonitorControl::TierSet { .. }
+        IssueMonitorControl::ProfilesSet { .. } | IssueMonitorControl::ProfilesPatch(_)
     );
     let monitor_has_exact_receipt = monitor
         .last_control_receipt()
@@ -5815,51 +6034,19 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 _ => None,
             };
             let authority_epoch_before = candidate.effect_authority_epoch();
-            applied = Some(
-                if let IssueMonitorControl::TierSet {
-                    issue_number,
-                    tier,
-                    expected_config_token,
-                } = control
-                {
-                    let mut prefs = candidate.prefs();
-                    match prefs.apply_issue_minimum_launch_tier(
-                        issue_number,
-                        tier,
-                        Some(&expected_config_token),
-                    ) {
-                        Ok(()) => {
-                            candidate.rebase_gui_observer_prefs(&prefs);
-                            Some(true)
-                        }
-                        Err(error)
-                            if error.to_string()
-                                == crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR =>
-                        {
-                            config_conflict = true;
-                            return Err(error);
-                        }
-                        Err(_) => {
-                            rejected = Some(IssueMonitorControlCommit::Rejected);
-                            return Ok(());
-                        }
-                    }
-                } else {
-                    candidate.with_control_event_context(
-                        &accepted.control_id,
-                        &accepted.processed_at,
-                        |monitor| {
-                            try_apply_issue_monitor_control(
-                                monitor,
-                                control,
-                                window_close_applied_at
-                                    .as_deref()
-                                    .unwrap_or(&accepted.processed_at),
-                            )
-                        },
+            applied = Some(candidate.with_control_event_context(
+                &accepted.control_id,
+                &accepted.processed_at,
+                |monitor| {
+                    try_apply_issue_monitor_control(
+                        monitor,
+                        control,
+                        window_close_applied_at
+                            .as_deref()
+                            .unwrap_or(&accepted.processed_at),
                     )
                 },
-            );
+            ));
             if let IssueMonitorControl::TerminalDelivered { target } = &accepted.control {
                 // Refresh on every fresh attempt: a failed transaction does not
                 // freeze the canonical source used by a later admission retry.
@@ -5879,16 +6066,23 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
             };
             if wait_declaration && applied == Some(None) {
                 // An unrecorded wait is refused, not ACKed and not a terminal
-                // failure of the control lane (Issue #5066).
+                // failure of the control lane (Issue #5066). Nothing of it
+                // stays, the subject it named included.
+                candidate = monitor.clone();
+                rebase_daemon_waits(&mut candidate, disk, live, retired)?;
+                rebase_issue_monitor_control_candidate(&mut candidate, disk, &accepted.control);
                 rejected = Some(IssueMonitorControlCommit::WaitNotLaunched);
                 return Ok(());
             }
             if applied == Some(None)
-                && matches!(&accepted.control, IssueMonitorControl::ConfigSet { .. })
-                && !issue_monitor_control_is_authorizing(&accepted.control)
+                && authority_epoch_before < ISSUE_MONITOR_AUTHORITY_EPOCH_TERMINAL_FLOOR
             {
-                // An unapplied routine setting is a rejected request, not
-                // ambiguous effect authority. Keep the control lane usable.
+                // Only an exhausted authority epoch leaves effect authority
+                // ambiguous. Any other refusal is about this request alone:
+                // drop its partial changes and keep the control lane usable.
+                candidate = monitor.clone();
+                rebase_daemon_waits(&mut candidate, disk, live, retired)?;
+                rebase_issue_monitor_control_candidate(&mut candidate, disk, &accepted.control);
                 rejected = Some(IssueMonitorControlCommit::Rejected);
                 return Ok(());
             }
@@ -6131,7 +6325,7 @@ mod profiles_patch_contract_tests {
         assert_eq!(status.last_error_source.as_deref(), Some("monitor"));
         assert_eq!(
             status.last_error.as_deref(),
-            Some("Agent Sato has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply Sato (codex).")
+            Some("Agent Sato uses codex, but this project's saved launch settings start it with claude. Ask the Project Manager to save the launch settings for Sato with codex.")
         );
 
         let repair = patch_control(
@@ -6169,6 +6363,119 @@ mod profiles_patch_contract_tests {
         }
         pending.retry_failed(now);
         assert!(pending.is_terminal());
+    }
+
+    #[test]
+    fn exhausted_control_retries_become_a_recovery_probe_that_backs_off() {
+        for (control, authorizing) in [
+            (IssueMonitorControl::Enabled(false), true),
+            (IssueMonitorControl::PriorityOrder(vec![42]), false),
+        ] {
+            let mut pending = PendingIssueMonitorAuthorityControls::after_accepted_failure(
+                AcceptedIssueMonitorControl::new(control),
+                None,
+            );
+            let now = Instant::now();
+            let mut delay = ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY;
+            pending.begin_recovery(now, delay);
+            assert!(pending.is_recovering() && !pending.is_terminal());
+            assert!(matches!(
+                pending.front_accepted().map(|accepted| &accepted.control),
+                Some(IssueMonitorControl::ScanNow)
+            ));
+            assert_eq!(pending.front_is_authorizing(), authorizing);
+            assert_eq!(pending.retry_at(), Some(now + delay));
+            for _ in 0..6 {
+                delay = next_issue_monitor_authority_recovery_delay(delay);
+                pending.retry_recovery(now);
+                assert_eq!(pending.retry_at(), Some(now + delay));
+            }
+            assert_eq!(delay, ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_CEILING);
+        }
+    }
+
+    /// Issue #3200 observation 3: a request the scheduler cannot accept is
+    /// refused on its own. It must not close the lane for every other control.
+    #[cfg(unix)]
+    #[test]
+    fn refused_requests_keep_the_control_lane_open() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let path = temp.path().join("issue-monitor.json");
+        let prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            effect_authority_epoch: 7,
+            ..initial_prefs()
+        };
+        crate::save_issue_monitor_prefs(&path, &prefs).expect("seed prefs");
+        let mut monitor =
+            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let hub = BroadcastHub::new();
+        let mut permit = IssueMonitorEffectPermit::new();
+        let mut pending = None;
+        let sha = "a".repeat(40);
+        for control in [
+            IssueMonitorControl::ReviewVerdict {
+                issue_number: 42,
+                reviewed_sha: sha.clone(),
+                verdict_raw: "PASS".into(),
+                evidence_review_token: Some("stale-token".into()),
+            },
+            IssueMonitorControl::ProfilesSet {
+                profiles: Vec::new(),
+                usage_threshold_percent: Some(0),
+            },
+            // The enabled change alone would be accepted. The unknown tool
+            // refuses the whole request, so neither part may survive.
+            IssueMonitorControl::ConfigSet {
+                expected_config_token: None,
+                allowed_labels: None,
+                enabled: Some(false),
+                autonomous_mode: None,
+                max_active_agents: Some(0),
+                max_active_auto: false,
+                auto_close_merged_issues: None,
+                launch_agent: None,
+                update_drain: None,
+            },
+        ] {
+            let label = format!("{control:?}");
+            let before = std::fs::read(&path).expect("read prefs");
+            let outcome = apply_or_queue_issue_monitor_control(
+                &hub,
+                &path,
+                &mut monitor,
+                control,
+                &mut permit,
+                &mut pending,
+                None,
+            );
+            assert_eq!(outcome, IssueMonitorControlCommit::Rejected, "{label}");
+            assert!(pending.is_none(), "{label}");
+            assert!(permit.capture().load(Ordering::Acquire), "{label}");
+            assert!(monitor.config.enabled, "{label}");
+            assert!(
+                !monitor
+                    .agent_status()
+                    .last_error
+                    .is_some_and(|error| error.contains("authority recovery is blocked")),
+                "{label}"
+            );
+            assert_eq!(std::fs::read(&path).expect("read prefs"), before, "{label}");
+        }
+        let accepted = apply_or_queue_issue_monitor_control(
+            &hub,
+            &path,
+            &mut monitor,
+            IssueMonitorControl::PriorityOrder(vec![42]),
+            &mut permit,
+            &mut pending,
+            None,
+        );
+        assert!(matches!(
+            accepted,
+            IssueMonitorControlCommit::Committed { .. }
+        ));
     }
 
     #[test]
@@ -7043,6 +7350,200 @@ fn issue_5876_committed_wait_survives_a_stale_daemon_writer() {
         restored.autonomous_wait(42).unwrap(),
         "2026-06-29T00:31:00Z",
     ));
+}
+
+/// A refused wait leaves nothing behind, neither its text nor the Session that
+/// it named.
+#[cfg(test)]
+#[test]
+fn a_refused_wait_leaves_no_session_bound() {
+    let _lock = crate::env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let _prefs_budget = pin_prefs_hang_guard();
+    let repo = tempfile::tempdir().unwrap();
+    let (_session, original, now) =
+        crate::issue_monitor_worker::tests::issue_3809_bound_activity_fixture(repo.path());
+    // The Session runs, but the monitor knows of no launch of its Issue.
+    let mut prefs = original.prefs();
+    prefs.launched_issues.clear();
+    prefs.launch_bindings.clear();
+    prefs.launched_claims.clear();
+    prefs.launch_confirmations.clear();
+    let mut monitor = test_monitor_with_prefs(Default::default(), prefs);
+    monitor.set_wait_project_root(repo.path());
+    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(repo.path());
+    crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+
+    let outcome = apply_or_queue_issue_monitor_control(
+        &BroadcastHub::new(),
+        &prefs_path,
+        &mut monitor,
+        IssueMonitorControl::WaitDeclared {
+            issue_number: 3809,
+            reason: "verification".into(),
+            resume_condition: "lease available".into(),
+            at: now,
+        },
+        &mut IssueMonitorEffectPermit::new(),
+        &mut None,
+        None,
+    );
+
+    assert_eq!(outcome, IssueMonitorControlCommit::WaitNotLaunched);
+    for prefs in [
+        monitor.prefs(),
+        crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+    ] {
+        assert!(prefs
+            .autonomous_records
+            .iter()
+            .all(|record| record.wait.is_none() && record.wait_control.is_none()));
+    }
+}
+
+/// After the clock is set back, the stored canvas carries a later stamp than
+/// every new one. It must not refuse them until the clock catches up.
+#[cfg(test)]
+#[test]
+fn a_window_snapshot_after_the_clock_was_set_back_replaces_the_later_one() {
+    let snapshot = |observed_at: &str| crate::issue_monitor::IssueMonitorWindowSnapshot {
+        project_tab_id: "tab-1".into(),
+        observed_at: observed_at.into(),
+        windows: Vec::new(),
+    };
+    let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+    for (now, observed_at, fresh) in [
+        ("2026-06-29T02:00:00Z", "2026-06-29T02:00:00Z", true),
+        // A late arrival, not a clock step: the newer canvas stays.
+        ("2026-06-29T02:00:01Z", "2026-06-29T01:59:59Z", true),
+        ("2026-06-29T01:00:00Z", "2026-06-29T01:00:00Z", true),
+    ] {
+        try_apply_issue_monitor_control(
+            &mut monitor,
+            IssueMonitorControl::WindowSnapshot {
+                snapshot: snapshot(observed_at),
+                host: None,
+                project_tab_ids: Default::default(),
+            },
+            now,
+        );
+        assert_eq!(monitor.fresh_window_snapshot(now).is_some(), fresh, "{now}");
+    }
+    assert_eq!(
+        monitor
+            .fresh_window_snapshot("2026-06-29T01:00:00Z")
+            .map(|snapshot| snapshot.observed_at.as_str()),
+        Some("2026-06-29T01:00:00Z")
+    );
+}
+
+/// GitHub may take 15 seconds to confirm the grant of a merged-evidence review.
+/// Other controls and a shutdown must not wait for it.
+#[cfg(test)]
+#[tokio::test]
+async fn a_slow_grant_check_holds_up_neither_controls_nor_the_shutdown() {
+    let _prefs_budget = pin_prefs_hang_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+    let root = temp.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    crate::pm_registry::try_register_pm(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(&root),
+        crate::pm_registry::PmRegistration {
+            session_id: "pm-session".to_string(),
+            agent_id: "codex".to_string(),
+            worktree_path: root.to_string_lossy().into_owned(),
+            created_at: None,
+            consecutive_crashes: 0,
+            next_not_before: None,
+        },
+        |_| false,
+    )
+    .unwrap();
+    let scope = RuntimeScope::new(
+        "abcdef0123456789",
+        "feedfacecafebeef",
+        root,
+        gwt_core::daemon::RuntimeTarget::Host,
+    )
+    .unwrap();
+    let hub = BroadcastHub::new();
+    let shutdown = Arc::new(DaemonShutdown::new());
+    let (checking_tx, mut checking_rx) = mpsc::unbounded_channel();
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel::<bool>();
+    let answer_rx = std::sync::Mutex::new(answer_rx);
+    let worker = spawn_issue_monitor_worker_with_lease(
+        scope,
+        hub.clone(),
+        shutdown.clone(),
+        crate::IssueMonitorConfig {
+            poll_interval_secs: 3600,
+            ..Default::default()
+        },
+        gwt_core::deadline_budget::HANG_GUARD,
+        IssueMonitorWorkerTestHooks {
+            scan_override: Some(Arc::new(Ok)),
+            admission_override: Some(Arc::new(Ok)),
+            hold_effects: true,
+            grant_override: Some(Arc::new(move || {
+                checking_tx.send(()).unwrap();
+                // Closed once the test is over: no grant.
+                answer_rx.lock().unwrap().recv().unwrap_or(false)
+            })),
+            ..Default::default()
+        },
+        None,
+    );
+    let publish = |payload| {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            hub.publish_issue_monitor_control(DaemonFrame::Event {
+                channel: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL.into(),
+                payload: crate::runtime_daemon_events::issue_monitor_payload(
+                    "control",
+                    payload,
+                    std::process::id(),
+                ),
+            })
+            .await
+        })
+    };
+    let review = || {
+        serde_json::json!({"merged_evidence_review": {
+            "resident_pm_session": "pm-session",
+            "dispatch": {
+                "issue_number": 42, "pr_number": 7, "reviewed_sha": "a".repeat(40),
+                "required_criteria": [], "diff": ""
+            },
+            "authorization_comment_id": 1,
+            "evidence_revision": "comment:1",
+        }})
+    };
+    // test-hygiene: allow-wall-clock-deadline Channels order the real driver; this timeout only bounds a broken fixture.
+    let result = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+        let first = publish(review());
+        checking_rx.recv().await.unwrap();
+        // The check has not answered, and this is acknowledged all the same.
+        publish(serde_json::json!({"scan_now": {}}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!first.is_finished());
+        answer_tx.send(false).unwrap();
+        assert!(first.await.unwrap().is_err(), "no grant, no review");
+
+        let second = publish(review());
+        checking_rx.recv().await.unwrap();
+        shutdown.request();
+        worker.await.unwrap();
+        assert!(second.await.unwrap().is_err(), "the lane closed under it");
+    })
+    .await;
+    drop(answer_tx);
+    result.unwrap();
 }
 
 #[cfg(test)]
@@ -8183,31 +8684,15 @@ fn decode_issue_monitor_control_in_repo(
                     position: usize::try_from(move_entry.get("position")?.as_u64()?).ok()?,
                 });
             }
-            if let Some(refill) = payload.get("terminal_queue_auto_refill") {
-                return Some(IssueMonitorControl::TerminalQueueAutoRefill {
-                    enabled: refill.get("enabled")?.as_bool()?,
-                    limit: usize::try_from(refill.get("limit")?.as_u64()?).ok()?,
-                });
-            }
             if let Some(list) = payload.get("execution_environments") {
                 return serde_json::from_value(list.clone())
                     .ok()
                     .map(IssueMonitorControl::ExecutionEnvironments);
             }
-            if let Some(tier) = payload.get("tier_set") {
-                let issue_number = tier.get("number")?.as_u64()?;
-                if issue_number == 0 {
-                    return None;
-                }
-                let expected_config_token = tier.get("expected_config_token")?.as_str()?;
-                if expected_config_token.trim().is_empty() {
-                    return None;
-                }
-                return Some(IssueMonitorControl::TierSet {
-                    issue_number,
-                    tier: u8::try_from(tier.get("tier")?.as_u64()?).ok()?,
-                    expected_config_token: expected_config_token.to_string(),
-                });
+            if let Some(choice) = payload.get("environment_choice") {
+                return serde_json::from_value(choice.clone())
+                    .ok()
+                    .map(IssueMonitorControl::EnvironmentChoice);
             }
             if let Some(remove) = payload.get("terminal_queue_remove") {
                 let issue_numbers = remove
@@ -8276,6 +8761,7 @@ fn spawn_issue_monitor_scan(
 ) -> tokio::task::JoinHandle<
     Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
 > {
+    // test-hygiene: allow-wall-clock-deadline Passes the production scan deadline on; no verdict reads it.
     let deadline = Instant::now() + ISSUE_MONITOR_SCAN_TIMEOUT;
     spawn_issue_monitor_scan_with_deadline(
         scope,
@@ -8320,13 +8806,17 @@ fn spawn_issue_monitor_scan_with_deadline(
         #[cfg(not(all(test, unix)))]
         let _ = test_hooks;
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
+        let _scan_time = crate::perf::path_budget::OperationTimer::start(
+            crate::perf::path_budget::ISSUE_SCAN_OPERATION,
+        );
         // Issue #4391 AC-1: once free space crosses the threshold the
         // `disk_space` warning reports, reclaim merged, idle worktrees'
         // build caches. The sweep runs on its own thread and never holds the
         // scan. Unit tests drive this worker against scratch repositories and
         // must not start a host-wide sweep on a CI runner that is low on disk.
+        // Issue #5767: the same pass hands over the tasks that completed.
         #[cfg(not(test))]
-        crate::worktree::gc::maybe_spawn(&scope.project_root);
+        crate::worktree::maintain(&scope.project_root, &monitor);
         #[cfg(any(test, feature = "test-gh-guard"))]
         if !test_hooks.working_set_reader {
             return scan_issue_monitor_from_source(
@@ -8585,23 +9075,64 @@ type ObservedExecutions = (
     String,
 );
 
+/// Why a finished scan was thrown away instead of committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanDiscard {
+    /// The driver's authority moved while the scan ran.
+    AuthorityChanged,
+    /// Another process moved the stored authority while the scan ran.
+    StoredAuthorityChanged,
+    RepositoryUnreadable,
+    WorkingSetUnavailable,
+    /// The slots or the Issues that the scan judged are different by now.
+    CandidatesChanged,
+    /// The scan needed a snapshot of the candidates and carries none.
+    SnapshotMissing,
+    /// The preferences could not be written; the driver reports that itself.
+    NotStored,
+}
+
+fn commit_issue_monitor_scan_observed(
+    project_root: &Path,
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    scanned: crate::IssueMonitorState,
+    captured_authority_epoch: u64,
+    observed: Option<ObservedExecutions>,
+) -> bool {
+    match try_commit_issue_monitor_scan(
+        project_root,
+        prefs_path,
+        monitor,
+        scanned,
+        captured_authority_epoch,
+        observed,
+    ) {
+        Ok(()) => true,
+        Err(reason) => {
+            tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
+                captured_authority_epoch, current_authority_epoch = monitor.effect_authority_epoch(),
+                ?reason, "Issues scan proposal rejected");
+            false
+        }
+    }
+}
+
 /// `observed` stands in for the commit's own read when it answers for every
 /// owner the commit asks about.
-fn commit_issue_monitor_scan_observed(
+fn try_commit_issue_monitor_scan(
     project_root: &Path,
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     mut scanned: crate::IssueMonitorState,
     captured_authority_epoch: u64,
     observed: Option<ObservedExecutions>,
-) -> bool {
+) -> Result<(), ScanDiscard> {
     let _timing = crate::issue_monitor_worker::IssueMonitorScanTiming::start("durable-commit");
     if monitor.effect_authority_epoch() != captured_authority_epoch {
-        tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
-            captured_authority_epoch, current_authority_epoch = monitor.effect_authority_epoch(),
-            reason = "authority-changed", "Issues scan proposal rejected");
-        return false;
+        return Err(ScanDiscard::AuthorityChanged);
     }
+    let candidate_pool = scanned.candidate_pool_degradation().cloned();
     scanned.merge_scan_observations_from(monitor);
     // The merge can adopt a newer canvas than the one the scan matched.
     scanned.observe_restore_candidates(project_root);
@@ -8653,8 +9184,6 @@ fn commit_issue_monitor_scan_observed(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
     );
-    let history = scanned.schedule_history_publication();
-    let mut history_guard = None;
     let transaction = try_mutate_daemon_prefs_with_wait_subjects(
         Some(project_root),
         prefs_path,
@@ -8663,14 +9192,14 @@ fn commit_issue_monitor_scan_observed(
         None,
         || {},
         |disk, live, retired| {
-            if !scanned.schedule_history_current() {
-                issue_monitor_working_set_wake(project_root).notify_one();
-                return Ok(false);
-            }
             if disk.effect_authority_epoch != captured_authority_epoch {
-                return Ok(false);
+                return Ok(Err(ScanDiscard::StoredAuthorityChanged));
             }
             rebase_daemon_waits(&mut scanned, disk, live, retired)?;
+            scanned.adopt_scanned_candidate_pool(candidate_pool);
+            scanned.set_aside_unreadable_effects(
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            );
             scanned
                 .reconcile_dead_terminal_launches(&execution_observations, &execution_observed_at);
             // A rebase can import the stale owner this scan just disproved.
@@ -8701,7 +9230,7 @@ fn commit_issue_monitor_scan_observed(
                 // Only the legacy, reader-disabled test driver has no snapshot.
                 if let Some(snapshot) = snapshot {
                     let Some((owner, repo)) = snapshot.repository.split_once('/') else {
-                        return Ok(false);
+                        return Ok(Err(ScanDiscard::RepositoryUnreadable));
                     };
                     let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
                         .unwrap_or_else(|| {
@@ -8710,7 +9239,7 @@ fn commit_issue_monitor_scan_observed(
                     let Some(set) =
                         crate::issue_cache::load_monitor_working_set(&root, &snapshot.repository)
                     else {
-                        return Ok(false);
+                        return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
                     let targets =
@@ -8729,10 +9258,10 @@ fn commit_issue_monitor_scan_observed(
                         .iter()
                         .any(|n| !snapshot.current_for(&set, disk, *n, now))
                     {
-                        return Ok(false);
+                        return Ok(Err(ScanDiscard::CandidatesChanged));
                     }
                 } else if scanned.candidate_snapshot_required {
-                    return Ok(false);
+                    return Ok(Err(ScanDiscard::SnapshotMissing));
                 }
             }
             for effect in proposed_effects.iter().cloned() {
@@ -8747,6 +9276,8 @@ fn commit_issue_monitor_scan_observed(
                         let (available, candidates) =
                             scanned.claim_probe_plan(scanned.effective_max_active_agents());
                         if available == 0 || !candidates.contains(issue_number) {
+                            tracing::info!(target: "gwt.issue_monitor.scan", issue_number, available,
+                                "Issues scan proposal kept without this claim: no slot or not a candidate any more");
                             continue;
                         }
                     }
@@ -8759,34 +9290,32 @@ fn commit_issue_monitor_scan_observed(
             scanned.expire_stale_unbound_launches(
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
-            let proposal = scanned.prefs();
-            // The prefs writer persists *after* this closure returns. Keep the
-            // same guard that checked the revision until that write finishes.
-            if let Some(publication) = &history {
-                let Some(guard) = publication.try_guard() else {
-                    issue_monitor_working_set_wake(project_root).notify_one();
-                    return Ok(false);
-                };
-                history_guard = Some(guard);
+            // Also after rebase: the committed park is a newer decision than
+            // anything a scan proposes, so only this transaction may end it.
+            let restarted = scanned.restart_switch_halted_reviews(
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            );
+            if !restarted.is_empty() {
+                tracing::info!(issues = ?restarted, "restarting reviews halted by the switch");
             }
+            let proposal = scanned.prefs();
             *disk = proposal;
-            Ok(true)
+            Ok(Ok(()))
         },
     );
-    drop(history_guard);
     match transaction {
-        Ok((committed, true)) => {
+        Ok((committed, Ok(()))) => {
             scanned.clear_registered_profile_error_if_valid(&committed);
             *monitor = scanned;
-            true
+            Ok(())
         }
-        Ok((committed, false)) => {
+        Ok((committed, Err(reason))) => {
             // The scan was correctly rejected, but the daemon must not keep
             // retrying from the obsolete generation forever. Adopt the latest
             // committed authority/config/journal while discarding every
             // proposal produced by the stale scan.
             monitor.rebase_daemon_driver_prefs(&committed);
-            false
+            Err(reason)
         }
         Err(error) => {
             if record_issue_monitor_profile_error(prefs_path, monitor, &error).is_none() {
@@ -8796,7 +9325,7 @@ fn commit_issue_monitor_scan_observed(
                     "Issues scan proposal commit failed"
                 );
             }
-            false
+            Err(ScanDiscard::NotStored)
         }
     }
 }
@@ -8918,11 +9447,23 @@ fn fence_next_issue_monitor_effect(
     )
 }
 
+#[cfg(all(test, unix))]
 fn fence_next_issue_monitor_effect_with_permit(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
+) -> Option<crate::PendingIssueMonitorEffect> {
+    let turns = IssueMonitorEffectTurns::default();
+    fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &turns)
+}
+
+fn fence_next_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &IssueMonitorEffectTurns,
 ) -> Option<crate::PendingIssueMonitorEffect> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
@@ -8947,14 +9488,15 @@ fn fence_next_issue_monitor_effect_with_permit(
                     effect.state == crate::IssueMonitorEffectState::Prepared
                         && issue_monitor_effect_permitted(effect, permit)
                         && candidate.effect_attempt_is_ready(effect, now)
+                        && IssueMonitorEffectTurns::may_go(effect, candidate.pending_effects())
                 })
-                .min_by_key(|effect| issue_monitor_effect_priority(effect))
+                .min_by_key(|effect| turns.order(effect))
                 .cloned();
             let Some(effect) = effect else {
                 return Ok(());
             };
             let key = effect.attempt_key();
-            if candidate.mark_pending_effect_attempting(&key) {
+            if candidate.mark_pending_effect_attempting_at(&key, Some(now)) {
                 fenced = candidate
                     .pending_effects()
                     .iter()
@@ -9127,6 +9669,50 @@ fn issue_monitor_effect_priority(effect: &crate::PendingIssueMonitorEffect) -> u
     }
 }
 
+/// How often an effect may be served ahead of the others without settling.
+const ISSUE_MONITOR_EFFECT_PRIORITY_TURNS: u32 = 3;
+
+/// Turns given to each pending effect in this daemon. One effect runs at a
+/// time and an unsettled one waits for the next scan, so without this a
+/// cleanup that can never settle (its Issue was deleted or moved) takes every
+/// turn and no claim is ever acquired.
+#[derive(Debug, Default)]
+struct IssueMonitorEffectTurns(std::collections::HashMap<String, u32>);
+
+impl IssueMonitorEffectTurns {
+    /// Service order. An effect that used up its turns yields to the others
+    /// and is retried when none of them is ready.
+    fn order(&self, effect: &crate::PendingIssueMonitorEffect) -> (u8, u32) {
+        match self.0.get(&effect.effect_id).copied().unwrap_or(0) {
+            turns if turns >= ISSUE_MONITOR_EFFECT_PRIORITY_TURNS => (u8::MAX, turns),
+            _ => (issue_monitor_effect_priority(effect), 0),
+        }
+    }
+
+    /// Yielding is between Issues. A grant never overtakes the cleanup of its
+    /// own Issue: re-arming a PR before it is disarmed would lose the disarm.
+    fn may_go(
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) -> bool {
+        issue_monitor_effect_is_safety(effect)
+            || !pending.iter().any(|other| {
+                issue_monitor_effect_is_safety(other)
+                    && other.payload.issue_number() == effect.payload.issue_number()
+            })
+    }
+
+    fn record(
+        &mut self,
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) {
+        self.0
+            .retain(|id, _| pending.iter().any(|effect| effect.effect_id == *id));
+        *self.0.entry(effect.effect_id.clone()).or_default() += 1;
+    }
+}
+
 fn issue_monitor_effect_permitted(
     effect: &crate::PendingIssueMonitorEffect,
     permit: &IssueMonitorEffectPermitToken,
@@ -9198,13 +9784,58 @@ fn log_claim_project_policy_holds(monitor: &crate::IssueMonitorState) {
     }
 }
 
+/// A recovered claim whose Issue no scan has listed yet waits without another
+/// sign of it. Log each wait once.
+fn log_claims_awaiting_inbox(monitor: &crate::IssueMonitorState) {
+    static LOGGED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::collections::BTreeSet<u64>>>,
+    > = std::sync::OnceLock::new();
+    let Some(root) = monitor.wait_project_root() else {
+        return;
+    };
+    let waiting = claims_awaiting_inbox(monitor);
+    let mut logged = LOGGED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = logged.insert(root.to_path_buf(), waiting.clone());
+    for issue_number in waiting.difference(&before.unwrap_or_default()) {
+        tracing::warn!(
+            issue_number,
+            "Issues claim is waiting for a scan to list its Issue"
+        );
+    }
+}
+
+fn claims_awaiting_inbox(monitor: &crate::IssueMonitorState) -> std::collections::BTreeSet<u64> {
+    monitor
+        .pending_effects()
+        .iter()
+        .filter(|effect| monitor.claim_awaits_inbox_row(effect))
+        .map(|effect| effect.payload.issue_number())
+        .collect()
+}
+
+#[cfg(all(test, unix))]
 fn select_issue_monitor_effect(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
 ) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
+    let mut turns = IssueMonitorEffectTurns::default();
+    select_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &mut turns)
+}
+
+fn select_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &mut IssueMonitorEffectTurns,
+) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
     log_claim_project_policy_holds(monitor);
+    log_claims_awaiting_inbox(monitor);
     let effect = monitor
         .pending_effects()
         .iter()
@@ -9219,15 +9850,16 @@ fn select_issue_monitor_effect(
                     )
                     && !issue_monitor_project_submission_permitted(effect, permit))
                 && monitor.effect_attempt_is_ready(effect, now)
+                && IssueMonitorEffectTurns::may_go(effect, monitor.pending_effects())
         })
         .min_by_key(|effect| {
             (
-                issue_monitor_effect_priority(effect),
+                turns.order(effect),
                 effect.state != crate::IssueMonitorEffectState::Attempting,
             )
         })
         .cloned()?;
-    if effect.state == crate::IssueMonitorEffectState::Attempting {
+    let selected = if effect.state == crate::IssueMonitorEffectState::Attempting {
         // These operations read back their stable claim/settlement identity
         // before writing. Other uncertain effects retain read-only recovery.
         let allow_submit = matches!(
@@ -9237,9 +9869,13 @@ fn select_issue_monitor_effect(
         ) && issue_monitor_project_submission_permitted(&effect, permit);
         Some((effect, allow_submit))
     } else {
-        fence_next_issue_monitor_effect_with_permit(prefs_path, monitor, permit, now)
+        fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, turns)
             .map(|effect| (effect, true))
+    };
+    if let Some((effect, _)) = &selected {
+        turns.record(effect, monitor.pending_effects());
     }
+    selected
 }
 
 fn expire_issue_monitor_effect_at_watchdog(
@@ -9295,6 +9931,7 @@ fn spawn_issue_monitor_effect(
             gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
         ) {
             let _ = fs::write(started, b"started");
+            // test-hygiene: allow-wall-clock-deadline The effect's own production deadline ends a hold the test never releases.
             while !Path::new(&release).exists() && Instant::now() < deadline {
                 // test-hygiene: allow-short-duration Polling interval while the test holds the effect; the release file decides.
                 std::thread::sleep(Duration::from_millis(5));
@@ -9358,12 +9995,15 @@ fn execute_issue_monitor_effect(
 ) -> IssueMonitorEffectOutcome {
     use gwt_github::client::OwnerMutationError;
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     use gwt_github::IssueNumber;
 
     match &effect.payload {
+        crate::IssueMonitorEffectPayload::Unreadable { .. } => {
+            IssueMonitorEffectOutcome::VolatileDenied
+        }
         crate::IssueMonitorEffectPayload::RerunFailedCi { target, .. } => {
             IssueMonitorEffectOutcome::CiRerun(crate::issue_monitor_ci::execute_ci_rerun(
                 &scope.project_root,
@@ -9400,6 +10040,7 @@ fn execute_issue_monitor_effect(
             heartbeat_at,
             expires_at,
             launched_work_id,
+            bundle,
         } => {
             let client = issue_monitor_http_client(scope);
             if !authority_current {
@@ -9431,10 +10072,11 @@ fn execute_issue_monitor_effect(
                         launched_work_id: launched_work_id.clone(),
                     };
                     if allow_submit {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             &client,
                             IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             execution_now,
                         )
                     } else {
@@ -9607,6 +10249,22 @@ fn execute_merged_issue_settlement<
     else {
         unreachable!("settlement executor requires a settlement effect")
     };
+    if matches!(action, crate::MergedIssueSettlementAction::Close { .. }) {
+        let slug = format!("{}/{}", repository.owner(), repository.name());
+        crate::issue_monitor_settlement::prove_certified_at_merge(
+            client,
+            &scope.project_root,
+            *issue_number,
+            |pr_number, reviewed_sha| {
+                crate::issue_monitor_review::merged_required_ci_passed(
+                    &scope.project_root,
+                    &slug,
+                    pr_number,
+                    reviewed_sha,
+                )
+            },
+        )?;
+    }
     crate::issue_monitor_settlement::settle_merged_issue(
         client,
         repository,
@@ -9654,6 +10312,81 @@ fn claim_ttl_secs(heartbeat_at: &str, expires_at: &str) -> u64 {
 
 fn issue_monitor_http_client(scope: &RuntimeScope) -> Result<HttpIssueClient, String> {
     issue_monitor_http_client_with_repository(scope).map(|(client, _)| client)
+}
+
+/// Merged-evidence reviews whose grant GitHub is still being asked about. A
+/// check answers with the control once the grant holds, and with nothing after
+/// it refused the control itself.
+type IssueMonitorGrantChecks =
+    tokio::task::JoinSet<Option<(Box<IssueMonitorControl>, IssueMonitorControlCompletion)>>;
+
+enum NextIssueMonitorControl {
+    Received(IssueMonitorControlRequest),
+    Granted(Box<IssueMonitorControl>, IssueMonitorControlCompletion),
+    Refused,
+    Closed,
+}
+
+/// Call it only with the lane open or a check running. Safe to cancel.
+async fn next_issue_monitor_control(
+    control_rx: &mut mpsc::Receiver<IssueMonitorControlRequest>,
+    control_open: bool,
+    checks: &mut IssueMonitorGrantChecks,
+) -> NextIssueMonitorControl {
+    tokio::select! {
+        biased;
+        Some(checked) = checks.join_next(), if !checks.is_empty() => match checked {
+            Ok(Some((control, completion))) => NextIssueMonitorControl::Granted(control, completion),
+            Ok(None) => NextIssueMonitorControl::Refused,
+            Err(error) => {
+                tracing::warn!(%error, "merged evidence grant check failed");
+                NextIssueMonitorControl::Refused
+            }
+        },
+        received = control_rx.recv(), if control_open => {
+            received.map_or(NextIssueMonitorControl::Closed, NextIssueMonitorControl::Received)
+        }
+    }
+}
+
+fn check_merged_evidence_grant(
+    checks: &mut IssueMonitorGrantChecks,
+    scope: &RuntimeScope,
+    control: IssueMonitorControl,
+    completion: IssueMonitorControlCompletion,
+    #[cfg(test)] grant_override: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) {
+    let IssueMonitorControl::MergedEvidenceReview {
+        dispatch,
+        authorization_comment_id,
+        evidence_revision,
+        resident_pm_session,
+        ..
+    } = &control
+    else {
+        completion.reject(IssueMonitorControlQueueError::Rejected);
+        return;
+    };
+    let scope = scope.clone();
+    let dispatch = dispatch.clone();
+    let comment_id = *authorization_comment_id;
+    let revision = evidence_revision.clone();
+    let pm = resident_pm_session.clone();
+    // Started here, on the caller's thread, for the caller's environment.
+    let verified = spawn_blocking_with_caller_env(move || {
+        #[cfg(test)]
+        if let Some(verify) = grant_override {
+            return verify();
+        }
+        verify_merged_evidence_grant(&scope, &dispatch, comment_id, &revision, &pm)
+    });
+    checks.spawn(async move {
+        if matches!(verified.await, Ok(true)) {
+            return Some((Box::new(control), completion));
+        }
+        completion.reject(IssueMonitorControlQueueError::Rejected);
+        None
+    });
 }
 
 fn verify_merged_evidence_grant(
@@ -10050,13 +10783,15 @@ fn try_commit_issue_monitor_effect_result(
                     }
                     if current_authority {
                         // Issue #3944 AC-3: a moved HEAD is re-reviewed by the
-                        // next attempt (the gate's own remediation), never parked.
+                        // next attempt of the same member. The work itself did
+                        // not fail, so nothing goes to the PM (Issue #8526).
                         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                        candidate.record_autonomous_failure(
+                        candidate.record_classified_autonomous_failure(
                             *issue_number,
                             format!(
                                 "auto-merge authority rejected: reviewed HEAD {expected}, current HEAD {actual} — re-review"
                             ),
+                            crate::IssueMonitorFailureClass::Unknown,
                             &now,
                         );
                     }
@@ -10071,11 +10806,12 @@ fn try_commit_issue_monitor_effect_result(
                     let _ = candidate.complete_pending_effect(&key);
                     if current_authority {
                         // Issue #3944 AC-3: an authority mismatch while arming
-                        // is mechanical — retry through the ladder, never park.
+                        // is mechanical — the same member retries.
                         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                        candidate.record_autonomous_failure(
+                        candidate.record_classified_autonomous_failure(
                             *issue_number,
                             format!("auto-merge arm authority mismatch: {reason}"),
+                            crate::IssueMonitorFailureClass::Unknown,
                             &now,
                         );
                     }
@@ -10307,6 +11043,12 @@ fn scan_issue_monitor_from_source(
         || crate::issue_monitor_worker::github_remote_owner_and_repo(&scope.project_root),
     )?;
     monitor.set_source_repository(Some((&owner, &repo)));
+    crate::issue_monitor_worker::refresh_start_gate_for_scan(
+        &mut monitor,
+        &scope.project_root,
+        &owner,
+        &repo,
+    );
     timing.next("candidate-load");
     // Issue #8651 (FR-8651-1): every stage before launch preparation shares the
     // scan deadline minus the launch reserve.
@@ -10320,6 +11062,13 @@ fn scan_issue_monitor_from_source(
             &monitor,
         )
     });
+    if snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.deferred.is_some())
+    {
+        // Another process can change the queue without a control.
+        issue_monitor_queue_wake(&scope.project_root).notify_one();
+    }
     monitor.candidate_snapshot_required = reader_enabled;
     monitor.candidate_snapshot = snapshot.clone();
     let mut loaded = if let Some(snapshot) = &snapshot {
@@ -10452,7 +11201,10 @@ fn scan_issue_monitor_from_source(
         );
         // FR-8651-3: only a candidate whose current live revision is the one
         // the previous reconciliation already applied may be claimed.
-        crate::issue_monitor_worker::revision_confirmed_candidates(&monitor, &loaded)
+        match &snapshot {
+            Some(snapshot) => snapshot.confirmed_as_reconciled(&monitor),
+            None => crate::issue_monitor_worker::revision_confirmed_candidates(&monitor, &loaded),
+        }
     } else {
         monitor = reconciled;
         loaded = reconciled_loaded;
@@ -10619,7 +11371,7 @@ fn scan_issue_monitor_from_source(
         timing.next("branch-prune");
         let prune = crate::issue_monitor_worker::prune_delivered_work_branches(
             &scope.project_root,
-            gwt_git::pr_status::SETTLEMENT_BASE_BRANCH,
+            &gwt_git::integration_base_branch(&scope.project_root),
             &merge_reconciliation,
         );
         for line in prune.log_lines() {
@@ -10650,11 +11402,7 @@ fn scan_issue_monitor_from_source(
                 format!("Issue #{number}: waiting for current working-set evidence"),
             );
         }
-        if !reconciliation_discarded
-            && monitor.config.enabled
-            && gui_connected
-            && monitor.has_launch_profile()
-        {
+        if monitor.config.enabled && gui_connected && monitor.has_launch_profile() {
             let active_cap = monitor.effective_max_active_agents();
             let completion =
                 |number| -> Result<_, crate::issue_monitor_worker::IssueMonitorScanFailure> {
@@ -10671,7 +11419,11 @@ fn scan_issue_monitor_from_source(
                 &monitor_owner,
                 &now,
                 active_cap,
-                Some(&snapshot.confirmed),
+                Some(if reconciliation_discarded {
+                    &confirmed_previous_candidates
+                } else {
+                    &snapshot.confirmed
+                }),
                 completion,
             )?;
         }
@@ -10920,6 +11672,26 @@ fn publish_issue_monitor_payloads(
     monitor: &mut crate::IssueMonitorState,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
 ) {
+    publish_issue_monitor_state(hub, monitor, project_store, false);
+}
+
+/// The five-second publication, which follows no change of its own. A status
+/// that says nothing new goes out as the short observation the GUI retries PM
+/// delivery on (Issue #8121).
+fn publish_issue_monitor_tick(
+    hub: &BroadcastHub,
+    monitor: &mut crate::IssueMonitorState,
+    project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+) {
+    publish_issue_monitor_state(hub, monitor, project_store, true);
+}
+
+fn publish_issue_monitor_state(
+    hub: &BroadcastHub,
+    monitor: &mut crate::IssueMonitorState,
+    project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+    periodic: bool,
+) {
     if !monitor.allows_delivery_publication() {
         publish_issue_monitor_read_only_payloads(hub, monitor, project_store);
         return;
@@ -10933,6 +11705,7 @@ fn publish_issue_monitor_payloads(
         hub,
         crate::issue_monitor_worker::issue_monitor_daemon_payloads(monitor, monitor.gui_connected),
         project_store,
+        periodic,
     );
 }
 
@@ -10946,6 +11719,7 @@ fn publish_issue_monitor_read_only_payloads(
         hub,
         crate::issue_monitor_worker::issue_monitor_read_only_daemon_payloads(monitor),
         project_store,
+        false,
     );
 }
 
@@ -10978,6 +11752,7 @@ fn publish_issue_monitor_daemon_payloads(
     hub: &BroadcastHub,
     payloads: Vec<crate::issue_monitor_worker::IssueMonitorDaemonPayload>,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+    periodic: bool,
 ) {
     // Agent and WebSocket readers share the publication's host observation.
     let verification_capacity = hub
@@ -10990,6 +11765,10 @@ fn publish_issue_monitor_daemon_payloads(
         if payload.event == "status" {
             if let Some(capacity) = &verification_capacity {
                 payload.payload["verification_capacity"] = capacity.clone();
+            }
+            if !hub.issue_monitor_status_is_due(&payload.payload, periodic) {
+                payload.event = "status_unchanged".to_string();
+                payload.payload = serde_json::json!({});
             }
         }
         let launch = (payload.event == "launch_request").then(|| {
@@ -13060,6 +13839,123 @@ mod scan_failure_contract_tests {
         assert_eq!(std::fs::read(&machine_path).unwrap(), settings_before);
     }
 
+    /// A busy settings lock outlasts every quick retry of one control. The
+    /// worker refuses that control, reports it, and accepts controls again by
+    /// itself once the lock is free.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::await_holding_lock)]
+    fn exhausted_control_retries_reopen_the_lane_without_a_daemon_restart() {
+        use std::sync::Arc;
+
+        use gwt_core::daemon::{DaemonFrame, RuntimeScope, RuntimeTarget};
+        use gwt_core::deadline_budget::HANG_GUARD;
+        use gwt_core::test_support::ScopedGwtHome;
+
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+        crate::save_issue_monitor_prefs(
+            &prefs_path,
+            &crate::IssueMonitorPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let control = |body: serde_json::Value| DaemonFrame::Event {
+            channel: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL.into(),
+            payload: crate::runtime_daemon_events::issue_monitor_payload(
+                "control",
+                body,
+                std::process::id(),
+            ),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let hub = super::BroadcastHub::new();
+            let shutdown = Arc::new(super::DaemonShutdown::new());
+            let worker = super::spawn_issue_monitor_worker_with_lease(
+                scope,
+                hub.clone(),
+                shutdown.clone(),
+                crate::IssueMonitorConfig::default(),
+                HANG_GUARD,
+                super::IssueMonitorWorkerTestHooks {
+                    scan_override: Some(Arc::new(|mut monitor| {
+                        crate::scan_issue_monitor_candidates(
+                            &mut monitor,
+                            &[],
+                            "2026-11-06T00:00:00Z",
+                        );
+                        Ok(monitor)
+                    })),
+                    hold_effects: true,
+                    recovery_retry_delay: Some(std::time::Duration::from_millis(100)),
+                    ..Default::default()
+                },
+                None,
+            );
+            assert!(hub.wait_for_issue_monitor_control_ready().await);
+            let retry_budget =
+                super::ScopedIssueMonitorPrefsTimeout::set(std::time::Duration::from_millis(100));
+            let durable_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                std::time::Duration::from_millis(100),
+            );
+            let prefs_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
+                &prefs_path.with_extension("lock"),
+                "test project prefs holder",
+            )
+            .unwrap();
+            let refused = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"heartbeat": {
+                    "issue_number": 5390, "at": "2026-11-06T00:00:01Z"
+                }})))
+                .await;
+            let blocked = hub.issue_monitor_status();
+            let while_blocked = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"scan_now": true})))
+                .await;
+            drop(prefs_lock);
+            drop((retry_budget, durable_budget));
+            let ready = hub.wait_for_issue_monitor_control_ready().await;
+            let recovered = hub.issue_monitor_status();
+            let accepted = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"scan_now": true})))
+                .await;
+            shutdown.request();
+            worker.await.expect("worker exits cleanly");
+
+            assert_eq!(
+                refused,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked)
+            );
+            assert!(blocked.expect("blocked status")["last_error"]
+                .as_str()
+                .is_some_and(|error| error.contains("retry limit exhausted")
+                    && error.contains("retries automatically")));
+            assert_eq!(
+                while_blocked,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked)
+            );
+            assert!(ready, "the lane reopens without a restart");
+            assert!(!recovered.expect("recovered status")["last_error"]
+                .as_str()
+                .is_some_and(|error| error.contains("authority recovery is blocked")));
+            assert_eq!(accepted, Ok(()));
+        });
+    }
+
     #[test]
     #[allow(clippy::await_holding_lock)]
     fn unchanged_failed_control_retries_preserve_the_scan_revision() {
@@ -14927,6 +15823,7 @@ exit 0
         timeout: Duration,
         predicate: impl Fn(&crate::IssueMonitorStatusView) -> bool,
     ) -> Option<crate::IssueMonitorStatusView> {
+        // test-hygiene: allow-wall-clock-deadline Every caller passes the hang guard; the status decides.
         tokio::time::timeout(timeout, async {
             loop {
                 let frame = match receiver.recv().await {
@@ -14988,6 +15885,35 @@ exit 0
         let mut late = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
         super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
         assert_eq!(events(&mut late), ["status", "inbox"]);
+    }
+
+    /// Issue #8121: the five-second tick of a monitor at rest sends the short
+    /// observation instead of the whole status, which a change still sends.
+    #[tokio::test]
+    async fn a_tick_at_rest_publishes_the_status_only_when_it_changes() {
+        let project = TempDir::new().expect("project tempdir");
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
+            .expect("worker scope");
+        let project_store =
+            crate::runtime_daemon_events::ProjectStoreIdentity::from_runtime_scope(&scope);
+        let hub = BroadcastHub::new();
+        let mut receiver = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+        let mut events = || {
+            let mut events = Vec::new();
+            while let Ok(DaemonFrame::Event { payload, .. }) = receiver.try_recv() {
+                events.push(payload["event"].as_str().unwrap_or_default().to_owned());
+            }
+            events
+        };
+
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        assert_eq!(events(), ["status", "inbox", "status_unchanged"]);
+
+        monitor.record_scan_error("2026-09-10T00:00:00Z", "scan failed");
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        assert_eq!(events(), ["status"]);
     }
 
     /// Issue #3921: the retry barrier publishes faster than a waiting test
@@ -17522,6 +18448,7 @@ exit 0
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let base = crate::IssueMonitorPrefs {
@@ -17551,11 +18478,15 @@ exit 0
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -17616,7 +18547,7 @@ exit 0
             4,
             5,
             base.effect_authority_epoch,
-            Instant::now() + Duration::from_secs(1),
+            gwt_core::test_support::hang_deadline(),
         ));
         assert_eq!(
             crate::load_issue_monitor_prefs(&prefs_path)
@@ -17643,6 +18574,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -17672,11 +18604,15 @@ exit 0
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -17734,6 +18670,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -18031,7 +18968,7 @@ exit 0
     }
 
     #[test]
-    fn termination_control_keeps_infrastructure_out_of_tier_input() {
+    fn termination_control_keeps_infrastructure_out_of_agent_failures() {
         let mut monitor = test_monitor_with_prefs(
             crate::IssueMonitorConfig::default(),
             crate::IssueMonitorPrefs {
@@ -19222,148 +20159,25 @@ exit 0
         );
     }
 
-    // SPEC-3431 T-021 (FR-006): `scan_now` asks the driver for one immediate
-    // scan and nothing else. It carries no authority (it changes no config),
-    // and it must leave every piece of monitor state untouched — the launch
-    // itself still goes through the ordinary claim/slot path on that scan.
-    #[test]
-    fn issue_monitor_tier_control_commits_once_and_rejects_stale_writes() {
-        let _prefs_budget = pin_prefs_hang_guard();
-        let temp = TempDir::new().expect("tempdir");
-        let prefs_path = temp.path().join("issue-monitor.json");
-        let profile: crate::IssueMonitorLaunchProfile =
-            serde_json::from_value(serde_json::json!({"agent_id": "codex"})).expect("profile");
-        let prefs = crate::IssueMonitorPrefs {
-            launch_auto: true,
-            launch_tiers: vec![vec![profile.clone()], vec![profile]],
-            ..Default::default()
-        };
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed tiers");
-        let control = || {
-            decode_issue_monitor_control_for_test(
-                crate::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    serde_json::json!({"tier_set": {
-                        "number": 4499, "tier": 1,
-                        "expected_config_token": prefs.config_token()
-                    }}),
-                    std::process::id() + 1,
-                ),
-            )
-            .expect("per-Issue tier control decodes")
-        };
-        let mut monitor =
-            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-        let mut permit = super::IssueMonitorEffectPermit::new();
-        let mut pending = None;
-        let hub = BroadcastHub::new();
-        let outcome = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            control(),
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert!(outcome.should_scan());
-        let committed = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        assert_eq!(
-            committed.effect_authority_epoch,
-            prefs.effect_authority_epoch + 1
-        );
-        assert_eq!(committed.tier_overrides.get(&4499), Some(&1));
-        assert_eq!(committed, monitor.prefs());
-        let receipt = committed.last_control_receipt.as_ref().unwrap();
-        let mut recovered =
-            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-        let replay = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
-            &prefs_path,
-            &mut recovered,
-            &mut super::AcceptedIssueMonitorControl {
-                terminal_delivery_outcome: None,
-                wait_subject: None,
-                control_id: receipt.control_id.clone(),
-                processed_at: "2026-10-25T00:00:00Z".into(),
-                control: control(),
-            },
-        );
-        assert!(replay.should_scan());
-        assert_eq!(
-            recovered.prefs(),
-            committed,
-            "receipt replay must not advance authority twice"
-        );
-        let (latest, ()) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            prefs.launch_tiers[1][0].model = Some("changed-configured-model".to_string());
-            Ok(())
-        })
-        .unwrap();
-        assert_ne!(latest.config_token(), prefs.config_token());
-        let stale = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            control(),
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert_eq!(stale, super::IssueMonitorControlCommit::ConfigConflict);
-        assert!(
-            pending.is_none(),
-            "a stale write must leave the control lane open"
-        );
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
-            latest
-        );
-        let out_of_range = decode_issue_monitor_control_for_test(
-            crate::runtime_daemon_events::issue_monitor_payload(
-                "control",
-                serde_json::json!({"tier_set": {
-                    "number":4499,"tier":2,"expected_config_token":latest.config_token()
-                }}),
-                std::process::id() + 1,
-            ),
-        )
-        .unwrap();
-        let rejected = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            out_of_range,
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert_eq!(rejected, super::IssueMonitorControlCommit::Rejected);
-        assert!(
-            pending.is_none(),
-            "invalid tier must leave the control lane open"
-        );
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
-            latest
-        );
-    }
-
     #[test]
     fn kanban_queue_controls_decode() {
-        for payload in [
-            serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}),
-            serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}),
-        ] {
-            assert!(
-                decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    payload,
-                    std::process::id() + 1,
-                ))
+        let decoded = |payload| {
+            decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
+                "control",
+                payload,
+                std::process::id() + 1,
+            ))
+        };
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}))
                 .is_some(),
-                "Kanban control reaches daemon"
-            );
-        }
+            "Kanban control reaches daemon"
+        );
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
+                .is_none(),
+            "an earlier window cannot turn the removed refill on"
+        );
     }
 
     #[test]
@@ -20616,9 +21430,13 @@ exit 0
 
     #[test]
     fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
+        // The verdict is what survives the fence, not how fast the prefs write ran.
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The claim is what the scan commits, not how fast the disk saves it.
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create gwt home");
@@ -20730,6 +21548,7 @@ exit 0
             MonitorWorkingSetScope,
         };
         use crate::issue_monitor_worker::CandidateSnapshot;
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -20827,11 +21646,23 @@ exit 0
         // A lost snapshot must fail closed even in the reader-enabled test driver.
         for mut missing in old.clone() {
             missing.candidate_snapshot = None;
-            assert!(!super::commit_issue_monitor_scan_if_current(
-                &repo, &path, &mut live, missing, epoch
-            ));
+            assert_eq!(
+                super::try_commit_issue_monitor_scan(&repo, &path, &mut live, missing, epoch, None),
+                Err(super::ScanDiscard::SnapshotMissing)
+            );
             assert!(numbers(&live).is_empty());
         }
+        assert_eq!(
+            super::try_commit_issue_monitor_scan(
+                &repo,
+                &path,
+                &mut live.clone(),
+                old[0].clone(),
+                epoch + 1,
+                None
+            ),
+            Err(super::ScanDiscard::AuthorityChanged)
+        );
         // Reconfirming the same hold leaves the second row admissible.
         publish_test_set(&root, &mut set);
         for reverse in [false, true] {
@@ -20858,9 +21689,10 @@ exit 0
             .hold = None;
         publish_test_set(&root, &mut set);
         for scan in old {
-            assert!(!super::commit_issue_monitor_scan_if_current(
-                &repo, &path, &mut live, scan, epoch
-            ));
+            assert_eq!(
+                super::try_commit_issue_monitor_scan(&repo, &path, &mut live, scan, epoch, None),
+                Err(super::ScanDiscard::CandidatesChanged)
+            );
             assert!(numbers(&live).is_empty());
         }
         for independent_first in [false, true] {
@@ -21034,9 +21866,13 @@ exit 0
                 "test working-set reader",
             )
             .unwrap();
+            let contended =
+                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass");
+            assert_eq!(contended, None);
             assert_eq!(
-                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass"),
-                None
+                super::queue_version_read_by(Some("queue".into()), &contended),
+                None,
+                "the queue is still to be read"
             );
             assert!(!calls.exists(), "a held pass is left to its reader");
         }
@@ -21045,6 +21881,10 @@ exit 0
             .expect("working-set pass")
             .expect("the pass ran");
         assert_eq!(pass.filled, vec![44, 45], "one free slot plus one spare");
+        assert_eq!(
+            super::queue_version_read_by(Some("queue".into()), &Some(pass.clone())).as_deref(),
+            Some("queue")
+        );
         assert!(pass.rows_changed);
         let set = crate::issue_cache::load_monitor_working_set(&cache_root, "example/repo")
             .expect("published working set");
@@ -21060,6 +21900,64 @@ exit 0
             &super::issue_monitor_working_set_wake(&repo),
             &super::issue_monitor_working_set_wake(&repo)
         ));
+    }
+
+    /// A changed queue leaves no Issue with a permission to start until the
+    /// reader has read it, so the reader does not wait for its interval.
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_queue_is_read_without_waiting_for_the_interval() {
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let read = super::issue_monitor_queue_version(&repo);
+        assert!(read.is_some());
+        let shutdown = super::DaemonShutdown::new();
+        let wake = super::issue_monitor_queue_wake(&repo);
+        for changed in [false, true] {
+            if changed {
+                prefs.priority_order = vec![42];
+                crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+            }
+            wake.notify_one();
+            // The clock is paused, so this ends early only when nothing else
+            // is left to run: the wait is then still for the interval.
+            // test-hygiene: allow-wall-clock-deadline The runtime's clock is paused, so no real time passes.
+            let early = tokio::time::timeout(
+                super::ISSUE_MONITOR_WORKING_SET_INTERVAL / 2,
+                super::wait_for_next_working_set_pass(&repo, read.as_deref(), &shutdown),
+            )
+            .await;
+            assert_eq!(early.ok(), changed.then_some(true));
+        }
+    }
+
+    #[test]
+    fn a_settings_transaction_leaves_the_other_connections_running() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        let answered = runtime.block_on(async move {
+            let transaction = tokio::spawn(async move {
+                tokio::spawn(async move { release.send(42).unwrap() });
+                // The only worker thread waits here, as it does for a lock.
+                super::while_others_run(|| {
+                    // test-hygiene: allow-wall-clock-deadline Only bounds a broken build; the other task's answer ends the wait.
+                    held.recv_timeout(Duration::from_secs(10))
+                })
+            });
+            transaction.await.unwrap()
+        });
+        assert_eq!(answered, Ok(42));
     }
 
     fn assert_merge_reconciliation_failure_preserves_slots_and_launches(
@@ -21118,7 +22016,7 @@ exit 0
         monitor.set_gui_connected(true);
 
         let _scan_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + Duration::from_secs(20),
+            gwt_core::test_support::hang_deadline(),
         );
         let monitor = super::scan_issue_monitor_once_blocking(scope, monitor, true)
             .expect("merge discovery failure must leave time for the launch stage");
@@ -21358,7 +22256,7 @@ exit 0
     fn daemon_scan_continues_to_launch_when_open_pr_readback_exceeds_its_budget() {
         assert_scan_launches_after_pr_readback_failure("open_pr_readback_hang", || {
             let _scan_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(20),
+                gwt_core::test_support::hang_deadline(),
             );
             Some(_scan_deadline)
         });
@@ -23519,7 +24417,7 @@ exit 0
             enabled: true,
             max_active_agents: 1,
             priority_order: vec![43],
-            merged_issues: vec![43],
+            merged_issues: vec![43].into(),
             issue_completion_migration_version:
                 crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -23529,7 +24427,8 @@ exit 0
                 issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
                 evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                 released_reason: None,
-            }],
+            }]
+            .into(),
             ..crate::IssueMonitorPrefs::default()
         };
         crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed completion");
@@ -24255,11 +25154,15 @@ exit 0
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -24485,6 +25388,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -24616,7 +25520,8 @@ exit 0
         let ready_pid = wait_for_live_fake_gh_owner(&active_path).await;
 
         shutdown.request();
-        let server_result = match tokio::time::timeout(Duration::from_secs(3), &mut server).await {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the fake gh never answers, so a shutdown that waits for it never ends.
+        let server_result = match tokio::time::timeout(HANG_GUARD, &mut server).await {
             Ok(result) => Some(result),
             Err(_) => {
                 server.abort();
@@ -24626,6 +25531,7 @@ exit 0
         };
 
         let reaped = match ready_pid.as_ref() {
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
             Ok(pid) => tokio::time::timeout(HANG_GUARD, async {
                 while process_exists(*pid) {
                     tokio::time::sleep(POLL).await;
@@ -24648,8 +25554,6 @@ exit 0
             .expect("server exits successfully");
         assert_eq!(exit_code, 0);
         ready_pid.unwrap_or_else(|error| panic!("{error}"));
-        // The timeout above bounds server shutdown. Child reaping has its
-        // own guard and must not be charged again to the shutdown deadline.
         let persisted =
             crate::load_issue_monitor_prefs(&prefs_path).expect("reload shutdown prefs");
         assert_eq!(persisted.effect_authority_epoch, 8);
@@ -24784,11 +25688,15 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -26408,10 +27316,9 @@ exit 1
 
         // Issue #4033: the contended load is the subject here, so pin the
         // budget it must give up within instead of inheriting whatever the
-        // ambient one happens to be, and bound the assertion by a multiple of
-        // that budget rather than by a wall-clock second.
+        // ambient one happens to be. This thread holds the lock, so the load
+        // returns only because that budget ran out.
         const CONTENDED_BUDGET: Duration = Duration::from_millis(250);
-        let started = Instant::now();
         let blocked = {
             let _budget = super::ScopedIssueMonitorPrefsTimeout::set(CONTENDED_BUDGET);
             super::load_issue_monitor_state_for_daemon(
@@ -26420,7 +27327,6 @@ exit 1
             )
         };
 
-        assert!(started.elapsed() < CONTENDED_BUDGET * 8);
         assert!(!blocked.recovery_blocked);
         assert!(blocked.authority_retry_pending);
         assert!(marker.exists());
@@ -26941,7 +27847,7 @@ exit 1
         });
         gwt_core::test_support::recv_event(&started_rx, "scan entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
-        let deadline = Instant::now() + Duration::from_millis(25);
+        let deadline = Instant::now() + Duration::from_millis(25); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
             revision: 7,
             authority_epoch: 11,
@@ -27015,7 +27921,7 @@ exit 1
             revision_after_watchdog,
             revision_after_watchdog,
             11,
-            Instant::now() + Duration::from_secs(1),
+            gwt_core::test_support::hang_deadline(),
         ));
         assert_eq!(
             canonical.status_view().last_scan_at.as_deref(),
@@ -27027,6 +27933,7 @@ exit 1
     /// The live refresh and the commit need the same evidence moments apart.
     #[test]
     fn accepting_a_full_scan_observes_executions_once() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("issue-monitor.json");
@@ -27111,6 +28018,7 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
@@ -27158,11 +28066,12 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
         // test-hygiene: allow-short-duration Real expiry; the lock is released only after this deadline has passed.
-        let deadline = Instant::now() + Duration::from_millis(30);
+        let deadline = Instant::now() + Duration::from_millis(30); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let thread_prefs_path = prefs_path.clone();
         let (started_tx, started_rx) = mpsc::channel();
         let join = std::thread::spawn(move || {
@@ -27278,7 +28187,7 @@ exit 1
         });
         gwt_core::test_support::recv_event(&started_rx, "effect entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
-        let deadline = Instant::now() + Duration::from_millis(25);
+        let deadline = Instant::now() + Duration::from_millis(25); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
             effect: effect.clone(),
             handle,
@@ -27352,7 +28261,7 @@ exit 1
                 true,
                 true,
                 super::IssueMonitorEffectPermitToken::always_open(),
-                Instant::now() + Duration::from_secs(1),
+                gwt_core::test_support::hang_deadline(),
                 None,
             );
 
@@ -27405,6 +28314,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -27565,6 +28475,7 @@ exit 1
                     heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                     expires_at: "2026-07-27T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             };
             let mut queued = super::spawn_issue_monitor_effect(
@@ -27573,7 +28484,7 @@ exit 1
                 true,
                 true,
                 permit.capture(),
-                Instant::now() + Duration::from_secs(2),
+                gwt_core::test_support::hang_deadline(),
                 None,
             );
 
@@ -27615,6 +28526,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let safety = crate::PendingIssueMonitorEffect::prepared(
@@ -27736,6 +28648,92 @@ exit 1
     }
 
     #[test]
+    fn a_cleanup_that_never_settles_does_not_starve_the_claims() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let claim = |issue_number: u64| {
+            crate::PendingIssueMonitorEffect::prepared(
+                format!("claim:{issue_number}"),
+                7,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number,
+                    claim_id: format!("claim-{issue_number}"),
+                    owner: "host/session".into(),
+                    heartbeat_at: "2026-07-27T00:00:00Z".into(),
+                    expires_at: "2026-07-27T00:30:00Z".into(),
+                    launched_work_id: None,
+                    bundle: Vec::new(),
+                },
+            )
+        };
+        // The Issue of this release was deleted. Issue 41 also has a new claim.
+        let release = crate::PendingIssueMonitorEffect::prepared(
+            "release:41",
+            7,
+            crate::IssueMonitorEffectPayload::ReleaseClaim {
+                issue_number: 41,
+                claim_id: "claim-41".into(),
+                owner: "host/session".into(),
+            },
+        );
+        // Unsettled before submission (retried), and with an unknown outcome
+        // (read back in the same attempt).
+        for retried in [true, false] {
+            let prefs = scheduled_issue_monitor_prefs(
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    effect_authority_epoch: 7,
+                    pending_effects: vec![release.clone(), claim(41), claim(42)],
+                    ..Default::default()
+                },
+                &[41, 42],
+            );
+            crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+            let mut monitor = test_monitor_with_prefs(Default::default(), prefs);
+            for issue in [41, 42] {
+                monitor.record_candidate(sample_issue_monitor_issue(issue));
+            }
+            let permit = super::IssueMonitorEffectPermitToken::always_open();
+            let mut turns = super::IssueMonitorEffectTurns::default();
+            let mut serve = |monitor: &mut crate::IssueMonitorState| {
+                super::select_issue_monitor_effect_in_turn(
+                    &prefs_path,
+                    monitor,
+                    &permit,
+                    "2026-07-27T00:01:00Z",
+                    &mut turns,
+                )
+                .expect("something is ready")
+                .0
+            };
+            for _ in 0..super::ISSUE_MONITOR_EFFECT_PRIORITY_TURNS {
+                let effect = serve(&mut monitor);
+                assert_eq!(effect.effect_id, release.effect_id);
+                if retried {
+                    assert!(monitor.retry_pending_effect(&effect.attempt_key()));
+                    crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
+                        .expect("persist the retry");
+                }
+            }
+            let effect = serve(&mut monitor);
+            assert_eq!(
+                effect.effect_id, "claim:42",
+                "the other Issue gets its turn"
+            );
+            assert!(monitor
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+            assert_eq!(
+                serve(&mut monitor).effect_id,
+                release.effect_id,
+                "the cleanup is still retried, and before the claim of its own Issue"
+            );
+        }
+    }
+
+    #[test]
     fn issue8115_viewless_claim_requires_current_local_reservation_and_never_grants_merge() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
@@ -27763,6 +28761,7 @@ exit 1
                 heartbeat_at: now.into(),
                 expires_at: "2026-11-29T06:14:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         prefs.pending_effects.push(claim.clone());
@@ -27872,6 +28871,7 @@ exit 1
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T01:00:00Z".into(),
                 launched_work_id: Some("work/issue-42".into()),
+                bundle: Vec::new(),
             },
         );
         claim.state = crate::IssueMonitorEffectState::Attempting;
@@ -28821,6 +29821,54 @@ exit 1
         }
     }
 
+    /// The pool is healthy again once the scan says so. The committed copy must
+    /// not bring the warning back, nor start it anew while it lasts.
+    #[test]
+    fn scan_commit_ends_a_candidate_pool_degradation() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let profile = |agent: &str| crate::issue_monitor::IssueMonitorLaunchProfile {
+            agent_id: agent.into(),
+            ..sample_issue_monitor_profile()
+        };
+        let mut driver = test_monitor_with_prefs(
+            crate::IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                launch_profiles: vec![profile("codex"), profile("claude")],
+                provider_quota_holds: std::collections::BTreeMap::from([(
+                    "claude".to_string(),
+                    "2026-10-04T00:00:00Z".to_string(),
+                )]),
+                ..Default::default()
+            },
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &driver.prefs()).expect("seed prefs");
+        for (now, since) in [
+            ("2026-10-03T01:00:00Z", Some("2026-10-03T01:00:00Z")),
+            ("2026-10-03T03:00:00Z", Some("2026-10-03T01:00:00Z")),
+            ("2026-10-04T01:00:00Z", None),
+        ] {
+            let mut scanned = driver.clone();
+            scanned.observe_candidate_pool_at(now);
+            let epoch = driver.effect_authority_epoch();
+            assert!(super::commit_issue_monitor_scan_if_current(
+                temp.path(),
+                &prefs_path,
+                &mut driver,
+                scanned,
+                epoch,
+            ));
+            let stored = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            for pool in [
+                driver.candidate_pool_degradation(),
+                stored.candidate_pool_degradation.as_ref(),
+            ] {
+                assert_eq!(pool.map(|pool| pool.since.as_str()), since, "{now}");
+            }
+        }
+    }
+
     #[test]
     fn scan_commit_preserves_fresh_required_marker_from_autonomous_retry() {
         let _prefs_budget = pin_prefs_hang_guard();
@@ -29193,8 +30241,8 @@ exit 1
                 "state": "attempting",
                 "payload": {
                     "kind": "arm_auto_merge",
-                    "issue_number": 42,
-                    "pr_number": 99
+                    "pr_number": 99,
+                    "reviewed_sha": "abc"
                 }
             }]
         }"#;
@@ -29588,11 +30636,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -29664,11 +30716,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -29792,11 +30848,15 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 },
                 crate::AutonomousIssueRecord {
@@ -29821,11 +30881,15 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 },
             ],
@@ -29900,11 +30964,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -29974,6 +31042,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -30189,6 +31258,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let key = monitor
@@ -30268,8 +31338,10 @@ exit 1
             super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).is_none()
         );
         assert_eq!(reload().pending_effects, std::slice::from_ref(&prepared));
+        assert_eq!(super::claims_awaiting_inbox(&driver), [42].into());
 
         driver.record_candidate(sample_issue_monitor_issue(42));
+        assert!(super::claims_awaiting_inbox(&driver).is_empty());
         let (attempt, submit) =
             super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).unwrap();
         assert!(submit);
@@ -30404,6 +31476,7 @@ exit 1
                     heartbeat_at: "2026-08-26T00:00:00Z".to_string(),
                     expires_at: "2026-08-26T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare old claim");
@@ -30475,6 +31548,7 @@ exit 1
                     heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                     expires_at: "2026-08-05T10:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim effect");
@@ -30564,6 +31638,7 @@ exit 1
                         heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                         expires_at: "2026-08-05T10:30:00Z".to_string(),
                         launched_work_id: Some("work/issue-42".to_string()),
+                        bundle: Vec::new(),
                     },
                 )
                 .expect("prepare claim effect");
@@ -30860,11 +31935,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -30981,11 +32060,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -31044,6 +32127,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -31128,11 +32212,15 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -31559,11 +32647,15 @@ exit 1
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         let disk_same_key = record(42, crate::AutonomousPhase::Implementing, 1);
@@ -31576,7 +32668,7 @@ exit 1
                 enabled: true,
                 max_active_agents: 4,
                 priority_order: vec![99, 42],
-                merged_issues: vec![88],
+                merged_issues: vec![88].into(),
                 autonomous_mode: true,
                 autonomous_tuning: crate::issue_monitor::AutonomousTuning {
                     max_attempts: 9,
@@ -31594,7 +32686,7 @@ exit 1
                 enabled: false,
                 max_active_agents: 1,
                 priority_order: vec![42],
-                merged_issues: vec![77],
+                merged_issues: vec![77].into(),
                 autonomous_mode: false,
                 autonomous_records: vec![local_same_key.clone()],
                 ..crate::IssueMonitorPrefs::default()
@@ -31671,9 +32763,10 @@ exit 1
                 .send((persisted, stale_monitor))
                 .expect("return committed monitor");
         });
-        contended_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("daemon persist reaches the held sibling lock");
+        gwt_core::test_support::recv_event(
+            &contended_rx,
+            "daemon persist reaches the held sibling lock",
+        );
         assert!(
             matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "the real daemon transaction writer must wait for the sibling lock"
@@ -31810,11 +32903,15 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -31960,8 +33057,8 @@ exit 1
             crate::IssueMonitorPrefs::default(),
         );
         let before = monitor.prefs();
-        let started = Instant::now();
 
+        // This thread holds the lock, so the call returns only because it gave up.
         let should_scan = super::apply_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
@@ -31969,7 +33066,6 @@ exit 1
         );
 
         assert!(!should_scan);
-        assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(monitor.prefs(), before, "uncommitted control is revoked");
         let last_error = monitor
             .status_view()
@@ -32114,6 +33210,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -32558,6 +33655,7 @@ exit 1
                 .expect("ordered durable control commits");
         }
 
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the committed prefs decide.
         let ordered = tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
@@ -32877,11 +33975,15 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -33182,11 +34284,15 @@ exit 1
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         crate::save_issue_monitor_prefs(

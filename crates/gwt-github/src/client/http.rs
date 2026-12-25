@@ -24,14 +24,21 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod board_topics;
+pub use board_topics::{
+    BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
+    BoardTopicHead,
+};
+
 use gwt_core::timestamp::UtcTimestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::client::{
-    ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
-    CommitComparisonStatus, CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient,
-    IssueCloseReason, IssueFieldsPatch, IssueNumber, IssueSnapshot, IssueState, LabelAssignment,
+    graphql_author_is_trusted, graphql_author_login, ApiError, CollectionGeneration, CommentId,
+    CommentOrigin, CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
+    CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason, IssueFieldsPatch,
+    IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState, LabelAssignment,
     MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
     RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity,
     RepositoryIssue, RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter,
@@ -872,6 +879,8 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
 const GRAPHQL_BUDGET_ARGS: [&str; 2] = ["api", "graphql"];
 /// The argv shape the budget classifies this client's REST mutations as.
 const REST_BUDGET_ARGS: [&str; 2] = ["api", "repos"];
+/// GitHub's primary window. A longer wait can only come from a skewed clock.
+const RATE_LIMIT_WINDOW_SECS: u64 = 60 * 60;
 
 impl HttpIssueClient<ReqwestTransport> {
     /// Unattended callers must not enter gh's UI-capable keyring fallback.
@@ -910,7 +919,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token(OsStr::new("gh"))?;
+        let token = resolve_gh_token(OsStr::new("gh"), Some(&format!("{owner}/{repo}")))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -921,7 +930,11 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
+        let token = resolve_gh_token_with_deadline(
+            OsStr::new("gh"),
+            Some(&format!("{owner}/{repo}")),
+            deadline,
+        )?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -1003,6 +1016,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// — the in-process gate's or the one another process persisted — before
     /// it is sent, and otherwise count it on the ledger.
     fn admit(&self, args: &[&str]) -> Result<(), ApiError> {
+        self.admit_from(args, &http_source_for(args, None))
+    }
+
+    fn admit_from(&self, args: &[&str], source: &str) -> Result<(), ApiError> {
         let Some((budget, gate)) = &self.budget else {
             return Ok(());
         };
@@ -1015,11 +1032,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 .map(|block| u64::try_from(block.retry_after_secs(now)).unwrap_or(0));
             return Err(ApiError::RateLimited { retry_after });
         }
-        budget.record_spawn_from(
-            gwt_core::github_quota::classify_gh_args(args),
-            &gwt_core::github_budget::http_source(args),
-            now,
-        );
+        budget.record_spawn_from(gwt_core::github_quota::classify_gh_args(args), source, now);
         Ok(())
     }
 
@@ -1036,12 +1049,14 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 gate.record_success(quota);
                 budget.clear_block(quota);
             }
-            Err(ApiError::RateLimited { .. }) => {
-                let block = budget.record_block(
-                    &gwt_core::github_quota::block_from_probe(quota, None, now),
-                    now,
-                );
-                gate.record_exhaustion(block);
+            Err(ApiError::RateLimited { retry_after }) => {
+                let mut refusal = gwt_core::github_quota::block_from_probe(quota, None, now);
+                if let Some(secs) = retry_after {
+                    let named = SystemTime::now()
+                        + Duration::from_secs((*secs).min(RATE_LIMIT_WINDOW_SECS));
+                    refusal.reset_at = refusal.reset_at.max(named.into());
+                }
+                gate.record_exhaustion(budget.record_block(&refusal, now));
             }
             Err(_) => {}
         }
@@ -1493,7 +1508,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             r#"query($owner: String!, $repo: String!, $after: String) {
                 repository(owner: $owner, name: $repo) {
                     discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
-                        nodes { id number body authorAssociation }
+                        nodes { id number body author { login __typename } authorAssociation }
                         pageInfo { endCursor hasNextPage }
                     }
                 }
@@ -1511,12 +1526,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             .ok_or_else(|| invalid("repository.discussions.nodes missing or invalid"))?;
         let discussions = nodes
             .iter()
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
+            .filter(|node| graphql_author_is_trusted(node))
             .map(|node| {
                 let id = required_string(node, "id", operation)?;
                 if id.is_empty() {
@@ -1571,7 +1581,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                     discussion(number: $number) {
                         id
                         comments(first: 100, after: $after) {
-                            nodes { id body author { login } createdAt authorAssociation }
+                            nodes { id body author { login __typename } createdAt authorAssociation }
                             pageInfo { endCursor hasNextPage }
                         }
                     }
@@ -1600,12 +1610,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             .iter()
             // Payload metadata is not proof of authority: importing a blocked
             // or resolving post mutates local escalations and PM wake input.
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
+            .filter(|node| graphql_author_is_trusted(node))
             .map(|node| {
                 let id = required_string(node, "id", operation)?;
                 let author = node
@@ -1781,23 +1786,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// Read the dedicated required-status-check protection for develop or main.
     pub fn required_status_checks(&self, branch: &str) -> Result<Value, ApiError> {
         let path = self.required_status_checks_path(branch)?;
-        self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(
-            &REST_BUDGET_ARGS,
-            (|| {
-                let response = self
-                    .transport
-                    .execute(HttpRequest {
-                        method: HttpMethod::Get,
-                        url: format!("{}{}", self.rest_base, path),
-                        headers: self.auth_headers(),
-                        body: None,
-                    })
-                    .map_err(|error| ApiError::Network(error.to_string()))?;
-                check_status(&response)?;
-                parse_status_checks_response(&response.body)
-            })(),
-        )
+        parse_status_checks_response(&self.rest_get(&path)?.body)
     }
 
     /// Patch only required status checks, retaining the supplied app bindings.
@@ -1842,11 +1831,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             ),
             _ => unreachable!("validated operation"),
         };
-        let body = self.workflow_get(
-            format!("{}{path}", self.rest_base),
-            "application/vnd.github+json",
-        )?;
-        let value: Value = serde_json::from_str(&body)
+        let response = self.rest_get(&path)?;
+        let value: Value = serde_json::from_str(&response.body)
             .map_err(|_| pm_settings_error(operation, "invalid settings response JSON"))?;
         self.pm_settings_projection(operation, params, &value)
     }
@@ -2150,8 +2136,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(after)
     }
 
-    fn resolve_duplicate_issue_id(&self, number: IssueNumber) -> Result<u64, ApiError> {
-        let operation = "resolve duplicate issue ID";
+    /// The id GitHub's REST writes name an Issue by, which is not its number.
+    fn resolve_issue_id(&self, number: IssueNumber, operation: &str) -> Result<u64, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
         self.settle(
             &REST_BUDGET_ARGS,
@@ -2180,7 +2166,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 if id == 0 || issue["number"].as_u64() != Some(number.0) {
                     return Err(ApiError::Parse {
                         operation: operation.into(),
-                        message: format!("invalid identity for duplicate target {number}"),
+                        message: format!("invalid identity for {number}"),
                     });
                 }
                 Ok(id)
@@ -2267,19 +2253,39 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(resp)
     }
 
-    fn rest_delete(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_get(&self, path: &str) -> Result<HttpResponse, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(&REST_BUDGET_ARGS, self.rest_delete_unbudgeted(path))
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Get, path, None),
+        )
     }
 
-    fn rest_delete_unbudgeted(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_delete(&self, path: &str, body: Option<Value>) -> Result<HttpResponse, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Delete, path, body),
+        )
+    }
+
+    fn rest_unbudgeted(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<HttpResponse, ApiError> {
+        let mut headers = self.auth_headers();
+        if body.is_some() {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
         let resp = self
             .transport
             .execute(HttpRequest {
-                method: HttpMethod::Delete,
+                method,
                 url: format!("{}{}", self.rest_base, path),
-                headers: self.auth_headers(),
-                body: None,
+                headers,
+                body: body.map(|body| body.to_string()),
             })
             .map_err(|e| ApiError::Network(e.to_string()))?;
         check_status(&resp)?;
@@ -2287,17 +2293,34 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value, ApiError> {
-        self.admit(&GRAPHQL_BUDGET_ARGS)?;
+        self.graphql_for(None, query, variables)
+    }
+
+    /// [`Self::graphql`] with the calling feature named in the budget
+    /// breakdown, so its share of the points stays readable on its own.
+    fn graphql_for(
+        &self,
+        caller: Option<&str>,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, caller);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
         let result = self.graphql_unbudgeted(query, variables);
+        self.settle_graphql(&source, result)
+    }
+
+    /// [`Self::settle`] for a GraphQL call admitted under `source`.
+    fn settle_graphql(
+        &self,
+        source: &str,
+        result: Result<Value, ApiError>,
+    ) -> Result<Value, ApiError> {
         if let (Ok(value), Some((budget, _))) = (&result, &self.budget) {
             // SPEC #4093 FR-001: settle the points the query cost and refresh
             // the window from the same response.
             if let Some(rate_limit) = gwt_core::github_budget::parse_graphql_rate_limit(value) {
-                budget.record_graphql_response(
-                    &gwt_core::github_budget::http_source(&GRAPHQL_BUDGET_ARGS),
-                    &rate_limit,
-                    SystemTime::now().into(),
-                );
+                budget.record_graphql_response(source, &rate_limit, SystemTime::now().into());
             }
         }
         self.settle(&GRAPHQL_BUDGET_ARGS, result)
@@ -2326,18 +2349,30 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // These numbered reads use the shared Issue/PR namespace. Only
             // a NOT_FOUND at that exact resource path proves absence;
             // permission, rate-limit and other GraphQL failures stay intact.
-            if matches!(query, FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY)
+            if matches!(
+                query,
+                FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY | FETCH_ISSUE_PLACEMENT_QUERY
+            ) && errs.as_array().is_some_and(|errors| {
+                !errors.is_empty()
+                    && errors.iter().all(|error| {
+                        error["type"] == "NOT_FOUND"
+                            && error["path"] == json!(["repository", "issue"])
+                    })
+            }) {
+                if let Some(number) = variables["number"].as_u64() {
+                    return Err(ApiError::NotFound(IssueNumber(number)));
+                }
+            }
+            if query == board_topics::TOPIC_DELTA
                 && errs.as_array().is_some_and(|errors| {
                     !errors.is_empty()
                         && errors.iter().all(|error| {
                             error["type"] == "NOT_FOUND"
-                                && error["path"] == json!(["repository", "issue"])
+                                && error["path"] == json!(["repository", "discussion"])
                         })
                 })
             {
-                if let Some(number) = variables["number"].as_u64() {
-                    return Err(ApiError::NotFound(IssueNumber(number)));
-                }
+                return Ok(value);
             }
             // Issue #3928: GitHub answers a secondary rate limit with HTTP 200
             // and a `RATE_LIMIT` entry in the response body, so a status-only
@@ -2346,7 +2381,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // `RateLimited` instead of an opaque `Unexpected`, which is what a
             // caller needs to back off instead of retrying straight into the
             // same limit.
-            return Err(classify_graphql_errors(errs, "graphql query"));
+            return Err(graphql_error(&resp, errs, "graphql query"));
         }
         Ok(value)
     }
@@ -2380,6 +2415,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         deadline: &ResolutionDeadline,
         operation: &str,
     ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, None);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
+        let result = self.owner_graphql_unbudgeted(query, variables, deadline, operation);
+        self.settle_graphql(&source, result)
+    }
+
+    fn owner_graphql_unbudgeted(
+        &self,
+        query: &str,
+        variables: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Value, ApiError> {
         let mut headers = self.auth_headers();
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
         let response = self.execute_owner_request(
@@ -2400,7 +2448,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             })?;
         deadline.remaining(operation)?;
         if let Some(errors) = value.get("errors").filter(|errors| !errors.is_null()) {
-            return Err(classify_graphql_errors(errors, operation));
+            return Err(graphql_error(&response, errors, operation));
         }
         Ok(value)
     }
@@ -2412,18 +2460,29 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         body: Value,
         operation: &str,
     ) -> OwnerMutationResult<()> {
-        self.admit(&REST_BUDGET_ARGS)
-            .map_err(OwnerMutationError::PreSubmit)?;
-        let result = self.owner_rest_mutation(
+        self.owner_rest_mutation(
             method,
             path,
             body,
             &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
             operation,
-        );
-        match result {
-            Ok(_) => self
-                .settle(&REST_BUDGET_ARGS, Ok(()))
+        )
+        .map(|_| ())
+    }
+
+    fn owner_rest_mutation(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> OwnerMutationResult<HttpResponse> {
+        self.admit(&REST_BUDGET_ARGS)
+            .map_err(OwnerMutationError::PreSubmit)?;
+        match self.owner_rest_mutation_unbudgeted(method, path, body, deadline, operation) {
+            Ok(response) => self
+                .settle(&REST_BUDGET_ARGS, Ok(response))
                 .map_err(OwnerMutationError::PreSubmit),
             Err(OwnerMutationError::PreSubmit(error)) => self
                 .settle(&REST_BUDGET_ARGS, Err(error))
@@ -2434,7 +2493,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         }
     }
 
-    fn owner_rest_mutation(
+    fn owner_rest_mutation_unbudgeted(
         &self,
         method: HttpMethod,
         path: &str,
@@ -2490,6 +2549,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn owner_rest_optional(
+        &self,
+        path: &str,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Option<HttpResponse>, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.owner_rest_optional_unbudgeted(path, deadline, operation),
+        )
+    }
+
+    fn owner_rest_optional_unbudgeted(
         &self,
         path: &str,
         deadline: &ResolutionDeadline,
@@ -2606,9 +2678,17 @@ fn diagnostic_artifact_host(url: &reqwest::Url) -> bool {
         && (host == "results-receiver.actions.githubusercontent.com" || storage)
 }
 
+fn http_source_for(args: &[&str], caller: Option<&str>) -> String {
+    let source = gwt_core::github_budget::http_source(args);
+    match caller {
+        Some(caller) => format!("{source} [{caller}]"),
+        None => source,
+    }
+}
+
 fn check_status(resp: &HttpResponse) -> Result<(), ApiError> {
     let lowercase_body = resp.body.to_ascii_lowercase();
-    let retry_after = response_header(resp, "retry-after").and_then(|value| value.parse().ok());
+    let retry_after = rate_limit_retry_after(resp);
     match resp.status {
         200..=299 => Ok(()),
         _ if response_header(resp, "x-ratelimit-remaining") == Some("0") => {
@@ -2648,6 +2728,40 @@ fn response_header<'a>(response: &'a HttpResponse, name: &str) -> Option<&'a str
         .iter()
         .find(|(header, _)| header.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
+}
+
+/// Seconds until GitHub accepts calls again, when a refusal says so.
+fn rate_limit_retry_after(response: &HttpResponse) -> Option<u64> {
+    if let Some(secs) = response_header(response, "retry-after").and_then(|v| v.parse().ok()) {
+        return Some(secs);
+    }
+    // With budget left the refusal is a secondary limit, which the hourly
+    // reset does not describe.
+    if response_header(response, "x-ratelimit-remaining") != Some("0") {
+        return None;
+    }
+    let reset: u64 = response_header(response, "x-ratelimit-reset")?
+        .parse()
+        .ok()?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    reset
+        .checked_sub(now)
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs.min(RATE_LIMIT_WINDOW_SECS))
+}
+
+/// [`classify_graphql_errors`] for a whole response: GraphQL refuses with HTTP
+/// 200, so the reset is only in the headers.
+fn graphql_error(response: &HttpResponse, errors: &Value, operation: &str) -> ApiError {
+    match classify_graphql_errors(errors, operation) {
+        ApiError::RateLimited { .. } => ApiError::RateLimited {
+            retry_after: rate_limit_retry_after(response),
+        },
+        error => error,
+    }
 }
 
 fn classify_graphql_errors(errors: &Value, operation: &str) -> ApiError {
@@ -2732,14 +2846,31 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
+/// The token of the person's signed-in `gh`. Blocking. The caller must not log
+/// it or hand it to anything but GitHub.
+pub fn gh_auth_token() -> Result<String, ApiError> {
+    resolve_gh_token(OsStr::new("gh"), None)
+}
+
+/// `repository` says which project the token is for, because an agent's own
+/// GitHub App has a token for each one.
+fn gh_token_options(repository: Option<&str>) -> gwt_core::process_console::SpawnOptions {
+    let options =
+        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false);
+    match repository {
+        Some(repository) => options.github_repository(repository),
+        None => options,
+    }
+}
+
+fn resolve_gh_token(program: &OsStr, repository: Option<&str>) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
     )
     .map_err(|e| ApiError::Network(format!("gh auth token: {e}")))?;
     if !output.success() {
@@ -2764,6 +2895,7 @@ fn noninteractive_token(
 
 fn resolve_gh_token_with_deadline(
     program: &OsStr,
+    repository: Option<&str>,
     deadline: &ResolutionDeadline,
 ) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
@@ -2773,7 +2905,7 @@ fn resolve_gh_token_with_deadline(
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
         deadline.expires_at(),
     )
     .map_err(|error| {
@@ -3076,7 +3208,7 @@ mod transport_tests {
         let started = Instant::now();
         let deadline =
             ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
-        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), None, &deadline);
 
         let error = match result {
             Err(error) => error,
@@ -3104,10 +3236,13 @@ mod transport_tests {
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
+        assert_eq!(
+            resolve_gh_token(program, None).expect("normal token"),
+            secret
+        );
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, None, &deadline).expect("deadline token"),
             secret
         );
 
@@ -3119,17 +3254,20 @@ mod transport_tests {
     }
 }
 
+fn has_theme_label(node: &Value) -> bool {
+    node["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL))
+}
+
 /// A theme is an Issue that has sub-issues or carries the theme label; any
 /// other node yields `None`.
 fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
     let total = node["subIssuesSummary"]["total"].as_u64().unwrap_or(0);
-    let recorded = node["labels"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL));
-    if total == 0 && !recorded {
+    if total == 0 && !has_theme_label(node) {
         return None;
     }
     let sub_issues = node["subIssues"]["nodes"]
@@ -3223,6 +3361,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
                         id: CommentId(id),
                         body,
                         updated_at: UpdatedAt(updated),
+                        origin: CommentOrigin::from_json(v),
                     })
                 })
                 .collect()
@@ -3230,21 +3369,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
         .unwrap_or_default();
     Ok(IssueSnapshot {
         number: IssueNumber(number),
-        // GraphQL names a bot without the `[bot]` suffix REST gives the same
-        // account. Author trust compares one spelling, so store the REST one.
-        author_login: issue
-            .pointer("/author/login")
-            .and_then(Value::as_str)
-            .filter(|login| !login.is_empty())
-            .map(|login| {
-                let bot =
-                    issue.pointer("/author/__typename").and_then(Value::as_str) == Some("Bot");
-                if bot && !login.ends_with("[bot]") {
-                    format!("{login}[bot]")
-                } else {
-                    login.to_string()
-                }
-            }),
+        author_login: graphql_author_login(issue),
         title,
         body,
         labels,
@@ -3323,6 +3448,7 @@ fn parse_rest_comment(json: &Value) -> Result<CommentSnapshot, ApiError> {
         id: CommentId(id),
         body,
         updated_at: UpdatedAt(updated_at),
+        origin: CommentOrigin::from_json(json),
     })
 }
 
@@ -3647,7 +3773,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body updatedAt}
+          nodes{databaseId body createdAt updatedAt authorAssociation author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }
@@ -3665,8 +3791,24 @@ query($owner:String!,$repo:String!,$number:Int!){
 }
 "#;
 
+const FETCH_ISSUE_PLACEMENT_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$number:Int!){
+  rateLimit{cost remaining resetAt nodeCount}
+  repository(owner:$owner, name:$repo){
+    issue(number:$number){
+      number state
+      labels(first:100){ nodes{ name } }
+      subIssuesSummary{ total }
+      parent{ number repository{ nameWithOwner } }
+    }
+  }
+}
+"#;
+
 /// How many pages of open Issues one theme listing reads (100 per page).
 const THEME_LISTING_MAX_PAGES: usize = 10;
+/// GitHub serves an Issue's newest 40,000 or so events at 100 a page.
+const MAX_EVENT_PAGES: usize = 500;
 
 const LIST_THEMES_QUERY: &str = r#"
 query($owner:String!,$repo:String!,$after:String){
@@ -3822,29 +3964,43 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         }
     }
 
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        let answer = self.graphql(
+            "query{ viewer{ login } rateLimit{ cost remaining resetAt nodeCount } }",
+            json!({}),
+        )?;
+        Ok(answer
+            .pointer("/data/viewer/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string))
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
         label: &str,
     ) -> Result<Option<LabelAssignment>, ApiError> {
         let operation = "fetch issue label assignment";
-        let endpoint = format!(
-            "{}/repos/{}/{}/issues/{}/events?",
-            self.rest_base, self.owner, self.repo, number.0
-        );
-        let mut url = format!("{endpoint}per_page=100&page=1");
-        let mut seen_urls = HashSet::new();
         let mut completed_pages = 0;
         let mut latest = None;
         loop {
-            // Never forward authorization to a different endpoint, or accept a
-            // cycling Link header as a complete history.
-            if !url.starts_with(&endpoint) || !seen_urls.insert(url.clone()) {
+            // GitHub names the next page by repository id. Count the pages
+            // here instead, so authorization goes to this endpoint only.
+            if completed_pages == MAX_EVENT_PAGES {
                 return Err(ApiError::PartialPage {
                     operation: operation.to_string(),
                     completed_pages,
                 });
             }
+            let url = format!(
+                "{}/repos/{}/{}/issues/{}/events?per_page=100&page={}",
+                self.rest_base,
+                self.owner,
+                self.repo,
+                number.0,
+                completed_pages + 1
+            );
             self.admit(&REST_BUDGET_ARGS)?;
             let response = self.settle(
                 &REST_BUDGET_ARGS,
@@ -3853,7 +4009,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                         .transport
                         .execute(HttpRequest {
                             method: HttpMethod::Get,
-                            url: url.clone(),
+                            url,
                             headers: self.auth_headers(),
                             body: None,
                         })
@@ -3910,26 +4066,16 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                 latest = Some((key, assignment));
             }
             completed_pages += 1;
-            let next = response_header(&response, "link").and_then(|header| {
-                header.split(',').find_map(|part| {
-                    let mut fields = part.split(';');
-                    let target = fields.next()?.trim();
-                    fields
+            let has_next = response_header(&response, "link").is_some_and(|header| {
+                header.split(',').any(|part| {
+                    part.split(';')
+                        .skip(1)
                         .any(|field| field.trim() == "rel=\"next\"")
-                        .then_some(target)
                 })
             });
-            let Some(next) = next else {
+            if !has_next {
                 return Ok(latest.and_then(|(_, assignment)| assignment));
-            };
-            url = next
-                .strip_prefix('<')
-                .and_then(|value| value.strip_suffix('>'))
-                .ok_or_else(|| ApiError::PartialPage {
-                    operation: operation.to_string(),
-                    completed_pages,
-                })?
-                .to_string();
+            }
         }
     }
 
@@ -4056,7 +4202,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         );
         // GitHub answers 204 No Content on success; 404 maps through
         // check_status like every other comment operation.
-        let _resp = self.rest_delete(&path)?;
+        let _resp = self.rest_delete(&path, None)?;
         Ok(())
     }
 
@@ -4141,7 +4287,8 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             if let Some(reason) = reason {
                 payload["state_reason"] = json!(reason.as_str());
                 if let IssueCloseReason::Duplicate(target) = reason {
-                    payload["duplicate_issue_id"] = json!(self.resolve_duplicate_issue_id(target)?);
+                    payload["duplicate_issue_id"] =
+                        json!(self.resolve_issue_id(target, "resolve duplicate issue ID")?);
                 }
             }
         }
@@ -4171,6 +4318,78 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         }
         listing.truncated = true;
         Ok(listing)
+    }
+
+    fn fetch_issue_placement(&self, number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        let value = self.graphql(
+            FETCH_ISSUE_PLACEMENT_QUERY,
+            json!({ "owner": self.owner, "repo": self.repo, "number": number.0 }),
+        )?;
+        let node = &value["data"]["repository"]["issue"];
+        if node["number"].as_u64() != Some(number.0) {
+            return Err(ApiError::NotFound(number));
+        }
+        let repository = format!("{}/{}", self.owner, self.repo);
+        let parent = node["parent"]["number"].as_u64().map(|parent| {
+            let name = node["parent"]["repository"]["nameWithOwner"]
+                .as_str()
+                .unwrap_or_default();
+            IssueParent {
+                number: IssueNumber(parent),
+                repository: name.to_string(),
+                in_repository: name.eq_ignore_ascii_case(&repository),
+            }
+        });
+        Ok(IssuePlacement {
+            number,
+            state: parse_issue_state(node["state"].as_str().unwrap_or_default()),
+            theme_label: has_theme_label(node),
+            sub_issues_total: node["subIssuesSummary"]["total"].as_u64().unwrap_or(0),
+            parent,
+        })
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_post(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issues",
+                self.owner, self.repo, parent.0
+            ),
+            json!({ "sub_issue_id": id, "replace_parent": replace_parent }),
+        )?;
+        Ok(())
+    }
+
+    fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_delete(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issue",
+                self.owner, self.repo, parent.0
+            ),
+            Some(json!({ "sub_issue_id": id })),
+        )?;
+        Ok(())
+    }
+
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues?state=open&sort=created&direction=desc&per_page=100",
+            self.owner, self.repo
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("recent issues json: {e}")))?;
+        rows.iter()
+            // GitHub lists pull requests as Issues here.
+            .filter(|row| row["pull_request"].is_null())
+            .map(parse_rest_issue)
+            .collect()
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
@@ -4739,7 +4958,132 @@ mod check_status_tests {
         check_status, classify_graphql_errors, HttpError, HttpIssueClient, HttpRequest,
         HttpResponse, HttpTransport, ResolutionDeadline, UtcTimestamp,
     };
-    use crate::client::{ApiError, IssueClient, SpecListFilter};
+    use crate::client::{
+        ApiError, IssueClient, IssueNumber, OwnerMutationError, OwnerRepositoryClient,
+        RepositoryIdentity, SpecListFilter,
+    };
+    use gwt_core::github_quota::GitHubQuota;
+
+    fn budgeted_client(
+        dir: &std::path::Path,
+    ) -> (
+        HttpIssueClient<super::FakeTransport>,
+        gwt_core::github_budget::BudgetLedger,
+    ) {
+        let ledger = gwt_core::github_budget::BudgetLedger::at(dir);
+        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
+        let client = HttpIssueClient::with_transport(
+            super::FakeTransport::new(),
+            "token".into(),
+            "octo",
+            "gwt",
+        )
+        .with_budget(ledger.clone(), gate);
+        (client, ledger)
+    }
+
+    /// SPEC #4093 FR-004: comment writes and owner reads share the gate too.
+    #[test]
+    fn comment_writes_and_owner_reads_are_gated_and_settled() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let deadline = ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30));
+        let upstream = RepositoryIdentity::gwt_upstream();
+        let refusal = || HttpResponse {
+            status: 429,
+            headers: Vec::new(),
+            body: String::new(),
+        };
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.create_comment_mutation(IssueNumber(7), "claim"),
+                Err(OwnerMutationError::PreSubmit(ApiError::RateLimited { .. }))
+            ));
+        }
+        assert_eq!(
+            client.transport().recorded().len(),
+            1,
+            "the refusal opens the window that stops the second write"
+        );
+        assert!(ledger.active_block(GitHubQuota::Rest, now()).is_some());
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_none());
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.list_issues(&upstream, &deadline),
+                Err(ApiError::RateLimited { .. })
+            ));
+        }
+        assert_eq!(client.transport().recorded().len(), 2);
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_some());
+        let local = ledger.snapshot(now()).local;
+        assert_eq!(local["core"].calls_last_hour, 1);
+        assert_eq!(local["graphql"].calls_last_hour, 1);
+    }
+
+    #[test]
+    fn an_exhausted_budget_waits_for_the_reset_github_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let reset_in = |secs: u64| {
+            let reset = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + secs;
+            vec![
+                ("x-ratelimit-limit".to_string(), "5000".to_string()),
+                ("x-ratelimit-remaining".to_string(), "0".to_string()),
+                ("x-ratelimit-reset".to_string(), reset.to_string()),
+            ]
+        };
+
+        client.transport().enqueue(HttpResponse {
+            status: 403,
+            headers: reset_in(1800),
+            body: r#"{"message":"API rate limit exceeded"}"#.into(),
+        });
+        client
+            .create_comment_mutation(IssueNumber(7), "claim")
+            .unwrap_err();
+        let block = ledger.active_block(GitHubQuota::Rest, now()).unwrap();
+        assert!(block.retry_after_secs(now()) > 1500, "{block:?}");
+
+        // GraphQL refuses with HTTP 200. A skewed clock stays within one window.
+        client.transport().enqueue(HttpResponse {
+            status: 200,
+            headers: reset_in(86_400),
+            body: r#"{"errors":[{"type":"RATE_LIMIT","message":"API rate limit exceeded"}]}"#
+                .into(),
+        });
+        client.fetch(IssueNumber(7), None).unwrap_err();
+        let block = ledger.active_block(GitHubQuota::GraphQl, now()).unwrap();
+        let wait = block.retry_after_secs(now());
+        assert!((1500..=3600).contains(&wait), "{block:?}");
+    }
+
+    /// The hourly reset says nothing about a secondary limit, which GitHub
+    /// answers while budget is left.
+    #[test]
+    fn a_secondary_limit_does_not_inherit_the_hourly_reset() {
+        let resp = HttpResponse {
+            status: 429,
+            headers: vec![
+                ("x-ratelimit-remaining".to_string(), "4000".to_string()),
+                ("x-ratelimit-reset".to_string(), "99999999999".to_string()),
+            ],
+            body: String::new(),
+        };
+        assert!(matches!(
+            check_status(&resp),
+            Err(ApiError::RateLimited { retry_after: None })
+        ));
+    }
 
     /// SPEC-3214 T-016 / FR-011: a non-rate-limit 403 must surface the
     /// GitHub-provided reason (e.g. personal repo restrictions) instead of
@@ -5268,7 +5612,7 @@ mod label_assignment_tests {
             status: 200,
             headers: if next {
                 vec![("Link".into(),
-                "<https://api.github.com/repos/o/r/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
+                "<https://api.github.com/repositories/42/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
             } else {
                 vec![]
             },
@@ -5327,6 +5671,20 @@ mod label_assignment_tests {
             .unwrap();
         assert_eq!(assignment.actor.as_deref(), Some("second"));
         assert_eq!(assignment.created_at, "2017-01-01T00:59:60.125+01:00");
+    }
+
+    #[test]
+    fn label_assignment_stops_at_a_history_that_never_ends() {
+        let transport = FakeTransport::new();
+        for _ in 0..=MAX_EVENT_PAGES {
+            transport.enqueue(response(vec![], true));
+        }
+        let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+        let error = client
+            .fetch_label_assignment(IssueNumber(7), "urgent")
+            .unwrap_err();
+        assert!(matches!(error, ApiError::PartialPage { .. }), "{error}");
+        assert_eq!(client.transport().recorded().len(), MAX_EVENT_PAGES);
     }
 
     #[test]
