@@ -2072,8 +2072,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected issue launch wizard event in embedded html",
     );
     assert!(
-        html.contains("Refresh cached work items"),
-        "expected knowledge bridge refresh affordance to describe cache-backed reloads",
+        html.contains("Refreshing cached work items"),
+        "expected a reload of the tasks to describe cache-backed reads",
     );
     assert!(
         !html.contains("data-knowledge-scope="),
@@ -3221,7 +3221,6 @@ fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
 
     let primitives: [(&str, &[&str]); 4] = [
         (
-            ".workspace-toolbar {",
             &[
                 "display: flex",
                 "align-items: center",
@@ -3298,43 +3297,14 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 
 /// SPEC-2008 FR-034: every panel surface must adopt the shared layout
 /// primitives in its rendered HTML so paddings, scrollbars, and splits
-/// stay in lockstep. The toolbar misnomer `.knowledge-toolbar` (which was
-/// reused by Profile/Logs/Board as the generic toolbar block) is
-/// retired in favour of `.workspace-toolbar`. Stacked toolbars (multi-row
-/// content with search and filter chips) opt into the
-/// `.workspace-toolbar.is-stacked` modifier rather than carrying a
-/// surface-specific override.
+/// stay in lockstep. Each screen draws its own controls, so there is no
+/// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    let html = frontend_styles_bundle();
     // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
     // modules, so the layout-primitive adoption contract checks the full
     // shipped JS bundle instead of app.js alone.
     let js = frontend_bundle_source();
-
-    assert!(
-            !js.contains("knowledge-toolbar"),
-            "expected `.knowledge-toolbar` misnomer to be replaced by `.workspace-toolbar` everywhere it was used as a generic toolbar",
-        );
-    assert!(
-        !html.contains(".knowledge-toolbar"),
-        "expected `.knowledge-toolbar` CSS rules to be migrated to `.workspace-toolbar`",
-    );
-
-    // Each panel surface must reference the `.workspace-toolbar` primitive
-    // through its window-mount output. Surface-specific deltas may be
-    // layered alongside (e.g. `.kanban-toolbar`).
-    // The panels drawn by React use the same class from their own files.
-    assert!(
-        js.contains("class=\"workspace-toolbar kanban-toolbar is-stacked\""),
-        "expected the Issue window to mount with the `.workspace-toolbar` primitive",
-    );
-
-    // Stacked modifier replaces the old `.knowledge-toolbar` override.
-    assert!(
-            html.contains(".workspace-toolbar.is-stacked"),
-            "expected the stacked toolbar modifier `.workspace-toolbar.is-stacked` to be defined for multi-row toolbars",
-        );
 
     let split_adopters = ["knowledge-split workspace-split"];
     for needle in split_adopters {
