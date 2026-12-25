@@ -1505,7 +1505,7 @@ impl IssueMonitorState {
             .as_ref()
             .is_some_and(|roster| roster.implementation_enabled_count() == 0)
         {
-            return Some("No implementation members are available: registered Agents are configured or reserved as PM; add an implementation Agent in Agents".into());
+            return Some("No implementation members are available: registered Agents are configured or reserved as PM; raise Tasks at once in Settings, under Work".into());
         }
         let host = crate::process::current_hostname();
         if let Some(foreign) =

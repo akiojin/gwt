@@ -1006,7 +1006,7 @@ export function createKnowledgeKanbanSurface({
         reportedIssueMonitorBlackout = blackout;
         if (blackout) {
           reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues",
-            message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+            message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
             details: blackout });
         } else {
           resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);

@@ -43,6 +43,7 @@ pub mod daemon_subscriber;
 pub mod daemon_supervisor;
 mod discussion_resume;
 pub mod disk_space;
+pub mod earlier_agents;
 mod environment_choice;
 pub mod error_report;
 pub mod execution_environments;

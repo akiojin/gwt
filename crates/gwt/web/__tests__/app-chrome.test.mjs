@@ -23,7 +23,7 @@ const click = async node => {
 const FRAME = {
   ".app-head__nav": ["notifications"],
   ".app-side__main": ["home", "projects", "open"],
-  "#app-side-machine": ["environments", "agents", "settings", "updates"],
+  "#app-side-machine": ["environments", "settings", "updates"],
   "#app-side-pm": ["pm"],
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
@@ -51,7 +51,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "board", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "board", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -67,7 +67,7 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  const own = ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "bug", "chat", "needs", "issues", "works"];
+  const own = ["pm", "notifications", "projects", "open", "environments", "updates", "bug", "chat", "needs", "issues", "works"];
   for (const id of own) item(id).click();
   assert.deepEqual(calls, own);
   for (const id of ["home", "tab-home", "tab-projects", "tab-notifications", "project-settings"]) item(id).click();
@@ -195,16 +195,16 @@ test("AC-2: a destination the page cannot open stays visible, disabled, and expl
   const page = chrome.mountPage();
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
-  const agents = item("agents");
-  assert.equal(agents.getAttribute("aria-disabled"), "true");
-  assert.equal(agents.disabled, false, "the entry stays focusable so its reason can be reached");
-  assert.match(agents.getAttribute("title"), /Open a project/);
-  assert.match(agents.getAttribute("aria-label"), /^Agent roster\. Unavailable: /);
-  await click(agents);
+  const updates = item("updates");
+  assert.equal(updates.getAttribute("aria-disabled"), "true");
+  assert.equal(updates.disabled, false, "the entry stays focusable so its reason can be reached");
+  assert.match(updates.getAttribute("title"), /Open a project/);
+  assert.match(updates.getAttribute("aria-label"), /^gwt updates\. Unavailable: /);
+  await click(updates);
   assert.deepEqual(calls, []);
   const popover = document.querySelector('body > .app-head-popover[role="status"]');
   assert.match(popover.textContent, /Open a project/, "the reason is shown where the entry was chosen");
-  await click(agents);
+  await click(updates);
   assert.equal(document.querySelector(".app-head-popover"), null, "choosing it again dismisses the reason");
   for (const id of ["pm", "projects"]) {
     assert.equal(item(id).hasAttribute("aria-disabled"), false, id);
@@ -228,7 +228,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.deepEqual(drawn(document, ".app-tools"), FRAME["#app-side-machine"]);
   assert.deepEqual(drawn(document, ".app-side__pm"), ["pm", "bug"]);
   assert.equal(document.querySelector(".project-screens"), null, "a page without a project has no project tabs");
-  for (const id of ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "tab-projects"]) {
+  for (const id of ["pm", "notifications", "projects", "open", "environments", "updates", "settings", "bug", "tab-projects"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);
     assert.match(item(id).getAttribute("title"), /Open a project/, id);
   }
@@ -266,11 +266,11 @@ test("the PM entry and the footer name the PM; the phone's Projects tab counts e
   chrome.setPm({ name: "Hikari", decisions: 0 });
   assert.equal(count().hidden, true);
 
-  chrome.setActiveSurface("agents");
-  assert.equal(item("agents").getAttribute("aria-current"), "page");
+  chrome.setActiveSurface("updates");
+  assert.equal(item("updates").getAttribute("aria-current"), "page");
   for (const surface of ["issues", "themes", "task"]) {
     chrome.setActiveSurface(surface);
-    assert.equal(item("agents").hasAttribute("aria-current"), false);
+    assert.equal(item("updates").hasAttribute("aria-current"), false);
     assert.equal(item("issues").getAttribute("aria-current"), "page", surface);
   }
 });

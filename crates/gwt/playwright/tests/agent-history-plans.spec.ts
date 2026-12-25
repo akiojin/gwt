@@ -9,7 +9,7 @@ import { chooseInNavigation } from "./_helpers/navigation";
 //   - AC-1: the project's agents screen lists every member's sessions, the
 //     Project Manager's included, with environment, model, reasoning, result
 //   - AC-2: planned assignments are the assignment plan that was read
-//   - AC-3: the agent ledger shows no history and no planned assignment
+//   - agents are not registered or edited here
 const errors = new WeakMap<Page, string[]>();
 
 test.describe("Agent history and planned assignments", () => {
@@ -35,7 +35,6 @@ test.describe("Agent history and planned assignments", () => {
   });
 
   const rail = (page: Page) => page.locator('.project-screens [data-surface="agents"]');
-  const header = (page: Page) => page.locator('[data-destination="agents"]');
   const surface = (page: Page) => page.locator(".split-pane .agents-surface");
 
   test("AC-1/AC-2: the rail's Agent history lists every member's history and the assignment plan", async ({ page }) => {
@@ -43,10 +42,9 @@ test.describe("Agent history and planned assignments", () => {
     await expect(surface(page).locator("h2")).toHaveText("Agent history");
     await expect(rail(page)).toHaveText("Agent history");
     await expect(page.locator(".project-screens [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
-    await expect(surface(page).getByText(/Agent roster in the header/)).toBeVisible();
-    await expect(surface(page).locator('[data-action=add]:visible, [data-role=pm-project-operations]:visible, .roster-pm-identity:visible, .roster-order:visible, .roster-detail-heading:visible, [data-assignment-project=other]:visible')).toHaveCount(0);
+    await expect(surface(page).locator('input, .roster-row [data-action], [data-assignment-project=other]')).toHaveCount(0);
     await expect(rail(page)).toHaveAttribute("aria-current", "page");
-    await expect(header(page)).not.toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-destination="agents"]')).toHaveCount(0);
 
     const history = surface(page).getByRole("table", { name: "Agent history" });
     await expect(history.locator("thead th")).toHaveText(
@@ -99,36 +97,6 @@ test.describe("Agent history and planned assignments", () => {
     await expect(past.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
     await expect(past.locator('td[data-label="Issues"]')).toHaveText("#7048, #7048 (another repository)");
     await page.screenshot({ path: info.outputPath("past-scope-400.png") });
-  });
-
-  test("AC-3: the header opens the ledger without history or planned assignments", async ({ page }) => {
-    await header(page).click();
-    await expect(surface(page).getByRole("button", { name: "Register", exact: true })).toBeVisible();
-    await expect(surface(page).locator(".roster-detail-heading")).toBeVisible();
-    await expect(surface(page).locator("h2")).toHaveText("Agent roster");
-    await expect(header(page)).toHaveAttribute("aria-current", "page");
-    await expect(rail(page)).not.toHaveAttribute("aria-current", "page");
-    await expect(surface(page).getByRole("list", { name: "Team members" }).locator(".roster-row")).toHaveCount(3);
-    const assignment = surface(page).locator('[data-member-id="m2"] [data-assignment-project="other"]');
-    await expect(assignment).toBeVisible();
-    await expect(assignment).toHaveText("Beta · #42 · Recorded Waiting");
-    await expect(assignment).toHaveAttribute("title", "Open project Beta");
-    for (const hidden of [".agent-history-plans", ".roster-tabs", ".roster-past", ".roster-plans",
-      ".roster-detail > .roster-history"]) {
-      await expect(surface(page).locator(hidden).first(), hidden).toBeHidden();
-    }
-    await expect(surface(page).getByText("Assignment history")).toBeHidden();
-    await expect(surface(page).getByText("Next planned issues")).toBeHidden();
-    await expect(surface(page).locator(".roster-saved-settings")).toHaveCount(0);
-
-    // The project's screen is one click away and shows them again.
-    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-    await expect(surface(page).locator("h2")).toHaveText("Agent history");
-    await expect(surface(page).getByRole("table", { name: "Agent history" })).toBeVisible();
-    await expect(surface(page).getByText("Next planned issues")).toBeVisible();
-    await expect(assignment).toBeHidden();
-    await expect(surface(page).locator(".roster-detail-heading")).toBeHidden();
-    await expect(surface(page).locator(".roster-tabs")).toBeVisible();
   });
 });
 

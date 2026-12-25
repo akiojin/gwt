@@ -1,7 +1,7 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createCanvas, createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
@@ -25,17 +25,17 @@ import { createThemeToggleModel } from "./theme-toggle.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
-import { createCrewSettings } from "./crew-settings.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
+import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "agents"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 
@@ -143,6 +143,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   sideListEvents.subscribe(event => event, event => { if (event) receiveSideList(event); });
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
+  const machineResults = createUiStateStore(null);
 
   // `data-hub` marks the page; the picker is the Projects view inside it.
   const root = createPageMain(doc, "gwt-hub-page");
@@ -222,6 +223,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // The same setup in two steps, for a machine that uses the overall Project
   // Manager. Which one shows follows the machine, never a choice on the page.
   const setupEvents = createUiStateStore(null);
+  const changeNotice = createDetachedIslandContainer(doc);
+  const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
+  machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
   const githubApps = createGithubApps({ document: doc, window: win, send });
   placeIslandContainer(githubApps.element, doc.body);
@@ -251,19 +255,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setupOnly = twoSteps && Boolean(snapshot.needs_setup);
     markView();
   });
-  // The Project Manager and the agents, on such a machine. An earlier one has
-  // its ledger on a project's page.
-  const crewSettings = createCrewSettings({
-    document: doc, send, events: setupEvents, createCanvas: () => createCanvas(doc),
-    toolActions: { tools: () => showTools(), envs: () => showView("environments") },
-  });
-  const { element: agentsView } = crewSettings;
-  let hasCrew = false;
-  setupSnapshots.subscribe(snapshot => snapshot, snapshot => {
-    if (!snapshot) return;
-    hasCrew = crewSettings.applyView(snapshot);
-    if (view === "agents" && !hasCrew) openLedger();
-  });
   // Issue #7648 AC-7: the execution environments screen. Its definitions,
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
@@ -277,7 +268,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
-    toolActions: { agents: openLedger },
     onSetUsageCollection: (provider, enabled) => {
       if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
     },
@@ -335,8 +325,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const { element: openView } = openProject;
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
+  placeIslandContainer(changeNotice, root);
   const VIEWS = Object.entries({ home: homeView, tasks: tasksView, projects: projectsView, setup: setupView,
-    environments: environmentsView, open: openView, agents: agentsView });
+    environments: environmentsView, open: openView });
 
   function showTools() {
     showView("environments");
@@ -356,7 +347,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (view === "tasks") tasks.open();
     else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
-    if (view === "agents" && before !== view) crewSettings.reload();
     if (view !== "setup") initialSetup.leave();
     if (view === "environments" && before !== view) {
       environments.open("environments");
@@ -618,6 +608,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
+      machineResults.update(() => event);
       receiveClone(event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
@@ -673,7 +664,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       initialSetup.connected();
       githubApps.reconnected();
       projectsFolder.connected();
-      crewSettings.connected();
+      connection.send(JSON.stringify({ kind: "get_machine_settings" }));
       openProject.connected();
       const replayedCloneSearchQueries = [];
       for (const message of queued.splice(0)) {
@@ -708,7 +699,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       initialSetup.connectionLost();
       githubApps.connectionLost();
       projectsFolder.connectionLost();
-      crewSettings.connectionLost();
       openProject.connectionLost();
       environments.connectionLost();
       closeCloneTab();
@@ -758,8 +748,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   render();
   showView("home");
-  // Issue #7646 AC-7: the agent ledger is served by a project page, so the
-  // header's Agents opens it on the first open project. With none open, the
+  // Some screens are served by a project page. With none open, the
   // Projects view is where one is opened; nothing is opened on the user's behalf.
   // With several open, a project's screen opens on the one last looked at.
   function openInProject(target) {
@@ -769,10 +758,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (!project) { showView("projects"); return; }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
-  function openLedger() {
-    if (hasCrew) showView("agents");
-    else openInProject("agents");
-  }
   // Settings are served by a project page too.
   function openSettings() { openInProject("settings"); }
   // Home and the decisions list are one screen on two addresses.
@@ -780,20 +765,19 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (decisionsRoute) win.location.assign(HUB_URL_PATH);
     else showView("home");
   }
-  return { root, cloneModal, openInProject, openLedger, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, cloneModal, openInProject, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
   doc.title = "gwt — Home";
   // Issue #7740: this page shares the header and footer; the version lives in
   // the footer. Issue #7639: the header's PM entry is Home and its Projects
-  // entry is the picker. Issue #7646: its Agents entry is the agent ledger.
+  // entry is the picker.
   let app = null;
   const chrome = createAppChrome({ document: doc, handlers: {
     pm: () => app?.openHome(),
     projects: () => app?.showView("projects"),
     open: () => app?.showView("open"),
-    agents: () => app?.openLedger(),
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
     // These are served by a project's page.

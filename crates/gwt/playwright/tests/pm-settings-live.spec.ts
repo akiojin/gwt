@@ -9,6 +9,7 @@ import {
   openLiveGwtProject,
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
+import { openPmSettings } from "./_helpers/pm-settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 
@@ -91,12 +92,7 @@ test.describe("Project Manager Settings", () => {
       await openProjectManagerSettings(page);
       const sharedMount = await mountSharedPmSettings(page);
 
-      const agents = page.locator(
-        '.agents-surface',
-      );
-      const panel = agents.locator(
-        '[data-role="pm-project-operations"]',
-      );
+      const panel = page.locator('[data-settings-panel="pm"]');
       const interval = panel.locator('[data-role="pm-loop-interval"]');
       const intervalError = panel.locator(
         '[data-role="pm-loop-interval-error"]',
@@ -108,10 +104,6 @@ test.describe("Project Manager Settings", () => {
       );
       const footerPm = page.locator("#app-foot-pm");
 
-      await expect(agents).toBeVisible();
-      await expect(
-        agents.locator('[data-tab="team"]'),
-      ).toHaveAttribute("aria-selected", "true");
       await expect(panel).toBeVisible();
       await expect(interval).toHaveValue("60");
       await expect(sharedMount).toHaveValue("60");
@@ -137,7 +129,7 @@ test.describe("Project Manager Settings", () => {
         await interval.focus();
         const burst = await page.evaluate(async () => {
           const panels = [
-            document.querySelector('.agents-surface [data-role="pm-project-operations"]')!,
+            document.querySelector('[data-settings-panel="pm"]')!,
             document.getElementById("pm-settings-shared-test-mount")!,
           ];
           const lines = panels.map(root => root.querySelector('[data-role="pm-running-as"]')!);
@@ -155,7 +147,7 @@ test.describe("Project Manager Settings", () => {
           });
           try {
             // The bridge calls receive synchronously, after transport batching.
-            // Measure the Agents panel and its shared controller mount.
+            // Measure the Settings panel and its shared controller mount.
             for (let index = 1; index <= 50; index++) {
               window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
                 detail: { ...status, is_running: true, running_agent_id: "codex",
@@ -244,12 +236,12 @@ test.describe("Project Manager Settings", () => {
         );
 
         await testInfo.attach(`pm-settings-${expectedTheme}`, {
-          body: await agents.screenshot(),
+          body: await panel.screenshot(),
           contentType: "image/png",
         });
         const screenshotDir = process.env.GWT_PM_SETTINGS_SCREENSHOT_DIR;
         if (screenshotDir) {
-          await agents.screenshot({
+          await panel.screenshot({
             path: join(screenshotDir, `pm-settings-${expectedTheme}.png`),
           });
         }
@@ -272,11 +264,11 @@ test.describe("Project Manager Settings", () => {
         await reloadedInterval.scrollIntoViewIfNeeded();
         await expect(reloadedInterval).toBeVisible();
         await testInfo.attach(`pm-settings-${expectedTheme}-interval`, {
-          body: await agents.screenshot(),
+          body: await panel.screenshot(),
           contentType: "image/png",
         });
         if (screenshotDir) {
-          await agents.screenshot({
+          await panel.screenshot({
             path: join(
               screenshotDir,
               `pm-settings-${expectedTheme}-interval.png`,
@@ -345,17 +337,12 @@ async function injectPmStatus(page: any, detail: unknown): Promise<void> {
 }
 
 async function openProjectManagerSettings(page: any): Promise<void> {
-  await page.locator("[data-destination=agents]").click();
-  await expect(
-    page.locator('.agents-surface'),
-  ).toBeVisible({ timeout: 10_000 });
+  await openPmSettings(page);
 }
 
 function pmInterval(page: any): any {
   return page.locator(
-    '.agents-surface '
-      + '[data-role="pm-project-operations"] '
-      + '[data-role="pm-loop-interval"]',
+    '[data-settings-panel="pm"] [data-role="pm-loop-interval"]',
   );
 }
 

@@ -31,12 +31,14 @@ function fixture(action = "", popupBlocked = false) {
     }
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
     // Home's periodic decisions read is covered by home-conversation.test.mjs,
-    // the setup's read by first-run-setup.test.mjs.
+    // the setup's read by first-run-setup.test.mjs, and what the page asks
+    // of this computer when it connects by the registration notice below.
     send(raw) {
       const message = JSON.parse(raw);
+      if (message.kind === "get_machine_settings" && this.opening && !this.asked) { this.asked = true; return; }
       if (!["load_home_conversation", "get_first_run_setup"].includes(message.kind)) this.sent.push(message);
     }
-    open() { this.readyState = 1; this.handlers.open(); }
+    open() { this.readyState = 1; this.opening = true; this.handlers.open(); this.opening = false; }
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
@@ -583,6 +585,20 @@ test("manual open and clone destination work without a native picker", async () 
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'clone_project_start', url: url.value, parent_path: parent.value });
 });
 
+test("the first page says once that agents are no longer registered", () => {
+  const { document, sockets } = fixture();
+  const said = () => document.querySelector(".gwt-hub__change");
+  sockets[0].open();
+  assert.equal(sockets[0].asked, true);
+  sockets[0].deliver({ kind: "machine_settings" });
+  assert.equal(said(), null);
+  sockets[0].deliver({ kind: "machine_settings", registration_notice: true });
+  said().querySelector("button").click();
+  assert.deepEqual(sockets[0].sent.at(-1), { kind: "update_machine_settings", registration_notice_read: true });
+  sockets[0].deliver({ kind: "machine_settings" });
+  assert.equal(said(), null);
+});
+
 test("Hub Close Project requires a choice and keeps the project rows", () => {
   const { document, sockets } = fixture();
   sockets[0].open(); sockets[0].deliver(hubState([projectA, projectB]));
@@ -720,27 +736,9 @@ test("Hub retries an observed draining project with an opaque single-use token w
   assert.deepEqual(socket.sent.at(-1), { kind: "refresh_orphan_daemons" });
 });
 
-// Issue #7646 AC-7: the Hub's header leads to the agent ledger. The ledger
-// is served by a project page, so it opens on an open project; with none
-// open, the Projects view is where one is opened.
-test("the header's Agents opens the agent ledger from the Hub", async () => {
-  const { document, sockets, assigned } = fixture();
-  const agents = () => document.querySelector('[data-destination="agents"]');
-  const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
-  await settle();
-  assert.notEqual(agents().getAttribute("aria-disabled"), "true", "Agents is available on the Hub");
-  agents().click(); await settle();
-  assert.deepEqual(assigned, [], "with no open project nothing is navigated");
-  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-  sockets[0].open();
-  sockets[0].deliver(hubState([projectA, projectB]));
-  agents().click(); await settle();
-  assert.deepEqual(assigned, ["/p/0123456789abcdef?view=agents"]);
-});
-
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,300}openSurface\("settings"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSurface\("settings"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and

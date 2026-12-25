@@ -120,7 +120,7 @@ test("the header sits above the body, shows the state in words, and offers only 
     find(selector).dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
     find(selector).dispatchEvent(new window.Event("click", { bubbles: true }));
   };
-  for (const action of ["pm-home", "pm-agents", "restart", "open-issue"]) assert.equal(find(`[data-action="${action}"]`).hidden, true, action);
+  for (const action of ["pm-home", "restart", "open-issue"]) assert.equal(find(`[data-action="${action}"]`).hidden, true, action);
   model.set({ title: "<b>Fix</b> login", tooltip: "Fix login · the whole purpose", role: "Codex", restart: true, openIssue: true,
     status: { state: "error", label: "Error", title: "Stopped by an error: disk full", name: "Error: Stopped by an error: disk full", shown: true } });
   assert.deepEqual([find(".title-text").textContent, find(".title-text").title, find(".title-text b")], ["<b>Fix</b> login", "Fix login · the whole purpose", null]);

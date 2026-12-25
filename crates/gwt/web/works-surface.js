@@ -210,7 +210,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }
     if (!onStop || work.state === "unknown") return null;
     return { key: `${key}:stop`, kind: "stop", name, issue: issueOf(work),
-      disabledReason: work.assignment.is_pm ? "The Project Manager runs while the project runs. Restart it from the Agent roster." : "",
+      disabledReason: work.assignment.is_pm ? "The Project Manager runs while the project runs. Restart it in Settings, under PM." : "",
       onRun: hold => { if (exactWork(target)) onStop(work.data.id, { holdIssue: hold ? issueOf(work) : null }); } };
   }
   const avatarFor = work => agentAvatar({ name: nameFor(work), avatar: work.member?.avatar });

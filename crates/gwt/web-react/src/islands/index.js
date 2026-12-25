@@ -53,7 +53,7 @@ import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
-import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
+import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueWindow } from "../surfaces/IssueWindow.jsx";
 import { IssueWindowHeader } from "../surfaces/IssueWindowHeader.jsx";
 import { NewIssue } from "../surfaces/NewIssue.jsx";
@@ -64,15 +64,13 @@ import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
-import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
-import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
-import { CrewSettings } from "../surfaces/CrewSettings.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { RegistrationNotice } from "../surfaces/RegistrationNotice.jsx";
 import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
@@ -147,18 +145,15 @@ const islands = Object.freeze({
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
   "project-execution-environments": ProjectExecutionEnvironments,
-  "pm-execution-environments": PmExecutionEnvironments,
   "home-conversation": HomePlaces,
-  "project-agents": ProjectAgents,
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
-  "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
-  "crew-settings": CrewSettings,
   "initial-setup": InitialSetup,
   "projects-folder": ProjectsFolder,
+  "registration-notice": RegistrationNotice,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,

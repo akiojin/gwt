@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openWorks } from "./_helpers/works-entry";
+import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const controlUrl = process.env.GWT_AC11_CONTROL_URL;
@@ -99,10 +100,8 @@ test.describe("AC-11 real backend surface ownership", () => {
     await expect.poll(async () => (await catalog(page)).filter(data => data.session_id).length).toBe(3);
 
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const roster = page.locator("[data-destination=agents]");
     const openPm = async () => {
-      await roster.click();
-      await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
+      await openPmTerminal(page);
       await expect(main).toHaveAttribute("data-surface", "pm");
       const pm = (await catalog(page)).find(data => data.is_pm)!;
       await expect(main.locator(".workspace-window")).toHaveCount(1);
@@ -131,25 +130,24 @@ test.describe("AC-11 real backend surface ownership", () => {
     expect(initial.providers.map((provider: any) => provider.role).sort()).toEqual(["PM", "WORKER_A", "WORKER_B"]);
     for (const provider of initial.providers) expect(provider.args).toContain(provider.handle);
 
-    const settings = main.locator('.agents-surface[data-view="ledger"] [data-role="pm-project-operations"]');
-    const openPmSettings = async () => {
-      await roster.click();
-      await expect(main).toHaveAttribute("data-surface", "agents");
+    const settings = main.locator('[data-settings-panel="pm"]');
+    const showPmSettings = async () => {
+      await openPmSettings(page);
+      await expect(main).toHaveAttribute("data-surface", "settings");
       await expect(settings).toBeVisible();
-      await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveCount(0);
     };
-    await openPmSettings();
+    await showPmSettings();
     await settings.evaluate(node => { (window as any).__ac11PmSettings = node; });
     await expect(settings.getByRole("button", { name: "Close window", exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Close window", exact: true })).toHaveCount(0);
     await openPm();
     expect(await pm.locator(".xterm").evaluate(node => node === (window as any).__ac11PmTerminal)).toBe(true);
-    await openPmSettings();
+    await showPmSettings();
     expect(await settings.evaluate(node => node === (window as any).__ac11PmSettings)).toBe(true);
     await openPm();
     await expect(pm).toBeVisible();
     expect(await pm.locator(".xterm").evaluate(node => node === (window as any).__ac11PmTerminal)).toBe(true);
-    await openPmSettings();
+    await showPmSettings();
 
     await openWorks(page);
     if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
@@ -193,7 +191,7 @@ test.describe("AC-11 real backend surface ownership", () => {
 
     await page.reload();
     await expect.poll(async () => (await catalog(page)).filter(data => data.is_pm).length).toBe(1);
-    await openPmSettings();
+    await showPmSettings();
     const reloadedPm = await openPm();
     await expectLive(reloadedPm, "PM");
     await typeInto(reloadedPm, "pm-after-reload");
@@ -222,7 +220,7 @@ test.describe("AC-11 real backend surface ownership", () => {
       expect(launches[1].pid).not.toBe(launches[0].pid);
     }
     expect((await catalog(page)).some(data => data.preset === "shell")).toBe(false);
-    await openPmSettings();
+    await showPmSettings();
     await chooseInNavigation(page, ".project-screens [data-surface='settings']");
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", "ownership-live::settings-normal");

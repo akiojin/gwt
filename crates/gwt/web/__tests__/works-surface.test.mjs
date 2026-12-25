@@ -254,7 +254,7 @@ test("Works review names return the exact live review to Agents without inventin
   f.surface.openWork(review);
   const name = f.surface.element.querySelector(".works-full button.work-name");
   assert.ok(name, "unregistered review windows have an Agents navigation button");
-  assert.equal(name.getAttribute("aria-label"), "View One in Agents");
+  assert.equal(name.getAttribute("aria-label"), "View One in Agent history");
   name.click();
   assert.deepEqual(f.selected, [{ ...review, projectKey: undefined, hostId: undefined }]);
   f.activityModel.update(() => ({ agents: [review], count: null }));

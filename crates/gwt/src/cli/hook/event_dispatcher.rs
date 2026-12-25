@@ -274,15 +274,6 @@ fn handle_session_start(
         IntentBoundaryEvent::SessionStart,
         autonomous_decision_policy_context(),
     );
-    // Issue #7647 (SPEC #7007 item 43): the registered agent's personality is
-    // read when its session starts.
-    let output = append_additional_context(
-        output,
-        IntentBoundaryEvent::SessionStart,
-        run_value(event, "agent-personality", || {
-            agent_personality_context(worktree_root)
-        }),
-    );
     let pending_goal = run_value(event, "discussion-goal-start", || {
         load_pending_goal_for_hook_worktree(worktree_root)
     });
@@ -290,24 +281,6 @@ fn handle_session_start(
         output,
         IntentBoundaryEvent::SessionStart,
         pending_goal,
-    ))
-}
-
-/// The personality of the registered agent this session runs as, passed
-/// through as its owner wrote it (item 180). An unreadable ledger delivers
-/// nothing rather than stopping the session from starting.
-fn agent_personality_context(worktree_root: &Path) -> Option<String> {
-    let member_id = gwt_core::env::var("GWT_AGENT_MEMBER_ID").ok()?;
-    let personality =
-        match crate::issue_monitor::project_member_personality(worktree_root, member_id.trim()) {
-            Ok(personality) => personality?,
-            Err(error) => {
-                tracing::warn!(%error, "agent personality is unreadable; none is delivered");
-                return None;
-            }
-        };
-    Some(format!(
-        "# Agent personality\n\nThe owner set this as how you work, whichever tool you run on. Follow it for the whole session.\n\n{personality}"
     ))
 }
 
@@ -3544,10 +3517,10 @@ mod tests {
         assert!(text.contains("Question tools are blocked"), "{text}");
     }
 
-    // Issue #7647 AC-1 (item 43): the personality is instructions the agent
-    // reads when its session starts.
+    // work-slots AC-010: a personality saved earlier stays as it is and is no
+    // longer passed to new work.
     #[test]
-    fn session_start_delivers_the_registered_agents_personality() {
+    fn a_saved_personality_stays_and_is_not_delivered() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3581,32 +3554,14 @@ mod tests {
         let members = crate::agent_registry::SessionMemberSnapshot::load()
             .unwrap()
             .registered_members();
-        let id = |name: &str| {
-            let (id, _) = members.iter().find(|(_, member)| member == name).unwrap();
-            id.clone()
-        };
-        let (cedar, birch) = (id("Cedar"), id("Birch"));
-        let context = |member: Option<&str>| {
-            let _member = match member {
-                Some(id) => ScopedEnvOverride::set("GWT_AGENT_MEMBER_ID", id),
-                None => ScopedEnvOverride::unset("GWT_AGENT_MEMBER_ID"),
-            };
-            match handle_with_input("SessionStart", "{}", worktree.path(), None).unwrap() {
-                HookOutput::HookSpecificAdditionalContext { text, .. } => text,
-                _ => String::new(),
-            }
-        };
-
-        let text = context(Some(&cedar));
-        assert!(text.contains("# Agent personality"), "{text}");
-        assert!(text.contains("Measure first, then change."), "{text}");
-        for other in [None, Some(birch.as_str())] {
-            let text = context(other);
-            assert!(
-                !text.contains("Agent personality"),
-                "a session without a personality gets no such section: {text}"
-            );
-        }
+        let (cedar, _) = members.iter().find(|(_, name)| name == "Cedar").unwrap();
+        let _member = ScopedEnvOverride::set("GWT_AGENT_MEMBER_ID", cedar);
+        let output = handle_with_input("SessionStart", "{}", worktree.path(), None).unwrap();
+        assert!(!format!("{output:?}").contains("Measure first"));
+        assert_eq!(
+            crate::agent_registry::member_personality(cedar).unwrap(),
+            Some("Measure first, then change.".into())
+        );
     }
 
     #[test]

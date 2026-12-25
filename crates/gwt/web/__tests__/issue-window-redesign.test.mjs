@@ -268,7 +268,7 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
-    message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+    message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
     details: outage,
   });
 

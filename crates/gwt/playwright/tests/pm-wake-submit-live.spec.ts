@@ -8,6 +8,7 @@ import { appendFile, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from './_helpers/live-gwt';
+import { openPmTerminal } from "./_helpers/pm-settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? '';
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? '';
@@ -148,8 +149,7 @@ test.describe('Windows real PM wake submission', () => {
             await new Promise(resolve => setTimeout(resolve, 200));
           }
         })();
-        await page.locator('[data-destination=agents]').click();
-        await page.getByRole('button', { name: 'Open PM terminal', exact: true }).click();
+        await openPmTerminal(page);
         await expect(pmTerminal(page, id)).toBeVisible();
         await expect.poll(() => composer(page, id), { timeout: 60_000 }).toMatch(/Ask Codex|Trust and continue/);
         // Trust only the fixture whose source and generated hooks this wrapper

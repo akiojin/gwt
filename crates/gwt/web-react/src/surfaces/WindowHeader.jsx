@@ -3,13 +3,12 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 const selectState = state => state;
 
 // The name, the state and the controls above what a window shows.
-export function WindowHeader({ store, onHome, onAgents, onRestart, onOpenIssue, onPress }) {
+export function WindowHeader({ store, onHome, onRestart, onOpenIssue, onPress }) {
   const { title, tooltip, worktree, role, status, home, restart, openIssue } = useStoreSelector(store, selectState);
   const pressed = run => event => { event.stopPropagation(); run(); };
   return (
     <div className="titlebar" onPointerDown={event => { if (!event.target.closest("button")) onPress(); }}>
       <button type="button" className="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden={!home} onClick={onHome}>⌂</button>
-      <button type="button" className="icon-button" data-action="pm-agents" aria-label="Back to Agent roster" title="Back to Agent roster" hidden={!home} onClick={onAgents}>←</button>
       <div className="title">
         <span className="title-text" title={tooltip}>{title}</span>
         {worktree ? (

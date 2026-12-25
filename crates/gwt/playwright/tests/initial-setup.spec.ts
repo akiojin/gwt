@@ -209,15 +209,6 @@ test.describe("Opening a project", () => {
 });
 
 test.describe("Agents and accounts of this computer", () => {
-  test("agents-and-environments FR-008: agents are changed outside a project", async ({ page }, info) => {
-    await openHub(page, info, "?view=agents", false);
-    await expect(page.locator("[data-crew-member]")).toHaveCount(3);
-    await picture(page, info, "agents-list");
-    await page.locator("[data-crew-member]").nth(1).getByRole("button").first().click();
-    await expect(page.locator("[data-agent-editor]")).toBeVisible();
-    await picture(page, info, "agents-edit");
-  });
-
   test("tools-and-accounts FR-020: every account in the order of use, one row each", async ({ page }, info) => {
     await openHub(page, info, "?view=environments", false);
     await expect(page.getByRole("heading", { level: 1, name: "Accounts", exact: true })).toBeVisible();

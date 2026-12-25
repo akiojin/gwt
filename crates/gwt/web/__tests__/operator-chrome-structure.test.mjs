@@ -2834,15 +2834,14 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
   );
 });
 
-test("Issue #8704 PM return controls precede the title and keep both fixed destinations", () => {
+test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
   const { document } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
   createWindowHeader({ element: document.querySelector(".workspace-window") });
   const bar = document.querySelector(".titlebar");
   assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
-    ["pm-home", "pm-agents", "title", "window-actions"]);
+    ["pm-home", "title", "window-actions"]);
   assert.match(source, /onHome: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
-  assert.match(source, /onAgents: \(\) => openAgents\("ledger"\)/);
   // SPEC-2008 retired maximize and minimize, SPEC #3885 FR-015 moved the agent's
   // stop to the Issue row's menu, and a fixed surface has nothing to close.
   assert.deepEqual([...bar.querySelectorAll(".window-actions button")].map(button => button.dataset.action), ["restart", "open-issue"]);
@@ -3344,15 +3343,6 @@ test("window navigation publishes the selected pane without changing layout", ()
   assert.match(body, /navigation:\s*\{/);
   assert.match(body, /windowId, notifyFocus, serial:/);
   assert.doesNotMatch(body, /activate_window_tab|splitSurfaces\.close|pendingFrameWindowId/);
-});
-
-// Issue #7646 AC-1: the agent ledger opens from the header. Issue #7740 moved
-// the entry into the shared header's nav (app-chrome.test.mjs).
-test("Issue #7646: the navigation opens the agent ledger, and a project its own history", () => {
-  assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
-  assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
-  // Issue #7649: Agent history is the project's agents screen.
-  assert.match(appSource, /history: \(\) => openAgents\("project"\),/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an
