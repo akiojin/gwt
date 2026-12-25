@@ -6,8 +6,13 @@
 //! once, through the same [`TaskStore`] a local change uses. What was said is
 //! never shared: a summary carries neither the original text nor the receipts.
 //!
+//! The same documents say what each machine is doing on which Issue; see
+//! [`issue_work`].
+//!
 //! Off until `[task_sharing] remote` names a git remote. A GitHub repository is
 //! used only after GitHub confirms that it is private.
+
+pub mod issue_work;
 
 use std::{
     collections::BTreeMap,
@@ -26,7 +31,7 @@ use gwt_core::{
     sharing::{
         document::ChangeOutcome,
         git_mailbox::{self, GitMailbox},
-        item::Basis,
+        item::{Answer, Basis},
         Actor, ChangeRequest, ChangeResult, Copies, Document, Link, MachineId, Purpose, Received,
         Record, Role, Version,
     },
@@ -105,6 +110,10 @@ struct State {
     published: Option<Document>,
     delivered: bool,
     others: Vec<Document>,
+    /// What this machine says about its work on Issues.
+    work: Vec<Record>,
+    /// Offers of work this machine answered and the holder has not acted on.
+    answers: Vec<Answer>,
     unreadable: BTreeMap<String, String>,
 }
 
@@ -149,7 +158,10 @@ pub struct TaskView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct View {
     pub enabled: bool,
+    /// This machine in the shared documents. An offer of work names it.
+    pub this_machine: Option<MachineId>,
     pub machines: Vec<MachineView>,
+    pub work: Vec<issue_work::WorkView>,
     pub unreadable: BTreeMap<String, String>,
     pub waiting: Vec<ChangeRequest>,
     pub settled: Vec<Settled>,
@@ -442,6 +454,7 @@ fn exchange(
     link: &impl Link,
     me: &MachineId,
     machine_name: &str,
+    work: &[issue_work::LocalWork],
     now: UtcTimestamp,
 ) -> Result<(), SharingError> {
     let project = project_key(project_root);
@@ -491,6 +504,7 @@ fn exchange(
         }
         state.others.push(document);
     }
+    issue_work::keep_up(project_root, state, me, work, now);
 
     let mut document = Document::new(
         Purpose::OwnMachines,
@@ -503,6 +517,7 @@ fn exchange(
         Some(snapshot) => records(&snapshot, me)?,
         None => Vec::new(),
     };
+    issue_work::say(state, &mut document);
     document.requests = state.waiting.clone();
     document.results = state.results.clone();
     if let Some(published) = &state.published {
@@ -544,6 +559,7 @@ fn take_results(state: &mut State, me: &MachineId, document: &Document, now: Utc
 fn run(
     project_root: &Path,
     remote: &str,
+    work: &[issue_work::LocalWork],
     now: UtcTimestamp,
     reuse_fetch: Duration,
     is_private: impl FnOnce(&str) -> Result<bool, String>,
@@ -555,7 +571,7 @@ fn run(
         let me = git_mailbox::machine_id(&root())?;
         let link = GitMailbox::new(root(), remote, me.clone()).reuse_fetch(reuse_fetch);
         let name = crate::process::current_hostname();
-        exchange(project_root, &mut state, &link, &me, &name, now)
+        exchange(project_root, &mut state, &link, &me, &name, work, now)
     })();
     match &result {
         Ok(()) => {
@@ -569,12 +585,14 @@ fn run(
     result
 }
 
-/// Exchange now, whatever the interval says.
+/// Exchange now, whatever the interval says. The work on Issues is said as the
+/// last scan of the scheduler saw it.
 pub fn sync_now(project_root: &Path) -> Result<View, SharingError> {
     let remote = configured_remote().ok_or(SharingError::Off)?;
     run(
         project_root,
         &remote,
+        &[],
         UtcTimestamp::now(),
         Duration::ZERO,
         is_private_on_github,
@@ -584,17 +602,28 @@ pub fn sync_now(project_root: &Path) -> Result<View, SharingError> {
 
 /// Called by the Issues scan on every pass. Without a remote it reads the
 /// settings and nothing else. The exchange runs on a thread of its own.
-pub fn maybe_spawn(project_root: &Path, config: &gwt_config::TaskSharingConfig) {
+pub fn maybe_spawn(
+    project_root: &Path,
+    config: &gwt_config::TaskSharingConfig,
+    monitor: &crate::IssueMonitorState,
+) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     let Some(remote) = config.remote().map(str::to_string) else {
         return;
     };
     let now = UtcTimestamp::now();
-    if load(project_root, &remote).is_ok_and(|state| state.next_attempt.is_some_and(|at| now < at))
+    let known = load(project_root, &remote);
+    if known
+        .as_ref()
+        .is_ok_and(|state| state.next_attempt.is_some_and(|at| now < at))
         || RUNNING.swap(true, Ordering::AcqRel)
     {
         return;
     }
+    let work = issue_work::observe(
+        monitor,
+        &known.map_or_else(|_| Vec::new(), |state| state.work),
+    );
     let project_root = project_root.to_path_buf();
     let spawned = std::thread::Builder::new()
         .name("request-task-sharing".into())
@@ -602,6 +631,7 @@ pub fn maybe_spawn(project_root: &Path, config: &gwt_config::TaskSharingConfig) 
             if let Err(error) = run(
                 &project_root,
                 &remote,
+                &work,
                 now,
                 REUSE_FETCH,
                 is_private_on_github,
@@ -622,11 +652,16 @@ pub fn view(project_root: &Path) -> Result<View, SharingError> {
         return Ok(View::default());
     };
     let state = load(project_root, &remote)?;
+    let me = git_mailbox::machine_id(&root())?;
+    let work = issue_work::view(&state, &me);
     let mut unreadable = state.unreadable;
     let mut machines = Vec::new();
     for document in state.others {
         let mut copies = Copies::default();
         for record in document.records {
+            if issue_work::is_work(&record.item) {
+                continue;
+            }
             if let Err(error) = copies.merge(&document.machine, record) {
                 unreadable.insert(document.machine.to_string(), error.to_string());
             }
@@ -663,7 +698,9 @@ pub fn view(project_root: &Path) -> Result<View, SharingError> {
     machines.sort_by(|a, b| (&a.name, &a.machine).cmp(&(&b.name, &b.machine)));
     Ok(View {
         enabled: true,
+        this_machine: Some(me),
         machines,
+        work,
         unreadable,
         waiting: state.waiting,
         settled: state.settled,
@@ -687,7 +724,9 @@ pub fn request_change(
     let holder = state
         .others
         .iter()
-        .find(|document| document.records.iter().any(|record| record.item == item))
+        .find(|document| {
+            !issue_work::is_work(item) && document.records.iter().any(|record| record.item == item)
+        })
         .map(|document| document.machine.clone())
         .ok_or_else(|| invalid("no other machine shares this request; read the shared list"))?;
     if changed_task(action) != task_id(item, &holder) {
