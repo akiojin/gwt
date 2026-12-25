@@ -3,7 +3,7 @@ id: process-env-thread-local-seam
 title: "ScopedEnvVar による process-global env 差し替えを variable 非依存の thread-local seam に一般化し、テストからの std::env::set_var を CI で禁止する"
 area: core
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -100,7 +100,7 @@ supersedes_issues:
 - AC-3: `crates/gwt-core/src/paths.rs` の `gwt_home()` 以外に `env::var("HOME"|"USERPROFILE")` / `dirs::home_dir()` を直読みする production 経路が無い、または seam 経由に置換されている（#4060 の再現テストが default parallelism で 3 回連続 PASS）
 - AC-4: ad-hoc guard（`ScopedEnv` / `EnvGuard` / `EnvVarGuard` / crate ローカル `ScopedEnvVar`）11 個が削除され、canonical 実装のみ残る
 - AC-5: workspace 横断の guard テストが存在し、任意 crate のテストに `std::env::set_var("X", ...)` を追加すると `cargo test --workspace` が失敗する（RED 確認をコミットに含める）
-- AC-6: `.github/workflows/test.yml` の `test-windows-default-parallel` が `cargo test -p gwt-core --lib --all-features` を 3 回連続 PASS で含む
+- AC-6: `.github/workflows/nightly.yml` の `test-windows-default-parallel` が `cargo test -p gwt-core --lib --all-features` を 3 回連続 PASS で含む
 - AC-7: #3983 / #4060 の再現テストが本変更で PASS し、両 Issue が本 SPEC に fold される旨がそれぞれの Issue に記録される
 - AC-8: `crates/gwt-agent/src/environment.rs` の PATH 専用 guard が一般化 guard に統合され、gwt-agent 単独の重複スキャンが残らない
 - AC-9: **エージェント窓の起動環境変数が漏れてもテストが落ちない。** `GWT_AUTONOMOUS_EXECUTION` と `GWT_PM_SCRATCH_DIR` が process env に設定された状態で `cargo nextest run --workspace --all-features` が PASS する。検証は CI だけでなく、**autonomous 起動した実際のエージェント窓の中で 1 回**行う（CI runner にはこれらの変数が無いため、CI 緑は本 AC の証拠にならない）
@@ -153,3 +153,4 @@ supersedes_issues:
 
 - v1 r1（2026-12-03）：Issue #4072 から移行（初版）
 - v2 r1（2026-12-25）：#8954 を受けて、AC-14（偽の実行ファイルは一時の場所にだけ書き、リンクの先を書き換えない）と AC-15（テストが本物の HOME を直接読まない検査）を加えた。
+- v2 r2（2026-12-25）：FR-008 を実装し、AC-6 のファイル名を、この job が移った先の nightly.yml に直した。要件は変えていない。

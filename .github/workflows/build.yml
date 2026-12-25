@@ -52,7 +52,8 @@ jobs:
   # by crates/gwt/tests/ci_concurrency_contract_test.rs.
   specs-only:
     name: Classify specs-only change
-    if: ${{ github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    # A develop pull request builds nothing here (FR-023), so it decides nothing.
+    if: ${{ github.base_ref != 'develop' && (github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
