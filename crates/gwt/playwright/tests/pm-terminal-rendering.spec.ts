@@ -513,6 +513,8 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("DISCARDED COLD SUFFIX") });
     return before;
   });
+  // Works has to open on the activity sent above, not on the one before it.
+  await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("pm-terminal").outputPending)).toBe(false);
   await openWorks(page);
   await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
   await expect(page.locator('.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
@@ -613,7 +615,7 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
       addColdWindow: () => windows.push({ ...windows[0], id: "cold-retention", title: "Cold agent", preset: "agent", is_pm: false, session_id: "cold-retention-session" }),
       emitColdActivity: () => socket.emit({ kind: "active_work_projection", projection: {
         id: "cold-retention-live", active_works: [], local_agent_activity: {
-          project_key: location.pathname.split("/").at(-1), host_id: "raw-cap-fixture", observed_at: new Date().toISOString(),
+          project_key: location.pathname.split("/").at(-1), host_id: "pm-fixture", observed_at: new Date().toISOString(),
           agents: [
             { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
             { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },

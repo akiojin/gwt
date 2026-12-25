@@ -8295,7 +8295,6 @@ mod bounded_cache_merge_tests {
             .collect::<Vec<_>>();
         let mut prefs = gwt::IssueMonitorPrefs {
             agent_roster: Some(roster.clone()),
-            launch_auto: true,
             ..Default::default()
         };
         let saved: gwt::IssueMonitorLaunchProfile = serde_json::from_value(serde_json::json!({
@@ -8305,10 +8304,6 @@ mod bounded_cache_merge_tests {
         }))
         .unwrap();
         prefs.set_launch_profile_pool(vec![saved.clone()]);
-        prefs.launch_tiers = vec![vec![serde_json::from_value(serde_json::json!({
-            "agent_id":"claude", "model":"tier-model"
-        }))
-        .unwrap()]];
         let view = fixture_roster_view(
             &context,
             &prefs,
@@ -8356,7 +8351,6 @@ mod bounded_cache_merge_tests {
         member.name = "Renamed".into();
         changed.agent_roster.as_mut().unwrap().revision += 1;
         changed.launch_profiles[0].prefer_for = vec!["bug".into()];
-        changed.launch_tiers[0][0].model = Some("other-tier-model".into());
         let projected_revision = |prefs: &gwt::IssueMonitorPrefs| {
             serde_json::to_value(
                 fixture_roster_view(

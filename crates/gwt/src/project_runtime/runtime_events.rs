@@ -107,6 +107,10 @@ pub fn account_limit_for(
     let crate::IssueMonitorFailure::ProviderUsageLimit { resets_at, .. } = failure else {
         return None;
     };
+    // A model server uses up no plan of the tool's maker.
+    if (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server()) {
+        return None;
+    }
     let provider = quota_provider(Some(session.agent_id.command()))?;
     Some(gwt_core::usage::account_limits::AccountLimit {
         provider,
@@ -1046,6 +1050,9 @@ mod tests {
         let pooled = super::account_limit_for(&session, &limit, detected_at).unwrap();
         assert_eq!(pooled.account_id, "claude-2");
         assert_eq!(pooled.observation.detected_at, detected_at);
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
+        assert!(super::account_limit_for(&session, &limit, detected_at).is_none());
 
         let other = crate::IssueMonitorFailure::CodexDirectoryTrustPrompt;
         assert!(super::account_limit_for(&session, &other, detected_at).is_none());

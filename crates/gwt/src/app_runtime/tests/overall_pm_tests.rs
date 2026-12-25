@@ -296,6 +296,7 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
             recommendation: Some("Keep".into()),
             reason: None,
             session_id: Some("gone".into()),
+            from_pm: false,
         },
     )
     .unwrap()

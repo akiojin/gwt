@@ -2190,7 +2190,7 @@ fn reserve_project_member_inner(
                             && claim.owner == pending.claim_owner
                     })
             });
-            if !prefs.enabled || prefs.launch_auto || !confirmed_delivery
+            if !prefs.enabled || !confirmed_delivery
                 || intent.source.assignment.host_id != host
                 || !intent.runtime_exit_confirmed
                 || intent.checkpoint.is_none()

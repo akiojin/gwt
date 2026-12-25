@@ -1436,7 +1436,8 @@ leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
 provider no longer stops the queue. `issue.monitor.status` reports each
-provider's latest usage reading under `provider_usage`, or why there is none.
+provider's latest usage reading under `provider_usage`, one row per account, or
+why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
@@ -1455,45 +1456,13 @@ approval or quota waits, and a replaced or
 settled session prevent the send. The existing PM notification remains available
 if the attempt fails; manually launched sessions are left for their operator.
 
-Automatic profile selection is opt-in with `issue.monitor.tiers.set` and
-`{"auto":true}`. It supplies three tiers without requiring a profile pool:
-Codex Luna / Claude Haiku, Codex Sol / Claude Sonnet, then Codex Astra / Claude
-Opus. Tier indices start at 0. The selected tier is the maximum of the agent
-failure count, the Issue's retained floor, and 1 for a `gwt-spec` Issue, capped
-at the last tier. Retry admission and terminal handling retain their existing
-rules. Eligible providers are selected within each tier using the existing
-pool rules; if none is eligible, the next tier is tried. Normal automatic
-launches start a fresh session to apply the current model and effort. Answered
-handoffs still return to their original session without changing tier history.
-Infrastructure failures and terminations without exit evidence do not raise
-the tier. They still count toward the existing retry budget and backoff.
-
-`issue.monitor.tiers.set` also accepts `tiers`, an ordered array of profile
-arrays. Omitting `tiers` restores the defaults. `{"auto":false}` restores the
-existing manual pool. `issue.monitor.tier.set` with `number` and `tier` raises
-an Issue's persistent minimum tier. `issue.monitor.tiers` reports the
-configuration, Issue history and lowest-tier landing rate (`null` until a
-landing is observed), plus the count of unclassified terminations.
-For a conditional `tiers.set`, read fresh `saved_config` and `config_token`
-from `issue.monitor.status` or `issue.monitor.tiers`, then pass the token as
-`expected_config_token`. A mismatch leaves all preferences unchanged; re-read
-status and reconsider the change, then read back success. The token includes
-saved `launch_auto` and `launch_tiers`. Omitting the guard keeps existing behavior;
-null, blank and non-string guards are rejected. This value comparison does not
-track ABA history.
-For a conditional `tier.set`, pass the same fresh configuration token as
-`expected_config_token`. This prevents applying a tier index after saved settings
-change. Conflicts preserve all preferences; re-read status and reconsider, then
-read back success. The same guard validation and omission behavior apply.
-This guards configuration, without versioning individual overrides or ABA history;
-the existing non-decreasing minimum-tier merge remains in effect.
-`issue.monitor.status` exposes `launch_tier`, `landing_tier`, total `attempts`,
-excluded `non_agent_attempts`, and their difference `tier_input` on each
-observed Issue row.
-Landing means a successful Work `done` update from the matching owner and
-session; closing or cancelling an Issue alone does not count. It measures
-agent-declared completion, so the rate can be optimistic if the PR fails later.
-PR merge is not required for this metric.
+gwt does not raise the model or the reasoning effort after a failure. The PM
+decides each Issue's level, and what to do after a failure. The earlier automatic
+tiers (`issue.monitor.tiers`) are gone; a project's saved values for them stay in
+its settings file and change nothing. `issue.monitor.status` exposes total
+`attempts` and, of those, `non_agent_attempts` (infrastructure failures and
+terminations without exit evidence) on each observed Issue row. Both count toward
+the retry budget and backoff.
 
 `issue.monitor.status` also exposes `event_history`: the newest 100 Monitor
 notifications, ordered oldest first, with an `id`, RFC3339 `recorded_at`,
@@ -1974,6 +1943,15 @@ Stopped work can be handed to one person. Push its branch, then offer it with
 For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
+
+The PMs of two people can also ask each other questions while the Board is
+shared on GitHub Discussions (`[board.discussions] enabled = true`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
@@ -2734,8 +2712,9 @@ stays readable there and is not imported into the Board.
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
 conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
+header. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Find project PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
 Use **Tasks** on Home to choose an open project and inspect its saved request
