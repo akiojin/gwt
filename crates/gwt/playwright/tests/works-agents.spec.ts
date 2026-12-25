@@ -314,6 +314,8 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "\u001b[?1000l\u001b[?1006l\u001b[?1049l"));
     await expect(root.locator(".xterm")).not.toHaveClass(/enable-mouse-events/);
     await expect.poll(buffer).toContain("draft-T790");
+    // The buffer switches back before the terminal paints it.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.screenshot({ path: info.outputPath("works-retained-real-xterm-400px.png") });
     const previousInputs = (await received()).length;
     await page.evaluate(() => (window as any).__worksAgentsFixture.rebindForWorks());
