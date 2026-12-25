@@ -393,7 +393,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
           health: project.owner_health ? { state: project.owner_health.state, label: HEALTH_LABELS[project.owner_health.state] || "Connecting",
             detail: project.owner_health.detail || "" } : null })) },
         closed: { total: closed.length, rows: found(closed).map(entry) },
-        orphans: (catalog.orphan_daemons || []).map(project => ({ ...entry(project), detail: project.detail, token: project.observation_token || null,
+        // One the search leaves out keeps its place here: it was tried or not.
+        orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
     });
   }

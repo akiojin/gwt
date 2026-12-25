@@ -209,6 +209,22 @@ pub struct DecisionItem {
 }
 
 impl DecisionItem {
+    /// The option the answer picked. The screens send a pressed option with
+    /// its number in front ("1. Start"), a shell sends it bare.
+    pub fn picked_option(&self) -> Option<&str> {
+        let text = self.answer.as_ref()?.text.as_str();
+        self.options
+            .iter()
+            .enumerate()
+            .find(|(index, option)| {
+                text == option.as_str()
+                    || text
+                        .strip_prefix(&format!("{}. ", index + 1))
+                        .is_some_and(|rest| rest == option.as_str())
+            })
+            .map(|(_, option)| option.as_str())
+    }
+
     fn withdraw(&mut self, gone: GonePremise, subject: String, reason: String) {
         self.status = DecisionStatus::Withdrawn;
         self.withdrawal = Some(Withdrawal {
@@ -700,8 +716,8 @@ pub fn operation_confirmation(
     if !(0..CONFIRMATION_VALID_HOURS * 3600).contains(&age) {
         return Ok(OperationConfirmation::None);
     }
-    Ok(match (answer.by, answer.text.as_str()) {
-        (AnsweredBy::User, APPROVE_OPERATION) => OperationConfirmation::Approved(id),
+    Ok(match (answer.by, item.picked_option()) {
+        (AnsweredBy::User, Some(APPROVE_OPERATION)) => OperationConfirmation::Approved(id),
         _ => OperationConfirmation::Declined(id),
     })
 }
@@ -843,7 +859,9 @@ pub fn start_answers(
         let answer = match (item.status, &item.answer) {
             (DecisionStatus::Open, _) => StartAnswer::Waiting,
             (DecisionStatus::Answered, Some(answer)) if answer.by == AnsweredBy::User => {
-                if item.options.first() == Some(&answer.text) {
+                if item.picked_option().is_some()
+                    && item.picked_option() == item.options.first().map(String::as_str)
+                {
                     StartAnswer::Agreed {
                         answered_at: answer.answered_at,
                     }
@@ -1854,10 +1872,18 @@ mod tests {
                 text: "Later".into()
             }
         );
-        answer(&repo, &ask("b").id, "Start", AnsweredBy::User).unwrap();
+        // The screens send a pressed option with its number in front.
+        for pressed in ["Start", "1. Start"] {
+            answer(&repo, &ask("b").id, pressed, AnsweredBy::User).unwrap();
+            assert!(matches!(
+                start_answers(&repo, "start").unwrap()[0].1,
+                StartAnswer::Agreed { .. }
+            ));
+        }
+        answer(&repo, &ask("b").id, "2. Start", AnsweredBy::User).unwrap();
         assert!(matches!(
             start_answers(&repo, "start").unwrap()[0].1,
-            StartAnswer::Agreed { .. }
+            StartAnswer::Other { .. }
         ));
     }
 

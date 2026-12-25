@@ -379,8 +379,20 @@ fn a_task_reads_what_was_put_on_record_about_it() {
         at.runtime.board_projection_refresh_job(&at.repo),
         Default::default(),
     );
-    assert!(refreshed
-        .events
+    assert!(at
+        .runtime
+        .apply_board_projection_refresh(refreshed)
         .iter()
         .any(|event| matches!(event.event, BackendEvent::TaskNotesChanged {})));
+
+    // Questions that cannot be read are not questions that are gone.
+    std::fs::write(gwt_core::decision_queue::queue_path(&at.repo), "{").unwrap();
+    let reply = at.reply(
+        serde_json::json!({"kind": "load_task_notes", "request_id": 7, "issue_number": 7}),
+        "task_notes",
+    );
+    assert_eq!(
+        reply["error"], "The questions could not be read.",
+        "{reply}"
+    );
 }

@@ -724,6 +724,28 @@ test("Hub retries an observed draining project with an opaque single-use token w
   assert.deepEqual(socket.sent.at(-1), { kind: "refresh_orphan_daemons" });
 });
 
+test("the search leaves out a project that is still shutting down, and keeps that it was tried", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  const socket = sockets[0];
+  socket.open();
+  const state = hubState(Array.from({ length: 9 }, (_, index) => ({ project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git" })));
+  state.hub.orphan_daemons = ["Alpha", "Gamma"].map((title, index) => ({ project_key: `${index}`.repeat(16).replace(/^0/, "f"), title, detail: "", observation_token: title }));
+  socket.deliver(state);
+  const list = document.querySelector('[data-hub-list="orphans"]'), search = document.querySelector("[data-hub-search]");
+  const names = () => [...list.querySelectorAll(".gwt-hub__orphan .gwt-hub__project")].map(node => node.textContent);
+  const type = text => { search.value = text; search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true })); };
+  assert.equal(search.hidden, false);
+  list.querySelector("[data-orphan-retry]").click();
+  type("gam");
+  assert.deepEqual(names(), ["Gamma"]);
+  type("nothing like it");
+  assert.match(list.textContent, /No project matches\./);
+  type("");
+  assert.deepEqual(names(), ["Alpha", "Gamma"]);
+  assert.equal(list.querySelector("[data-orphan-retry]").disabled, true);
+});
+
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSurface\("settings"\)/);
