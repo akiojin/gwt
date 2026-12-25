@@ -1,0 +1,42 @@
+name: Terminal selection trial
+
+# A measurement, not for develop: how often the terminal selection test fails
+# on develop and with the fix, on a loaded machine. This branch is never merged.
+on:
+  push:
+    branches: [ci/terminal-selection-trial]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Compare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Repeat
+        run: |
+          set -euo pipefail
+          image="mcr.microsoft.com/playwright:v$(tr -d '[:space:]' < scripts/playwright-version.txt)-noble"
+          docker pull --quiet "$image"
+          for c in now:HEAD~2 fixed:HEAD~1; do
+            git worktree add -q --detach "/tmp/w-${c%%:*}" "${c#*:}"
+            python3 scripts/terminal_selection_trial.py "/tmp/w-${c%%:*}"
+          done
+          for name in now fixed; do
+            for theme in dark light; do
+              docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
+                --mount "type=bind,source=/tmp/w-$name,target=/workspace" --workdir /workspace --env CI=true "$image" \
+                xvfb-run -a bash scripts/run-visual-tests.sh pm-terminal-rendering.spec.ts --project="chromium-$theme" \
+                --workers=4 --retries=0 --headed --repeat-each=40 --reporter=line -g "Issue #9188 the terminal keeps" \
+                > "/tmp/out-$theme.txt" 2>&1 &
+            done
+            wait
+            for theme in dark light; do
+              sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "/tmp/out-$theme.txt" > "/tmp/plain-$theme.txt"
+              grep -oE 'TRC .*' "/tmp/plain-$theme.txt" | sort | uniq -c | sed "s/^/$name $theme /" || true
+              grep -E '^ +[0-9]+ (passed|failed)|Error: |Received|^ +> ' "/tmp/plain-$theme.txt" | sort | uniq -c | sed "s/^/$name $theme /" || tail -30 "/tmp/plain-$theme.txt"
+            done
+          done
