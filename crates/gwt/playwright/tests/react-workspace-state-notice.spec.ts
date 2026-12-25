@@ -75,7 +75,7 @@ test.describe("React workspace state notice", () => {
     await page.waitForFunction(() => Boolean(window.__gwtReactNoticeSocket), undefined, { timeout: 10_000 });
     await expect(page.locator("html")).toHaveAttribute("data-theme",
       testInfo.project.name.includes("light") ? "light" : "dark");
-    await expect(page.locator("#app > .react-island")).toHaveCount(1);
+    await expect(page.locator("#app > .react-island:not(#op-hotkeys)")).toHaveCount(1);
 
     const notice = { kind: "load_error", path: "/state/<img src=x>/current.json", message: "<b>bad JSON</b>" };
     await page.evaluate(payload => window.__gwtReactNoticeSocket!.emit({ kind: "workspace_state_notice", notice: payload }), notice);
