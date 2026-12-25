@@ -1,4 +1,5 @@
 import { projectDisplayName } from "./project-page-metadata.js";
+import { focusPage } from "./react/islands.js";
 
 function normalizeState(value) {
   return String(value || "").toLowerCase();
@@ -50,7 +51,7 @@ function defaultDesktopNotification(windowRef, notice, onActivate) {
   });
   notification.onclick = () => {
     try {
-      windowRef.focus?.();
+      focusPage(windowRef);
       onActivate(notice);
     } finally {
       notification.close();

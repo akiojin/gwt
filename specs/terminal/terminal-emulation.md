@@ -3,7 +3,7 @@ id: terminal-emulation
 title: ターミナルエミュレーション — vt100 レンダリング、scrollback、選択
 area: terminal
 version: 4
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -270,7 +270,7 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 
 ### 2026-04-16 Web terminal copy note（原典）
 
-- **FR-020**: 起動進捗、停止、エラーなどの terminal overlay に表示される detail text も GUI terminal copy contract の一部とし、表示中の overlay text は通常の DOM テキスト選択と明示的な Copy control の両方でコピーできる。Copy control は既存の clipboard writer を再利用し、`Ctrl+C` の PTY / agent interrupt 契約を変更しない。（元は ID なし、転記時に付番。原典「2026-04-16 Web terminal copy note」）
+- **FR-020**: 起動進捗、停止、エラーなどの terminal overlay に表示される detail text も GUI terminal copy contract の一部とし、表示中の overlay text は通常の DOM テキスト選択と明示的な Copy control の両方でコピーできる。Copy control は既存の clipboard writer を再利用し、`Ctrl+C` の PTY / agent interrupt 契約を変更しない。（元は ID なし、転記時に付番。原典「2026-04-16 Web terminal copy note」）（注記、2026-12-25：端末を覆う表示は出さないと決まっている（console-window FR-016）ので、当てはまる overlay は無い。起動の進み具合、停止、エラーの文は、窓の状態の印の説明と知らせの画面で読む。）
 
 ### 2026-05-07 Web terminal paste note（原典）
 
@@ -400,3 +400,4 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - v3 r1（2026-12-25）：意味変更。窓を低くしたときの写し（FR-033）、裏側が答える問い合わせの範囲（FR-034）、複数バイトの文字の削除（FR-035）と、AC-056〜AC-058 を足した。
 - v4 r1（2026-12-25）：意味変更。見ていない端末の未処理の出力（FR-036）、文字の幅（FR-037）、改行（FR-038）と、AC-059〜AC-061 を足した。
 - v4 r2（2026-12-25）：FR-036 に、頼んだ画面が 10 秒たっても届かない時の動きを足した。
+- v4 r3（2026-12-25、#9188）：FR-020 に、端末を覆う表示がもう無いことを書き添えた。動きは変えていない。
