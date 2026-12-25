@@ -115,7 +115,7 @@ impl BoundedDailyWriter {
     }
 }
 
-fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
+pub(crate) fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
