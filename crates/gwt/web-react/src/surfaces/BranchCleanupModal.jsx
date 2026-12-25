@@ -62,20 +62,41 @@ function Results({ model, resultSummary, onCancel }) {
   </>;
 }
 
+// What the check before this dialog would leave alone, and why.
+function Kept({ kept }) {
+  if (!kept?.length) return null;
+  return <>
+    <h3 className="branch-cleanup-kept-title">These stay</h3>
+    <div className="branch-cleanup-list" data-cleanup-kept>
+      {kept.map(({ branch, reason }) => <BranchItem key={branch} branch={branch} status="stays" tone="blocked" copy={reason} />)}
+    </div>
+  </>;
+}
+
 function Confirm({ selectedEntries, model, mergeTargetText, riskLabels, onCancel, onSubmit,
   onDeleteRemoteToggle, onForceFilesystemDeleteToggle }) {
   const count = selectedEntries.length;
   const supportsRemote = selectedEntries.some(entry => entry.cleanup.upstream);
   const protectedBase = selectedEntries.some(entry => entry.cleanup.risks?.includes("protected_base"));
+  const checked = selectedEntries.some(entry => entry.cleanup.merge_target?.kind === "checked");
+  if (count === 0) {
+    return <>
+      <h2>Nothing can be cleaned up</h2>
+      <Kept kept={model.kept} />
+      <CloseFooter primary onCancel={onCancel} />
+    </>;
+  }
   return <>
     <h2>Clean up branches</h2>
-    <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}.</div>
+    <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}{checked ? (count === 1 ? " with its worktree" : ", each with its worktree") : ""}.</div>
+    {checked && <p className="branch-cleanup-item-copy">The local branch goes, and its worktree with it if it has one. The task's own records are copied first, and each one is checked again before it is deleted.</p>}
     <div className="branch-cleanup-list">
       {selectedEntries.map(({ name, cleanup }) =>
         <BranchItem key={name} branch={name} execution={cleanup.execution_branch}
           status={cleanup.availability} tone={cleanup.availability}
           copy={mergeTargetText(cleanup.merge_target) || "not merged"} risks={riskLabels(cleanup.risks)} />)}
     </div>
+    <Kept kept={model.kept} />
     {supportsRemote && <label className="branch-cleanup-toggle-row">
       <input type="checkbox" disabled={protectedBase} checked={!protectedBase && !!model.deleteRemote}
         onChange={event => onDeleteRemoteToggle(event.target.checked)} />

@@ -1,0 +1,110 @@
+//! The Branches screen of a project (SPEC #7007,
+//! SPEC repository-browser-window).
+//!
+//! Git and the file system are read off the event loop, and the answers go to
+//! the asking client only.
+
+use gwt::repository_screen::{self, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent};
+
+use super::*;
+
+impl AppRuntime {
+    pub(super) fn repository_events(
+        &self,
+        client_id: ClientId,
+        context: &ProjectContext,
+        request_id: u64,
+        request: RepositoryRequest,
+    ) -> Vec<OutboundEvent> {
+        let project_root = context.project_root.clone();
+        let running: Vec<RunningAgent> = self
+            .active_agent_sessions
+            .values()
+            .filter(|session| session.tab_id == context.tab_id)
+            .map(|session| RunningAgent {
+                branch: session.branch_name.clone(),
+                worktree: session.worktree_path.clone(),
+                agent: BranchAgent {
+                    window_id: session.window_id.clone(),
+                    name: session.display_name.clone(),
+                },
+            })
+            .collect();
+        let proxy = self.proxy.for_project(context.clone());
+        let event = move |client_id: &ClientId, reply| {
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::Repository {
+                    request_id,
+                    reply: Box::new(reply),
+                },
+            )
+        };
+        let reply_client = client_id.clone();
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            answer(&project_root, &running, request, |reply| {
+                proxy.send(UserEvent::Dispatch(vec![event(&reply_client, reply)]));
+            });
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![event(
+                &client_id,
+                RepositoryReply::Refused {
+                    message: format!("The request could not start: {error}. Try again."),
+                },
+            )],
+        }
+    }
+}
+
+fn answer(
+    project_root: &Path,
+    running: &[RunningAgent],
+    request: RepositoryRequest,
+    mut reply: impl FnMut(RepositoryReply),
+) {
+    let refused = |message| RepositoryReply::Refused { message };
+    match request {
+        RepositoryRequest::Load => reply(
+            repository_screen::load(project_root, running)
+                .map_or_else(refused, |view| RepositoryReply::View { view }),
+        ),
+        RepositoryRequest::CheckCleanup { branches } => {
+            let active = running
+                .iter()
+                .map(|running| running.branch.clone())
+                .collect();
+            let total = branches.len();
+            for (offset, branch) in branches.into_iter().enumerate() {
+                let kept =
+                    gwt::worktree::on_request::check_branch(project_root, &branch, &active).err();
+                reply(RepositoryReply::CleanupCheck {
+                    branch,
+                    kept,
+                    index: offset + 1,
+                    total,
+                });
+            }
+        }
+        RepositoryRequest::ListFiles {
+            worktree,
+            directory,
+        } => reply(
+            repository_screen::list_files(project_root, &worktree, &directory).map_or_else(
+                refused,
+                |(entries, truncated)| RepositoryReply::Files { entries, truncated },
+            ),
+        ),
+        RepositoryRequest::SetAutoCleanup { mode } => reply(
+            repository_screen::set_auto_cleanup(project_root, mode)
+                .map_or_else(refused, |auto_cleanup| RepositoryReply::AutoCleanup {
+                    auto_cleanup,
+                }),
+        ),
+        RepositoryRequest::ReadFile { worktree, path } => reply(
+            repository_screen::read_file(project_root, &worktree, &path)
+                .map_or_else(refused, |content| RepositoryReply::File { content }),
+        ),
+    }
+}

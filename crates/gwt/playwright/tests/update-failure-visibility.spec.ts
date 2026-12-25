@@ -91,7 +91,7 @@ test.describe("Update failure visibility", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     await expect(settings).toBeVisible();
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "system" } })));
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "general" } })));
     const status = settings.locator("[data-update-settings-status]");
 
     // AC-2: the settled failure names expected and observed versions.
