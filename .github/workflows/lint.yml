@@ -252,6 +252,9 @@ jobs:
       # here and never committed (FR-007).
       - name: Test spec bindings
         run: node --test scripts/spec-bindings.test.mjs
+      # FR-040 (#9160): what spec-version-notice.yml posts after a merge.
+      - name: Test spec version notice
+        run: node --test scripts/spec_version_notice.test.mjs
       - name: Check spec bindings (spec-bindings)
         run: |
           if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
