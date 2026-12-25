@@ -236,6 +236,30 @@ pub fn can_continue(checks: &[SetupCheck]) -> bool {
 /// Runs one command for a check. Tests replace it.
 pub type Probe = dyn Fn(&str, &[&str]) -> io::Result<SpawnOutput> + Send + Sync;
 
+/// One account gwt has registered.
+#[derive(Debug, Clone, Default)]
+pub struct KnownAccount {
+    pub id: String,
+    /// The tool's own sign-in, not one added in gwt.
+    pub own: bool,
+    pub signed_in: bool,
+    /// The name the person gave it.
+    pub given_name: Option<String>,
+    pub email: Option<String>,
+    /// What gwt calls it otherwise.
+    pub name: String,
+}
+
+impl KnownAccount {
+    fn shown(&self) -> String {
+        self.given_name
+            .as_ref()
+            .or(self.email.as_ref())
+            .unwrap_or(&self.name)
+            .clone()
+    }
+}
+
 /// What gwt already knows of the tools that have no command for the question.
 /// Tests replace it.
 pub trait Known: Send + Sync {
@@ -243,9 +267,9 @@ pub trait Known: Send + Sync {
     fn installed(&self, tool: &str) -> bool;
     /// The sign-in the tool has saved on this machine, if there is one.
     fn sign_in(&self, tool: &str) -> Option<SignIn>;
-    /// The accounts added to `tool` in gwt, beside the tool's own sign-in:
-    /// `(id, name, whether it is signed in)`.
-    fn added_accounts(&self, tool: &str) -> Vec<(String, String, bool)>;
+    /// The accounts gwt has registered for `tool`, its own sign-in included
+    /// when it is one of them.
+    fn accounts(&self, tool: &str) -> Vec<KnownAccount>;
 }
 
 /// [`Known`] of this machine.
@@ -270,22 +294,37 @@ impl Known for ThisMachine {
         configured.then_some(SignIn { identity: None })
     }
 
-    fn added_accounts(&self, tool: &str) -> Vec<(String, String, bool)> {
+    fn accounts(&self, tool: &str) -> Vec<KnownAccount> {
         // Definitions that cannot be read are reported where they are shown.
         let store = crate::execution_environments::load().unwrap_or_default();
-        store
+        let mut accounts: Vec<_> = store
             .accounts
             .iter()
-            .filter(|account| account.tool == tool && account.credential_home.is_some())
+            .filter(|account| account.tool == tool)
             .map(|account| {
-                let sign_in = account_homes::pool_sign_in(account);
-                let signed_in = sign_in.is_some();
-                let name = sign_in
-                    .and_then(|sign_in| sign_in.identity)
-                    .unwrap_or_else(|| account.name.clone());
-                (account.id.clone(), name, signed_in)
+                let home = account.credential_home.as_deref().map(Path::new);
+                let sign_in = home.and_then(|_| account_homes::pool_sign_in(account));
+                KnownAccount {
+                    id: account.id.clone(),
+                    own: home.is_none(),
+                    signed_in: sign_in.is_some(),
+                    given_name: account.has_given_name().then(|| account.name.clone()),
+                    email: sign_in
+                        .and_then(|sign_in| sign_in.identity)
+                        .or_else(|| account_homes::account_email(tool, home)),
+                    name: account.name.clone(),
+                }
             })
-            .collect()
+            .collect();
+        // Before anything was registered the tool can be signed in already.
+        if !accounts.iter().any(|account| account.own) {
+            accounts.push(KnownAccount {
+                own: true,
+                email: account_homes::account_email(tool, None),
+                ..KnownAccount::default()
+            });
+        }
+        accounts
     }
 }
 
@@ -333,17 +372,26 @@ fn with_accounts(mut check: SetupCheck, known: &dyn Known) -> SetupCheck {
     let Some(tool) = check.tool.as_mut().filter(|_| installed) else {
         return check;
     };
-    let added = known.added_accounts(&check.id);
+    let (own, added): (Vec<_>, Vec<_>) = known
+        .accounts(&check.id)
+        .into_iter()
+        .partition(|account| account.own);
     tool.accounts = added
         .iter()
-        .filter(|added| added.2)
-        .map(|added| added.1.clone())
+        .filter(|added| added.signed_in)
+        .map(KnownAccount::shown)
         .collect();
-    // Beside others, a sign-in the tool gives no name for goes by the tool's.
-    let own = check.account.clone().or_else(|| {
-        (check.state == CheckState::Ready && !tool.accounts.is_empty()).then(|| tool.name.clone())
-    });
-    tool.accounts.splice(0..0, own);
+    if check.state == CheckState::Ready {
+        let own = own.into_iter().next().unwrap_or_default();
+        // The tool's own answer is newer than what its files say.
+        let own = own
+            .given_name
+            .or_else(|| check.account.clone())
+            .or(own.email);
+        // A sign-in without a name needs one only beside others.
+        let own = own.or_else(|| (!tool.accounts.is_empty()).then(|| tool.name.clone()));
+        tool.accounts.splice(0..0, own);
+    }
     if check.reason == Some(CheckReason::NotSignedIn) && !tool.accounts.is_empty() {
         check.state = CheckState::Ready;
         check.reason = None;
@@ -357,8 +405,8 @@ fn with_accounts(mut check: SetupCheck, known: &dyn Known) -> SetupCheck {
         tool.add_account = Some(
             added
                 .into_iter()
-                .find(|added| !added.2)
-                .map_or(AddAccount::New, |added| AddAccount::Unfinished(added.0)),
+                .find(|added| !added.signed_in)
+                .map_or(AddAccount::New, |added| AddAccount::Unfinished(added.id)),
         );
     }
     check

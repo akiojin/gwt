@@ -44,11 +44,18 @@ impl Known for Saved {
             identity: Some("octo".into()),
         })
     }
-    fn added_accounts(&self, tool: &str) -> Vec<(String, String, bool)> {
+    fn accounts(&self, tool: &str) -> Vec<KnownAccount> {
         self.added
             .iter()
             .filter(|added| added.0 == tool)
-            .map(|added| (added.1.to_owned(), added.2.to_owned(), added.3))
+            .map(|added| KnownAccount {
+                id: added.1.to_owned(),
+                own: added.1 == tool,
+                signed_in: added.3,
+                email: added.2.contains('@').then(|| added.2.to_owned()),
+                given_name: added.2.strip_prefix("given ").map(str::to_owned),
+                name: added.2.to_owned(),
+            })
             .collect()
     }
 }
@@ -554,4 +561,48 @@ fn a_sign_in_without_a_name_goes_by_its_tool_beside_others() {
         accounts(vec![("codex", "codex-2", "Codex 2", true)]),
         ["Codex", "Codex 2"]
     );
+    // The tool's own command tells no email address; its files do.
+    assert_eq!(
+        accounts(vec![("codex", "codex", "me@example.com", false)]),
+        ["me@example.com"]
+    );
+    assert_eq!(
+        accounts(vec![
+            ("codex", "codex", "given Work", false),
+            ("codex", "codex-2", "given Home", true)
+        ]),
+        ["Work", "Home"],
+        "a name the person gave comes first"
+    );
+}
+
+#[test]
+fn accounts_are_named_by_email_until_the_person_names_them() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let known = ThisMachine {
+        installed: Vec::new(),
+    };
+    let user_home = gwt_config::home::user_home().expect("home folder");
+    std::fs::create_dir_all(user_home.join(".claude")).unwrap();
+    std::fs::write(
+        user_home.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":" me@example.com "}}"#,
+    )
+    .unwrap();
+    let own = |known: &ThisMachine| known.accounts("claude").remove(0);
+    assert_eq!(own(&known).email.as_deref(), Some("me@example.com"));
+
+    crate::execution_environments::mutate(|store| {
+        store.register_account("claude");
+        Ok(())
+    })
+    .expect("register");
+    assert_eq!(own(&known).shown(), "me@example.com");
+    crate::execution_environments::mutate(|store| {
+        store.rename_account("claude", "Claude Code at work")?;
+        Ok(())
+    })
+    .expect("rename");
+    assert_eq!(own(&known).shown(), "Claude Code at work");
 }
