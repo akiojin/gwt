@@ -284,6 +284,48 @@ test("AC-044: the row's copy of an issue cannot be changed before the issue itse
   for (const action of ["rename-issue", "close-issue"]) assert.ok(page.action(action), action);
 });
 
+test("AC-050: the description is edited as GitHub holds it, and a refused save keeps the text", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+  assert.equal(field().value, "Body");
+  typeInto(field(), "Body\n\nMore");
+  submit(page.body.querySelector(".issue-body-form"));
+  assert.deepEqual(page.request().change, { kind: "body", body: "Body\n\nMore", previous: "Body" });
+  assert.equal(page.action("save-issue-body").disabled, true);
+
+  page.refuse("The description was changed meanwhile.");
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /changed meanwhile/);
+  assert.equal(field().value, "Body\n\nMore");
+
+  submit(page.body.querySelector(".issue-body-form"));
+  page.answer({ sections: [{ ...markdown("Body\n\nMore"), title: "Description" }] });
+  assert.equal(field(), null);
+
+  // Nothing to save sends nothing.
+  page.action("edit-issue-body").click();
+  submit(page.body.querySelector(".issue-body-form"));
+  assert.equal(field(), null);
+  assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 2);
+});
+
+test("AC-051: a similar open issue is offered before a second one is registered", async t => {
+  const page = await edited(t);
+  page.show([issue(6), { ...issue(7), title: "Export the board as Markdown" },
+    { ...issue(8), title: "Export the board as Markdown files", state: "closed" }]);
+  page.action("issue-new").click();
+  const title = page.body.ownerDocument.querySelector('[data-role="issue-new-title"]');
+  const similar = () => [...page.body.ownerDocument.querySelectorAll(".issue-new-similar button")];
+  typeInto(title, "Export board to Markdown");
+  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as Markdown"]);
+  typeInto(title, "Rotate the log files");
+  assert.deepEqual(similar(), []);
+  typeInto(title, "export the board");
+  similar()[0].click();
+  assert.equal(page.sent.at(-1).number, 7);
+  assert.equal(page.body.ownerDocument.querySelector(".issue-new-popover").classList.contains("open"), false);
+});
+
 test("AC-045: a comment is posted once, keeps its draft when refused, and shows who wrote it and when", async t => {
   const page = await edited(t, { surface: { formatTime: value => ({ text: `at ${value}`, title: value }) } });
   assert.match(page.body.querySelector(".issue-comments").textContent, /No comments yet/);

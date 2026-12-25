@@ -61,8 +61,10 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
+  // linkedom exposes HTMLSelectElement.value as getter-only.
+  Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
   const sent = [];
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
@@ -86,7 +88,7 @@ function createSettingsHarness({ scheduleFrame, onSend, activeProjectTab = () =>
     },
     focusWindowLocally() {},
     activeProjectTab,
-    focusOrSpawnPreset() {}, renderUsagePanel() {},
+    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager,
     indexStatusByProjectRoot: new Map(), pmSettingsPanel: { mount() {} },
     mountIssues(_windowData, host) {
       host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>';
@@ -557,7 +559,6 @@ test("System replies advance one immutable snapshot for all mounts, including wh
   surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "ja", codex_trust_managed_hooks: false });
   flush();
   surface.applyAutostartStatus({ enabled: true });
-  surface.applyBoardAuthStatus({ slack: true });
   flush();
   assert.equal(surface.systemSettingsModel.read().language, "ja", "guard delays DOM only");
   assert.equal(body.querySelector('[id$="-settings-system-language"]'), select);
@@ -689,47 +690,6 @@ test("System local resource edits use current model values and preserve wire val
   assert.equal(surface.systemSettingsModel.read().statusKind, "error");
 });
 
-test("Board auth snapshots jointly render Settings and survive guarded System refreshes", () => {
-  const { surface, body, document, flush } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
-  flush();
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const second = document.createElement("main");
-  document.body.appendChild(second);
-  surface.renderSettingsWindow(second, { id: "settings-second", title: "Settings" });
-  const previous = surface.systemSettingsModel.read();
-  surface.applyBoardAuthStatus({ slack: true, slack_client_id: "client-a", message: "Connected" });
-  flush();
-  const signedIn = surface.systemSettingsModel.read();
-  assert.ok(Object.isFrozen(signedIn.boardConfig));
-  assert.equal(previous.boardAuth.slack, false, "later replies cannot mutate earlier snapshots");
-  for (const host of [body, second]) {
-    assert.equal(host.querySelector(".board-auth-status").dataset.signedIn, "true");
-    assert.equal(host.querySelector('input[id$="-settings-board-slack-client-id"]').value, "client-a");
-  }
-  surface.systemSettingsInteractionGuard.activate();
-  surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "ja" });
-  flush();
-  surface.applyBoardAuthStatus({ slack: false, slack_client_id: "client-b" });
-  flush();
-  assert.equal(surface.systemSettingsModel.read().boardAuth.slack, false,
-    "the shared model updates while a dropdown is open");
-  assert.equal(body.querySelector(".board-auth-status").dataset.signedIn, "true");
-  surface.systemSettingsInteractionGuard.release();
-  assert.equal(surface.systemSettingsModel.read().language, "ja", "the queued System reply still flushes");
-  assert.equal(signedIn.boardAuth.slack, true);
-  surface.renderSystemPanelInAllSettingsWindows();
-  for (const host of [body, second]) {
-    assert.equal(host.querySelector(".board-auth-status").dataset.signedIn, "false");
-    assert.equal(host.querySelector('input[id$="-settings-board-slack-client-id"]').value, "client-b");
-  }
-  second.remove();
-  surface.applyBoardAuthStatus({ slack: true });
-  flush();
-  assert.equal(second.querySelector(".board-auth-status").dataset.signedIn, "false",
-    "detached mounts are removed from the subscription");
-});
-
 test("Autostart snapshots jointly render mounted Settings and remain immutable across replies", () => {
   const { surface, body, document, window } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
@@ -802,11 +762,12 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.deepEqual(sent, [
     { kind: "get_project_environment_set" },
     { kind: "list_issue_monitor" }, { kind: "get_repository_labels", refresh: false }, { kind: "get_execution_environments" },
-    { kind: "list_supported_agents" }, { kind: "get_system_settings" },
-    { kind: "get_update_settings" }, { kind: "get_board_auth_status" },
+    { kind: "list_supported_agents" }, { kind: "get_system_settings" }, { kind: "get_machine_settings" },
+    { kind: "get_update_settings" },
     { kind: "get_autostart_status" }, { kind: "list_custom_agents" },
     { kind: "list_agent_backends", agent: "claudeCode" },
     { kind: "list_agent_backends", agent: "codex" },
+    { kind: "get_setup_checks" },
   ]);
   assert.equal(body.querySelector('[aria-label="Allowed labels"]'), draft);
   assert.equal(draft.value, "keep-my-draft");
@@ -816,44 +777,13 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.deepEqual(sent, [{ kind: "get_system_settings" }], "only shared Works presentation settings are read without a Settings mount");
 });
 
-test("Issue #5531: recovered System snapshots preserve unsaved provider and OAuth inputs", () => {
-  const { surface, body, window, flush } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const secret = body.querySelector('input[type="password"]');
-  const port = body.querySelector(".board-oauth-port-form input");
-  secret.value = "unsaved-secret";
-  secret.dispatchEvent(new window.Event("input", { bubbles: true }));
-  port.value = "9876";
-  port.dispatchEvent(new window.Event("input", { bubbles: true }));
-  surface.resyncSettings();
-  surface.applyBoardAuthStatus({ oauth_redirect_port: 8765 });
-  flush();
-  assert.equal(body.querySelector('input[type="password"]'), secret);
-  assert.equal(secret.value, "unsaved-secret");
-  assert.equal(body.querySelector(".board-oauth-port-form input"), port);
-  assert.equal(port.value, "9876");
-  body.querySelector(".board-config-form button").click();
-  body.querySelector(".board-oauth-port-form button").click();
-  surface.renderSystemPanelInAllSettingsWindows();
-  assert.notEqual(body.querySelector('input[type="password"]'), secret,
-    "explicit saves allow the next authoritative snapshot to render");
-  assert.equal(body.querySelector('input[type="password"]').value, "");
-});
-
-test("Issue #5531: dirty provider drafts keep autostart pending and error state synchronized", () => {
+test("Issue #5531: a recovery read keeps autostart pending and error state synchronized", () => {
   const { surface, body, window, sent } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   surface.applyAutostartStatus({ enabled: false });
   surface.applySystemSettingsEvent({ kind: "system_settings_updated" });
   surface.renderSystemPanelInAllSettingsWindows();
-  const secret = body.querySelector('input[type="password"]');
-  secret.value = "unsaved-secret";
-  secret.dispatchEvent(new window.Event("input", { bubbles: true }));
-  const port = body.querySelector(".board-oauth-port-form input");
-  port.value = "9876";
-  port.dispatchEvent(new window.Event("input", { bubbles: true }));
   const autostart = body.querySelector('input[id$="-settings-system-autostart"]');
   autostart.checked = true;
   autostart.dispatchEvent(new window.Event("change"));
@@ -882,9 +812,7 @@ test("Issue #5531: dirty provider drafts keep autostart pending and error state 
   assert.equal(autostart.disabled, false);
   assert.equal(status.textContent, "");
   assert.equal(status.dataset.kind, undefined);
-  assert.equal(body.querySelector('input[type="password"]'), secret);
-  assert.equal(secret.value, "unsaved-secret");
-  assert.equal(port.value, "9876");
+
 });
 
 test("Supported Agents renders the catalog, identifiers, versions, and install actions", () => {
@@ -1102,7 +1030,9 @@ test("Supported Agents batches catalogs while local operations and authoritative
 });
 
 test("Supported Agents uses the shared Settings tab and refreshes from its backend snapshot", () => {
-  assert.match(settingsSource, /buildSettingsTab\("supported-agents",\s*"Supported Agents"/);
+  const { surface, body } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(body.querySelector('[data-settings-tab="supported-agents"]').textContent, "Supported Agents");
   assert.match(settingsSource, /linkSettingsPanel\(panelSupportedAgents, windowData\.id, "supported-agents"\)/);
   assert.match(settingsSource, /send\(\{\s*kind:\s*"list_supported_agents"\s*\}\)/);
   assert.match(appSource, /case "supported_agent_list":[\s\S]{0,200}applySupportedAgentList\(event\)/);
@@ -1261,13 +1191,197 @@ function createAgentsPmSettingsHarness(pmSettingsPanel = null) {
   return { document, surface };
 }
 
-test("Settings exposes System and Custom Agents tabs while Agents owns Project Manager operations", () => {
+test("Settings opens on General with the machine tabs first, then tools and the project", () => {
+  const { surface, body } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
+    [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
+  assert.deepEqual(groups, [
+    ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
+    ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
+    ["This project", "Hook Center"],
+  ]);
+  assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
+  const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]
+    .filter(panel => !panel.classList.contains("hidden")).map(panel => panel.dataset.settingsPanel);
+  assert.deepEqual(shown(), ["general"]);
+  assert.equal(body.querySelector('[data-settings-tab="general"]').getAttribute("aria-selected"), "true");
+  body.querySelector('[data-settings-tab="metrics"]').click();
+  assert.deepEqual(shown(), ["metrics"]);
+  for (const tab of body.querySelectorAll('[role="tab"]')) {
+    assert.ok(body.querySelector(`[id="${tab.getAttribute("aria-controls")}"][role="tabpanel"]`), tab.textContent);
+  }
+});
+
+test("every machine setting has one place", () => {
+  const { surface, body } = createSettingsHarness();
+  surface.applySystemSettingsEvent({ kind: "system_settings", agent_resource: { preset: "custom" } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const titles = id => [...body.querySelectorAll(`[data-settings-panel="${id}"] .settings-row-title`)].map(title => title.textContent);
+  assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
+    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+  assert.deepEqual(titles("pm"), ["Agents"]);
+  assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
+    "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks", "Monitor output lines"]);
+  assert.deepEqual(titles("board"), ["Stored in"]);
+  assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
+  assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
+  for (const label of body.querySelectorAll("label.settings-row-title")) {
+    assert.ok(body.querySelector(`[id="${label.getAttribute("for")}"]`), `${label.textContent} names its control`);
+  }
+});
+
+const MACHINE = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shell: null,
+  terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
+
+test("the terminal shell and measurement settings save one field and follow the answer", () => {
+  const { surface, body, window, sent } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const setting = name => body.querySelector(`[data-machine-setting="${name}"]`);
+  const status = () => body.querySelector('[data-role="system-settings-status"]').textContent;
+  assert.ok(setting("shell").disabled && setting("measurement").disabled && setting("retention").disabled, "unknown settings cannot be changed");
+  surface.applyMachineSettings(MACHINE);
+  assert.equal(setting("directory").textContent, "~/.gwt");
+  assert.deepEqual([...setting("shell").querySelectorAll("option")].map(option => option.textContent),
+    ["Automatic (login shell)", "zsh", "fish"]);
+  assert.equal(status(), "", "a read claims no save");
+
+  setting("shell").value = "/opt/homebrew/bin/fish";
+  setting("shell").dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", terminal_shell: "/opt/homebrew/bin/fish" });
+  surface.applyMachineSettings({ ...MACHINE, terminal_shell: "/opt/homebrew/bin/fish" });
+  assert.equal(surface.systemSettingsModel.read().statusMessage, "Saved.");
+
+  setting("measurement").checked = false;
+  setting("measurement").dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", measurement_enabled: false });
+  assert.equal(setting("retention-note").hidden, true);
+  surface.applyMachineSettings({ ...MACHINE, measurement_enabled: false });
+  assert.equal(setting("retention").disabled, true);
+  assert.equal(setting("retention-note").hidden, false, "the row says why it cannot be used");
+
+  surface.applyMachineSettings({ ...MACHINE, error: "this shell is not available on this computer" });
+  assert.match(surface.systemSettingsModel.read().statusMessage, /not saved: this shell is not available/);
+  assert.equal(setting("measurement").checked, true, "a refused change shows the saved state");
+});
+
+test("a saved shell that is gone and a retention set in the config file stay visible", () => {
+  const { surface, body } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  surface.applyMachineSettings({ ...MACHINE, terminal_shell: "/opt/old/fish", measurement_retention_days: 0 });
+  const options = name => [...body.querySelector(`[data-machine-setting="${name}"]`).querySelectorAll("option")]
+    .map(option => option.textContent);
+  assert.equal(options("shell").at(-1), "fish (not found)");
+  assert.match(body.querySelector('[data-machine-setting="shell-note"]').textContent, /new terminals use Automatic/);
+  assert.equal(options("retention").at(-1), "Keep everything");
+});
+
+test("the environment tab mounts its sets once, when it opens for the first time", () => {
+  const mounted = [];
+  const { surface, body } = createSettingsHarness({ mountEnvironmentSets: (windowData, host) => {
+    mounted.push(windowData.id);
+    host.innerHTML = '<div class="profile-root"></div>';
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.deepEqual(mounted, [], "no environment value is read before");
+  const tab = id => body.querySelector(`[data-settings-tab="${id}"]`);
+  tab("environment").click();
+  tab("general").click();
+  tab("environment").click();
+  assert.deepEqual(mounted, ["settings"]);
+});
+
+test("Agent limit says what Auto allows now and what holds it there", () => {
+  const { surface, body, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const note = status => {
+    surface.applyIssueSettingsStatus(status, "/projects/A");
+    flush();
+    return body.querySelector("[data-agent-limit-note]").textContent;
+  };
+  const capacity = { measurement_complete: true, recommended_worker_limit: 3, limiting_constraint: "ram" };
+  assert.equal(note({ max_active_agents: 3, agent_capacity: capacity }), "Auto now allows 3 agents, held by memory.");
+  assert.equal(note({ max_active_agents: 1, agent_capacity: { measurement_complete: false } }),
+    "Auto now allows 1 agent. Measuring what this computer can carry…");
+  assert.equal(note({ max_active_agents: 8, max_active_agents_override: 8, agent_capacity: capacity }),
+    "Fixed at 8 agents. Auto would allow 3 agents now. Lower it if this computer slows down.");
+});
+
+test("General says what gwt lacks and how to fix it, and checks only when shown or asked", () => {
+  const { surface, body, window, sent } = createSettingsHarness();
+  const checks = () => sent.filter(message => message.kind === "get_setup_checks").length;
+  const part = name => body.querySelector(`[data-setup-part="${name}"]`);
+  const answer = (github, git = { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" }) => {
+    part("check").click();
+    surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "claude", state: "ready" },
+      { id: "codex", state: "missing", reason: "not_installed" }, { id: "github", ...github }, git] });
+  };
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(checks(), 1);
+  assert.equal(part("github").textContent, "Checking…");
+  surface.applySetupChecks({ kind: "setup_checks", checks: [] });
+
+  answer({ state: "ready", account: "octo" });
+  assert.equal(part("github").textContent, "Signed in as octo.");
+  assert.equal(part("github-command").hidden, true);
+  assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
+  assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+
+  answer({ state: "missing", reason: "not_signed_in" });
+  assert.match(part("github").textContent, /Not signed in/);
+  assert.match(part("github-command").textContent, /^gh auth login /);
+  assert.equal(part("github-terminal").hidden, false);
+  answer({ state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] });
+  assert.match(part("github").textContent, /as octo without a permission gwt needs: workflow/);
+  assert.match(part("github-command").textContent, /^gh auth refresh /);
+  answer({ state: "unknown", reason: "offline" }, { id: "git", state: "missing", reason: "identity_needed" });
+  assert.equal(part("github").textContent, "Could not check: this computer is offline.");
+  assert.equal(part("github").classList.contains("settings-row-attention"), false, "unknown is not missing");
+  assert.match(part("git").textContent, /no name or email/);
+
+  part("git-change").click();
+  part("git-name").value = " Aoi ";
+  part("git-email").value = "aoi@example.test";
+  part("git-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  assert.deepEqual(sent.at(-1), { kind: "save_git_identity", name: "Aoi", email: "aoi@example.test" });
+  surface.applySetupChecks({ kind: "first_run_setup_error", message: "Enter an email address." });
+  assert.equal(part("error").textContent, "Enter an email address.");
+  assert.equal(part("git-form").hidden, false, "a refused save keeps the form");
+  part("git-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" }] });
+  assert.equal(part("git-form").hidden, true);
+
+  const before = checks();
+  for (const id of ["work", "general", "system"]) body.querySelector(`[data-settings-tab="${id}"]`).click();
+  assert.equal(checks(), before, "moving between tabs checks nothing again");
+});
+
+test("opening Settings on another section checks nothing", () => {
+  const { surface, body, document, sent } = createSettingsHarness();
+  document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } }));
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(sent.filter(message => message.kind === "get_setup_checks").length, 0);
+});
+
+test("a saved message leaves with the tab it belongs to and an error stays", () => {
+  const { surface, body, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const message = () => { flush(); return body.querySelector('[data-role="system-settings-status"]').textContent; };
+  surface.applySystemSettingsEvent({ kind: "system_settings_updated" });
+  assert.equal(message(), "Saved system settings.");
+  body.querySelector('[data-settings-tab="work"]').click();
+  assert.equal(message(), "");
+  surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Disk full" });
+  body.querySelector('[data-settings-tab="general"]').click();
+  assert.equal(message(), "Disk full");
+});
+
+test("Settings keeps Custom Agents while Agents owns Project Manager operations", () => {
   const renderSource = extractFunctionSource(settingsSource, "renderSettingsWindow");
   assert.match(renderSource, /toolbar\.className\s*=\s*"settings-toolbar"/);
   assert.match(renderSource, /tabs\.setAttribute\("role",\s*"tablist"\)/);
-  assert.match(renderSource, /buildSettingsTab\("system",\s*"System"/);
-  assert.match(renderSource, /buildSettingsTab\("custom-agents",\s*"Custom Agents"/);
-  assert.doesNotMatch(renderSource, /buildSettingsTab\(\s*"project-manager"/);
+  assert.match(settingsSource, /\["custom-agents", "Custom Agents"\]/);
+  assert.doesNotMatch(settingsSource, /\["project-manager",/);
   const { surface } = createAgentsPmSettingsHarness();
   assert.ok(surface.element.querySelector('[data-role="pm-project-operations"]'));
   surface.dispose();
@@ -1363,7 +1477,7 @@ test("renderSystemPanel sends update_system_settings on select change", () => {
 test("renderSystemPanel exposes Codex managed hook trust opt-in", () => {
   assert.match(
     settingsSource,
-    /trustText\.textContent\s*=\s*"Trust gwt-managed Codex hooks"/,
+    /title:\s*"Trust gwt-managed Codex hooks"/,
     "expected System tab Codex hook trust checkbox label",
   );
   assert.match(
@@ -1373,7 +1487,7 @@ test("renderSystemPanel exposes Codex managed hook trust opt-in", () => {
   );
   assert.match(
     settingsSource,
-    /trustCheckbox\.checked\s*=\s*state\.codexTrustManagedHooks\s*!==\s*false/,
+    /checked:\s*state\.codexTrustManagedHooks\s*!==\s*false/,
     "expected unchecked only when config explicitly disables Codex hook trust",
   );
   assert.match(
@@ -1383,211 +1497,22 @@ test("renderSystemPanel exposes Codex managed hook trust opt-in", () => {
   );
 });
 
-test("System tab Board provider select offers Local/Slack/Teams as selectable (SPEC-2963)", () => {
-  // SPEC-2963 Phase 5: slack/teams are now real, selectable options (sign-in
-  // gated rather than disabled "coming soon").
-  assert.match(
-    settingsSource,
-    /id\s*=\s*"settings-system-board-provider"/,
-    "expected a Board provider select with the canonical id",
-  );
-  for (const provider of ["local", "slack", "teams"]) {
-    assert.match(
-      settingsSource,
-      new RegExp(`value:\\s*"${provider}"`),
-      `${provider} must be a Board provider option`,
-    );
-  }
-});
-
-test("System tab exposes remote provider sign-in affordance + auth status (SPEC-2963)", () => {
-  assert.match(settingsSource, /"board-auth-status"/, "expected an auth status element");
-  assert.match(
-    settingsSource,
-    /kind:\s*"board_provider_sign_in",\s*provider:\s*selectedProvider/,
-    "Sign in button must send board_provider_sign_in",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"board_provider_sign_out",\s*provider:\s*selectedProvider/,
-    "Sign out button must send board_provider_sign_out",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"get_board_auth_status"/,
-    "panel must fetch board auth status",
-  );
-  assert.match(
-    appSource,
-    /case\s+"board_auth_status":/,
-    "dispatch must handle board_auth_status",
-  );
-});
-
-test("System tab exposes remote provider config form that saves via update_board_provider_config (SPEC-2963)", () => {
-  // FR-006: client_id / default_channel / tenant_id / secret editable from the
-  // UI instead of hand-editing config.toml.
-  assert.match(
-    settingsSource,
-    /board-config-form/,
-    "expected a provider config form container",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-slack-client-id"/,
-    "Slack client id input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-slack-secret"/,
-    "Slack client secret input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-teams-tenant-id"/,
-    "Teams tenant id input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_board_provider_config"/,
-    "Save button must send update_board_provider_config",
-  );
-  // The secret must only be sent when the user typed one (empty box keeps the
-  // stored secret), so it is conditional rather than always included.
-  assert.match(
-    settingsSource,
-    /secretInput\.value\.length\s*>\s*0/,
-    "secret must be sent only when the user typed a value",
-  );
-  // Dispatch must store the non-secret config view for prefill.
-  assert.match(
-    settingsSource,
-    /slackClientId:\s*event\.slack_client_id/,
-    "dispatch must prefill slack client id from board_auth_status",
-  );
-  // The secret field clears after Save by design; an explicit saved-state note
-  // must make persistence obvious instead of looking like data loss.
-  assert.match(
-    settingsSource,
-    /board-secret-state/,
-    "a client-secret saved-state indicator must exist",
-  );
-  assert.match(
-    settingsSource,
-    /A client secret is saved/,
-    "the saved-state indicator must confirm the secret persisted",
-  );
-});
-
-test("System tab accepts a Teams channel link without exposing Team ID fields (SPEC-2963 Phase 9)", () => {
-  assert.match(
-    settingsSource,
-    /function\s+parseTeamsChannelLink\(/,
-    "expected a helper that parses a copied Teams channel link",
-  );
-  assert.match(
-    settingsSource,
-    /function\s+composeTeamsDefaultChannel\(/,
-    "expected the parsed Teams link to save as team_id/channel_id",
-  );
-  assert.match(
-    settingsSource,
-    /function\s+formatTeamsChannelLink\(/,
-    "expected saved team_id/channel_id config to render back into the link field",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-teams-channel-link"/,
-    "Teams channel link paste input must exist",
-  );
-  assert.doesNotMatch(
-    settingsSource,
-    /"settings-board-teams-team-id"/,
-    "Teams Team ID must not be exposed as a separate input",
-  );
-  assert.doesNotMatch(
-    settingsSource,
-    /"settings-board-teams-channel-id"/,
-    "Teams Channel ID must not be exposed as a separate input",
-  );
-  assert.match(
-    settingsSource,
-    /const\s+parsedTeamsChannel\s*=\s*parseTeamsChannelLink\(\s*teamsChannelLinkValue\s*,?\s*\)/,
-    "Save must parse the Teams channel link",
-  );
-  assert.match(
-    settingsSource,
-    /default_channel:\s*nextTeamsDefaultChannel/,
-    "Save payload must use the parsed or preserved Teams channel",
-  );
-  assert.match(
-    settingsSource,
-    /let\s+nextTeamsDefaultChannel\s*=\s*cfg\.teamsDefaultChannel\s*\|\|\s*""/,
-    "saving client/tenant settings without a new link must preserve the existing channel",
-  );
-  assert.match(
-    settingsSource,
-    /formatTeamsChannelLink\(\s*cfg\.teamsDefaultChannel,\s*cfg\.teamsTenantId,?\s*\)/,
-    "saved channel must remain visible in the Teams channel link field after rerender",
-  );
-});
-
-test("Teams channel helpers parse and rehydrate channel links without losing the saved channel (SPEC-2963 Phase 9)", () => {
-  const parseTeamsChannelLink = loadFunction("parseTeamsChannelLink");
-  const formatTeamsChannelLink = loadFunctionWithDeps("formatTeamsChannelLink", [
-    "parseTeamsDefaultChannel",
-  ]);
-  const composeTeamsDefaultChannel = loadFunction("composeTeamsDefaultChannel");
-  const teamId = "0abf2b52-ada6-40ee-96ba-c8010f5be083";
-  const channelId = "19:04685a0564cd4f7eb712f8152167360a@thread.skype";
-  const tenantId = "0ff7b59c-80f2-4925-99ca-f6d55b11d31c";
-  const defaultChannel = `${teamId}/${channelId}`;
-
-  assert.deepEqual(
-    parseTeamsChannelLink(
-      `https://teams.microsoft.com/l/channel/${encodeURIComponent(channelId)}/gwt-test?groupId=${teamId}&tenantId=${tenantId}`,
-    ),
-    { teamId, channelId },
-  );
-  assert.equal(composeTeamsDefaultChannel(teamId, channelId), defaultChannel);
-  assert.deepEqual(parseTeamsChannelLink(formatTeamsChannelLink(defaultChannel, tenantId)), {
-    teamId,
-    channelId,
-  });
-  assert.equal(parseTeamsChannelLink("not a Teams link"), null);
-});
-
-test("System tab exposes an editable OAuth callback port + redirect URL hint (SPEC-2963 FR-005)", () => {
-  // The OAuth redirect must use a fixed, registerable loopback port; the UI
-  // exposes it (default 8765) and shows the exact URL to register.
-  assert.match(
-    settingsSource,
-    /"settings-board-oauth-port"/,
-    "OAuth callback port input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /127\.0\.0\.1:\$\{[^}]+\}\/oauth\/callback/,
-    "the redirect URL hint must show http://127.0.0.1:<port>/oauth/callback",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_board_oauth_port"/,
-    "Save port must send update_board_oauth_port",
-  );
-  assert.match(
-    settingsSource,
-    /oauthRedirectPort:\s*event\.oauth_redirect_port/,
-    "dispatch must prefill the OAuth port from board_auth_status",
-  );
-});
-
-test("renderSystemPanel sends update_system_settings with board_provider on change (SPEC-2959)", () => {
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_system_settings",[\s\S]*?board_provider:\s*next/,
-    "Board provider select onChange must send update_system_settings with board_provider",
-  );
+test("Slack and Teams are not offered; a Board still kept there names it and can come back", () => {
+  const { surface, body, sent, flush } = createSettingsHarness();
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const slot = () => body.querySelector('[data-system-settings-slot="board"]');
+  assert.match(slot().textContent, /Posts are kept on this computer/);
+  assert.equal(slot().querySelector("button, select, input"), null);
+  assert.ok(!sent.some(message => message.kind === "get_board_auth_status"));
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "teams", language: "ja" });
+  flush();
+  surface.renderSystemPanelInAllSettingsWindows();
+  assert.match(slot().textContent, /still kept in Teams, which gwt no longer offers/);
+  assert.equal(slot().querySelector("select, input"), null);
+  sent.length = 0;
+  slot().querySelector('[data-action="board-keep-here"]').click();
+  assert.deepEqual(sent, [{ kind: "update_system_settings", language: "ja", board_provider: "local" }]);
 });
 
 test("System tab exposes Launch GWT at login autostart control", () => {
@@ -1608,7 +1533,7 @@ test("System tab exposes Launch GWT at login autostart control", () => {
   );
   assert.match(
     settingsSource,
-    /autostartText\.textContent\s*=\s*"Launch GWT at login"/,
+    /title:\s*"Launch GWT at login"/,
     "expected System tab autostart checkbox label",
   );
   assert.match(
@@ -1619,65 +1544,38 @@ test("System tab exposes Launch GWT at login autostart control", () => {
 });
 
 test("autostart checking and failures stay local and preserve the last confirmed state", () => {
-  const { document, Event } = parseHTML("<html><body></body></html>");
-  const state = {
-    autostartEnabled: false, autostartPreviousEnabled: false,
-    autostartLoaded: false, autostartPending: false, autostartChecking: true,
-    statusMessage: "Saved system settings.", statusKind: "success",
-  };
-  const model = createUiStateStore(state);
-  const messages = [];
-  const createDiv = className => {
-    const element = document.createElement("div");
-    element.className = className;
-    return element;
-  };
-  const renderSource = extractFunctionSource(settingsSource, "renderSystemPanel");
-  const autostartSource = renderSource.slice(
-    renderSource.indexOf('const autostartSection ='),
-    renderSource.indexOf('panel.appendChild(section)'),
-  );
-  const { render, applyAutostartStatus, applyAutostartError } = Function(
-    "document", "systemSettingsModel", "createDiv", "send", `
-      ${extractFunctionSource(settingsSource, "applyAutostartStatus")}
-      ${extractFunctionSource(settingsSource, "applyAutostartError")}
-      ${extractFunctionSource(settingsSource, "syncAutostartCheckbox")}
-      ${extractFunctionSource(settingsSource, "renderAutostartStatus")}
-      function render() { const state = systemSettingsModel.read(); ${autostartSource}; return autostartSection; }
-      return { render, applyAutostartStatus, applyAutostartError };
-    `,
-  )(document, model, createDiv, message => messages.push(message));
-  const toggle = section => section.querySelector('input[type="checkbox"]');
-  let section = render();
-  assert.equal(toggle(section).disabled, true, "unknown autostart cannot be changed");
-  assert.match(section.textContent, /Checking login launch status/);
+  const { surface, body, window, sent, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  surface.systemSettingsModel.update(state => ({ ...state, statusMessage: "Saved system settings.", statusKind: "success" }));
+  sent.length = 0;
+  const render = () => { flush(); return body.querySelector('[data-system-settings-slot="system"]'); };
+  const toggle = () => render().querySelector('input[type="checkbox"]');
+  assert.equal(toggle().disabled, true, "unknown autostart cannot be changed");
+  assert.match(render().textContent, /Checking login launch status/);
 
-  applyAutostartError({ message: "Status query timed out." });
-  section = render();
-  assert.equal(toggle(section).disabled, true, "failed initial status remains unknown");
-  assert.match(section.textContent, /unavailable.*Status query timed out/i);
-  assert.doesNotMatch(section.textContent, /Checking login launch status/);
+  surface.applyAutostartError({ message: "Status query timed out." });
+  assert.equal(toggle().disabled, true, "failed initial status remains unknown");
+  assert.match(render().textContent, /unavailable.*Status query timed out/i);
+  assert.doesNotMatch(render().textContent, /Checking login launch status/);
 
-  applyAutostartStatus({ enabled: true, mechanism: "fixture", install_path: "/fixture/gwt" });
-  model.update(state => ({ ...state, autostartPreviousEnabled: false, autostartChecking: true }));
-  applyAutostartError({ message: "Refresh query unavailable." });
-  assert.equal(model.read().autostartEnabled, true, "refresh failure preserves the last confirmed value");
-  section = render();
-  assert.equal(toggle(section).disabled, false);
-  assert.equal(toggle(section).checked, true);
-  toggle(section).checked = false;
-  toggle(section).dispatchEvent(new Event("change"));
-  assert.equal(toggle(render()).disabled, true, "saving disables only the autostart control");
-  assert.deepEqual(messages, [{ kind: "update_autostart", enabled: false }]);
-  applyAutostartError({ message: "Update denied." });
-  section = render();
-  assert.equal(toggle(section).checked, true, "failed update restores the known value");
-  assert.equal(toggle(section).disabled, false, "known status allows retry");
-  assert.match(section.textContent, /Update denied/);
-  applyAutostartStatus({ enabled: false }, "Saved login launch setting.");
+  surface.applyAutostartStatus({ enabled: true, mechanism: "fixture", install_path: "/fixture/gwt" });
+  surface.systemSettingsModel.update(state => ({ ...state, autostartPreviousEnabled: false, autostartChecking: true }));
+  surface.applyAutostartError({ message: "Refresh query unavailable." });
+  assert.equal(surface.systemSettingsModel.read().autostartEnabled, true, "refresh failure preserves the last confirmed value");
+  assert.equal(toggle().disabled, false);
+  assert.equal(toggle().checked, true);
+  toggle().checked = false;
+  toggle().dispatchEvent(new window.Event("change"));
+  assert.equal(toggle().disabled, true, "saving disables only the autostart control");
+  assert.deepEqual(sent, [{ kind: "update_autostart", enabled: false }]);
+  surface.applyAutostartError({ message: "Update denied." });
+  assert.equal(toggle().checked, true, "failed update restores the known value");
+  assert.equal(toggle().disabled, false, "known status allows retry");
+  assert.match(render().textContent, /Update denied/);
+  surface.applyAutostartStatus({ enabled: false }, "Saved login launch setting.");
   assert.match(render().textContent, /Saved login launch setting/);
-  assert.equal(state.statusMessage, "Saved system settings.");
-  assert.equal(state.statusKind, "success");
+  assert.equal(surface.systemSettingsModel.read().statusMessage, "Saved system settings.");
+  assert.equal(surface.systemSettingsModel.read().statusKind, "success");
   const requestSource = extractFunctionSource(settingsSource, "requestSettingsSnapshots");
   assert.match(requestSource, /const shouldRequestAutostartStatus = recovering \|\| \(!autostart\.autostartPending\s*&& !autostart\.autostartChecking\)/,
     "reopening Settings must preserve an in-flight query or update");
@@ -1797,7 +1695,7 @@ test("renderSystemPanel exposes agent process-tree resource controls (#3813)", (
   ]) {
     assert.match(
       settingsSource,
-      new RegExp(`id\\s*=\\s*"${id}"`),
+      new RegExp(`id(?:\\s*=|:)\\s*"${id}"`),
       `expected agent resource control with id ${id}`,
     );
   }
@@ -1907,7 +1805,7 @@ test("Issue #7731: Application settings link to every step of the first-run setu
   const { surface, body } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   const section = body.querySelector("[data-first-run-setup-review]");
-  assert.equal(section.querySelector(".settings-section-heading").textContent, "Review first-run setup");
+  assert.equal(section.querySelector(".settings-row-title").textContent, "Review first-run setup");
   assert.deepEqual([...section.querySelectorAll("a")].map(link => [link.textContent, link.getAttribute("href")]), [
     ["Welcome", "/?view=setup&step=welcome"],
     ["Tools", "/?view=setup&step=tools"],
@@ -1919,7 +1817,7 @@ test("Issue #7731: Application settings link to every step of the first-run setu
 // Issue #7646 AC-2: Application settings keep only a link to the agent
 // ledger. Members are never edited from Settings.
 test("Issue #7646: Application settings link to the agent ledger without editing it", () => {
-  assert.match(settingsSource, /dataset\.action = "open-agent-ledger"/);
+  assert.match(settingsSource, /action: "open-agent-ledger"/);
   assert.match(settingsSource, /CustomEvent\("agents:open"\)/);
   assert.match(appSource, /addEventListener\("agents:open", \(\) => openAgents\("ledger"\)\)/);
   assert.doesNotMatch(settingsSource, /kind:\s*"(add|rest|activate|rename|move|remove|select_pm|set_pm_eligibility)"/,
@@ -1981,4 +1879,71 @@ test("issue #7248: Settings update status says when no apply has been recorded",
   const panel = body.querySelector("[data-update-settings-status]");
   assert.match(panel.querySelector("[data-update-last-apply-result]").textContent, /Last update: none recorded/);
   assert.equal(panel.querySelector("[data-update-open-log]"), null);
+});
+
+test("General shows the shared theme preference and the latest update check", () => {
+  let preference = "auto";
+  const watchers = new Set();
+  const manager = {
+    getPreference: () => preference,
+    setTheme(value) { preference = value; for (const notify of watchers) notify(); },
+    subscribe(notify) { watchers.add(notify); return () => watchers.delete(notify); },
+  };
+  const { surface, body } = createSettingsHarness({ getThemeManager: () => manager });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const pressed = () => body.querySelector('[data-theme-choice][aria-pressed="true"]').textContent;
+  assert.equal(pressed(), "Auto");
+  manager.setTheme("dark");
+  assert.equal(pressed(), "Dark", "a change made in the navigation shows here");
+  body.querySelector('[data-theme-choice="light"]').click();
+  assert.equal(preference, "light");
+  assert.equal(pressed(), "Light");
+  assert.equal(body.querySelector(".settings-segment [id]"), null, "the navigation's toggle owns the page-wide ids");
+
+  surface.applyUpdateCheckLabel("Up to date");
+  assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
+});
+
+test("this computer's notifications are placed when their tab first opens and released with the window", () => {
+  const hosts = [];
+  let released = 0;
+  const { surface, body } = createSettingsHarness({ mountNotificationSettings: host => {
+    hosts.push(host);
+    return { unmount: () => { released += 1; } };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(hosts.length, 0, "opening Settings asks nothing about notifications");
+  const open = id => body.querySelector(`[data-settings-tab="${id}"]`).click();
+  open("board");
+  open("general");
+  open("board");
+  assert.equal(hosts.length, 1);
+  assert.ok(body.querySelector('[data-settings-panel="board"]').contains(hosts[0]));
+  assert.equal(body.querySelector('[data-settings-panel="board"] .settings-card-title').textContent, "Board");
+  surface.disposeSettingsBody(body);
+  assert.equal(released, 1);
+});
+
+test("project settings run from how work runs to the environment variables, and hold every earlier control", () => {
+  const hosts = [];
+  let released = 0;
+  const { surface, body, flush } = createSettingsHarness({ mountProjectAgents: host => {
+    hosts.push(host);
+    host.append(Object.assign(host.ownerDocument.createElement("h3"), { className: "settings-card-title", textContent: "Agents" }));
+    return { unmount: () => { released += 1; } };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(hosts.length, 0, "the agents are read when the tab opens");
+  body.querySelector('[data-settings-tab="issues"]').click();
+  surface.applyIssueSettingsStatus({ enabled: true, max_active_agents: 4, agent_roster_capacity: 2 }, "/projects/A");
+  flush();
+  const panel = body.querySelector('[data-settings-panel="issues"]');
+  assert.deepEqual([...panel.querySelectorAll(".settings-card-title")].map(title => title.textContent),
+    ["How work runs", "Agents", "Environment variables"], "the execution environments come from their own surface");
+  assert.ok(panel.querySelector("[data-settings-environments]").compareDocumentPosition(panel.querySelector("[data-project-environment-set]"))
+    & 4, "the variables come after the execution environments");
+  for (const name of ["Autonomous", "Allowed labels"]) assert.ok(panel.querySelector(`[aria-label="${name}"]`), name);
+  assert.match(panel.textContent, /With "Pass nothing" they get none\. The Project Manager always gets the set "default"/);
+  surface.disposeSettingsBody(body);
+  assert.equal(released, 1);
 });

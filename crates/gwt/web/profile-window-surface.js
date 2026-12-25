@@ -10,6 +10,8 @@ import { createUiStateStore } from "/ui-state-store.js";
 
 const PROFILE_ENV_KEY_TAKEN =
   "Another variable in this set already has this name. Choose a different name.";
+// SPEC profile-window FR-027: shown in place of every value until Show.
+const HIDDEN_VALUE = "••••••••";
 
 export function createProfileWindowSurface({
   send,
@@ -51,8 +53,15 @@ export function createProfileWindowSurface({
             renamePending: false,
             // Names sent in saves whose reply has not switched the set yet.
             sentNames: [],
+            sentSignature: null,
             // Another set was asked for, so nothing more is saved to this one.
             leaving: false,
+            // The computer's own variables: the group is open, and the rows
+            // whose value the person asked to see.
+            computerOpen: false,
+            shownComputerValues: new Set(),
+            // A name typed to stop passing a variable, not added yet.
+            notPassedName: "",
           });
         }
         return profileStateMap.get(windowId);
@@ -115,7 +124,8 @@ export function createProfileWindowSurface({
         const envByKey = new Map();
         for (const entry of draft.envVars || []) {
           const key = normalizeProfileEnvKey(entry.key);
-          if (!key) {
+          // A value nobody typed yet must not replace the computer's own.
+          if (!key || entry.untouched) {
             continue;
           }
           envByKey.set(key, {
@@ -143,13 +153,6 @@ export function createProfileWindowSurface({
         };
       }
 
-      function removeProfileEnvOverride(draft, key) {
-        const normalized = normalizeProfileEnvKey(key);
-        draft.envVars = (draft.envVars || []).filter(
-          (entry) => normalizeProfileEnvKey(entry.key) !== normalized,
-        );
-      }
-
       function removeProfileDisabledKey(draft, key) {
         const normalized = normalizeProfileEnvKey(key);
         draft.disabledEnv = (draft.disabledEnv || []).filter(
@@ -164,141 +167,29 @@ export function createProfileWindowSurface({
             .some((entry) => normalizeProfileEnvKey(entry) === key);
       }
 
-      function setProfileEnvOverride(draft, key, value) {
-        const normalized = normalizeProfileEnvKey(key);
-        if (!normalized) {
-          return null;
-        }
-        removeProfileDisabledKey(draft, normalized);
-        const existing = (draft.envVars || []).find(
-          (entry) => normalizeProfileEnvKey(entry.key) === normalized,
-        );
-        if (existing) {
-          existing.key = normalized;
-          existing.value = value ?? "";
-          return existing;
-        }
-        const entry = { key: normalized, value: value ?? "" };
-        draft.envVars.push(entry);
-        return entry;
-      }
-
-      function setProfileRowMode(draft, key, mode) {
-        const normalized = normalizeProfileEnvKey(key);
-        if (!normalized) {
-          return;
-        }
-        if (mode === "use_os") {
-          removeProfileEnvOverride(draft, normalized);
-          removeProfileDisabledKey(draft, normalized);
-          return;
-        }
-        if (mode === "disabled") {
-          removeProfileEnvOverride(draft, normalized);
-          if (
-            !(draft.disabledEnv || []).some(
-              (entry) => normalizeProfileEnvKey(entry) === normalized,
-            )
-          ) {
-            draft.disabledEnv.push(normalized);
+      // The rows of the three groups. A row that sets a value carries its draft
+      // entry, so an edit reaches the draft whatever its key is by then.
+      function profileEnvironmentGroups(snapshot, draft) {
+        const disabled = profileDraftPayload(draft).disabledEnv;
+        const computer = new Map((snapshot.os_env || [])
+          .map((entry) => [normalizeProfileEnvKey(entry.key), entry.value ?? ""])
+          .filter(([key]) => key));
+        const byKey = (left, right) => left.key.localeCompare(right.key);
+        const named = new Map();
+        const pending = [];
+        for (const entry of draft.envVars || []) {
+          const key = normalizeProfileEnvKey(entry.key);
+          if (!key) pending.push({ kind: "pending", key: "", entry });
+          else if (!disabled.includes(key)) {
+            named.set(key, { kind: computer.has(key) ? "os" : "added", key, entry });
           }
-          return;
         }
-        const existing = (draft.envVars || []).find(
-          (entry) => normalizeProfileEnvKey(entry.key) === normalized,
-        );
-        setProfileEnvOverride(draft, normalized, existing?.value ?? "");
-      }
-
-      function profileEnvironmentRows(snapshot, draft) {
-        const payload = profileDraftPayload(draft);
-        const osEntries = (snapshot.os_env || [])
-          .map((entry) => ({
-            key: normalizeProfileEnvKey(entry.key),
-            value: entry.value ?? "",
-          }))
-          .filter((entry) => entry.key)
-          .sort((left, right) => left.key.localeCompare(right.key));
-        const overrides = new Map(payload.envVars.map((entry) => [entry.key, entry]));
-        const disabled = new Set(payload.disabledEnv);
-        const osKeys = new Set();
-        const rows = [];
-
-        for (const entry of osEntries) {
-          osKeys.add(entry.key);
-          const mode = disabled.has(entry.key)
-            ? "disabled"
-            : overrides.has(entry.key)
-              ? "override"
-              : "use_os";
-          const profileValue = overrides.get(entry.key)?.value ?? "";
-          rows.push({
-            kind: "os",
-            key: entry.key,
-            osValue: entry.value,
-            mode,
-            profileValue,
-            result:
-              mode === "disabled"
-                ? "Disabled"
-                : mode === "override"
-                  ? profileValue
-                  : entry.value,
-          });
-        }
-
-        const addedKeys = new Set();
-        for (const entry of payload.envVars) {
-          if (osKeys.has(entry.key)) {
-            continue;
-          }
-          addedKeys.add(entry.key);
-          rows.push({
-            kind: "added",
-            key: entry.key,
-            osValue: "",
-            mode: "override",
-            profileValue: entry.value,
-            result: entry.value,
-          });
-        }
-        for (const key of payload.disabledEnv) {
-          if (osKeys.has(key) || addedKeys.has(key)) {
-            continue;
-          }
-          rows.push({
-            kind: "added",
-            key,
-            osValue: "",
-            mode: "disabled",
-            profileValue: "",
-            result: "Disabled",
-          });
-        }
-
-        rows.sort((left, right) => {
-          if (left.kind !== right.kind) {
-            return left.kind === "os" ? -1 : 1;
-          }
-          return left.key.localeCompare(right.key);
-        });
-
-        (draft.envVars || []).forEach((entry, index) => {
-          if (normalizeProfileEnvKey(entry.key)) {
-            return;
-          }
-          rows.push({
-            kind: "pending",
-            key: entry.key || "",
-            osValue: "",
-            mode: "override",
-            profileValue: entry.value ?? "",
-            result: entry.value ?? "",
-            draftIndex: index,
-          });
-        });
-
-        return rows;
+        return {
+          variables: [...[...named.values()].sort(byKey), ...pending],
+          notPassed: disabled.map((key) => ({ kind: computer.has(key) ? "os" : "added", key })),
+          computer: [...computer].filter(([key]) => !named.has(key) && !disabled.includes(key))
+            .map(([key, value]) => ({ kind: "os", key, value })).sort(byKey),
+        };
       }
 
       function selectedProfileEntry(state) {
@@ -312,6 +203,7 @@ export function createProfileWindowSurface({
       function syncProfileDraftFromSelection(state) {
         const selected = selectedProfileEntry(state);
         state.draft = profileDraftFromEntry(selected);
+        state.sentSignature = null;
       }
 
       function profileDraftSignature(draft) {
@@ -331,6 +223,13 @@ export function createProfileWindowSurface({
       function profileDraftIsDirty(state) {
         const selected = selectedProfileEntry(state);
         return profileDraftSignature(state.draft) !== profileDraftSignature(profileDraftFromEntry(selected));
+      }
+
+      // Undoing an edit whose save has no reply yet matches the old snapshot,
+      // but the store may already hold that edit.
+      function profileSaveIsNeeded(state) {
+        return profileDraftIsDirty(state) ||
+          Boolean(state.sentSignature && state.sentSignature !== profileDraftSignature(state.draft));
       }
 
       function updateProfileStatus(windowId) {
@@ -366,15 +265,14 @@ export function createProfileWindowSurface({
       function updateProfileActions(windowId) {
         if (profileData(windowId).loading) return;
         const element = windowMap.get(windowId);
-        const selected = selectedProfileEntry(ensureProfileState(windowId));
-        const activate = element?.querySelector("[data-action='activate-profile']");
-        const remove = element?.querySelector("[data-action='delete-profile']");
-        if (activate) activate.disabled = !selected || selected.is_active;
-        if (remove) remove.disabled = !selected || selected.is_default || selected.is_active;
+        for (const activate of element?.querySelectorAll("[data-action='activate-profile']") || []) activate.disabled = false;
+        for (const remove of element?.querySelectorAll("[data-action='delete-profile']") || []) {
+          remove.disabled = remove.dataset.blocked === "true";
+        }
       }
 
       function profileHasEditableFocus(windowId) {
-        const element = windowMap.get(windowId);
+        const element = windowMap.get(windowId)?.querySelector(".profile-root");
         const active = document.activeElement;
         return Boolean(
           element &&
@@ -411,7 +309,7 @@ export function createProfileWindowSurface({
           updateProfileData(windowId, { saving: false });
           return;
         }
-        if (!profileDraftIsDirty(state)) {
+        if (!profileSaveIsNeeded(state)) {
           updateProfileData(windowId, { saving: false });
           return;
         }
@@ -421,6 +319,7 @@ export function createProfileWindowSurface({
         }
         updateProfileData(windowId, { loading: true, saving: true, error: "" });
         const payload = profileDraftPayload(state.draft);
+        state.sentSignature = profileDraftSignature(state.draft);
         send({
           kind: "save_profile",
           id: windowId,
@@ -447,7 +346,7 @@ export function createProfileWindowSurface({
         if (state.selectedProfile === profileName) {
           return;
         }
-        if (profileDraftIsDirty(state)) {
+        if (profileSaveIsNeeded(state)) {
           flushProfileSave(windowId);
         } else {
           clearProfileSaveTimer(state);
@@ -461,16 +360,16 @@ export function createProfileWindowSurface({
         });
       }
 
-      function createProfile(windowId) {
+      function createProfile(windowId, requested = "") {
+        const name = requested.trim();
+        if (!name) {
+          return;
+        }
         const state = ensureProfileState(windowId);
-        if (profileDraftIsDirty(state)) {
+        if (profileSaveIsNeeded(state)) {
           flushProfileSave(windowId);
         } else {
           clearProfileSaveTimer(state);
-        }
-        const name = window.prompt("Environment variable set name", "");
-        if (!name) {
-          return;
         }
         state.leaving = true;
         updateProfileData(windowId, { loading: true, error: "" });
@@ -481,35 +380,45 @@ export function createProfileWindowSurface({
         });
       }
 
-      function setActiveProfile(windowId) {
-        const state = ensureProfileState(windowId);
-        if (!state.selectedProfile) {
+      function setActiveProfile(windowId, name = ensureProfileState(windowId).selectedProfile) {
+        if (!name) {
           return;
         }
         updateProfileData(windowId, { loading: true, error: "" });
         send({
           kind: "set_active_profile",
           id: windowId,
-          profile_name: state.selectedProfile,
+          profile_name: name,
         });
       }
 
-      function deleteProfile(windowId) {
+      function deleteProfile(windowId, name = ensureProfileState(windowId).selectedProfile) {
         const state = ensureProfileState(windowId);
-        if (!state.selectedProfile) {
+        if (!name) {
           return;
         }
-        if (!window.confirm(`Delete the "${state.selectedProfile}" environment variable set? Projects that use it will have no set assigned.`)) {
+        if (!window.confirm(`Delete the "${name}" environment variable set? Projects that use it will have no set assigned.`)) {
           return;
         }
-        clearProfileSaveTimer(state);
-        updateProfileData(windowId, { loading: true, saving: false, error: "" });
+        if (name === state.selectedProfile) clearProfileSaveTimer(state);
+        updateProfileData(windowId, { loading: true, saving: Boolean(state.saveTimer), error: "" });
         send({
           kind: "delete_profile",
           id: windowId,
-          profile_name: state.selectedProfile,
+          profile_name: name,
         });
       }
+
+      function profileButton(text, label, onClick, action = "") {
+        const button = createNode("button", "wizard-button is-compact", text);
+        button.type = "button";
+        if (label && label !== text) button.setAttribute("aria-label", label);
+        if (action) button.dataset.action = action;
+        button.addEventListener("click", onClick);
+        return button;
+      }
+
+      const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
       function renderProfileList(windowId) {
         const list = windowMap.get(windowId)?.querySelector(".profile-list");
@@ -517,63 +426,281 @@ export function createProfileWindowSurface({
         const state = ensureProfileState(windowId);
         const data = profileData(windowId);
         const profiles = data.snapshot?.profiles || [];
-        list.innerHTML = "";
+        list.replaceChildren();
         if (!data.loading && profiles.length === 0) {
-          const empty = createNode("div", "profile-empty workspace-empty-state");
-          empty.appendChild(createNode("div", "mock-label", "No environment variable sets yet"));
-          empty.appendChild(
-            createNode(
-              "div",
-              "profile-empty-copy",
-              "Create a set to define overrides and disable inherited variables.",
-            ),
-          );
-          const button = createNode("button", "wizard-button primary", "New environment variable set");
-          button.type = "button";
-          button.addEventListener("click", () => createProfile(windowId));
-          empty.appendChild(button);
-          list.appendChild(empty);
+          list.appendChild(createNode("p", "profile-empty-copy",
+            "No environment variable sets yet. Name one below to start."));
         }
 
         for (const profile of profiles) {
-          const row = createNode("button", "profile-row");
-          row.type = "button";
-          if (profile.name === state.selectedProfile) {
+          const isSelected = profile.name === state.selectedProfile;
+          const row = createNode("div", "profile-row");
+          row.dataset.profile = profile.name;
+          const select = createNode("button", "profile-row-select");
+          select.type = "button";
+          if (isSelected) {
             row.classList.add("selected");
-            row.setAttribute("aria-current", "true");
-          } else {
-            row.removeAttribute("aria-current");
+            select.setAttribute("aria-current", "true");
           }
-          row.addEventListener("click", () => selectProfile(windowId, profile.name));
-          const header = createNode("div", "profile-row-header");
-          header.appendChild(createNode("div", "profile-row-title", profile.name));
-          const chips = createNode("div", "profile-row-chips");
+          select.addEventListener("click", () => selectProfile(windowId, profile.name));
+          const header = createNode("span", "profile-row-header");
+          header.appendChild(createNode("span", "profile-row-title", profile.name));
           if (profile.is_active) {
-            chips.appendChild(createNode("span", "profile-chip active", "Device default"));
+            header.appendChild(createNode("span", "profile-chip active", "Device default"));
           }
           if (profile.is_default) {
-            chips.appendChild(createNode("span", "profile-chip", "Built-in"));
+            header.appendChild(createNode("span", "profile-chip", "Built-in"));
           }
-          header.appendChild(chips);
-          row.appendChild(header);
-          row.appendChild(
-            createNode(
-              "div",
-              "profile-row-copy",
-              profile.description || "No description yet",
-            ),
-          );
-          const meta = createNode(
-            "div",
-            "profile-row-meta",
-            `${profile.env_vars.length} env override${profile.env_vars.length === 1 ? "" : "s"} · ${profile.disabled_env.length} disabled variable${profile.disabled_env.length === 1 ? "" : "s"}`,
-          );
-          row.appendChild(meta);
+          select.appendChild(header);
+          if (profile.description) {
+            select.appendChild(createNode("span", "profile-row-copy", profile.description));
+          }
           const projectCount = profile.assigned_project_count || 0;
-          row.appendChild(createNode("div", "profile-row-meta",
-            `Assigned to ${projectCount} project${projectCount === 1 ? "" : "s"}`));
+          select.appendChild(createNode("span", "profile-row-meta", [
+            plural(profile.env_vars.length, "variable"),
+            `${profile.disabled_env.length} not passed`,
+            `Assigned to ${plural(projectCount, "project")}`,
+          ].join(" · ")));
+          row.appendChild(select);
+
+          const actions = createNode("div", "profile-row-actions");
+          if (!profile.is_active) {
+            const activate = profileButton("Use as device default", `Use ${profile.name} as device default`,
+              () => setActiveProfile(windowId, profile.name), "activate-profile");
+            activate.disabled = data.loading;
+            actions.appendChild(activate);
+          }
+          if (!profile.is_default) {
+            const remove = profileButton("Delete", `Delete ${profile.name}`,
+              () => deleteProfile(windowId, profile.name), "delete-profile");
+            remove.dataset.blocked = String(Boolean(profile.is_active));
+            remove.disabled = data.loading || profile.is_active;
+            if (profile.is_active) remove.title = "Choose another device default before deleting this set.";
+            actions.appendChild(remove);
+          }
+          row.appendChild(actions);
           list.appendChild(row);
         }
+      }
+
+      function profileGroup(title, help) {
+        const group = createNode("section", "profile-group");
+        group.appendChild(createNode("h4", "profile-group-title", title));
+        if (help) group.appendChild(createNode("p", "profile-group-help", help));
+        return group;
+      }
+
+      function profileEnvRow(windowId, row, mode) {
+        const node = createNode("div", `profile-env-row is-${mode}`);
+        node.dataset.envKind = row.kind;
+        node.dataset.envKey = row.key;
+        return node;
+      }
+
+      function profileKeyCell(key, note) {
+        const cell = createNode("div", "profile-env-name");
+        const name = createNode("div", "profile-env-key", key);
+        name.title = key;
+        cell.appendChild(name);
+        if (note) cell.appendChild(createNode("div", "profile-env-note", note));
+        return cell;
+      }
+
+      // The value stays out of titles and accessible names, so nothing but
+      // the shown field holds it.
+      function profileRevealButton(name, shown, onToggle) {
+        const button = profileButton("", "", () => {
+          shown = !shown;
+          paint();
+          onToggle(shown);
+        }, "toggle-value");
+        const paint = () => {
+          button.textContent = shown ? "Hide" : "Show";
+          button.setAttribute("aria-label", `${shown ? "Hide" : "Show"} the value of ${name() || "the new variable"}`);
+          button.setAttribute("aria-pressed", String(shown));
+        };
+        paint();
+        button.repaint = paint;
+        return button;
+      }
+
+      function redrawProfileEditor(windowId, focusSelector = "") {
+        renderProfile(windowId, true);
+        if (focusSelector) {
+          windowMap.get(windowId)?.querySelector(focusSelector)?.focus?.({ preventScroll: true });
+        }
+      }
+
+      // A row whose value this set decides: one of the computer's variables, or
+      // an added one, whose name can be edited.
+      function renderVariableRow(windowId, state, row) {
+        const { entry } = row;
+        const node = profileEnvRow(windowId, row, "override");
+        const currentName = () => normalizeProfileEnvKey(entry.key);
+        const valueInput = document.createElement("input");
+        const labelValue = () => valueInput.setAttribute("aria-label",
+          `Set value for ${currentName() || "the new variable"}`);
+
+        if (row.kind === "os") {
+          node.appendChild(profileKeyCell(row.key, "Replaces this computer's value"));
+        } else {
+          const keyInput = document.createElement("input");
+          keyInput.type = "text";
+          keyInput.placeholder = "KEY";
+          keyInput.value = entry.key;
+          keyInput.autocomplete = "off";
+          keyInput.spellcheck = false;
+          keyInput.setAttribute("aria-label", "Environment variable key");
+          keyInput.addEventListener("input", () => {
+            // Two rows with one name would merge into one variable. While the
+            // name is taken, this row keeps its last own name, and a new row
+            // none.
+            const taken = profileEnvKeyIsTaken(state.draft, entry.key, keyInput.value);
+            keyInput.setAttribute("aria-invalid", String(taken));
+            if (taken || profileData(windowId).error === PROFILE_ENV_KEY_TAKEN) {
+              updateProfileData(windowId, { error: taken ? PROFILE_ENV_KEY_TAKEN : "" });
+            }
+            if (taken && row.kind === "pending") entry.key = "";
+            if (taken) return;
+            entry.key = keyInput.value;
+            node.dataset.envKey = currentName();
+            labelValue();
+            reveal.repaint();
+            scheduleProfileSave(windowId);
+          });
+          keyInput.addEventListener("blur", () => flushProfileSave(windowId));
+          node.appendChild(keyInput);
+        }
+
+        valueInput.type = entry.shown ? "text" : "password";
+        valueInput.autocomplete = "off";
+        valueInput.spellcheck = false;
+        valueInput.placeholder = entry.untouched ? "Not saved until you type a value" : "Empty value";
+        valueInput.value = entry.value ?? "";
+        labelValue();
+        valueInput.addEventListener("input", () => {
+          entry.value = valueInput.value;
+          entry.untouched = false;
+          valueInput.placeholder = "Empty value";
+          scheduleProfileSave(windowId);
+        });
+        valueInput.addEventListener("blur", () => flushProfileSave(windowId));
+        node.appendChild(valueInput);
+
+        const actions = createNode("div", "profile-env-actions");
+        const reveal = profileRevealButton(currentName, Boolean(entry.shown), (shown) => {
+          entry.shown = shown;
+          valueInput.type = shown ? "text" : "password";
+        });
+        actions.appendChild(reveal);
+        const remove = profileButton(row.kind === "os" ? "Reset" : "Remove", "", () => {
+          state.draft.envVars = state.draft.envVars.filter((candidate) => candidate !== entry);
+          redrawProfileEditor(windowId, ".profile-env-add-row");
+          scheduleProfileSave(windowId);
+        }, "remove-variable");
+        remove.setAttribute("aria-label", row.kind === "os"
+          ? `Use this computer's value for ${row.key} again` : `Remove ${row.key || "the new variable"}`);
+        actions.appendChild(remove);
+        node.appendChild(actions);
+        return node;
+      }
+
+      function renderNotPassedGroup(windowId, state, rows) {
+        const group = profileGroup("Not passed",
+          "Agents and terminals start without these variables of this computer.");
+        const list = createNode("div", "profile-env-list");
+        for (const row of rows) {
+          const node = profileEnvRow(windowId, row, "disabled");
+          node.appendChild(profileKeyCell(row.key, row.kind === "os" ? "" : "This computer has no such variable now"));
+          const actions = createNode("div", "profile-env-actions");
+          actions.appendChild(profileButton("Pass again", `Pass ${row.key} again`, () => {
+            removeProfileDisabledKey(state.draft, row.key);
+            redrawProfileEditor(windowId, ".profile-not-passed-name");
+            scheduleProfileSave(windowId);
+          }, "pass-variable"));
+          node.appendChild(actions);
+          list.appendChild(node);
+        }
+        if (!rows.length) list.appendChild(createNode("p", "profile-empty-copy", "Every variable of this computer is passed."));
+        group.appendChild(list);
+
+        const form = createNode("form", "profile-inline-form");
+        const input = createNode("input", "profile-not-passed-name");
+        input.type = "text";
+        input.placeholder = "KEY";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.value = state.notPassedName;
+        input.setAttribute("aria-label", "Name of a variable not to pass");
+        const add = profileButton("Add", "Add to the variables not passed", () => {});
+        add.type = "submit";
+        const sync = () => {
+          const key = normalizeProfileEnvKey(input.value);
+          const taken = profileEnvKeyIsTaken(state.draft, "", key);
+          input.setAttribute("aria-invalid", String(taken));
+          if (taken || profileData(windowId).error === PROFILE_ENV_KEY_TAKEN) {
+            updateProfileData(windowId, { error: taken ? PROFILE_ENV_KEY_TAKEN : "" });
+          }
+          add.disabled = !key || taken;
+        };
+        add.disabled = !normalizeProfileEnvKey(input.value);
+        input.addEventListener("input", () => { state.notPassedName = input.value; sync(); });
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          if (add.disabled) return;
+          state.draft.disabledEnv.push(normalizeProfileEnvKey(input.value));
+          state.notPassedName = "";
+          redrawProfileEditor(windowId, ".profile-not-passed-name");
+          scheduleProfileSave(windowId);
+        });
+        form.append(input, add);
+        group.appendChild(form);
+        return group;
+      }
+
+      // Rows, and with them the values, enter the page only while it is open.
+      function renderComputerGroup(windowId, state, rows) {
+        const group = createNode("details", "profile-group profile-computer");
+        group.open = state.computerOpen;
+        const summary = createNode("summary", "profile-group-title",
+          `From this computer · ${plural(rows.length, "variable")}`);
+        const list = createNode("div", "profile-env-list");
+        const fill = () => {
+          list.replaceChildren();
+          if (!group.open) return;
+          for (const row of rows) {
+            const node = profileEnvRow(windowId, row, "use_os");
+            node.appendChild(profileKeyCell(row.key));
+            let shown = state.shownComputerValues.has(row.key);
+            const value = createNode("div", "profile-env-os-value", shown ? row.value : HIDDEN_VALUE);
+            node.appendChild(value);
+            const actions = createNode("div", "profile-env-actions");
+            actions.appendChild(profileRevealButton(() => row.key, shown, (next) => {
+              state.shownComputerValues[next ? "add" : "delete"](row.key);
+              value.textContent = next ? row.value : HIDDEN_VALUE;
+            }));
+            actions.appendChild(profileButton("Set a value", `Set a value for ${row.key}`, () => {
+              state.draft.envVars.push({ key: row.key, value: "", untouched: true, shown: true });
+              redrawProfileEditor(windowId, `.profile-env-row[data-env-key="${CSS.escape(row.key)}"] input`);
+            }, "set-value"));
+            actions.appendChild(profileButton("Don't pass", `Don't pass ${row.key}`, () => {
+              state.draft.disabledEnv.push(row.key);
+              redrawProfileEditor(windowId, ".profile-computer > summary");
+              scheduleProfileSave(windowId);
+            }, "skip-variable"));
+            node.appendChild(actions);
+            list.appendChild(node);
+          }
+        };
+        group.addEventListener("toggle", () => {
+          if (state.computerOpen === group.open) return;
+          state.computerOpen = group.open;
+          fill();
+        });
+        group.append(summary, createNode("p", "profile-group-help",
+          "Passed as they are, unless this set gives them a value or leaves them out."), list);
+        fill();
+        return group;
       }
 
       function renderProfile(windowId, preserveDraft = false) {
@@ -615,49 +742,21 @@ export function createProfileWindowSurface({
 
         if (!preserveDraft || !state.draft || state.draft.currentName !== state.selectedProfile) {
           syncProfileDraftFromSelection(state);
+          state.shownComputerValues.clear();
+          state.notPassedName = "";
         }
         state.renderedContext = profileRenderContext(state);
 
         updateProfileStatus(windowId);
         renderProfileList(windowId);
 
-        editor.innerHTML = "";
+        editor.replaceChildren();
         const selected = selectedProfileEntry(state);
         if (!selected || !state.draft) {
-          const empty = createNode("div", "profile-empty workspace-empty-state");
-          empty.appendChild(createNode("div", "mock-label", "Select an environment variable set"));
-          empty.appendChild(
-            createNode(
-              "div",
-              "profile-empty-copy",
-              "Select a set to edit its variables.",
-            ),
-          );
-          editor.appendChild(empty);
-          updateProfileStatus(windowId);
           return;
         }
 
-        const actions = createNode("div", "profile-inline-actions");
-        const activeButton = createNode("button", "wizard-button", "Use as device default");
-        activeButton.type = "button";
-        activeButton.dataset.action = "activate-profile";
-        activeButton.disabled = selected.is_active || data.loading;
-        activeButton.addEventListener("click", () => setActiveProfile(windowId));
-        actions.appendChild(activeButton);
-
-        const deleteButton = createNode("button", "wizard-button", "Delete");
-        deleteButton.type = "button";
-        deleteButton.dataset.action = "delete-profile";
-        deleteButton.disabled = selected.is_default || selected.is_active || data.loading;
-        if (selected.is_default) deleteButton.title = "The built-in set cannot be deleted.";
-        else if (selected.is_active) deleteButton.title = "Choose another device default before deleting this set.";
-        deleteButton.addEventListener("click", () => deleteProfile(windowId));
-        actions.appendChild(deleteButton);
-        editor.appendChild(actions);
-
-        const metadata = createNode("div", "profile-section");
-        metadata.appendChild(createNode("div", "mock-label", "Set details"));
+        const metadata = profileGroup("Name and description");
         const nameField = createNode("label", "profile-field");
         nameField.appendChild(createNode("span", "", "Name"));
         const nameInput = document.createElement("input");
@@ -669,12 +768,11 @@ export function createProfileWindowSurface({
         });
         nameInput.addEventListener("blur", () => flushProfileSave(windowId));
         nameField.appendChild(nameInput);
-        metadata.appendChild(nameField);
-
         const descriptionField = createNode("label", "profile-field");
         descriptionField.appendChild(createNode("span", "", "Description"));
         const descriptionInput = document.createElement("textarea");
         descriptionInput.className = "profile-textarea";
+        descriptionInput.rows = 1;
         descriptionInput.value = state.draft.description;
         descriptionInput.addEventListener("input", () => {
           state.draft.description = descriptionInput.value;
@@ -682,161 +780,30 @@ export function createProfileWindowSurface({
         });
         descriptionInput.addEventListener("blur", () => flushProfileSave(windowId));
         descriptionField.appendChild(descriptionInput);
-        metadata.appendChild(descriptionField);
-        editor.appendChild(metadata);
+        const fields = createNode("div", "profile-fields");
+        fields.append(nameField, descriptionField);
+        metadata.appendChild(fields);
 
-        const envSection = createNode("div", "profile-section profile-env-section");
-        envSection.appendChild(createNode("div", "mock-label", "Variables"));
-        const envGrid = createNode("div", "profile-env-grid");
-        const headerRow = createNode("div", "profile-env-grid-row profile-env-grid-head");
-        for (const label of ["Key", "OS", "Mode", "Set value", "Result"]) {
-          headerRow.appendChild(createNode("div", "", label));
-        }
-        envGrid.appendChild(headerRow);
-
-        const rows = profileEnvironmentRows(snapshot, state.draft);
-        rows.forEach((envRow, index) => {
-          const row = createNode(
-            "div",
-            `profile-env-grid-row profile-env-row is-${envRow.mode}`,
-          );
-          row.dataset.envKind = envRow.kind;
-          row.dataset.envKey = normalizeProfileEnvKey(envRow.key);
-
-          if (envRow.kind === "os") {
-            const keyCell = createNode("div", "profile-env-key", envRow.key);
-            keyCell.title = envRow.key;
-            row.appendChild(keyCell);
-          } else {
-            const keyInput = document.createElement("input");
-            keyInput.type = "text";
-            keyInput.placeholder = "KEY";
-            keyInput.value = envRow.key;
-            keyInput.setAttribute("aria-label", `Environment variable key, row ${index + 1}`);
-            keyInput.addEventListener("input", () => {
-              const pending = envRow.kind === "pending"
-                ? state.draft.envVars[envRow.draftIndex]
-                : null;
-              // Two rows with one name would merge into one variable, and the
-              // next key typed here would rename the other row. While the name
-              // is taken, this row keeps its last own name, and a new row none.
-              const taken = profileEnvKeyIsTaken(
-                state.draft,
-                pending ? pending.key : envRow.key,
-                keyInput.value,
-              );
-              keyInput.setAttribute("aria-invalid", String(taken));
-              if (taken || profileData(windowId).error === PROFILE_ENV_KEY_TAKEN) {
-                updateProfileData(windowId, { error: taken ? PROFILE_ENV_KEY_TAKEN : "" });
-              }
-              if (taken && pending) pending.key = envRow.key = "";
-              if (taken) return;
-              if (envRow.kind === "pending") {
-                state.draft.envVars[envRow.draftIndex].key = keyInput.value;
-                envRow.key = keyInput.value;
-              } else if (envRow.mode === "disabled") {
-                const previous = normalizeProfileEnvKey(envRow.key);
-                const target = (state.draft.disabledEnv || []).findIndex(
-                  (entry) => normalizeProfileEnvKey(entry) === previous,
-                );
-                if (target >= 0) {
-                  state.draft.disabledEnv[target] = keyInput.value;
-                  envRow.key = keyInput.value;
-                }
-              } else {
-                const previous = normalizeProfileEnvKey(envRow.key);
-                const target = (state.draft.envVars || []).find(
-                  (entry) => normalizeProfileEnvKey(entry.key) === previous,
-                );
-                if (target) {
-                  target.key = keyInput.value;
-                  envRow.key = keyInput.value;
-                }
-              }
-              row.dataset.envKey = normalizeProfileEnvKey(keyInput.value);
-              scheduleProfileSave(windowId);
-            });
-            keyInput.addEventListener("blur", () => {
-              flushProfileSave(windowId);
-            });
-            row.appendChild(keyInput);
-          }
-
-          const osCell = createNode("div", "profile-env-os-value", envRow.osValue || "-");
-          osCell.title = envRow.osValue || "";
-          row.appendChild(osCell);
-
-          const modeSelect = document.createElement("select");
-          modeSelect.setAttribute("aria-label", `Environment variable mode, row ${index + 1}`);
-          const modeOptions =
-            envRow.kind === "os"
-              ? [
-                  ["use_os", "Use OS"],
-                  ["override", "Override"],
-                  ["disabled", "Disabled"],
-                ]
-              : [
-                  ["override", "Enabled"],
-                  ["disabled", "Disabled"],
-                ];
-          for (const option of modeOptions) {
-            const element = document.createElement("option");
-            element.value = option[0];
-            element.textContent = option[1];
-            modeSelect.appendChild(element);
-          }
-          modeSelect.value = envRow.mode;
-          modeSelect.addEventListener("change", () => {
-            const rowKey =
-              envRow.kind === "pending"
-                ? state.draft.envVars[envRow.draftIndex]?.key
-                : envRow.key;
-            if (envRow.kind === "pending" && !normalizeProfileEnvKey(rowKey)) {
-              if (modeSelect.value === "use_os") {
-                state.draft.envVars.splice(envRow.draftIndex, 1);
-              }
-            } else {
-              setProfileRowMode(state.draft, rowKey, modeSelect.value);
-            }
-            renderProfile(windowId, true);
-            scheduleProfileSave(windowId);
-          });
-          row.appendChild(modeSelect);
-
-          const valueInput = document.createElement("input");
-          valueInput.type = "text";
-          valueInput.placeholder = "Set value";
-          valueInput.value = envRow.profileValue;
-          valueInput.setAttribute("aria-label", `Set value, row ${index + 1}`);
-          const resultCell = createNode("div", "profile-env-result", envRow.result);
-          resultCell.title = envRow.result;
-          valueInput.addEventListener("input", () => {
-            if (envRow.kind === "pending") {
-              state.draft.envVars[envRow.draftIndex].value = valueInput.value;
-              resultCell.textContent = valueInput.value;
-            } else {
-              setProfileEnvOverride(state.draft, envRow.key, valueInput.value);
-              modeSelect.value = "override";
-              resultCell.textContent = valueInput.value;
-            }
-            scheduleProfileSave(windowId);
-          });
-          valueInput.addEventListener("blur", () => flushProfileSave(windowId));
-          row.appendChild(valueInput);
-          row.appendChild(resultCell);
-          envGrid.appendChild(row);
-        });
-
-        const addRow = createNode("button", "profile-env-add-row", "+ Add variable");
-        addRow.type = "button";
-        addRow.addEventListener("click", () => {
-          state.draft.envVars.push({ key: "", value: "" });
+        const groups = profileEnvironmentGroups(snapshot, state.draft);
+        const variables = profileGroup(`Variables in "${selected.name}"`);
+        const list = createNode("div", "profile-env-list");
+        for (const row of groups.variables) list.appendChild(renderVariableRow(windowId, state, row));
+        if (!groups.variables.length) list.appendChild(createNode("p", "profile-empty-copy", "No variables in this set."));
+        variables.appendChild(list);
+        const addRow = profileButton("+ Add variable", "", () => {
+          state.draft.envVars.push({ key: "", value: "", shown: true });
           renderProfile(windowId, true);
         });
-        envGrid.appendChild(addRow);
-        envSection.appendChild(envGrid);
-        editor.appendChild(envSection);
+        addRow.classList.add("profile-env-add-row");
+        variables.appendChild(addRow);
 
+        editor.append(
+          metadata,
+          variables,
+          renderNotPassedGroup(windowId, state, groups.notPassed),
+          renderComputerGroup(windowId, state, groups.computer),
+          createNode("p", "profile-group-help", "Changes apply to the next session that starts."),
+        );
         updateProfileStatus(windowId);
       }
 
@@ -848,6 +815,14 @@ export function createProfileWindowSurface({
           state.draft.currentName === previousProfile &&
           state.sentNames.includes(state.selectedProfile) &&
           !snapshot.profiles.some((profile) => profile.name === previousProfile);
+      }
+
+      // The typed name stays when the set was refused, with the reason above.
+      function clearCreatedSetName(windowId, selected) {
+        const input = windowMap.get(windowId)?.querySelector(".profile-new-set input");
+        if (!input || !selected || input.value.trim() !== selected) return;
+        input.value = "";
+        input.dispatchEvent(new window.Event("input"));
       }
 
       function subscribeProfileWindow(windowId) {
@@ -863,7 +838,12 @@ export function createProfileWindowSurface({
             const previousProfile = state.selectedProfile;
             if (reply.kind === "snapshot") {
               const { snapshot } = profileData(windowId);
+              if (state.sentSignature === profileDraftSignature(profileDraftFromEntry(
+                snapshot?.profiles?.find((profile) => profile.name === state.selectedProfile)))) {
+                state.sentSignature = null;
+              }
               state.selectedProfile = snapshot?.selected_profile || null;
+              clearCreatedSetName(windowId, state.selectedProfile);
               const renamed = profileRenameIsAcknowledged(state, previousProfile, snapshot);
               if (state.selectedProfile !== previousProfile) {
                 state.renamePending = false;
@@ -872,6 +852,7 @@ export function createProfileWindowSurface({
               }
               if (renamed) {
                 state.draft.currentName = state.selectedProfile;
+                state.sentSignature = null;
                 if (state.draft.name.trim() === state.selectedProfile) {
                   state.draft.name = state.selectedProfile;
                 }
@@ -930,22 +911,20 @@ export function createProfileWindowSurface({
       function mountProfileWindow(windowData, body) {
           body.innerHTML = `
             <div class="profile-root">
-              <div class="workspace-toolbar is-stacked">
-                <div class="workspace-toolbar-main">
-                  <div class="knowledge-heading" role="heading" aria-level="2">Environment variables</div>
-                  <div class="profile-status"></div>
-                </div>
-                <div class="workspace-toolbar-actions">
-                  <button class="wizard-button" type="button" data-action="new-profile">New environment variable set</button>
-                  <button class="icon-button" data-action="refresh-profile" aria-label="Refresh environment variable sets">↻</button>
-                </div>
+              <div class="profile-head">
+                <div class="knowledge-heading" role="heading" aria-level="3">Environment variables</div>
+                <div class="profile-status" role="status"></div>
+                <button class="icon-button" data-action="refresh-profile" aria-label="Refresh environment variable sets">↻</button>
               </div>
-              <div class="profile-layout workspace-split">
-                <div class="profile-list-pane">
-                  <div class="profile-list"></div>
-                </div>
-                <div class="profile-editor-pane"></div>
+              <div class="profile-card profile-list-pane">
+                <p class="profile-group-help">Group variables under a name and pass them to agents. Each project can use its own set.</p>
+                <div class="profile-list"></div>
+                <form class="profile-inline-form profile-new-set">
+                  <input type="text" autocomplete="off" placeholder="New set name" aria-label="Name of the new environment variable set">
+                  <button class="wizard-button is-compact" type="submit" data-action="new-profile" aria-label="New environment variable set" disabled>Add set</button>
+                </form>
               </div>
+              <div class="profile-card profile-editor-pane"></div>
             </div>
           `;
           body.addEventListener("mousedown", () => {
@@ -963,12 +942,14 @@ export function createProfileWindowSurface({
               requestProfile(windowData.id);
               renderProfile(windowData.id, true);
             });
-          body
-            .querySelector("[data-action='new-profile']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              createProfile(windowData.id);
-            });
+          const newSet = body.querySelector(".profile-new-set");
+          const newSetName = newSet.querySelector("input");
+          const addSet = newSet.querySelector("button");
+          newSetName.addEventListener("input", () => { addSet.disabled = !newSetName.value.trim(); });
+          newSet.addEventListener("submit", (event) => {
+            event.preventDefault();
+            createProfile(windowData.id, newSetName.value);
+          });
           ensureProfileState(windowData.id);
           subscribeProfileWindow(windowData.id);
           const data = profileData(windowData.id);

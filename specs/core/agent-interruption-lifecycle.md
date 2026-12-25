@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -102,8 +102,8 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-010**: 新規の current-session stopped window は `persist=false` により disk snapshot へ書かない。bootstrap、Open Project、Reopen Recent の Agent-family recovery は旧 snapshot / crash residue に対し、Session lifecycle classification → exact identity / retry budget decision → Stopped または unresumable placeholder prune → frontend snapshot の順で行う。Stopped、explicit/terminal evidence と整合する restore-disabled、missing/unparseable Session、missing exact provider id、missing worktree、duplicate loser は auto-run せず、frontend 初期 snapshot 前に canvas から除去する。
 - **FR-011**: legacy non-Stopped exact Session の compatibility restore と exact-resumable Interrupted recovery は維持する。
 - **FR-012**: backend は stopped/interrupted と既存 restartable Error の Agent-family window ごとに restart availability と user-facing reason を明示する。availability が false の control は disabled とし、race 後の restart rejection も origin client へ明示する。accepted Restart は existing-window target として同じ raw/combined id、geometry、transcript に exact Session PTY を attach し、成功時だけ `persist=true` に戻す。preflight / launch failure は既存 window を保持する。
-- **FR-013**: stopped window は terminal body の input を有効に保つ。scroll/copy、titlebar drag、resize、tab activation、Close、利用可能な Restart も維持する。gwt は runtime state が Stopped であることを理由に input path を遮断してはならない。入力は exact resume の暗黙トリガーとして扱い、resume 不能時も入力を捨てずに理由を提示する。read-only lock は本 SPEC の contract から削除する（2026-08-14 addendum による改訂）。
-- **FR-014**: frontend Agent telemetry は running / idle / waiting / error / stopped / interrupted を使う。Stopped は chip Stopped、tab STOP、Interrupted は chip Interrupted、tab INTR とする。runtime done mapping、Agent finished toast、Agent window whole-opacity dimming を削除する。離席時の sustained-run notice は factual な Agent stopped / Agent interrupted に限定し、finished / done flavor を生成しない。
+- **FR-013**: stopped window は terminal body の input を有効に保つ。scroll/copy、titlebar drag、resize、tab activation、Close、利用可能な Restart も維持する。gwt は runtime state が Stopped であることを理由に input path を遮断してはならない。入力は exact resume の暗黙トリガーとして扱い、resume 不能時も入力を捨てずに理由を提示する。read-only lock は本 SPEC の contract から削除する（2026-08-14 addendum による改訂）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無いので、titlebar drag、resize、tab activation は当てはまらない。止まったセッションでも入力と scroll/copy を保つこと、入力で再開することは有効。削除せず明記して残す）
+- **FR-014**: frontend Agent telemetry は running / idle / waiting / error / stopped / interrupted を使う。Stopped は chip Stopped、tab STOP、Interrupted は chip Interrupted、tab INTR とする。runtime done mapping、Agent finished toast、Agent window whole-opacity dimming を削除する。離席時の sustained-run notice は factual な Agent stopped / Agent interrupted に限定し、finished / done flavor を生成しない。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無いので、tab STOP と tab INTR の表示は当てはまらない。止まったことと中断したことを分けて示すこと、done の表示を作らないことは有効で、セッションの一覧と端末の表示に当てはめる。削除せず明記して残す）
 - **FR-015**: Status Strip の MISSION cell、done/agents computation、complete styling を削除する。Work lifecycle の Done UI と --color-state-done token の Work 用途は維持する。
 - **FR-016**: retry exhausted INTR は Issue Monitor へ failure signal として伝播し、completion signal として扱わない。この failure class の UI finalize は current app session の window を自動 Close せず、transcript（input 有効）、detail、manual recovery affordance を保持する。
 - **FR-017**: UI 変更は Operator Design System tokens と既存 window primitives を使用し、stopped/interrupted state の contrast、focus、reduced-motion、English-only copy を満たす。
@@ -156,7 +156,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 
 ## 受け入れ基準
 
-- **AC-001**（原典 AS-01）: Agent process が Stopped であるとき、window、tab、Fleet Minimap、toast を確認すると、window chip は Stopped、tab cue は STOP となり、DONE、done telemetry、Agent finished は表示されない。
+- **AC-001**（原典 AS-01）: Agent process が Stopped であるとき、window、tab、Fleet Minimap、toast を確認すると、window chip は Stopped、tab cue は STOP となり、DONE、done telemetry、Agent finished は表示されない。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。確かめる場所は、セッションの一覧、端末の表示、知らせと読む。DONE、done telemetry、Agent finished を出さないことは有効）
 - **AC-002**（原典 AS-02）: Work が明示的に Done へ遷移したとき、Work surface を確認すると、Work の Done 表示と既存操作は維持され、Agent runtime state とは独立している。
 - **AC-003**（原典 AS-03）: Agent windows が存在するとき、Status Strip を確認すると、stopped/total を完了率として示す MISSION cell は存在しない。
 - **AC-004**（原典 AS-04）: provider Stop hook が正常完了したとき、runtime state を合成すると、Agent は Idle となり、Stopped、Interrupted、Done のいずれにもならない。
@@ -275,3 +275,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v6 r1（2026-12-25、#3340）：FR-004 の回数を、実際に数えて使うようにした。あわせて、何を 1 回と数えるか（FR-061）と、2 回目に止めた後の扱い（FR-062）を足した。任された範囲での決定であり、後から変えられる。
 - v7 r1（2026-12-25、#3340）：FR-013 と FR-035 を、作れる形に具体化した。終わった担当の会話と出力の読み方と残し方（FR-063、FR-064）、文を書いて続ける時の渡し方と返事（FR-065、FR-066）、受け入れ基準 AC-060〜AC-062 を足した。任された範囲での決定であり、後から変えられる。
 - v8 r1（2026-12-25、#3340）：自動の復元で、未コミットの変更がある場所を、取り込み済みとみなさないようにした（FR-047、AC-049）。gwt 自身が書く記録だけの変更は数えない。HEAD だけで判断すると、まだコミットしていない作業の会話が、次の起動で戻らなくなるためである。任された範囲での決定であり、後から変えられる。
+- v9 r1（2026-12-25、#7007）：意味変更。無くなった窓・タブ・ミニマップの表示を指す部分を、FR-013・FR-014・AC-001 に明記した。元の文面は変えていない。
