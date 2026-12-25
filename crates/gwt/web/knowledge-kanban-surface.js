@@ -3076,8 +3076,7 @@ export function createKnowledgeKanbanSurface({
       function syncIssuePreviewVisibility(element, state) {
         const root = element?.querySelector(".issue-bridge-root");
         if (!root) return;
-        const hidden = state.viewMode !== "split" && state.previewHidden;
-        root.dataset.previewHidden = String(hidden);
+        root.dataset.previewHidden = String(state.previewHidden);
       }
 
       function closeIssuePreview(windowId, state) {

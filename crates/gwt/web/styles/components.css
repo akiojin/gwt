@@ -1243,6 +1243,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-rows > * + * { border-top: 1px solid var(--color-border); }
 
 .knowledge-row { display: flex; align-items: stretch; }
+/* A project can have hundreds of tasks: rows outside the view are not laid out. */
+.task-rows > .knowledge-row { content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .knowledge-row[data-selected] { background: var(--color-accent-soft); }
 
 .task-pick {

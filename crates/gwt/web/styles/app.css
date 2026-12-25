@@ -6461,6 +6461,8 @@ a.gwt-hub__project:hover,
 }
 /* On a phone the detail takes the whole list area; its close button leads back. */
 @container (max-width: 600px) {
+  .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; width: 100%; z-index: 1; }
   .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
 }
 /* /Issue #5321 */

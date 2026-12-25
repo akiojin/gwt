@@ -4021,8 +4021,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
         },
         openTheme: number => {
-          projectThemes.openTheme(number);
+          // The screen first: a heading on a hidden one cannot take the focus.
           openSurface("themes");
+          projectThemes.openTheme(number);
         },
         specsForIssue: number => {
           // The first Issue detail of this page asks for the list, once.

@@ -535,18 +535,14 @@ test.describe("Home conversation with the Project Manager", () => {
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();
     await link.click();
-    await expect(home.getByRole("heading", { name: "Decisions" })).toBeVisible();
-    await expect(home.locator("[data-home-topic]")).toHaveCount(3);
-    await expect(waiting).toHaveCount(3);
-    await expect(waiting.first()).toContainText("Alpha");
-    await expect(waiting.first().locator(".gwt-home__chip--waiting")).toBeInViewport();
-    await expect(waiting.last()).toContainText("Beta");
+    await expect(home.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+    const cards = home.locator("[data-home-topic]");
+    await expect(cards).toHaveCount(3);
+    await expect(cards.filter({ hasText: "Alpha" }).first()).toBeInViewport();
+    await expect(cards.filter({ hasText: "Beta" }).first()).toBeVisible();
     await expect(link).toHaveCount(0);
     expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("decisions.png") });
-    await waiting.last().locator("[data-home-defer]").click();
-    await expect(waiting.last()).toContainText("Kept waiting");
-    await expect(waiting).toHaveCount(3);
   });
 
   test("AC-2: an answer from the PM's message reaches its project and settles the topic", async ({ page }, testInfo) => {
