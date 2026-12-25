@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -125,7 +125,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-008**: Active な agent ウィンドウは agent 色の pulse rim を表示する。状態が idle / blocked / done に遷移すると rim が変化または消失する。
 - **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。
 - **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（⌘B は廃止済み：掲示板の画面を外したため。2026-12-26）
 - **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。
 - **FR-013**: 通常テーマでは xterm.js の本文テーマ (foreground / background / ANSI palette) は Dark Operator palette に固定する。terminal window の chrome（タイトルバー・タブ strip・操作部・外枠 border）は overall theme に追従する。一方、terminal window の body 領域（`.surface-terminal .window-body` および `.terminal-root` の padding を含む xterm 周辺）は xterm の Dark Operator background と連続させるため、Light テーマでも Dark Operator background (`var(--color-canvas-dark)` 相当) に固定する。tabbed window で `.surface-terminal` 以外のサーフェスがアクティブな場合は、その body は通常のテーマ色 (`var(--color-surface)`) を保つ。forced-colors: active では system colors を優先する。
 - **FR-014**: SPEC-2133 で確定した Agent 色トークンの semantic mapping は保持される。Dark/Light で chroma/lightness のみ再調整する。
@@ -234,7 +234,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-015**: Light テーマで `.surface-terminal` ウィンドウを描画し、xterm を内包する `.window-body` 領域を観察すると、`--color-canvas` 由来の light background は出ず、xterm の Dark Operator background と連続する Dark 背景として描画され、xterm の周辺に light gray の「外枠」が見えない（原典 US-3 シナリオ 9）。
 - **AC-016**: Given tabbed window で `.surface-terminal` 以外のサーフェス（Board / Logs / File Tree など）が選択されている, when そのサーフェスを描画する, then `.window-body` は通常のテーマ色（`--color-surface`）を保ち、terminal 専用の Dark 固定挙動は適用されない（原典 US-3 シナリオ 10）。
 - **AC-017**: gwt の起動中に ⌘P を押すと、プロジェクト切替 Command Palette が overlay として開く（原典 US-4 シナリオ 1）。（廃止済み、2026-12-25 に明記：コマンドパレットの画面と導線（⌘K を含む）は作らない（#7007 項目36）。削除せず明記して残す）
-- **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。
+- **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。（廃止済み：掲示板の画面を外したため、⌘B は何も開かず、ホットキーの一覧にも出さない。2026-12-26）
 - **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。
 - **AC-020**: gwt の起動中に ⌘L を押すと、Logs ビューがフォーカスされる（原典 US-4 シナリオ 4）。
 - **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。
@@ -366,3 +366,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v4 r1（2026-12-24、#7007、モック v4 の反映）：FR-054 の配色・見出しの太さ・角丸をモック v4 に合わせ、操作の色（アクセント）と状態の色を分けた。余白と文字の段は変えていない。
 - v6 r1（2026-12-25、#7007、オーナー決定）：起動の時の始まりの画面（Mission Briefing、FR-018、AC-001、AC-002）を廃止し、FR-073 と受け入れ基準 AC-093 を追加した。
 - v5 r1（2026-12-25、#7007、#3340）：意味変更。キャンバスの窓、窓の操作、Fleet Minimap、Sidebar の自動の収納、MISSION セル、コマンドパレットを指す行に、廃止された部分と後継を明記した。元の文面は変えていない。
+- v7 r1（2026-12-26）：掲示板の画面を外したことに合わせ、FR-011 の ⌘B と AC-018 を廃止済みにした。
