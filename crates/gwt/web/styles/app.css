@@ -309,7 +309,6 @@ body {
 }
 
 .workspace-window.surface-agent-kanban,
-.workspace-window.surface-branches,
 .workspace-window.surface-board,
 .workspace-window.surface-logs,
 .workspace-window.surface-mock,
@@ -343,7 +342,6 @@ body {
 }
 
 .surface-agent-kanban .titlebar,
-.surface-branches .titlebar,
 .surface-board .titlebar,
 .surface-logs .titlebar,
 .surface-mock .titlebar,
@@ -456,7 +454,6 @@ body {
 }
 
 .surface-agent-kanban .status-chip,
-.surface-branches .status-chip,
 .surface-board .status-chip,
 .surface-logs .status-chip,
 .surface-knowledge .status-chip,
@@ -521,7 +518,6 @@ body {
 }
 
 .surface-agent-kanban .icon-button,
-.surface-branches .icon-button,
 .surface-board .icon-button,
 .surface-logs .icon-button,
 .surface-knowledge .icon-button,
@@ -556,7 +552,6 @@ body {
 }
 
 .surface-agent-kanban .window-body,
-.surface-branches .window-body,
 .surface-board .window-body,
 .surface-logs .window-body,
 .surface-knowledge .window-body,
@@ -939,7 +934,6 @@ body {
   87.5% { content: "⣷"; }
 }
 
-.branch-list-root,
 .board-root,
 .logs-root,
 .knowledge-root,
@@ -958,8 +952,7 @@ body {
    components.css. A stale flex declaration here let long Workspace rows grow
    the list pane and crush the detail pane into a vertical sliver. */
 
-.workspace-overview-shell[hidden],
-.workspace-branches-shell[hidden] {
+.workspace-overview-shell[hidden] {
   display: none !important;
 }
 
@@ -1308,31 +1301,6 @@ body {
   font-family: var(--font-mono);
 }
 
-.branch-toolbar {
-  align-items: flex-start;
-}
-
-.branch-toolbar-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.branch-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.branch-selection-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .workspace-toolbar.is-stacked {
   align-items: flex-start;
 }
@@ -1419,22 +1387,6 @@ body {
   color: var(--color-button-fg);
 }
 
-.workspace-branches-shell {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.workspace-branches-shell .branch-list-root {
-  position: static;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
 .workspace-detail-more {
   display: block;
   width: 100%;
@@ -1454,43 +1406,6 @@ body {
   background: var(--color-surface-elevated);
 }
 
-.branch-filter-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.branch-filter-button {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.branch-filter-button.active {
-  background: var(--color-button-bg);
-  border-color: var(--color-button-bg);
-  color: var(--color-button-fg);
-}
-
-.workspace-toolbar.is-stacked .branch-filter-group {
-  flex-wrap: wrap;
-}
-
-.branch-cleanup-trigger[disabled],
-.branch-filter-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.branch-heading,
 .knowledge-heading,
 .mock-heading {
   min-width: 0;
@@ -1504,8 +1419,8 @@ body {
   text-overflow: ellipsis;
 }
 
-/* `.branch-scroll` and `.mock-scroll` are now
-   layered on top of `.workspace-scroll` via additive class names. */
+/* `.mock-scroll` is now layered on top of `.workspace-scroll` via an additive
+   class name. */
 
 .knowledge-search {
   width: min(320px, 100%);
@@ -3195,7 +3110,7 @@ body {
   font-family: var(--font-body);
 }
 
-.window-body > .profile-root {
+.window-body > .react-island > .profile-root {
   flex: 1;
   /* The cards keep their full height and this scrolls; their clipped corners
      would otherwise let the grid squeeze them into the window. */
@@ -3540,7 +3455,7 @@ summary.profile-group-title:focus-visible {
     height: 18px;
   }
 
-  .window-body > .profile-root {
+  .window-body > .react-island > .profile-root {
     padding: var(--space-3);
   }
 
@@ -3990,7 +3905,7 @@ summary.profile-group-title:focus-visible {
    one: they never cover what sends a message. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
-  :is(.board-composer-bar, .pm-chat__composer, .gwt-home__composer) { anchor-name: --notice-composer; }
+  :is(.board-composer-bar, .gwt-home__composer) { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
@@ -4896,237 +4811,6 @@ summary.profile-group-title:focus-visible {
   .logs-search-input { font-size: var(--type-md); }
 }
 
-.branch-list-root {
-  container-type: inline-size;
-}
-
-.branch-list {
-  padding: 8px 0;
-}
-
-.branch-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  gap: 10px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--color-border);
-  cursor: pointer;
-}
-
-.branch-row:hover {
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-}
-
-.branch-row.selected {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-}
-
-.branch-row.cleanup-selected {
-  box-shadow: inset 2px 0 0 var(--color-focus-ring);
-}
-
-.branch-row:last-child {
-  border-bottom: none;
-}
-
-.branch-cleanup-toggle {
-  width: 24px;
-  height: 24px;
-  margin-top: 2px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface);
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.branch-cleanup-toggle.safe {
-  color: var(--color-state-active);
-}
-
-.branch-cleanup-toggle.risky {
-  color: var(--agent-claude);
-}
-
-.branch-cleanup-toggle.blocked {
-  color: var(--color-state-idle);
-}
-
-.branch-cleanup-toggle.loading {
-  color: var(--color-text-muted);
-}
-
-.branch-cleanup-toggle.unknown {
-  color: var(--color-text-muted);
-}
-
-.branch-cleanup-toggle.selected {
-  background: var(--color-button-bg);
-  border-color: var(--color-button-bg);
-  color: var(--color-button-fg);
-}
-
-.branch-main {
-  min-width: 0;
-}
-
-.branch-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-bottom: 4px;
-  font-family: var(--font-mono);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text-strong);
-}
-
-.branch-name-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.branch-head {
-  padding: 2px 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-  color: var(--color-accent);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
-
-.branch-upstream,
-.branch-date {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.branch-cleanup-detail {
-  margin-top: 4px;
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  color: var(--color-text-muted);
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.branch-cleanup-detail.blocked {
-  color: var(--agent-claude);
-}
-
-.branch-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  min-width: 0;
-  overflow-wrap: normal;
-  white-space: normal;
-}
-
-.branch-row-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-  overflow-wrap: normal;
-  white-space: normal;
-}
-
-.branch-row-action {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.branch-row-action.primary {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-  color: var(--color-canvas);
-}
-
-.branch-row-action:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-@container (max-width: 900px) {
-  .branch-row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: start;
-  }
-
-  .branch-main {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .branch-meta {
-    grid-column: 2 / 4;
-    grid-row: 2;
-    justify-content: flex-start;
-  }
-
-  .branch-row-actions {
-    grid-column: 3;
-    grid-row: 1;
-    align-self: start;
-    flex-wrap: nowrap;
-  }
-}
-
-@container (max-width: 560px) {
-  .branch-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .branch-meta,
-  .branch-row-actions {
-    grid-column: 2;
-    justify-content: flex-start;
-  }
-
-  .branch-row-actions {
-    grid-row: 3;
-  }
-}
-
-.branch-scope {
-  padding: 4px 8px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
-  color: var(--agent-codex);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
-
 .branch-cleanup-badge {
   padding: 4px 8px;
   border-radius: var(--radius-pill);
@@ -5149,128 +4833,6 @@ summary.profile-group-title:focus-visible {
 .branch-cleanup-badge.blocked {
   background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
   color: var(--color-text-muted);
-}
-
-.branch-cleanup-badge.loading {
-  background: color-mix(in oklab, var(--color-text-muted) 12%, transparent);
-  color: var(--color-text-muted);
-  animation: branch-cleanup-checking-pulse 1400ms ease-in-out infinite;
-}
-
-.branch-cleanup-badge.unknown {
-  background: color-mix(in oklab, var(--agent-claude) 12%, transparent);
-  color: var(--agent-claude);
-}
-
-.branch-summary {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-}
-
-.branch-notice {
-  position: relative;
-  display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--color-border);
-  color: var(--agent-claude);
-  background: color-mix(in oklab, var(--agent-claude) 10%, transparent);
-  overflow: hidden;
-}
-
-.branch-notice[hidden] {
-  display: none;
-}
-
-.branch-notice[data-branch-status="checking"] {
-  color: var(--color-accent);
-  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
-}
-
-/* SPEC-2009 FR-066: the interrupted detail-check now self-heals on reconnect,
-   so its notice is a muted, non-blocking inline hint rather than an alarming
-   band — the branch list keeps showing the last verified cleanup badges. */
-.branch-notice[data-branch-status="interrupted"] {
-  color: var(--color-text-muted);
-  background: color-mix(in oklab, var(--color-text-muted) 8%, transparent);
-}
-
-.branch-notice[data-branch-status="checking"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    100deg,
-    transparent 0%,
-    color-mix(in oklab, var(--color-accent) 24%, transparent) 48%,
-    transparent 72%
-  );
-  transform: translateX(-100%);
-  animation: branch-detail-check-sweep 1800ms ease-in-out infinite;
-}
-
-.branch-notice > * {
-  position: relative;
-  z-index: 1;
-}
-
-.branch-notice-title {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: var(--tracking-normal);
-}
-
-.branch-notice-detail,
-.branch-notice-hint {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: 0;
-}
-
-.branch-notice-detail {
-  color: var(--color-text);
-}
-
-.branch-notice-hint {
-  color: var(--color-text-muted);
-}
-
-@keyframes branch-detail-check-sweep {
-  0% {
-    opacity: 0;
-    transform: translateX(-100%);
-  }
-
-  35% {
-    opacity: 1;
-  }
-
-  100% {
-    opacity: 0;
-    transform: translateX(100%);
-  }
-}
-
-@keyframes branch-cleanup-checking-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-text-muted) 0%, transparent);
-  }
-
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-accent) 18%, transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .branch-notice[data-branch-status="checking"]::before,
-  .branch-cleanup-badge.loading {
-    animation: none;
-  }
 }
 
 .branch-cleanup-list {
@@ -8218,11 +7780,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   border-end-end-radius: var(--radius-sm);
 }
 
-/* Only explicit queue decisions share this cue across Home, PM chat and Decide. */
-.gwt-home__msg[data-decision-waiting],
-.pm-chat__decision[data-decision-waiting],
-.task-home__hero[data-decision-waiting],
-.task-decisions__card[data-decision-waiting] {
+/* Only an explicit queue decision carries this cue. */
+.gwt-home__msg[data-decision-waiting] {
   border-inline-start: 4px solid var(--color-state-needs-input);
   background: color-mix(in oklab, var(--color-warning-soft) 44%, var(--color-surface));
 }
