@@ -270,6 +270,21 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
     title: "Plain register",
     launch: false,
   });
+
+  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "Plain register", "a refused registration gives the title back");
+  dialog.querySelector('[data-action="issue-new-register"]').click();
+  surface.applyIssueRegistrationResult({ level: "info", message: "Issue registered", issue_number: 12 });
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "", "a registered title is not offered again");
+
+  title.value = "Slow refusal";
+  dialog.querySelector('[data-action="issue-new-register"]').click();
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "");
+  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
+  assert.equal(title.value, "Slow refusal", "a refusal that arrives later still gives the title back");
 });
 
 // --- T-034 / AC-24 ---------------------------------------------------------

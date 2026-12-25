@@ -4655,6 +4655,12 @@ summary.profile-group-title:focus-visible {
   white-space: nowrap;
 }
 
+/* A failure says what to do next, so its message is never cut off. */
+.attachment-progress[data-state="error"] .attachment-progress__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .attachment-progress__track {
   height: 6px;
   overflow: hidden;
