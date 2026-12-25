@@ -2,7 +2,7 @@
 id: per-project-supervisor-isolation
 title: pane / session 監督のプロジェクト単位プロセス分離
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -75,6 +75,7 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 - **FR-016c**（#6946）: endpoint discovery はキャンセルをブロックしたり既存の Quit 通知 deadline を破ったりしてはならない。Quit 配送前に新しい GUI ensure work を止め、その deadline の中で existing-only discovery を再試行して、配送中に公開された pending endpoint を含める。owner の作成、プロセスの scan、応答しない owner の kill、exit backstop の延長はしない。bounded な配送 deadline を超えて到達不能な owner は FR-015 の fail-closed 境界を保つ。
 - **FR-017**（#7619。元は番号なし、転記時に付番）: SIGTERM や最後の認証済み GUI からの Quit では従来の exact drain を実行する。再試行済みで `needs_human` の retirement だけが残る場合、対象と照合用の識別情報をプロジェクト領域に永続化して owner の終了を許可する。
 - **FR-018**（#7619。元は ID なし、転記時に付番）: 更新時には Issue #7541 の旧 daemon 退役から同じ drain を使う。公開版と他ホストでの更新実測は Issue #7541 が扱う。
+- **FR-019**: FR-010 の「所有する子孫」には、端末のセッションを離れた子孫も含む。エージェントのツールは、コマンドを別のセッションで始めることがある。閉じる側は、最初の合図を送る前に親子のつながりから探し、終わったことを確かめてから、席が終わったとする。親が先にいなくなり、つながりをたどれないものと、別の利用者のものは対象にしない。
 
 ## 受け入れ基準
 
@@ -87,6 +88,7 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 - **AC-007**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する（検証方法：原典 AC-7）。
 - **AC-008**: `errors.list` を引数なしで呼ぶと、呼び出したプロジェクトの project 行だけが返る。同一 repo-hash に属する全 worktree（PM worktree / `Workbench/<repo>` / `work/issue-*`）の行が 1 回の呼び出しで揃い、他プロジェクトの行は含まれない。`project_root` 明示時の挙動は AC-004 のまま変えない（検証方法：原典 AC-8、FR-009）。
 - **AC-009**: #5113 の close/natural exit/restored pane の gate/tree 回収と live pane/gate 数の一致を Windows 実プロセス回帰試験で固定し、検証・配送証跡を記録する（検証方法：原典 AC-9、FR-010 / AS-05）。
+- **AC-010**: 端末のセッションを離れたコマンドが動いている席を閉じると、そのコマンドと子孫が残らない。席と関係の無いプロセスは続く。（検証方法：macOS と Linux の自動テスト。FR-019）
 
 ## 非機能要件
 
@@ -131,3 +133,4 @@ Local canonical vrr-78b5379c89ca407b967bb0fa80f5f83d は実27/27 exit0、derived
 - v1 r2（2026-12-04）：転記破損の修復。ファイル末尾に残っていた欠落マーカー（truncated 表記、5,576 字分）を除去し、原典（Issue #4735 の spec コメント 6562243344）と全文突き合わせて欠けていた記録を復元した：背景の一次証跡、FR-009 / AC-008 一次証跡の実測内訳の全量、AC-7 検証証跡、2026-10-29 の Final v12 local acceptance evidence と First PR full-CI failure evidence、PR #6608 Final delivery の全記録。要件・受け入れ基準の意味の変更なし。
 - v2 r1（2026-12-08、#8149）：機能要件 3 行・受け入れ基準 0 行（計 3 行）の文面を、原典（Issue #4735 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #4735 の spec コメント 6562243344、2026-11-18 更新）と照合した。英語の原文から後続の文が落ちていた受け入れシナリオ 5 行（AS-06〜AS-10）を原典の全文に差し替えた。FR-017（Issue #7619 節）は原典の「FR」の箇条に「受け入れシナリオ」と「更新時には…」の箇条の一部を言い換えてつないだ文になっていたため、原典の「FR」の箇条の文面に戻し、同じ節の ID なしの 2 箇条を AS-12・FR-018 として原文のまま追加した（v2 に無かった「旧 daemon が `needs_human` を報告した後の SIGTERM は有限時間で正常終了する。」と「公開版と他ホストでの更新実測は Issue #7541 が扱う。」を含む）。既存の ID の付け替えはない。ほかの行は変更なし。
+- v4 r1（2026-12-25）：別のセッションで動く子孫の回収（FR-019、AC-010）を足した。FR-010 の対象を具体化したもので、ほかの要件は変えていない。
