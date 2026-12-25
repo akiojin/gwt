@@ -701,7 +701,7 @@ fn an_agents_session_is_refused() {
             .unwrap()
             .starts_with("An agent cannot"));
     }
-    let _person = gwt_core::test_support::ScopedEnvOverride::remove(gwt_agent::GWT_SESSION_ID_ENV);
+    let _person = gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let error = worker::answer(&format!("{{\"code\":\"{CODE}\""))
         .error
         .unwrap();
