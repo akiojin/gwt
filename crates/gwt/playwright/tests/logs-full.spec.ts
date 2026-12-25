@@ -52,6 +52,32 @@ test("records, their details and the filters fit every width", async ({ page }, 
   }
 });
 
+// FR-025.
+test("messages between agents are read among the project's records", async ({ page }, info) => {
+  await page.evaluate(() => (window as any).__emit({ kind: "log_messages", id: (window as any).__sent.find((message: any) => message.kind === "load_logs").id, messages: [
+    { id: "ask", created_at: "2026-12-25T06:10:00Z", author: "Aster (Codex)", kind: "question", title: "Who owns the task list", issue: 42,
+      body: "I need to change the order of the list for my task.\n\nIs somebody else editing the same file right now? If so I will wait for that change and build on top of it." },
+    { id: "all", created_at: "2026-12-25T06:20:00Z", author: "Basil (Claude Code)", kind: "status", body: "The build on develop is green again." },
+  ] }));
+  const message = (id: string) => logs(page).locator(`[data-log-id="message-${id}"]`);
+  await expect(logs(page).locator(".logs-entry")).toHaveCount(9);
+  await expect(message("ask")).toContainText("Question: Who owns the task list. I need to change the order");
+  await expect(message("all")).toContainText("Report: The build on develop is green again.");
+  await expect(message("all").getByRole("button", { name: /Open task/ })).toHaveCount(0);
+  await logs(page).locator(".logs-process-kind-select").selectOption("messages");
+  await expect(logs(page).locator(".logs-entry")).toHaveCount(2);
+  await message("ask").locator(".logs-entry-main").click();
+  await expect(message("ask").locator(".logs-entry-more")).toContainText("Is somebody else editing the same file right now?");
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    expect(await logs(page).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`logs-messages-${width}.png`) });
+  }
+  await message("ask").getByRole("button", { name: "Open task #42", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "create_window").map((message: any) => message.preset)))
+    .toContain("issue");
+});
+
 test("an open record keeps its place while newer ones arrive", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await row(page, 4).locator(".logs-entry-main").click();

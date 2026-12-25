@@ -1,0 +1,371 @@
+import { conversationHistory } from "./home-conversation.js";
+import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createUiStateStore } from "./ui-state-store.js";
+
+// The screen of one task: its conversation first, the raw terminal beside it.
+// The host names the task and its agents with `show`, passes every message
+// from gwt to `receive`, and calls `refresh` when an agent's state changed.
+// Nothing here asks on a timer.
+//
+// What was said and what was done come from each agent's own record
+// (`load_session_history`). Only Claude Code and Codex leave one that gwt can
+// read; any other tool shows its terminal alone.
+//
+// A task, as the host gives it:
+//   { key, number, title,
+//     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
+//     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
+//     question: { id, text, options, recommended, status, error } | null,
+//     notes: [{ id, kind, title, text, at, author, replies }] }
+
+const EMPTY_SESSION = Object.freeze({
+  stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
+  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", sending: null, sendError: "",
+});
+const EMPTY = Object.freeze({ task: null, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
+
+const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
+const NOT_READ = "Not connected to gwt. The conversation is read again when the connection is back.";
+
+const timeOf = value => { const at = Date.parse(value ?? ""); return Number.isNaN(at) ? null : at; };
+// The object already shown stands for an equal one that arrives again, so the
+// screen redraws only the lines that changed.
+const kept = (previous, next) => previous !== undefined && JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+const said = text => String(text ?? "").replace(/\s+/g, " ").trim();
+const unsupported = session => session?.conversation?.availability === "unsupported";
+
+// The rows of work in the order they happened. A page brings only its own, so
+// earlier ones stay until their conversation is replaced.
+function workRows(previous, added, sameSource) {
+  const rows = new Map((sameSource ? previous : []).map(row => [row.id, row]));
+  for (const row of added || []) rows.set(row.id, kept(rows.get(row.id), row));
+  return [...rows].map(([, row]) => row);
+}
+
+function withHistory(session, view) {
+  // Messages and work are kept merged below, not once more as they came.
+  const { messages, older_messages, work, ...conversation } = view.conversation;
+  const sameSource = session.conversation?.conversation_id === conversation?.conversation_id;
+  const { history: read, historyLimit, hasOlder } = conversationHistory(session, view.conversation);
+  const heard = new Map(session.history.map(message => [message.id, message]));
+  const history = read.map(message => kept(heard.get(message.id), message));
+  // A sent text leaves the end of the list once the agent's record has it.
+  const arrived = history.filter(message => message.role === "user" && !heard.has(message.id)).map(message => said(message.text));
+  const sent = session.sent.filter(item => {
+    const at = arrived.indexOf(said(item.text));
+    if (at < 0) return true;
+    arrived.splice(at, 1);
+    return false;
+  });
+  const rows = workRows(session.work, work, sameSource);
+  // A line left open is read again when it grew or was still going on.
+  const opened = Object.fromEntries(Object.entries(sameSource ? session.opened : {}).map(([id, details]) => {
+    const row = rows.find(item => item.id === id);
+    return [id, row && (row.open || row.steps !== details.count) ? { ...details, stale: true } : details];
+  }));
+  return { ...session, loaded: true, error: "", record: view.record, conversation, history, historyLimit, hasOlder, work: rows, opened, sent };
+}
+
+// The last output of an ended agent. One that started again shows its live
+// terminal, and leaves a new last output behind.
+function outputOf(session, event) {
+  if (session.record?.running) return null;
+  if (session.output?.state !== "loading") return session.output;
+  if (event.error) return { state: "error", message: event.error };
+  return event.history?.output_base64 ? { state: "ready", base64: event.history.output_base64 } : { state: "none" };
+}
+
+function withHistoryReply(session, event, { older, output }) {
+  const next = event.history ? withHistory(session, event.history)
+    : { ...session, error: event.error || "This conversation could not be read." };
+  return { ...next, ...(older ? { loadingOlder: false } : { loading: false }), output: output ? outputOf(next, event) : next.record?.running ? null : next.output };
+}
+
+function withWorkReply(session, workId, event) {
+  const details = session.opened[workId];
+  if (!details) return session;
+  const count = session.work.find(row => row.id === workId)?.steps;
+  return { ...session, opened: { ...session.opened, [workId]: event.work ? { ...withSteps(details, event.work), count }
+    : { ...details, loading: false, error: event.error || "This work could not be read." } } };
+}
+
+function withSent(session, ok, message) {
+  if (!session.sending) return session;
+  return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.text ? "" : session.draft,
+    sent: [...session.sent, session.sending], stale: true }
+    : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
+}
+
+function withSession(current, id, session) {
+  return { ...current, sessions: { ...current.sessions, [id]: session } };
+}
+
+// An earlier page goes in front of the steps shown. A newer read takes the
+// place of the ones it brings again, or of all when it no longer reaches them.
+function withSteps(details, work) {
+  const older = details.asked === "older";
+  const brought = new Set(work.steps.map(step => step.id));
+  const joined = older || details.steps.some(step => brought.has(step.id));
+  const rest = joined ? details.steps.filter(step => !brought.has(step.id)) : [];
+  return { ...details, loading: false, error: "", steps: older ? [...work.steps, ...rest] : [...rest, ...work.steps],
+    hasOlder: older || !rest.length ? Boolean(work.has_older) : details.hasOlder };
+}
+
+// ---- What the screen shows, from the state alone ----
+
+// Items of one agent in its own order. An item without a readable time stands
+// with the one before it.
+function sessionFeed(session, identity) {
+  const work = new Map();
+  for (const row of session.work) {
+    const after = row.after ?? null;
+    if (work.has(after)) work.get(after).push(row); else work.set(after, [row]);
+  }
+  const items = [];
+  let at = null;
+  const add = (item, time) => { at = Math.max(at ?? 0, timeOf(time) ?? at ?? 0); items.push({ ...item, sessionId: identity.id, order: at }); };
+  const addWork = after => {
+    for (const row of work.get(after) || []) add({ kind: "work", key: `${identity.id}:work:${row.id}`, row }, row.started_at);
+  };
+  addWork(null);
+  for (const message of session.history) {
+    const kind = message.author === "gwt" ? "brief" : message.role === "user" ? "person" : "agent";
+    add({ kind, key: `${identity.id}:${message.id}`, message }, message.timestamp);
+    addWork(message.id);
+  }
+  return items;
+}
+
+function feedOf(task, sessions) {
+  const several = task.sessions.length > 1;
+  let items = task.sessions.flatMap(identity => {
+    const session = sessions[identity.id];
+    return session?.loaded && !unsupported(session) ? sessionFeed(session, identity) : [];
+  });
+  // Two agents page on their own. Nothing older than the shortest loaded
+  // record is shown, or the other agent would seem to have been silent.
+  const from = Math.max(0, ...task.sessions.map(({ id }) => sessions[id]?.hasOlder ? timeOf(sessions[id].history[0]?.timestamp) ?? 0 : 0));
+  if (several && from) items = items.filter(item => item.order >= from);
+  for (const note of task.notes || []) {
+    const order = timeOf(note.at) ?? 0;
+    if (order >= from) items.push({ kind: "note", key: `note:${note.id}`, note, order });
+  }
+  items = items.map((item, index) => [item, index]).sort((left, right) => left[0].order - right[0].order || left[1] - right[1]).map(([item]) => item);
+  return items;
+}
+
+function taskConversationView(state) {
+  const { task } = state;
+  if (!task) return null;
+  const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
+  const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
+  const several = task.sessions.length > 1;
+  const readable = !task.sessions.length || task.sessions.some(({ id }) => !unsupported(state.sessions[id]));
+  // The conversation opens first, unless there is none to read.
+  const tab = !selected ? "conversation" : !readable ? "terminal" : state.tab ?? "conversation";
+  const names = new Map(task.sessions.map(session => [session.id, session]));
+  const items = [];
+  let previous = null;
+  for (const item of feedOf(task, state.sessions)) {
+    const agent = item.sessionId ? names.get(item.sessionId) : null;
+    const speaker = `${item.kind}:${item.sessionId ?? ""}`;
+    const session = item.sessionId ? state.sessions[item.sessionId] : null;
+    items.push({ ...item, agent, continued: ["agent", "person"].includes(item.kind) && previous === speaker,
+      ...(item.kind === "work" ? { details: session.opened[item.row.id] ?? null,
+        // An agent that is not running has nothing in progress.
+        live: item.row.open && session.record?.running === true } : {}) });
+    previous = speaker;
+  }
+  for (const { id } of task.sessions) for (const text of state.sessions[id]?.sent || []) {
+    items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text });
+  }
+  const reads = task.sessions.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
+  const continuation = own?.record?.continuation;
+  const running = Boolean(own?.record ? own.record.running : selected?.running);
+  const refused = !running && own?.loaded && continuation && !continuation.available;
+  return {
+    key: task.key, number: task.number ?? null, title: task.title, tab, several,
+    tabs: readable && selected ? ["conversation", "terminal"] : [],
+    sessions: task.sessions, selected,
+    unreadable: Boolean(selected && unsupported(own)),
+    items,
+    loading: reads.some(read => !read.loaded && !read.error) && task.sessions.length > 0,
+    errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
+    details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
+      .map(read => read.conversation?.detail).filter(Boolean))],
+    hasOlder: reads.some(read => read.hasOlder), loadingOlder: reads.some(read => read.loadingOlder),
+    failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
+    question: task.question ?? null,
+    output: running ? { state: "live" } : own?.output ?? { state: "loading" },
+    composer: !selected ? null : {
+      sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
+      blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
+      // Without its earlier conversation the agent starts from the record.
+      fresh: !running && Boolean(continuation?.available) && !continuation.keeps_conversation,
+      resumes: !running,
+    },
+  };
+}
+
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
+  const state = createUiStateStore(EMPTY, { scheduleFrame });
+  const store = createUiStateStore(null, { scheduleFrame });
+  // Requests this screen is still waiting for. A reply nobody waits for, such
+  // as one for the task shown before, changes nothing.
+  const waiting = new Map();
+  let sequence = requestsAfter;
+
+  const sessionOf = id => state.read().sessions[id] ?? EMPTY_SESSION;
+  const change = (id, update) => state.update(current => withSession(current, id, update(current.sessions[id] ?? EMPTY_SESSION)));
+  const ask = (message, expected) => {
+    const id = ++sequence;
+    if (send({ ...message, request_id: id }) === "unavailable") return false;
+    waiting.set(id, expected);
+    return true;
+  };
+
+  function readHistory(sessionId, output) {
+    const asked = ask({ kind: "load_session_history", session_id: sessionId, ...(output ? { include_output: true } : {}) }, { kind: "session_history", sessionId, output });
+    change(sessionId, session => ({ ...session, stale: false, loading: asked, error: asked || session.loaded ? session.error : NOT_READ,
+      ...(output ? { output: asked ? { state: "loading" } : { state: "error", message: NOT_READ } } : {}) }));
+  }
+  function readWork(sessionId, workId, older) {
+    const details = sessionOf(sessionId).opened[workId];
+    const asked = ask({ kind: "load_session_work", session_id: sessionId, work_id: workId, ...(older ? { before: details.steps[0].id } : {}) },
+      { kind: "session_work", sessionId, workId });
+    change(sessionId, session => ({ ...session, opened: { ...session.opened,
+      [workId]: { ...details, stale: older && details.stale, loading: asked, asked: older ? "older" : "newest", error: asked ? "" : NOT_READ } } }));
+  }
+  // What the state still lacks is asked for here, one read at a time each. A
+  // change that arrives during a read is read once more after it.
+  function followUp({ task, tab, selected, sessions }) {
+    for (const identity of task?.sessions || []) {
+      const session = sessions[identity.id] ?? EMPTY_SESSION;
+      // The last output is large, so it is read when its terminal is looked at.
+      const looked = (tab === "terminal" || unsupported(session)) && selected === identity.id;
+      const output = looked && !session.output && !(session.record?.running ?? identity.running);
+      if ((session.stale || output) && !session.loading) readHistory(identity.id, output);
+      for (const [workId, details] of Object.entries(session.opened)) if (details.stale && !details.loading) readWork(identity.id, workId, false);
+    }
+  }
+  function present(current) {
+    store.update(previous => {
+      const view = taskConversationView(current);
+      if (!view || previous?.key !== view.key) return view;
+      const items = new Map(previous.items.map(item => [item.key, item]));
+      return { ...view, items: view.items.map(item => {
+        const before = items.get(item.key);
+        return before && Object.keys(item).every(name => Object.is(item[name], before[name])) ? before : item;
+      }) };
+    });
+  }
+  const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp)];
+
+  function show(task) {
+    const previous = state.read().task;
+    const same = Boolean(task) && previous?.key === task.key;
+    if (!same) waiting.clear();
+    state.update(current => {
+      if (!task) return EMPTY;
+      const base = same ? current : EMPTY;
+      const shown = new Map((base.task?.sessions || []).map(session => [session.id, session]));
+      const sessions = Object.fromEntries(task.sessions.map(session => {
+        const own = base.sessions[session.id] ?? EMPTY_SESSION, before = shown.get(session.id);
+        return [session.id, before && (before.running !== session.running || before.state !== session.state) ? { ...own, stale: true } : own];
+      }));
+      // A retry is over when the reason to retry changed.
+      const retried = JSON.stringify(base.task?.failure ?? null) !== JSON.stringify(task.failure ?? null);
+      return { ...base, sessions, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
+        notes: (task.notes || []).map((note, index) => kept(base.task?.notes[index], note)) },
+        selected: shown.has(base.selected) && sessions[base.selected] ? base.selected : task.sessions[0]?.id ?? null,
+        retrying: base.retrying && !retried, retryError: retried ? "" : base.retryError };
+    });
+  }
+
+  // Read again what is on screen: after a reconnect, or when an agent changed.
+  function refresh(sessionId) {
+    state.update(current => ({ ...current, sessions: Object.fromEntries(Object.entries(current.sessions)
+      .map(([id, session]) => [id, !sessionId || id === sessionId ? { ...session, stale: true } : session])) }));
+  }
+
+  function look(change) {
+    state.update(current => {
+      const next = { ...current, ...change }, session = next.sessions[next.selected];
+      return session?.output?.state === "error" ? withSession(next, next.selected, { ...session, output: null }) : next;
+    });
+  }
+  const actions = {
+    openTab(tab) { look({ tab }); },
+    select(id) { look({ selected: id }); },
+    showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
+    edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
+    submit() {
+      const { composer } = store.read() ?? {};
+      if (!composer || composer.blocked || composer.sending || !composer.draft.trim()) return;
+      const { sessionId, draft: text, resumes } = composer, id = makeId();
+      change(sessionId, session => ({ ...session, sending: { id, text }, sendError: "" }));
+      let asked;
+      if (resumes) {
+        asked = send({ kind: "continue_session", operation_id: id, session_id: sessionId, text }) !== "unavailable";
+        if (asked) waiting.set(id, { kind: "session_continue_result", sessionId });
+      } else asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${text}\r` }, { kind: "pane_send_result", sessionId });
+      if (!asked) change(sessionId, session => withSent(session, false, LOST));
+    },
+    loadOlder() {
+      const { task, sessions } = state.read();
+      let any = false;
+      for (const { id } of task?.sessions || []) {
+        const session = sessions[id];
+        if (!session?.hasOlder || session.loadingOlder || !session.history.length) continue;
+        const asked = ask({ kind: "load_session_history", session_id: id, before: session.history[0].id }, { kind: "session_history", sessionId: id, older: true });
+        if (asked) change(id, current => ({ ...current, loadingOlder: true }));
+        any ||= asked;
+      }
+      return any;
+    },
+    toggleWork(sessionId, workId) {
+      change(sessionId, session => {
+        const { [workId]: shown, ...opened } = session.opened;
+        return { ...session, opened: shown ? opened : { ...opened, [workId]: { stale: true, loading: false, steps: [], hasOlder: false, error: "" } } };
+      });
+    },
+    loadOlderSteps(sessionId, workId) {
+      const details = sessionOf(sessionId).opened[workId];
+      if (details?.steps.length && !details.loading) readWork(sessionId, workId, true);
+    },
+    stop(sessionId, hold) {
+      const { task } = state.read(), session = task?.sessions.find(({ id }) => id === sessionId);
+      if (session?.windowId) onStop(session.windowId, { holdIssue: hold ? task.number : null });
+    },
+    retry() {
+      const { task, retrying } = state.read();
+      if (!task?.failure || retrying) return;
+      const sent = onRetry(task) !== "unavailable";
+      state.update(current => ({ ...current, retrying: sent, retryError: sent ? "" : "Not connected to gwt. Try again when the connection is back." }));
+    },
+    answer(index) { const { task } = state.read(); if (task?.question) onAnswer(task.question, index); },
+  };
+
+  // A receive only commits state; what follows from it is asked for above.
+  function receive(event) {
+    const continued = event?.kind === "continue_work_outcome";
+    const id = continued || event?.kind === "session_continue_result" ? event.operation_id : event?.request_id;
+    const expected = waiting.get(id);
+    if (!expected || expected.kind !== (continued ? "session_continue_result" : event.kind)) return false;
+    // How this one ended comes with the work's own outcome.
+    if (event.outcome === "continuing") return true;
+    waiting.delete(id);
+    state.update(current => {
+      const session = current.sessions[expected.sessionId];
+      if (!session) return current;
+      return withSession(current, expected.sessionId,
+        event.kind === "session_history" ? withHistoryReply(session, event, expected)
+          : event.kind === "session_work" ? withWorkReply(session, expected.workId, event)
+            : withSent(session, event.kind === "pane_send_result" ? Boolean(event.ok)
+              : ["started", "continued_conversation", "started_with_handoff"].includes(event.outcome), event.error ?? event.message));
+    });
+    return true;
+  }
+
+  return { store, actions, show, receive, refresh, dispose() { for (const stop of unsubscribe) stop(); waiting.clear(); state.dispose(); store.dispose(); } };
+}

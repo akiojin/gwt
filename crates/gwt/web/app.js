@@ -50,10 +50,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
+      import { createFinishedWork } from "/finished-work.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
+      import { createTaskScreen } from "/task-screen.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -66,6 +68,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         launchTimeoutNotice,
       } from "/launch-pending-controller.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
+      import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
       import { formatObservedTime, formatClockTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
@@ -99,7 +102,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
-      import { createProjectAutonomyControl } from "/project-autonomy.js";
+      import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
@@ -263,7 +266,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           environments: () => openExecutionEnvironments(),
           agents: () => openAgents("ledger"),
           bug: () => bugReport.open(),
-          ...Object.fromEntries(["chat", "needs", "issues", "themes", "works", "board", "branches", "settings", "updates"]
+          ...Object.fromEntries(["chat", "needs", "issues", "works", "board", "branches", "settings", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openAgents("project"),
@@ -368,9 +371,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const windowMap = new Map();
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
+      let readIssueThemes;
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
+      let taskScreen = null;
+      let taskTerminalId = null;
+      // What an ended agent left, while the task's screen shows it.
+      let lastOutput = null;
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -525,9 +533,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const finishedWorkReplies = createUiStateStore({ reply: null });
+      const finishedWork = createFinishedWork({ send, repliesModel: finishedWorkReplies });
       const repositoryRepliesModel = createUiStateStore({ reply: null });
       // SPEC specs-screen: the last answer to a Specs screen request.
       const specRepliesModel = createUiStateStore({ reply: null });
+      // task-conversation-screen: the last answer to a task's screen.
+      const taskReplyModel = createUiStateStore(null);
+      taskReplyModel.subscribe(reply => reply, reply => { if (reply) taskScreen?.receive(reply); });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -1020,7 +1033,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps", "continue_session", "load_session_history", "load_session_work"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1173,6 +1186,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }),
       });
 
+      // The project's chat tells of its own lost connection; what concerns gwt
+      // as a whole is told on Home, and marked here.
+      const chatNotices = createChatNotices({ setTimeoutFn: (run, delay) => window.setTimeout(run, delay), clearTimeoutFn: timer => window.clearTimeout(timer) });
+      chatNotices.store.subscribe(state => state.live, live => appChrome.setNotice(noticeMark(live)));
+
       // Issue #3365 — persistent notice for render/receive failures that the
       // resilient paths below swallow (dispatcher warn-and-continue, per-window
       // sync isolation). Console-only reporting left the user with a silently
@@ -1203,6 +1221,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // alone is not evidence of recovery after repeated short connections.
         if (connected && projectRetryDelay > 1000 && projectReadyAt === null) return;
         connectionOverlay.setConnected(connected);
+        chatNotices.setConnected(connected);
         // SPEC-3038 US-4: the Status Strip (plus the SPEC-2359 W-17 full-
         // screen overlay above) is the home for connection state. The class
         // is set on the strip element and consumed via CSS.
@@ -1228,6 +1247,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
           executionEnvironments.connectionLost();
+          finishedWork.disconnected();
           projectsFolder.connectionLost();
         } else if (rosterHost) {
           send({ kind: "get_execution_environments" });
@@ -1235,6 +1255,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
         if (connected) requestDecisionCounts();
+        if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
         // retry owner; reconnect restarts degraded open windows at 5s.
         if (typeof handleKnowledgeTransportChange === "function") {
@@ -2718,21 +2739,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
       });
 
-      // A row of the navigation: its agent while there is one, else its Issue.
-      function openTask({ windowId, issue }) {
-        if (windowId && workspaceWindowById(windowId)) frameWindow(windowId, { wait: true });
+      // A task opens on its own screen while an agent works or worked on it, or
+      // none could start; else its agent's window or its Issue does.
+      function openTask({ windowId, issue, name }) {
+        if (issue && taskScreen?.has(issue)) {
+          taskScreen.open(issue, { title: name, windowId });
+          openSurface("task");
+        } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId, { wait: true });
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
       }
 
       // The PM and Needs you tabs. They speak over the page's Hub connection.
       const projectChat = routeProjectKey ? createProjectChat({
-        document, window, projectKey: routeProjectKey,
+        document, window, projectKey: routeProjectKey, notices: chatNotices,
         send: message => {
           if (hubSocket?.readyState !== WebSocket.OPEN) return "unavailable";
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
-        onOpenThemes: () => openSurface("themes"),
+        onOpenThemes: () => openSurface("issues"),
+        onOpenTask: (_key, issue) => openTask({ issue }),
+        onAskPm: () => openSurface("chat"),
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
 
@@ -3927,8 +3954,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
-        writeKanbanHideDonePreference,
-        closeKanbanDrawer,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
         applyIssueMonitorQueueResult,
@@ -3945,6 +3970,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } = createKnowledgeKanbanSurface({
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
+        finishedWork,
+        issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
+        projectAutonomy: projectAutonomyProps,
+        openShell: () => openShell(),
+        openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
         sendKnowledgeSemanticSearchNow,
@@ -4010,8 +4040,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
         },
         openTheme: number => {
-          projectThemes.openTheme(number);
+          // The screen first: a heading on a hidden one cannot take the focus.
           openSurface("themes");
+          projectThemes.openTheme(number);
         },
         specsForIssue: number => {
           // The first Issue detail of this page asks for the list, once.
@@ -4369,13 +4400,31 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
 
       function projectAutonomyControl(options) {
-        return createProjectAutonomyControl({ ...options, document,
-          onForceStopResult: message => {
-            const id = "force-stop-not-sent";
-            if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
-            else alertsToasts.dismiss(id);
-          },
-        });
+        return createProjectAutonomyControl({ ...options, document, onForceStopResult: showForceStopResult });
+      }
+
+      function showForceStopResult(message) {
+        const id = "force-stop-not-sent";
+        if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
+        else alertsToasts.dismiss(id);
+      }
+
+      function sendProjectAutonomy(running, force_stop, automatic) {
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+      }
+
+      // What the project stop/start of this page's own screens works on.
+      function projectAutonomyProps() {
+        const { status, statusObserved } = issueMonitorModel.read();
+        return {
+          projectTitle: activeProjectTab()?.title || "",
+          onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
+          autonomy: statusObserved ? {
+            monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
+            active_agents: status.active_count ?? 0, drain: status.drain,
+            start_notice: status.automatic_start_notice === true,
+          } : null,
+        };
       }
 
       // The controller is created before Settings so pm_status may hydrate its
@@ -4990,7 +5039,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC-3671 FR-010: Windowize (and Agent Kanban undock) moves a window back
         // into Agents without changing its preset, so `mountWindowBody` does not
         // run again. Reclaim the live terminal into this window's own body.
-        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost
+        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost && taskTerminalId !== windowData.id
             && (!deferredTerminalSessions.has(windowData.id) || splitSurfaces?.containsWindow(windowData.id))) {
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
@@ -5161,6 +5210,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
+                    boardStateMap.get(windowId)?.frameIsland?.unmount();
                     boardStateMap.delete(windowId);
                     logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
@@ -5431,7 +5481,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderAgentBackendsPanel,
         renderAgentBackendsPanelInAllSettingsWindows,
         setSettingsStatus,
-        persistKanbanHideDone: writeKanbanHideDonePreference,
       });
 
       const frontendUnits = Object.freeze({
@@ -5470,6 +5519,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       hubCatalogModel.subscribe(state => state, catalog => {
         if (!catalog) return;
         receiveHubState(catalog);
+        chatNotices.setGithubLimit(catalog.github_limit);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5614,6 +5664,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "pane_send_result":
           case "decision_result": {
             applyPmWindowReceiveEvent(event);
+            if (event.kind === "pane_send_result") taskReplyModel.update(() => event);
             break;
           }
           case "decision_counts":
@@ -5653,6 +5704,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "project_environment_set":
             projectEnvironmentSetsModel.update(state => ({ ...state, [event.project_root]: event }));
+            break;
+          case "finished_work":
+            finishedWorkReplies.update(() => ({ reply: event }));
             break;
           case "themes":
           case "theme_error":
@@ -5736,6 +5790,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "board_entries":
           case "board_history_page":
           case "log_entries":
+          case "log_messages":
           case "log_entry_appended":
           case "log_stream_gap":
             applyBoardLogsReceiveEvent(event);
@@ -5813,8 +5868,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "remote_start_work_branches":
             remoteStartWorkBranchesModel.update(() => ({ ...event }));
             break;
+          case "session_history":
+          case "session_work":
+          case "session_continue_result":
+            taskReplyModel.update(() => event);
+            break;
           case "continue_work_outcome":
             continueWorkOutcomeModel.update(() => ({ ...event }));
+            taskReplyModel.update(() => event);
             break;
           case "workspace_resume_agent_error":
           case "workspace_resume_agent_started":
@@ -6087,22 +6148,29 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           closeBranchCleanupModal();
         }
       });
-      // SPEC-2017 US-9 — wire the Kanban Drawer close affordances:
-      // the explicit × button and the backdrop click both close the
-      // modal. The Esc handler is registered globally a few blocks
-      // below.
-      const kanbanDrawerCloseButton = document.getElementById(
-        "kanban-drawer-close",
-      );
-      if (kanbanDrawerCloseButton) {
-        kanbanDrawerCloseButton.addEventListener("click", closeKanbanDrawer);
-      }
-      const kanbanDrawerBackdrop = document.getElementById(
-        "kanban-drawer-backdrop",
-      );
-      if (kanbanDrawerBackdrop) {
-        kanbanDrawerBackdrop.addEventListener("click", closeKanbanDrawer);
-      }
+      // What a terminal's own buttons do, wherever it is shown.
+      const terminalActions = {
+        async copyOutput(id) {
+          const copied = await copyTerminalOutput(id, lastOutput?.id === id ? lastOutput.terminal : undefined);
+          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
+            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+        },
+        attachFiles(id) {
+          const input = document.createElement("input");
+          input.type = "file"; input.multiple = true;
+          input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length) void sendDroppedFileAttachments(id, files);
+          }, { once: true });
+          input.click();
+        },
+        sendKey(id, data) {
+          const runtime = terminalMap.get(id);
+          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
+          runtime.terminal.focus();
+          send({ kind: "terminal_input", id, data });
+        },
+      };
       function setWorksHost(host) {
         if (worksHost === host) return;
         worksHost = host;
@@ -6125,19 +6193,20 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
       const worksAutonomy = projectAutonomyControl({
         projectTitle: () => activeProjectTab()?.title || "",
-        send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+        send: sendProjectAutonomy,
       });
       function syncWorksAutonomy() {
-        const { status, statusObserved } = issueMonitorModel.read();
-        worksAutonomy.update(statusObserved ? {
-          monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
-          active_agents: status.active_count ?? 0, drain: status.drain,
-          start_notice: status.automatic_start_notice === true,
-        } : null);
+        worksAutonomy.update(projectAutonomyProps().autonomy);
       }
       issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);
       projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
+      projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       syncWorksAutonomy();
+      function stopAgentWindow(id, { holdIssue = null } = {}) {
+        // Out of the queue first, so the stop cannot bring the issue back.
+        if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
+        send({ kind: "stop_window", id });
+      }
       const monitorIssueReason = number => {
         const { inboxByIssue, humanAttention } = issueMonitorModel.read();
         return issueStartReason(inboxByIssue?.[number], humanAttention?.byIssue?.[number], issueWaitingReason);
@@ -6156,31 +6225,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
         onOpenAgents: () => openAgents("project"),
         onOpenShell: openShell,
-        onCopyOutput: async id => {
-          const copied = await copyTerminalOutput(id);
-          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
-            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
-        },
-        onAttachFiles: id => {
-          const input = document.createElement("input");
-          input.type = "file"; input.multiple = true;
-          input.addEventListener("change", () => {
-            const files = Array.from(input.files || []);
-            if (files.length) void sendDroppedFileAttachments(id, files);
-          }, { once: true });
-          input.click();
-        },
-        onTerminalKey: (id, data) => {
-          const runtime = terminalMap.get(id);
-          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
-          runtime.terminal.focus();
-          send({ kind: "terminal_input", id, data });
-        },
-        onStop: (id, { holdIssue = null } = {}) => {
-          // Out of the queue first, so the stop cannot bring the issue back.
-          if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
-          send({ kind: "stop_window", id });
-        },
+        onCopyOutput: terminalActions.copyOutput,
+        onAttachFiles: terminalActions.attachFiles,
+        onTerminalKey: terminalActions.sendKey,
+        onStop: stopAgentWindow,
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
@@ -6488,8 +6536,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenConversation: ({ messageId }) => openPmMessage(messageId),
         getProjectKey: activeProjectKey,
         onHierarchyChange: renderAllKnowledgeBridgeWindows,
+        onClose: ({ deleted }) => {
+          openSurface("issues");
+          if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: `Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
+        },
       });
       loadIssueThemes = projectThemes.loadHierarchy;
+      readIssueThemes = projectThemes.view;
       updateThemeConnection = connected => {
         projectThemes.updateConnection(connected);
         projectSpecs.updateConnection(connected);
@@ -6556,6 +6609,45 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (specsElement.parentElement !== targetHost) targetHost.appendChild(specsElement);
         if (host && changed) projectSpecs.reload();
       }
+      // task-conversation-screen: one task, its conversation first.
+      taskScreen = createTaskScreen({
+        document, send,
+        read: () => ({
+          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
+        }),
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel],
+        openTerminal: openTaskTerminal,
+        terminalActions,
+        onStop: stopAgentWindow,
+        onOpen: () => requestAgentRoster(),
+        onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
+        onBack: () => openSurface("issues"),
+      });
+      // The terminal moves here from its agent's window and goes back when the
+      // screen is done with it. An ended agent shows what it left, read-only.
+      function openTaskTerminal({ id, root, output }) {
+        if (output !== null) {
+          const terminal = new Terminal({ disableStdin: true, theme: resolveTerminalTheme(), fontFamily: resolveTerminalFontFamily(),
+            fontSize: 14, lineHeight: isBlinkBrowser() ? 1.35 : 1.3, scrollback: 5000 });
+          const fitAddon = new FitAddon();
+          terminal.loadAddon(fitAddon);
+          terminal.open(root);
+          fitAddon.fit();
+          terminal.write(decodeBase64(output));
+          lastOutput = { id, terminal };
+          return () => { lastOutput = null; terminal.dispose(); };
+        }
+        const own = () => windowMap.get(id)?.querySelector(".window-body .terminal-root");
+        if (!workspaceWindowById(id) || !own()) return undefined;
+        taskTerminalId = id;
+        reparentTerminalRuntime(id, createTerminalRuntime(id, own()), root);
+        return () => {
+          if (taskTerminalId === id) taskTerminalId = null;
+          const runtime = terminalMap.get(id);
+          if (runtime?.terminalContainer === root && own()) reparentTerminalRuntime(id, runtime, own());
+        };
+      }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
       splitSurfaces = createSplitSurfaces({
@@ -6572,7 +6664,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
-        onChatHost: (tab, host) => projectChat?.setHost(tab, host),
+        onTaskHost: host => taskScreen.setHost(host),
+        onChatHost: (tab, host) => {
+          projectChat?.setHost(tab, host);
+          connectionOverlay.setQuiet(Boolean(projectChat?.showing()));
+        },
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;
@@ -6593,7 +6689,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       window.addEventListener("resize", () => {
         for (const id of windowMap.keys()) {
-          if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
+          if (splitSurfaces.containsWindow(id) || taskTerminalId === id || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
@@ -6616,7 +6712,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // which it supersedes.
       {
         const url = new URL(window.location.href);
-        const target = url.searchParams.get("view");
+        // The themes are on the Tasks screen; older links still name their own.
+        const view = url.searchParams.get("view"), target = view === "themes" ? "issues" : view;
         if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -6673,7 +6770,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           requestedSession = null;
           if (target || issue > 0) {
             initialSurfaceSelected = true;
-            if (target) frameWindow(target.id, { notifyFocus: false, wait: true });
+            // A link to one session opens that session, on its task's screen if it has one.
+            const task = issue > 0 ? issue : target.linked_issue_number;
+            if (task && taskScreen.has(task, target?.id)) openTask({ issue: task, windowId: target?.id });
+            else if (target) frameWindow(target.id, { notifyFocus: false, wait: true });
             else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
             return;
           }
@@ -6724,14 +6824,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 — Esc leaves the Notifications screen.
         if (notificationCenter.isOpen()) {
           notificationCenter.close();
-          event.preventDefault();
-          return;
-        }
-        // SPEC-2017 US-9 — Esc dismisses the Kanban Drawer. Checked
-        // through the shared modal Escape path.
-        const kanbanDrawer = document.getElementById("kanban-drawer");
-        if (kanbanDrawer && kanbanDrawer.dataset.open === "true") {
-          closeKanbanDrawer();
           event.preventDefault();
           return;
         }

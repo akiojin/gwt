@@ -6,7 +6,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // sub-issues: the backend reads them (`load_themes` → `themes`) together with
 // the number of Issues completed today, and this host only derives rows and
 // keeps what the screen is doing: which theme is open, the delete
-// confirmation, and the request it is waiting on. A theme the PM recorded
+// confirmation, and the request it is waiting on. The themes are listed on the
+// Tasks screen, which reads `view()`; this screen is one theme. A theme the PM recorded
 // from the conversation on Home names the message it came from (Issue 7644).
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
@@ -44,11 +45,11 @@ function themeRows(view) {
 
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, themes: [], completedToday: 0, truncated: false,
-  selected: null, dialog: null, deleting: false, deleteError: null, notice: null,
+  selected: null, dialog: null, deleting: false, deleteError: null,
 });
 
 export function createProjectThemes({
-  document, send, repliesModel, onOpenIssue, onOpenConversation, scheduleFrame,
+  document, send, repliesModel, onOpenIssue, onOpenConversation, onClose = () => {}, scheduleFrame,
   getProjectKey = () => null, onHierarchyChange = () => {},
 }) {
   const model = createUiStateStore(INITIAL, { scheduleFrame });
@@ -73,7 +74,7 @@ export function createProjectThemes({
     model.update(state => ({ ...state, ...waiting }));
   }
   function reload() {
-    request({ kind: "load_themes" }, { loading: true, error: null, notice: null });
+    request({ kind: "load_themes" }, { loading: true, error: null });
   }
   function applyReply(reply) {
     if (!reply || !pending || reply.request_id !== pending.requestId || pending.project !== getProjectKey()) return;
@@ -101,20 +102,21 @@ export function createProjectThemes({
       completedToday: Math.max(0, Number(reply.view?.completed_today) || 0),
       truncated: Boolean(reply.view?.truncated),
       dialog: deleted ? null : state.dialog,
-      notice: deleted ? { deleted: answered.number } : null,
       selected: themes.some(theme => theme.number === state.selected) ? state.selected : null,
     }));
-    if (parents.size || nextParents.size) {
-      parents = nextParents;
-      onHierarchyChange();
-    }
+    parents = nextParents;
+    onHierarchyChange();
+    if (deleted) onClose({ deleted: answered.number });
   }
   const release = repliesModel.subscribe(state => state.reply, applyReply);
 
   const actions = {
     reload,
-    openTheme: number => model.update(state => ({ ...state, selected: number, notice: null })),
-    closeTheme: () => model.update(state => ({ ...state, selected: null, dialog: null, deleteError: null })),
+    openTheme: number => model.update(state => ({ ...state, selected: number })),
+    closeTheme: () => {
+      model.update(state => ({ ...state, selected: null, dialog: null, deleteError: null }));
+      onClose({});
+    },
     openIssue: number => onOpenIssue(number),
     openConversation: ({ sessionId, messageId }) => onOpenConversation?.({ sessionId, messageId }),
     askDelete: number => model.update(state => ({ ...state, dialog: { number }, deleteError: null })),
@@ -138,6 +140,11 @@ export function createProjectThemes({
   function parentTheme(number) {
     return hierarchyProject === getProjectKey() ? parents.get(number) : undefined;
   }
+  function view() {
+    const { themes, truncated, completedToday } = model.read();
+    return hierarchyProject !== null && hierarchyProject === getProjectKey()
+      ? { themes, truncated, completedToday } : { themes: [], truncated: false, completedToday: null };
+  }
   function updateConnection(connected) {
     if (!connected && pending?.kind === "load_themes") {
       interruptedProject = pending.project;
@@ -147,5 +154,5 @@ export function createProjectThemes({
       if (!pending) reload();
     }
   }
-  return { element: container, openTheme: actions.openTheme, reload, loadHierarchy, parentTheme, updateConnection, dispose };
+  return { element: container, openTheme: actions.openTheme, reload, loadHierarchy, parentTheme, view, updateConnection, dispose };
 }

@@ -14,6 +14,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -57,21 +58,21 @@ test.describe("Issue preview placement", () => {
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
   });
 
-  // SPEC issue-window-sole-work-surface FR-034: the output is on the Monitor.
-  test("Running rows name their agents and carry no output", async ({ page }, info) => {
+  // SPEC issue-window-sole-work-surface FR-034: the output is not in the list.
+  test("Running rows name who works on them and carry no output", async ({ page }, info) => {
     // Match the Issue controls fixture's viewport and fixed window height.
     await page.setViewportSize({ width: 1600, height: 1100 });
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page, { issueHeight: 950 });
     await page.goto(liveUrl || APP_URL);
-    const agents = page.locator('[data-queue-column="active"] .issue-agent-status');
-    await expect(agents).toHaveCount(3);
-    await expect(agents.locator(".issue-agent-status-title")).toHaveText([
-      "Aster — Issue #3671 agent", "Birch — Issue #3672 agent", "Cedar — Issue #3673 agent",
-    ]);
+    const running = page.locator('.knowledge-row[data-group="active"]');
+    await expect(running).toHaveCount(3);
+    await expect(running.locator('[data-key="who"]')).toHaveCount(3);
+    await expect(running.locator(".task-row__state")).toHaveText(["Running", "Running", "Running"]);
+    await expect(page.locator('.task-run [data-count="running"]')).toHaveText("3");
     await page.evaluate(() => window.__emitAgentOutput("OUTPUT WHILE LISTED"));
-    await agents.first().hover();
-    await expect(page.locator('[data-queue-column="active"]').locator("pre, .xterm, textarea")).toHaveCount(0);
+    await running.first().hover();
+    await expect(page.locator(".tasks-screen").locator("pre, .xterm, textarea")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("active-agents.png") });
     await openWorks(page);
     await page.evaluate(() => window.__emitAgentOutput("OUTPUT FOR THE MONITOR"));
@@ -246,9 +247,7 @@ test.describe("Issue preview placement", () => {
       window.__patchLiveAgent("tab-issue::agent-preview-2", { issue_number: 3671 });
     });
 
-    const row = page.locator('.knowledge-row[data-issue-number="3671"]');
     const detail = page.locator(".knowledge-detail-pane");
-    await expect(row.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(detail.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in Monitor");
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
@@ -262,7 +261,7 @@ test.describe("Issue preview placement", () => {
     expect(await page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "undock_agent_window"))).toEqual([]);
 
-    await page.locator('[data-issue-view="split"]').click();
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     const pair = page.locator('.issue-split-pair[data-issue-number="3671"]');
     await expect(pair).toHaveAttribute("data-window-id", "tab-issue::agent-preview-2");
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
@@ -320,10 +319,8 @@ test.describe("Issue preview placement", () => {
     await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
     await expect(preview.locator(".issue-preview-mode")).toHaveText("Read-only preview");
     await expect(preview.locator(".knowledge-monitor-chip")).toHaveText("Running");
-    await expect(row.locator(".knowledge-row-badge")).toHaveText("Running");
-    await expect(row.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
+    await expect(row.locator(".task-row__state")).toHaveText("Running");
     await expect(preview.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
-    await expect(row.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
     await expect(detail.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi
       .metrics("tab-issue::agent-preview").readOnly)).toBe(true);
@@ -333,7 +330,7 @@ test.describe("Issue preview placement", () => {
     await expect(detail.locator('[data-action="open-window"]')).toBeVisible();
     await expect(detail.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
 
-    await page.locator('[data-issue-view="split"]').click();
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     const pair = page.locator('.issue-split-pair[data-issue-number="3671"]');
     await expect(pair).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
     await expect(pair.locator(".knowledge-row-badge")).toHaveText("Running");
@@ -351,7 +348,6 @@ test.describe("Issue preview placement", () => {
     await page.locator('[data-issue-view="list"]').click();
     await openIssueOutput(page);
     await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(row.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
     await expect(preview.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
     await preview.locator('[data-action="windowize-issue-preview"]').click();
     const terminal = page.locator('.works-terminal[data-window-id="tab-issue::agent-preview"] .xterm');
@@ -367,7 +363,7 @@ test.describe("Issue preview placement", () => {
   });
 
   // 受け入れシナリオ 5 / FR-011.
-  test("an errored agent is badged in the Issue row, not opened on the canvas", async ({
+  test("an errored agent is named in the task row, not opened on the canvas", async ({
     page,
   }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
@@ -379,16 +375,14 @@ test.describe("Issue preview placement", () => {
     await expect(
       page.locator(".surface-knowledge .issue-preview .knowledge-monitor-chip"),
     ).toHaveText("Error");
-    const badge = page.locator(".surface-knowledge [data-issue-number='3671'] .knowledge-row-badge");
-    await expect(badge).toHaveText("Error");
-    await expect(badge).toHaveAttribute("data-tone", "blocked");
+    await expect(page.locator('.knowledge-row[data-issue-number="3671"] .task-row__state')).toHaveText("Error");
     await expect(page.locator(".workspace-window:visible")).toHaveCount(1);
     await expect(page.locator(".workspace-window.surface-terminal:visible")).toHaveCount(0);
   });
 
   // 受け入れシナリオ 8 / FR-012 / FR-013 / T-025: the Work information and the
   // Work actions are reachable without ever opening the Work window.
-  test("the Issue row carries Work state and Work actions without a Work window", async ({
+  test("a task carries its Work state and Work actions without a Work window", async ({
     page,
   }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
@@ -399,55 +393,30 @@ test.describe("Issue preview placement", () => {
 
     await expect(page.locator(".workspace-window.surface-work")).toHaveCount(0);
 
-    // SPEC #3885 T-004: the Work state is folded into the row — the attention
-    // reason and the PR are the two secondary items under the primary badge, and
-    // the Work actions sit in the row's overflow menu while the agent is live.
-    // `.issue-preview` in the detail pane also carries data-issue-number, so
-    // scope every row assertion to `.knowledge-row`.
+    // The row says why it waits and names the pull request; the actions of the
+    // Work are in the menu on the task's own page.
     const row = page.locator(".surface-knowledge .knowledge-row[data-issue-number='3671']");
-    await expect(row.locator(".knowledge-row-work")).toHaveCount(0);
-    await expect(row.locator(".knowledge-row-badge")).toHaveText("Running");
-    const secondary = row.locator(".knowledge-row-secondary-item");
-    await expect(secondary).toHaveCount(2);
-    await expect(secondary.nth(0)).toHaveAttribute("data-kind", "reason");
-    await expect(secondary.nth(0)).toHaveText("Waiting on review");
-    await expect(secondary.nth(1)).toHaveText("PR #3699 · open");
-    await expect(
-      row.locator("button[data-action]:not(.knowledge-row-menu-list button)"),
-    ).toHaveText(["Windowize"]);
-    const menu = row.locator(".knowledge-row-menu");
+    await expect(row.locator(".task-row__state")).toHaveText("Running");
+    await expect(row.locator('[data-key="reason"]')).toHaveText("Waiting on review");
+    await expect(row.locator(".task-pill")).toHaveText("PR #3699");
+    await expect(page.locator(".knowledge-row button")).toHaveCount(4);
+    const detail = page.locator(".knowledge-detail-pane");
+    await detail.locator('[data-issue-detail-view="issue"]').click();
+    const menu = detail.locator(".knowledge-row-menu");
     await expect(menu).toHaveCount(1);
     await menu.locator("summary").click();
-    await expect(menu).toHaveAttribute("open", "");
-    // Issue #4886: a background workspace refresh must not close the menu.
-    await page.evaluate(() => window.__patchWindow("tab-issue::agent-preview", { dynamic_title: "Background refresh" }));
-    await expect(page.locator(".issue-preview-title")).toHaveText("Aster — Background refresh");
-    await expect(menu).toHaveAttribute("open", "");
     await expect(menu.locator('[data-action="continue-work"]')).toBeVisible();
     await expect(menu.locator('[data-action="continue-work"]')).toBeEnabled();
     await expect(menu.locator('[data-action="resume-work"]')).toBeEnabled();
     // The backend owns cleanup eligibility; a live agent keeps the action off.
     await expect(menu.locator('[data-action="cleanup-work"]')).toBeDisabled();
 
-    // An Issue with no correlated Work row has no PR chip and no Work actions.
+    // An Issue with no correlated Work row has no PR and no Work actions.
     const other = page.locator(".surface-knowledge .knowledge-row[data-issue-number='3672']");
-    await expect(other.locator('.knowledge-row-secondary-item[data-key="pr"]')).toHaveCount(0);
-    await expect(other.locator('[data-action="continue-work"]')).toHaveCount(0);
-
-    // SPEC #3885 AC-5: one primary badge, at most two secondary items, at most
-    // two visible actions on every row.
-    for (const issue of ["3671", "3672", "3673", "3674"]) {
-      const each = page.locator(`.surface-knowledge .knowledge-row[data-issue-number='${issue}']`);
-      await expect(each.locator(".knowledge-row-badge")).toHaveCount(1);
-      expect(await each.locator(".knowledge-row-secondary-item").count()).toBeLessThanOrEqual(2);
-      const visibleActions = await each
-        .locator("button[data-action]:not(.knowledge-row-menu-list button)")
-        .count();
-      expect(visibleActions).toBeLessThanOrEqual(2);
-      await expect(each.locator(".knowledge-chip")).toHaveCount(0);
-      await expect(each.locator(".knowledge-state-chip")).toHaveCount(0);
-      await expect(each.locator(".knowledge-monitor-chip")).toHaveCount(0);
-    }
+    await expect(other.locator(".task-pill")).toHaveCount(0);
+    await other.locator(".knowledge-row-select").click();
+    await expect(detail).toContainText("#3672");
+    await expect(detail.locator('[data-action="continue-work"]')).toHaveCount(0);
   });
 
   // Issue #3884 AC-1 / AC-3 / AC-5: three auto-launched agents stay inline
@@ -480,30 +449,20 @@ test.describe("Issue preview placement", () => {
     );
 
     // Open one in Agents: its terminal remains live and the breakdown drops.
-    await page
-      .locator(
-        ".surface-knowledge [data-issue-number='3671'] .issue-agent-status [data-action='windowize-issue-preview']",
-      )
-      .click();
+    await page.locator(".issue-preview [data-action='windowize-issue-preview']").click();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
 
-    // SPEC #3885 T-005 / FR-012: the row keeps the Issue ↔ agent link as a
-    // "Shown in Works" face with no second input face for the PTY.
-    const face = page.locator(
-      ".surface-knowledge [data-issue-number='3671'] .issue-agent-status",
-    );
-    await expect(face).toHaveCount(1);
-    await expect(face).toHaveClass(/is-in-agents/);
+    // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no
+    // second input face for the PTY.
+    const face = page.locator(".surface-knowledge .knowledge-detail-pane");
     await expect(face).toContainText("Shown in Monitor");
     await expect(face.locator(".terminal-root")).toHaveCount(0);
     await expect(face.locator("[data-action='windowize-issue-preview']")).toHaveCount(0);
-    await expect(
-      page.locator(".surface-knowledge [data-issue-number='3671'] .knowledge-row-badge"),
-    ).toHaveText("Running");
+    await expect(page.locator('.knowledge-row[data-issue-number="3671"] .task-row__state')).toHaveText("Running");
     await face.locator("[data-action='focus-surface-window']").click();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect
@@ -516,68 +475,6 @@ test.describe("Issue preview placement", () => {
         ),
       )
       .toBe("tab-issue::agent-preview");
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
-  });
-
-  // Issue #3884 AC-6 (PM ruling): every launched Issue row carries a read-only
-  // status row — name, state, last activity line, elapsed — without selection.
-  test("Issue #3884: each launched Issue row shows a read-only agent status row", async ({
-    page,
-  }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(String(error)));
-    if (!liveUrl) await installEmbeddedRoutes(page);
-    await installIssuePreviewBackend(page);
-
-    await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
-
-    const statusRows = page.locator(".surface-knowledge .issue-agent-status");
-    await expect(statusRows).toHaveCount(3);
-    for (const [issue, id] of [
-      ["3671", "tab-issue::agent-preview"],
-      ["3672", "tab-issue::agent-preview-2"],
-      ["3673", "tab-issue::agent-preview-3"],
-    ]) {
-      const row = page.locator(
-        `.surface-knowledge [data-issue-number='${issue}'] .issue-agent-status`,
-      );
-      await expect(row).toHaveAttribute("data-window-id", id);
-      // SPEC #3885 AC-5: the agent state is the Issue row's single primary badge.
-      await expect(row.locator(".knowledge-monitor-chip")).toHaveCount(0);
-      await expect(
-        page.locator(`.surface-knowledge [data-issue-number='${issue}'] .knowledge-row-badge`),
-      ).toHaveText("Running");
-      await expect(row.locator(".terminal-root")).toHaveCount(0);
-    }
-    await expect(
-      page.locator(".surface-knowledge [data-issue-number='3674'] .issue-agent-status"),
-    ).toHaveCount(0);
-    // Unselected rows carry the status row too (3672 / 3673 are not selected).
-    await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveCount(1);
-
-    const first = page.locator(
-      ".surface-knowledge [data-issue-number='3671'] .issue-agent-status",
-    );
-    await expect(first.locator(".issue-agent-status-title")).toHaveText("Aster — Issue #3671 agent");
-    await expect(first.locator("pre")).toHaveCount(0);
-    await expect(first.locator(".issue-agent-status-elapsed")).toHaveText("<1m");
-    await expect(page.locator(".surface-knowledge .knowledge-list")).not.toContainText(
-      /preview/i,
-    );
-
-    // Clicking the status row is not a selection gesture.
-    await first.locator(".issue-agent-status-title").click();
-    await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
-      "data-issue-number",
-      "3671",
-    );
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -601,20 +498,18 @@ test.describe("Issue preview placement", () => {
 
     const root = page.locator(".surface-knowledge .issue-bridge-root");
     await expect(root).toHaveAttribute("data-view-mode", "list");
-    await expect(page.locator(".surface-knowledge .issue-agent-status")).toHaveCount(3);
     await page.evaluate(() => window.__emitAgentOutput("split-view keeps this line"));
     await expect(page.locator(".surface-knowledge .issue-preview .terminal-root")).toContainText(
       "split-view keeps this line",
     );
 
-    await page.locator(".surface-knowledge [data-issue-view='split']").click();
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     await expect(root).toHaveAttribute("data-view-mode", "split");
     const pairs = page.locator(".surface-knowledge .issue-split-pair");
     await expect(pairs).toHaveCount(3);
     await expect(pairs.nth(0)).toHaveAttribute("data-issue-number", "3671");
     await expect(pairs.nth(0)).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
     await expect(pairs.nth(0)).toHaveClass(/selected/);
-    await expect(page.locator(".surface-knowledge .issue-agent-status")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
     for (let index = 0; index < 3; index += 1) {
       await expect(pairs.nth(index).locator(".issue-split-terminal .terminal-root")).toBeVisible();
@@ -659,12 +554,11 @@ test.describe("Issue preview placement", () => {
     await pairs.nth(0).locator("[data-action='toggle-pair-size']").click();
     await expect(pairs.nth(0)).toHaveAttribute("data-size", "normal");
 
-    // Back to the list: status rows, the read-only mirror, the selection.
+    // Back to the list: the read-only mirror and the selection.
     await page.locator(".surface-knowledge [data-issue-view='list']").click();
     await expect(root).toHaveAttribute("data-view-mode", "list");
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(0);
-    await expect(page.locator(".surface-knowledge .issue-agent-status")).toHaveCount(3);
-    await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
+    await expect(page.locator(".surface-knowledge .knowledge-row[data-selected]")).toHaveAttribute(
       "data-issue-number",
       "3671",
     );
@@ -697,7 +591,7 @@ test.describe("Issue preview placement", () => {
 
     await page.goto(liveUrl || APP_URL);
     await openIssueOutput(page);
-    await page.locator(".surface-knowledge [data-issue-view='split']").click();
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     const pair = page.locator(".surface-knowledge .issue-split-pair[data-issue-number='3671']");
     await expect(pair.locator(".issue-split-terminal .terminal-root")).toBeVisible();
 
@@ -720,7 +614,7 @@ test.describe("Issue preview placement", () => {
   });
 
   // SPEC #3885 T-020 (Issue #4082): the backend's agent start time drives the elapsed label.
-  test("Issue #4082: the status row elapsed time follows the backend agent start time", async ({
+  test("Issue #4082: the elapsed time follows the backend agent start time", async ({
     page,
   }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
@@ -728,24 +622,17 @@ test.describe("Issue preview placement", () => {
 
     await page.goto(liveUrl || APP_URL);
     await openIssueOutput(page);
-    const elapsed = page.locator(
-      ".surface-knowledge [data-issue-number='3671'] .issue-agent-status-elapsed",
-    );
-    await expect(elapsed).toHaveText("<1m");
-    // Let every incidental re-render (detail / entries replies) land first, so
-    // only the start-time broadcast below can change the label: the render key
-    // itself must notice `runtime_started_at_ms`.
-    await page.waitForTimeout(1000);
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
+    const elapsed = (number: number) => page.locator(`.issue-split-pair[data-issue-number="${number}"] .issue-split-elapsed`);
+    await expect(elapsed(3671)).toHaveText("<1m");
 
     await page.evaluate(() =>
       window.__patchWindow("tab-issue::agent-preview", {
         runtime_started_at_ms: Date.now() - 125 * 60_000,
       }),
     );
-    await expect(elapsed).toHaveText("2h 05m");
-    await expect(
-      page.locator(".surface-knowledge [data-issue-number='3672'] .issue-agent-status-elapsed"),
-    ).toHaveText("<1m");
+    await expect(elapsed(3671)).toHaveText("2h 05m");
+    await expect(elapsed(3672)).toHaveText("<1m");
   });
 });
 

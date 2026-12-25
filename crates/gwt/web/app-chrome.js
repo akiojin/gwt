@@ -46,8 +46,7 @@ const COPY = {
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
     needs: { label: "Needs you", title: "Decisions waiting in this project" },
-    issues: { label: "Tasks", title: "Tasks: what is waiting, running and done (⌘G)" },
-    themes: { label: "Themes", title: "Themes: groups of tasks and how far each has come" },
+    issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
     works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents (⌘B)" },
@@ -92,7 +91,6 @@ const DESTINATIONS = Object.freeze([
   { id: "chat", surface: "chat", place: "project" },
   { id: "needs", kind: "needs", surface: "needs", place: "project" },
   { id: "issues", surface: "issues", place: "project" },
-  { id: "themes", surface: "themes", place: "project-more" },
   { id: "works", surface: "works", place: "project-more" },
   { id: "history", surface: "project-agents", rail: "agents", place: "project-more" },
   { id: "board", surface: "board", place: "project-more" },
@@ -116,7 +114,9 @@ function countOf(value) {
 
 // The model the React surfaces render: every label, title and reason is
 // decided here, from the definition, the page's handlers and the live state.
-function chromeView(state, handlers) {
+function chromeView(shown, handlers) {
+  // One theme and one task are pages of the Tasks tab.
+  const state = ["themes", "task"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
@@ -182,6 +182,12 @@ function chromeView(state, handlers) {
       view.current = destination.sheet === "more" && Boolean(state.surface)
         && !TAB_SURFACES.has(state.surface) && state.surface !== "pm" && !(state.project && PROJECT_SURFACES.has(state.surface));
     }
+    // What is wrong with gwt as a whole is told in the chat; Home carries its mark.
+    if (view.icon === "home" && state.notice) {
+      view.mark = state.notice.tone === "error" ? "error" : "queued";
+      view.title = `${view.label}: ${state.notice.label}`;
+      view.ariaLabel = view.title;
+    }
     if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;
     return view;
   });
@@ -221,7 +227,7 @@ export function projectPm(roster, pmWindow) {
 export function createAppChrome({ document, handlers = {}, currentKey = null }) {
   const sideList = createSideList({ currentKey });
   let state = {
-    connection: "unavailable",
+    connection: "unavailable", notice: null,
     pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
@@ -293,6 +299,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
     setConnection: connection => set({ connection }),
+    setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),
   };
 }

@@ -1,0 +1,346 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+import { mountIsland } from "../react/islands.js";
+import { createTaskConversation } from "../task-conversation.js";
+
+const { window, document } = parseHTML("<html><body></body></html>");
+globalThis.window ??= window;
+globalThis.document ??= document;
+
+const at = minute => `2026-12-25T01:${String(minute).padStart(2, "0")}:00Z`;
+const agent = (id, extra = {}) => ({ id, name: `Agent ${id}`, tool: "Claude Code", windowId: `w-${id}`,
+  running: true, state: "running", stateLabel: "Running", ...extra });
+const task = (sessions, extra = {}) => ({ key: "p:7", number: 7, title: "Tidy the output panel", sessions, failure: null, question: null, notes: [], ...extra });
+const words = (id, role, text, minute, extra = {}) => ({ id, role, text, timestamp: at(minute), ...extra });
+const work = (id, after, steps, extra = {}) => ({ id, after, steps, failed: 0, open: false, latest: { kind: "shell", tool: "Bash", title: "cargo test" },
+  started_at: at(1), ended_at: at(9), ...extra });
+
+// The gwt side: remembers what was asked and answers when told to.
+function screen(first, options = {}) {
+  const sent = [];
+  let answer = "sent";
+  const opened = [];
+  const model = createTaskConversation({ send: message => { if (answer !== "unavailable") sent.push(message); return answer; },
+    makeId: () => `op-${sent.length}`, ...options });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const island = mountIsland("task-conversation", container, { store: model.store, actions: { ...model.actions, ...options.terminalActions }, openTerminal: request => opened.push(request) });
+  model.show(first);
+  const last = kind => sent.findLast(message => message.kind === kind);
+  return {
+    model, container, sent, opened, last,
+    line: answered => { answer = answered; },
+    history(sessionId, messages, { running = true, conversation = {}, continuation = { available: false, keeps_conversation: true, unavailable: "running" }, output } = {}) {
+      const request = sent.findLast(message => message.kind === "load_session_history" && message.session_id === sessionId);
+      return model.receive({ kind: "session_history", request_id: request.request_id, session_id: sessionId, history: {
+        record: { running, continuation },
+        conversation: { conversation_id: `c-${sessionId}`, availability: "ready", messages, older_messages: [], has_older: false, ...conversation },
+        ...(output ? { output_base64: output } : {}) } });
+    },
+    text: selector => [...container.querySelectorAll(selector)].map(node => node.textContent),
+    click: selector => { const node = container.querySelector(selector); assert.ok(node, selector); node.dispatchEvent(new window.Event("click", { bubbles: true })); },
+    close() { island.unmount(); container.remove(); model.dispose(); },
+  };
+}
+
+test("the conversation opens first, with what was done folded into one line between the messages", () => {
+  const page = screen(task([agent("a")]));
+  page.history("a", [words("m1", "user", "Tidy the panel.", 1), words("m2", "assistant", "Done. **24** tests pass.", 9)],
+    { conversation: { work: [work("k1", "m1", 12, { failed: 1 })] } });
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "conversation");
+  assert.deepEqual([...page.container.querySelectorAll("[data-item]")].map(node => node.dataset.item), ["person", "work", "agent"]);
+  const row = page.container.querySelector("[data-work] > button");
+  assert.match(row.textContent, /Work · 12 steps.*cargo test.*1 failed.*8 min/);
+  assert.equal(row.getAttribute("aria-expanded"), "false");
+  assert.equal(page.sent.some(message => message.kind === "load_session_work"), false, "the steps are read when they are opened");
+  page.close();
+});
+
+test("an opened line shows its steps, and stays open while the agent goes on", async () => {
+  const page = screen(task([agent("a")]));
+  const messages = [words("m1", "user", "Tidy the panel.", 1)];
+  page.history("a", messages, { conversation: { work: [work("k1", "m1", 2, { open: true, ended_at: undefined })] } });
+  assert.match(page.text("[data-work] > button")[0], /Working · 2 steps/);
+  page.click("[data-work] > button");
+  const asked = page.last("load_session_work");
+  assert.deepEqual([asked.session_id, asked.work_id], ["a", "k1"]);
+  const steps = [{ id: "s1", kind: "read", tool: "Read", title: "panel.ts", state: "done", output: "<b>plain</b>" }, { id: "s2", kind: "shell", tool: "Bash", title: "cargo test", state: "open" }];
+  page.model.receive({ kind: "session_work", request_id: asked.request_id, session_id: "a", work: { id: "k1", steps, has_older: false } });
+  assert.deepEqual([...page.container.querySelectorAll("[data-step-state]")].map(node => node.dataset.stepState), ["done", "open"]);
+  page.click('[data-step-state="done"] button');
+  await new Promise(resolve => setTimeout(resolve));
+  assert.equal(page.container.querySelector("[data-step-state] pre").textContent, "<b>plain</b>", "output is shown as text");
+
+  page.model.refresh("a");
+  page.history("a", messages, { conversation: { work: [work("k1", "m1", 3)] } });
+  const again = page.last("load_session_work");
+  assert.notEqual(again.request_id, asked.request_id, "a line left open reads its new steps");
+  page.model.receive({ kind: "session_work", request_id: again.request_id, session_id: "a", work: { id: "k1", has_older: false,
+    steps: [steps[0], { ...steps[1], state: "done" }, { id: "s3", kind: "edit", tool: "Edit", title: "panel.ts", state: "done" }] } });
+  assert.equal(page.container.querySelectorAll("[data-step-state]").length, 3);
+  assert.equal(page.container.querySelector("[data-step-state] pre")?.textContent, "<b>plain</b>", "what was opened inside stays open");
+  page.close();
+});
+
+test("a long line shows its newest steps, and the earlier ones in front of them when asked", () => {
+  const page = screen(task([agent("a")]));
+  const step = number => ({ id: `s${number}`, kind: "shell", tool: "Bash", title: `step ${number}`, state: "done" });
+  const answer = (steps, has_older) => { const asked = page.last("load_session_work");
+    page.model.receive({ kind: "session_work", request_id: asked.request_id, session_id: "a", work: { id: "k1", steps, has_older } }); return asked; };
+  const shown = () => page.text(".task-talk__steps code");
+  page.history("a", [words("m1", "user", "Go.", 1)], { conversation: { work: [work("k1", "m1", 4)] } });
+  page.click("[data-work] > button");
+  answer([step(3), step(4)], true);
+  page.click("[data-action=older-steps]");
+  assert.equal(answer([step(1), step(2)], false).before, "s3");
+  assert.deepEqual(shown(), ["step 1", "step 2", "step 3", "step 4"]);
+  assert.equal(page.container.querySelector("[data-action=older-steps]"), null);
+  page.model.refresh();
+  page.history("a", [words("m1", "user", "Go.", 1)], { conversation: { work: [work("k1", "m1", 5)] } });
+  answer([step(4), step(5)], true);
+  assert.deepEqual(shown(), ["step 1", "step 2", "step 3", "step 4", "step 5"]);
+  assert.equal(page.container.querySelector("[data-action=older-steps]"), null);
+  page.close();
+});
+
+test("without a connection nothing is lost: the text stays and the conversation is read on reconnect", () => {
+  const page = screen(task([agent("a")]));
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  page.line("unavailable");
+  page.model.actions.edit("Go on");
+  page.model.actions.submit();
+  assert.equal(page.model.store.read().composer.draft, "Go on");
+  assert.match(page.text(".task-talk__composer p")[0], /Not connected/);
+  page.model.show(task([agent("b", { running: false, state: "stopped" })], { key: "p:8" }));
+  assert.match(page.text("[role=alert]")[0], /Not connected/);
+  assert.match(page.text(".task-talk__composer p")[0], /could not be read/);
+  page.line("sent");
+  page.model.refresh();
+  page.history("b", [words("m2", "assistant", "Back.", 1)]);
+  assert.equal(page.container.querySelector("[role=alert]"), null);
+  assert.equal(page.container.querySelectorAll("[data-message]").length, 1);
+  page.close();
+});
+
+test("an agent that is not running has nothing in progress", () => {
+  const page = screen(task([agent("a", { running: false, state: "stopped" })]));
+  page.history("a", [words("m1", "user", "Go.", 1)], { running: false, continuation: { available: true, keeps_conversation: true },
+    conversation: { work: [work("k1", "m1", 2, { open: true })] } });
+  assert.match(page.text("[data-work] > button")[0], /^Work · 2 steps/);
+  page.close();
+});
+
+test("what gwt told the agent at the start is not shown as the person's words", () => {
+  const page = screen(task([agent("a")]));
+  page.history("a", [words("m1", "user", "Work on Issue 7.", 1, { author: "gwt" }), words("m2", "assistant", "Reading.", 2)]);
+  assert.equal(page.container.querySelector(".task-talk__message--me"), null);
+  assert.match(page.text("[data-item=brief]")[0], /gwt started this agent/);
+  page.close();
+});
+
+test("two agents on one task make one conversation, in the order things were said", () => {
+  const page = screen(task([agent("a"), agent("b", { name: "Codex · Review" })], {
+    notes: [{ id: "n1", kind: "handover", title: "Ready for review", text: "All done", at: at(5), author: "Agent a" }] }));
+  page.history("a", [words("a1", "assistant", "Written.", 4), words("a2", "assistant", "Fixed.", 8)]);
+  page.history("b", [words("b1", "assistant", "One finding.", 6)]);
+  assert.deepEqual([...page.container.querySelectorAll("[data-item] [data-message], [data-item] [data-note]")].map(node => node.dataset.message ?? node.dataset.note), ["a1", "n1", "b1", "a2"]);
+  assert.deepEqual(page.text(".task-talk__agents b"), ["Agent a", "Codex · Review"]);
+  page.click('[data-session="b"]');
+  assert.equal(page.model.store.read().composer.sessionId, "b", "what is written goes to the chosen agent");
+  page.close();
+});
+
+test("nothing older than the shortest loaded record is shown while the other agent has more to read", () => {
+  const page = screen(task([agent("a"), agent("b")]));
+  page.history("a", [words("a1", "assistant", "Early.", 1), words("a2", "assistant", "Late.", 9)]);
+  page.history("b", [words("b2", "assistant", "Middle.", 5)], { conversation: { has_older: true } });
+  assert.deepEqual([...page.container.querySelectorAll("[data-message]")].map(node => node.dataset.message), ["b2", "a2"]);
+  page.click("[data-action=older]");
+  const asked = page.last("load_session_history");
+  assert.deepEqual([asked.session_id, asked.before], ["b", "b2"]);
+  page.model.receive({ kind: "session_history", request_id: asked.request_id, session_id: "b", history: { record: { running: true }, conversation: {
+    conversation_id: "c-b", availability: "ready", messages: [words("b2", "assistant", "Middle.", 5)], older_messages: [words("b1", "assistant", "First.", 0)], has_older: false } } });
+  assert.deepEqual([...page.container.querySelectorAll("[data-message]")].map(node => node.dataset.message), ["b1", "a1", "b2", "a2"]);
+  assert.equal(page.container.querySelector("[data-action=older]"), null);
+  page.close();
+});
+
+test("a tool whose conversation cannot be read shows its terminal alone", () => {
+  const page = screen(task([agent("a", { tool: "Other tool" })]));
+  page.history("a", [], { conversation: { availability: "unsupported" } });
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "terminal");
+  assert.equal(page.container.querySelector(".task-talk__tabs"), null);
+  assert.match(page.text("[data-unreadable]")[0], /cannot read Other tool's conversation/);
+  assert.deepEqual(page.opened.map(({ id, output }) => [id, output]), [["w-a", null]]);
+  page.close();
+});
+
+test("a terminal can be copied from, given files and sent the keys a phone lacks", () => {
+  const done = [], terminalActions = Object.fromEntries(["copyOutput", "attachFiles", "sendKey"].map(name => [name, (...args) => done.push([name, ...args])]));
+  const page = screen(task([agent("a")]), { terminalActions });
+  page.history("a", [words("m1", "assistant", "Done.", 1)]);
+  assert.equal(page.container.querySelector("[data-action=copy-output]"), null);
+  page.click('[data-view="terminal"]');
+  page.click("[data-action=copy-output]");
+  page.click("[data-action=attach-files]");
+  for (const key of page.container.querySelectorAll('[aria-label="Keys"] button')) key.dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.deepEqual(done, [["copyOutput", "w-a"], ["attachFiles", "w-a"], ...["\u001b", "\t", "\u001b[A", "\u001b[B", "\u0003"].map(data => ["sendKey", "w-a", data])]);
+
+  // What an ended agent left can only be copied.
+  page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
+  page.history("a", [], { running: false });
+  page.history("a", [], { running: false, output: "b2s=" });
+  assert.ok(page.container.querySelector("[data-action=copy-output]"));
+  assert.equal(page.container.querySelector('[data-action=attach-files], [aria-label="Keys"]'), null);
+  page.close();
+});
+
+test("the terminal of an ended agent shows its last output, read only when it is looked at", () => {
+  const page = screen(task([agent("a", { running: false, state: "stopped" })]));
+  const ended = { running: false, continuation: { available: true, keeps_conversation: true } };
+  page.history("a", [words("m1", "assistant", "Done.", 1)], ended);
+  assert.equal(page.sent.some(message => message.include_output), false);
+  page.click('[data-view="terminal"]');
+  assert.equal(page.last("load_session_history").include_output, true);
+  assert.equal(page.opened.length, 0);
+  page.history("a", [words("m1", "assistant", "Done.", 1)], { ...ended, output: "b3V0" });
+  assert.deepEqual(page.opened.map(({ output }) => output), ["b3V0"]);
+  page.close();
+});
+
+test("text goes to a running agent's terminal, and is kept until it is known to have arrived", () => {
+  const page = screen(task([agent("a")]));
+  const first = [words("m1", "assistant", "Hello.", 1)];
+  page.history("a", first);
+  page.model.actions.edit("Also the footer");
+  page.model.actions.submit();
+  const asked = page.last("pane_send_input");
+  assert.deepEqual([asked.session_id, asked.text], ["a", "Also the footer\r"]);
+  page.model.receive({ kind: "pane_send_result", ok: false, error: "The pane is gone.", request_id: asked.request_id });
+  assert.equal(page.model.store.read().composer.draft, "Also the footer");
+  assert.match(page.text(".task-talk__composer p")[0], /The pane is gone/);
+
+  page.model.actions.submit();
+  page.model.receive({ kind: "pane_send_result", ok: true, request_id: page.last("pane_send_input").request_id });
+  assert.equal(page.model.store.read().composer.draft, "");
+  assert.equal(page.container.querySelectorAll("[data-sent]").length, 1);
+  page.history("a", [...first, words("m2", "user", "Also the footer", 2)]);
+  assert.equal(page.container.querySelectorAll("[data-sent]").length, 0, "the agent's own record takes its place");
+  page.close();
+});
+
+test("text can be sent from a page opened over plain HTTP, where the browser makes no UUID", t => {
+  Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined });
+  t.after(() => delete globalThis.crypto.randomUUID);
+  const page = screen(task([agent("a")]), { makeId: undefined });
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  for (const text of ["One", "Two"]) {
+    page.model.actions.edit(text);
+    page.model.actions.submit();
+    page.model.receive({ kind: "pane_send_result", ok: true, request_id: page.last("pane_send_input").request_id });
+  }
+  assert.equal(page.model.store.read().composer.draft, "");
+  assert.equal(page.container.querySelectorAll("[data-sent]").length, 2);
+  page.close();
+});
+
+test("text to an ended agent continues it, and a refusal keeps the text", () => {
+  const page = screen(task([agent("a", { running: false, state: "stopped" })]));
+  page.history("a", [words("m1", "assistant", "Done.", 1)], { running: false, continuation: { available: true, keeps_conversation: false } });
+  assert.match(page.text(".task-talk__composer p")[0], /A new one starts/);
+  const write = () => { page.model.actions.edit("Go on"); page.model.actions.submit(); return page.last("continue_session"); };
+  let asked = write();
+  assert.deepEqual([asked.session_id, asked.text], ["a", "Go on"]);
+  page.model.receive({ kind: "session_continue_result", operation_id: asked.operation_id, session_id: "a", outcome: "refused", message: "No place." });
+  assert.equal(page.model.store.read().composer.draft, "Go on");
+  asked = write();
+  page.model.receive({ kind: "session_continue_result", operation_id: asked.operation_id, session_id: "a", outcome: "continuing" });
+  assert.equal(page.model.store.read().composer.sending, true, "how it ended comes with the work's own outcome");
+  page.model.receive({ kind: "continue_work_outcome", operation_id: asked.operation_id, outcome: "started_with_handoff" });
+  assert.equal(page.model.store.read().composer.draft, "");
+  page.close();
+});
+
+test("an agent that cannot go on says why and takes no text", () => {
+  const page = screen(task([agent("a", { running: false, state: "stopped" })]));
+  page.history("a", [words("m1", "assistant", "Done.", 1)], { running: false, continuation: { available: false, keeps_conversation: false, unavailable: "place_missing" } });
+  assert.match(page.text(".task-talk__composer p")[0], /no longer exist/);
+  assert.equal(page.container.querySelector("textarea").hasAttribute("disabled"), true);
+  page.close();
+});
+
+test("a task that could not start stands on the same screen, with its reason and a retry", () => {
+  const retried = [];
+  let connected = false;
+  const failure = { stopped: false, reason: "The worktree could not be made.", automatic: false, canRetry: true };
+  const page = screen(task([], { failure }), { onRetry: which => { retried.push(which.key); return connected ? "sent" : "unavailable"; } });
+  assert.match(page.text("[data-task-failure]")[0], /Could not start.*The worktree could not be made\..*Not by itself/);
+  assert.equal(page.container.querySelector(".task-talk__composer"), null);
+  page.click("[data-action=retry]");
+  assert.match(page.text("[data-task-failure]")[0], /Not connected to gwt/);
+  connected = true;
+  page.click("[data-action=retry]");
+  assert.equal(page.container.querySelector("[data-action=retry]").hasAttribute("disabled"), true);
+  page.model.show(task([], { failure: { ...failure, reason: "No room on the disk." } }));
+  assert.equal(page.container.querySelector("[data-action=retry]").hasAttribute("disabled"), false, "a new reason can be retried again");
+  assert.equal(retried.length, 2);
+  page.model.show(task([agent("a", { launch: { stage: "docker_image" } })]));
+  assert.equal(page.container.querySelector("[data-task-failure]"), null);
+  assert.match(page.text("[data-launch-stage]")[0], /Agent a is starting.*container image/);
+  page.close();
+});
+
+test("a reply for the task shown before changes nothing", () => {
+  const page = screen(task([agent("a")]));
+  const asked = page.last("load_session_history");
+  page.model.show(task([agent("b")], { key: "p:8", title: "Another" }));
+  assert.equal(page.model.receive({ kind: "session_history", request_id: asked.request_id, session_id: "a", history: { record: {}, conversation: { messages: [words("m1", "assistant", "Old.", 1)] } } }), false);
+  assert.equal(page.container.querySelector("[data-message]"), null);
+  page.close();
+});
+
+test("a state change reads the agent once more, and lines that did not change keep their elements", () => {
+  const page = screen(task([agent("a")]));
+  const first = words("m1", "assistant", "Hello.", 1);
+  page.history("a", [first]);
+  const asked = () => page.sent.filter(message => message.kind === "load_session_history").length;
+  const item = page.model.store.read().items[0], count = asked();
+  page.model.show(task([agent("a")]));
+  assert.equal(asked(), count, "the same state asks for nothing");
+  page.model.show(task([agent("a", { state: "waiting", stateLabel: "Waiting" })]));
+  page.model.refresh("a");
+  assert.equal(asked(), count + 1, "one read at a time");
+  page.history("a", [{ ...first }, words("m2", "assistant", "More.", 2)]);
+  assert.equal(asked(), count + 2, "a change during the read is read after it");
+  page.model.show(task([agent("a", { state: "waiting", stateLabel: "Waiting" })]));
+  assert.equal(page.model.store.read().items[0].message, item.message);
+  page.close();
+});
+
+test("stopping an agent asks once, and keeps its task out of the queue unless told otherwise", async () => {
+  const stopped = [];
+  const page = screen(task([agent("a")]), { onStop: (...call) => stopped.push(call) });
+  const drawn = () => new Promise(resolve => setTimeout(resolve));
+  page.click("[data-action=stop]");
+  await drawn();
+  page.click("[data-action=stop-cancel]");
+  await drawn();
+  assert.equal(page.container.querySelector("[data-action=stop-confirm]"), null);
+  page.click("[data-action=stop]");
+  await drawn();
+  page.click("[data-action=stop-confirm]");
+  assert.deepEqual(stopped, [["w-a", { holdIssue: 7 }]]);
+  page.model.show(task([agent("a", { running: false, state: "stopped" })]));
+  assert.equal(page.container.querySelector("[data-action=stop]"), null);
+  page.close();
+});
+
+test("a pending question is answered in the conversation", () => {
+  const answers = [];
+  const page = screen(task([agent("a")], { question: { id: "q1", text: "Keep the old file?", options: ["Keep", "Remove"], recommended: 0 } }),
+    { onAnswer: (question, index) => answers.push([question.id, index]) });
+  page.click('[data-question] [data-option="1"]');
+  assert.deepEqual(answers, [["q1", 1]]);
+  page.close();
+});

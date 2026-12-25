@@ -381,10 +381,8 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings")
-            && surface_js.contains("Project Agent settings")
-            && surface_js.contains("issue_monitor_configure_profile"),
-        "Issue surface must retain row Agent settings and shortcut configuration"
+        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
+        "Issue surface must retain the Agent settings of one task"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
@@ -1129,6 +1127,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
         ("/styles/typography.css", CSS, MUTABLE),
         ("/styles/components.css", CSS, MUTABLE),
         ("/styles/works-agents.css", CSS, MUTABLE),
+        ("/styles/task-conversation.css", CSS, MUTABLE),
         ("/styles/app.css", CSS, MUTABLE),
         ("/assets/fonts/MonaSans.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Regular.woff2", FONT, IMMUTABLE),
@@ -2074,8 +2073,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected issue launch wizard event in embedded html",
     );
     assert!(
-        html.contains("Refresh cached knowledge"),
-        "expected knowledge bridge refresh affordance to describe cache-backed reloads",
+        html.contains("Refreshing cached work items"),
+        "expected a reload of the tasks to describe cache-backed reads",
     );
     assert!(
         !html.contains("data-knowledge-scope="),
@@ -2086,11 +2085,11 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed data"),
+        html.contains("Loading cache-backed work items"),
         "expected knowledge bridge loading copy to describe cache-backed reads",
     );
     assert!(
-        html.contains("No cached items"),
+        html.contains("No cached work items"),
         "expected knowledge bridge empty copy to stay cache-backed",
     );
     assert!(
@@ -2121,15 +2120,9 @@ fn embedded_web_knowledge_bridge_surface_uses_semantic_search_contract() {
         html.contains("request_id"),
         "expected semantic search requests to carry request ids for stale-response guards",
     );
-    let knowledge_status_block = html
-        .split("function renderKnowledgeStatusOnly")
-        .nth(1)
-        .and_then(|tail| tail.split("function renderIssueRow").next())
-        .expect("knowledge status renderer");
     assert!(
-        knowledge_status_block.contains("!issueSurface && state.searching")
-            && knowledge_status_block.contains("Searching semantic index"),
-        "expected semantic progress to stay invisible on the Issue/SPEC surface",
+        !html.contains("Searching semantic index"),
+        "expected semantic progress to stay invisible on the Issue surface",
     );
     let direct_send_block = js_braced_block_after(html, "function sendKnowledgeSemanticSearchNow(")
         .expect("semantic direct-send helper");
@@ -3022,26 +3015,15 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 }
 
 /// SPEC-2008 FR-034: shared layout primitives must exist in CSS so panel
-/// surfaces stop reinventing their own toolbar/scroll/split/empty-state
-/// blocks. The four primitives below carry only the shared properties;
+/// surfaces stop reinventing their own scroll/split/empty-state
+/// blocks. The three primitives below carry only the shared properties;
 /// surface-specific deltas (grid template columns, padding) layer on top
 /// through the surface's own class.
 #[test]
 fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
     let html = frontend_styles_bundle();
 
-    let primitives: [(&str, &[&str]); 4] = [
-        (
-            ".workspace-toolbar {",
-            &[
-                "display: flex",
-                "align-items: center",
-                "justify-content: space-between",
-                "gap: 12px",
-                "padding: 10px 12px",
-                "border-bottom: 1px solid",
-            ],
-        ),
+    let primitives: [(&str, &[&str]); 3] = [
         (
             ".workspace-scroll {",
             &["flex: 1", "min-height: 0", "overflow: auto"],
@@ -3109,43 +3091,14 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 
 /// SPEC-2008 FR-034: every panel surface must adopt the shared layout
 /// primitives in its rendered HTML so paddings, scrollbars, and splits
-/// stay in lockstep. The toolbar misnomer `.knowledge-toolbar` (which was
-/// reused by Profile/Logs/Board as the generic toolbar block) is
-/// retired in favour of `.workspace-toolbar`. Stacked toolbars (multi-row
-/// content with search and filter chips) opt into the
-/// `.workspace-toolbar.is-stacked` modifier rather than carrying a
-/// surface-specific override.
+/// stay in lockstep. Each screen draws its own controls, so there is no
+/// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    let html = frontend_styles_bundle();
     // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
     // modules, so the layout-primitive adoption contract checks the full
     // shipped JS bundle instead of app.js alone.
     let js = frontend_bundle_source();
-
-    assert!(
-            !js.contains("knowledge-toolbar"),
-            "expected `.knowledge-toolbar` misnomer to be replaced by `.workspace-toolbar` everywhere it was used as a generic toolbar",
-        );
-    assert!(
-        !html.contains(".knowledge-toolbar"),
-        "expected `.knowledge-toolbar` CSS rules to be migrated to `.workspace-toolbar`",
-    );
-
-    // Each panel surface must reference the `.workspace-toolbar` primitive
-    // through its window-mount output. Surface-specific deltas may be
-    // layered alongside (e.g. `.kanban-toolbar`).
-    let toolbar_count = js.matches("class=\"workspace-toolbar").count();
-    assert!(
-            toolbar_count >= 6,
-            "expected at least 6 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
-        );
-
-    // Stacked modifier replaces the old `.knowledge-toolbar` override.
-    assert!(
-            html.contains(".workspace-toolbar.is-stacked"),
-            "expected the stacked toolbar modifier `.workspace-toolbar.is-stacked` to be defined for multi-row toolbars",
-        );
 
     let split_adopters = ["knowledge-split workspace-split"];
     for needle in split_adopters {
@@ -3156,13 +3109,18 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     }
 
     let scroll_adopters = [
-        "knowledge-detail-scroll workspace-scroll",
-        "board-timeline-scroll board-scroll-surface workspace-scroll",
+        (
+            include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
+            "knowledge-detail-scroll workspace-scroll",
+        ),
+        (
+            include_str!("../web-react/src/surfaces/BoardFrame.jsx"),
+            "board-timeline-scroll board-scroll-surface workspace-scroll",
+        ),
     ];
-    let board_frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
-    for needle in scroll_adopters {
+    for (source, needle) in scroll_adopters {
         assert!(
-                js.contains(needle) || board_frame.contains(needle),
+                source.contains(needle),
                 "expected window-mount output to compose `{needle}` so scroll regions share the primitive",
             );
     }

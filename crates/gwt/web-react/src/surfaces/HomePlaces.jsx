@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { HomeConversation } from "./HomeConversation.jsx";
+import { NeedsYou } from "./NeedsYou.jsx";
 
 // Home's three places (SPEC pm-conversation-home FR-023): All is the chat with
 // the overall Project Manager, Channels lists the projects and opens the chat
@@ -87,7 +88,8 @@ function Sessions({ sessions }) {
 export function HomePlaces({ store, actions }) {
   const view = useStoreSelector(store, selectView);
   const [drafts] = useState(() => new Map());
-  if (!view.places) return <HomeConversation store={store} actions={actions} />;
+  if (view.decisionsOnly) return <NeedsYou view={view} actions={actions} />;
+  if (!view.places) return <HomeConversation store={store} actions={actions} drafts={drafts} />;
   const { place, channels, sessions } = view.places;
   return (
     <div className="gwt-places" data-home-place={view.channel ? "channel" : place}>

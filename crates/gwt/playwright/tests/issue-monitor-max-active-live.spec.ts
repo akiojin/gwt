@@ -45,7 +45,7 @@ test("Project settings and normal project saves preserve machine capacity across
     // Opening Issues requests the Issues snapshot in a fresh workspace.
     await page.locator('button[data-surface="issues"]').click();
     const issueHost = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     const issues = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="issues"]');
     await expect(issues).toBeVisible();
     await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -82,7 +82,7 @@ test("Project settings and normal project saves preserve machine capacity across
     await waitForStatus(saveCursor);
     await expect.poll(prefs).toMatchObject({ auto_close_merged_issues: !before.auto_close_merged_issues });
     await page.locator('button[data-surface="issues"]').click();
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     await expect(issues).toBeVisible();
     expect(capacity(await prefs())).toEqual(capacity(before));
     expect(await readFile(machinePreferences, "utf8")).toBe(machineBefore);
@@ -90,7 +90,7 @@ test("Project settings and normal project saves preserve machine capacity across
 
     await gotoLiveGwt(page, base, { enableTestBridge: true });
     await page.locator('button[data-surface="issues"]').click();
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     await expect(issues).toBeVisible();
     await waitForStatus();
     await expect(issues.getByLabel("Max active", { exact: true })).toHaveCount(0);

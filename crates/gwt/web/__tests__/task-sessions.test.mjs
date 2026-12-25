@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { notesOf, taskOf } from "../task-sessions.js";
+
+const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {} } = {}) {
+  return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
+    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
+}
+const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
+
+test("the agents working on a task are its agents, whoever else has a window", () => {
+  const task = taskOf(7, sources({ windows: [window("a"), window("b", { agent_id: "codex" }), window("pm", { is_pm: true }), window("sh", { preset: "shell" }), window("c", { linked_issue_number: 8 })],
+    agents: [{ window_id: "a", session_id: "s-a", issue_number: 7 }, { window_id: "b", session_id: "s-b", issue_number: 7, review_dispatch: true }, { window_id: "c", session_id: "s-c", issue_number: 8 }],
+    inbox: { 7: { state: "launched", issue: { title: "Tidy the panel" } } } }));
+  assert.deepEqual(task.sessions.map(({ id, name, tool, running }) => [id, name, tool, running]), [["s-a", "Claude Code", "Claude Code", true], ["s-b", "Codex · Review", "Codex", true]],
+    "an agent goes by its tool, and a reviewer says so");
+  assert.equal(task.title, "Tidy the panel");
+  assert.equal(task.failure, null);
+});
+
+test("an ended agent makes room for the one at work, and stays when nobody is", () => {
+  const windows = [window("a", { status: "stopped" }), window("b")];
+  assert.deepEqual(taskOf(7, sources({ windows })).sessions.map(session => session.id), ["s-b"]);
+  const ended = taskOf(7, sources({ windows: [windows[0]], haltDetails: { a: "The tool ended with code 1." } })).sessions[0];
+  assert.deepEqual([ended.id, ended.running, ended.stateLabel, ended.reason], ["s-a", false, "Stopped", "The tool ended with code 1."]);
+});
+
+test("a task without a window shows the last agent the roster recorded for it", () => {
+  const members = [{ name: "Mika", history: [history("old", "2026-12-01T00:00:00Z")] }, { name: "Ren", history: [history("new", "2026-12-20T00:00:00Z", { model: "Level 2" }), history("else", "2026-12-24T00:00:00Z", { issue_number: 9 })] }];
+  const [session, ...more] = taskOf(7, sources({ members })).sessions;
+  assert.equal(more.length, 0);
+  assert.deepEqual([session.id, session.name, session.tool, session.windowId, session.running], ["new", "Codex", "Codex", null, false]);
+  assert.deepEqual(session.facts.find(([label]) => label === "Model"), ["Model", "Level 2"]);
+  assert.deepEqual(taskOf(7, sources()).sessions, []);
+});
+
+test("an agent on its way in names its stage", () => {
+  const [session] = taskOf(7, sources({ windows: [window("a", { status: "starting" })], launches: [{ window_id: "a", stage: "worktree" }] })).sessions;
+  assert.deepEqual([session.stateLabel, session.launch.stage], ["Starting", "worktree"]);
+});
+
+test("a task that could not start, or stopped part-way, says why and can be put back", () => {
+  const failed = state => taskOf(7, sources({ inbox: { 7: { state, error_message: "The disk is full.", issue: { state: "open" } } } })).failure;
+  assert.deepEqual(failed("launch_failed"), { stopped: false, reason: "The disk is full.", automatic: false, canRetry: true });
+  assert.equal(failed("agent_failed").stopped, true);
+  assert.equal(failed("queued"), null);
+  const refused = taskOf(7, sources({ windows: [window("a", { status: "error" })], launches: [{ window_id: "a", stage: "docker_image", failure: "No such image." }] }));
+  assert.deepEqual([refused.failure.reason, refused.failure.canRetry], ["No such image.", false], "a start outside the queue has nothing to put back");
+});
+
+test("another project's agents and activity are left out", () => {
+  const given = sources({ windows: [window("a")] });
+  given.activity.snapshot.project_key = "other";
+  assert.deepEqual(taskOf(7, given).sessions.map(session => session.name), ["Claude Code"]);
+});
+
+test("what was put on record about a task is one line each, with its replies and how a question ended", () => {
+  const post = (id, kind, minute, extra = {}) => ({ id, kind, author: "agent", origin_agent_name: "Mika", body: `about ${id}`, related_owners: ["#7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+  const notes = notesOf(7, [post("progress", "status", 0), post("other", "decision", 0, { related_owners: ["8"] }), post("choice", "decision", 1, { title: "Keep the tabs" }),
+    post("ask", "question", 2, { discussion: { type: "ask_question" } }), post("reply", "status", 3, { parent_id: "ask", related_owners: [] }),
+    post("end", "decision", 4, { parent_id: "ask", discussion: { type: "close_question", question_id: "ask", ending: "withdrawn" } }), post("pass", "handoff", 5, { related_owners: ["7"] })]);
+  assert.deepEqual(notes.map(note => [note.id, note.kind, note.replies.map(reply => reply.text)]),
+    [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
+  assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
+});

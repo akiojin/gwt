@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
-test("Issue #5287 real backend journals Issue load and render causes in errors.list", async ({ page }, info) => {
+test("Issue #5287 real backend journals the cause of a failed Issue load in errors.list", async ({ page }, info) => {
   test.setTimeout(120_000);
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL, "requires an isolated checkout gwt instance");
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -48,31 +48,13 @@ test("Issue #5287 real backend journals Issue load and render causes in errors.l
   const id = await window.getAttribute("data-id");
   await sendLiveGwtEvent(page, { kind: "focus_window", id });
   await expect(window).toHaveClass(/focused/);
-  const loadBadge = window.getByRole("button", { name: "Issue load failed · Details", exact: true }).first();
+  const loadBadge = window.locator('[data-action="load-failure"]');
   await loadBadge.focus();
   await loadBadge.press("Enter");
   const loadNotice = page.locator(`[data-error-key="issue-window:${id}:load"]`);
   await expect(loadNotice).toBeFocused();
   await expect(loadNotice).toContainText(`Issue #5287 ${theme} load acceptance cause`);
   await page.locator("#op-notifications-button").click();
-  await page.evaluate(theme => {
-    const original = Element.prototype.appendChild;
-    Element.prototype.appendChild = function <T extends Node>(child: T): T {
-      if (child instanceof Element && child.classList.contains("knowledge-row")) {
-        Element.prototype.appendChild = original;
-        throw new Error(`Issue #5287 ${theme} render acceptance cause`);
-      }
-      return original.call(this, child) as T;
-    };
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: { kind: "issue_monitor_inbox",
-      items: [{ issue: { number: 528701, title: "Diagnostic fixture", state: "open", labels: [] }, state: "queued" }],
-    } }));
-  }, theme);
-  // The live Issues may refresh immediately after injection; the fixture E2E
-  // holds that response to assert visible failure and recovery. Here assert the
-  // emitted diagnostic and actual backend ledger independently of refresh timing.
-  await expect.poll(() => page.evaluate(() => ((window as any).__availabilityReports ?? [])
-    .map((event: any) => event.stage))).toContain("render");
   const ledger = () => new Promise<any[]>((resolve, reject) => {
     const child = spawn(join(marker.project, "target/debug", process.platform === "win32" ? "gwtd.exe" : "gwtd"), [], {
       cwd: marker.project, windowsHide: true,
@@ -91,7 +73,6 @@ test("Issue #5287 real backend journals Issue load and render causes in errors.l
   await expect.poll(async () => (await ledger()).filter(row => row.target.window_id === id &&
     row.message.includes(`Issue #5287 ${theme}`)).map(row => row.message).sort(), { timeout: 20_000 }).toEqual([
       `Issue window load failed: Issue #5287 ${theme} load acceptance cause`,
-      `Issue window render failed: Issue #5287 ${theme} render acceptance cause`,
     ].sort());
   await sendLiveGwtEvent(page, { kind: "close_window", id });
   expect(errors, "zero console/page errors").toEqual([]);

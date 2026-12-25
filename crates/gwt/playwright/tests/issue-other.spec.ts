@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
 // A browser-check Project URL uses the isolated binary's assets; without one the
@@ -109,7 +110,7 @@ test("Work projection snapshots and patches update Other while retaining session
   });
   await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "needs_attention");
   await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveText("Await token");
-  const linkedReason = page.locator('[data-issue-number="4556"] .knowledge-row-secondary-item[data-kind="reason"]');
+  const linkedReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   await expect(linkedReason).toHaveText("Await token");
   const attention = "Workspaces needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
   await expect(blockCell).toHaveAttribute("title", attention);
@@ -189,8 +190,7 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
     await page.evaluate(enabled => (window as any).__operatorShell.applyIssueMonitorStatus({
       enabled, autonomous_mode: enabled, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 2,
     }), enabled);
-    await expect(page.locator('[data-role="monitor-state"]')).toHaveText(enabled ? "Assigning" : "Not assigning");
-    await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", String(enabled));
+    await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveText("Up to 2 at once");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(enabled ? "Idle · 0 queued · 0 of 2 active" : "Off");
     await expect(search).toBeFocused();
     await expect(other).toHaveAttribute("open");
@@ -199,8 +199,6 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
   await page.evaluate(() => (window as any).__otherEmit({ kind: "issue_monitor_status", status: {
     enabled: true, autonomous_mode: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
   } }));
-  await expect(page.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
-  await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 3 queued · 1 of 2 active");
   for (const [status, queue] of [
     [{ queue_len: 0, active_count: 0, max_active_agents: 0 }, 0],
@@ -221,9 +219,9 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
       subtree: true, attributes: true, childList: true, characterData: true,
     });
     fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73,
-      last_scan_at: "2026-12-25T00:00:00Z" } });
+      launch_profile_source: "saved", launch_profile_summary: "codex / host" } });
   });
-  await expect(page.locator('[data-metric="last-scan"]')).toHaveText("Last scan 00:00:00 UTC");
+  await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveAttribute("title", "Agent settings Saved: codex / host");
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(await page.evaluate(() => {
     const fixture = window as any;
@@ -296,7 +294,7 @@ test("review holds share counts and reasons across Issue views", async ({ page }
   await page.screenshot({ path: info.outputPath("review-holds-shared-state.png"), fullPage: true });
   await emit(false);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
-  await expect(rowReason).toHaveCount(0);
+  await expect(page.locator('.knowledge-row[data-issue-number="4556"]')).not.toContainText("max_active reached");
   await expect(detailReason).toHaveCount(0);
   await emit(true, true);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
@@ -396,7 +394,7 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await page.screenshot({ path: info.outputPath("issue-list-shared-snapshot.png") });
 });
 
-test("Other stays authoritative under search and queue columns, with no Workspace surface", async ({ page }) => {
+test("Other holds only work without a task, and steps aside for a search", async ({ page }) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
   await expect(other).not.toHaveAttribute("open");
@@ -412,22 +410,24 @@ test("Other stays authoritative under search and queue columns, with no Workspac
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
 
+  // A search looks at the tasks, so work without one steps aside until it is cleared.
   await page.locator(".knowledge-search").fill("no matching issue");
   await expect.poll(() => messages(page, "search_knowledge_bridge")).not.toHaveLength(0);
   await expect(page.locator(".knowledge-row")).toHaveCount(0);
+  await expect(page.locator(".issue-list-empty h2")).toHaveText("No tasks match");
+  await expect(other).toBeHidden();
+  await page.locator('[data-action="issue-list-search"]').click();
+  await expect(page.locator(".knowledge-search")).toBeFocused();
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "linked-visible")).toHaveCount(0);
-  await expect(page.locator("[data-issue-filter], [data-issue-lane-filter]")).toHaveCount(0);
-  await expect(page.locator("[data-queue-column]")).toHaveCount(7);
   await expect(row(page, "linked-uncached")).toHaveCount(0);
-  await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "remote-start:feature/remote")).toBeVisible();
 });
 
 test("Other disclosure survives a cache refresh between pointerdown and pointerup", async ({ page }) => {
   await boot(page);
   await page.evaluate(() => { (window as any).__otherHoldEntries = true; });
-  await page.locator('[data-action="refresh-knowledge"]').click();
+  await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-action="refresh-knowledge"]');
   await expect.poll(() => page.evaluate(() => (window as any).__otherPendingRefresh)).toBe(true);
   const other = page.locator("details.issue-other-group");
   const summary = other.locator("summary");

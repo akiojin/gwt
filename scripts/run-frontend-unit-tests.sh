@@ -13,6 +13,10 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-places.test.mjs \
   crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/tasks-view.test.mjs \
+  crates/gwt/web/__tests__/finished-work.test.mjs \
+  crates/gwt/web/__tests__/needs-you.test.mjs \
+  crates/gwt/web/__tests__/chat-notices.test.mjs \
   crates/gwt/web/__tests__/project-chat.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
@@ -54,6 +58,9 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/terminal-links.test.mjs \
   crates/gwt/web/__tests__/terminal-widths.test.mjs \
   crates/gwt/web/__tests__/terminal-host.test.mjs \
+  crates/gwt/web/__tests__/task-conversation.test.mjs \
+  crates/gwt/web/__tests__/task-screen.test.mjs \
+  crates/gwt/web/__tests__/task-sessions.test.mjs \
   crates/gwt/web/__tests__/agents-surface.test.mjs \
   crates/gwt/web/__tests__/terminal-text-preview.test.mjs \
   crates/gwt/web/__tests__/pm-launcher.test.mjs \

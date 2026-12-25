@@ -1742,42 +1742,12 @@ test("Launch wizard pending launch feedback has stable styling hooks", () => {
 });
 
 test("Selected list rows mark active item with aria-current", () => {
-  // Same pattern as project tabs (PR #2455): list-style buttons with a
-  // selected state need aria-current to announce which row is active.
-  // Coverage: knowledge-row, profile-row, logs-entry.
-  // The set/remove pair is required so a previously-selected row
-  // doesn't retain the marker after the user picks a different row.
-  for (const desc of [
-    "knowledge",
-    "profile",
-    "logs entry",
-  ]) {
-    // Each list iterates over its rows and conditionally sets
-    // aria-current="true" on the selected one. We assert both the
-    // setAttribute and removeAttribute calls exist somewhere in app.js.
-    // The descriptive label is just for the failure message.
+  // A list of buttons with a selected one says which it is, and only that one
+  // carries the mark: React drops the attribute when the value is undefined.
+  for (const surface of ["TasksScreen", "FinishedWork", "ProfileWindow", "RepositoryScreen", "ProjectSpecs"]) {
+    const source = readFileSync(resolve(here, `../../web-react/src/surfaces/${surface}.jsx`), "utf8");
+    assert.match(source, /aria-current=\{[^}]*\? "true" : undefined\}/, surface);
   }
-  // Count occurrences: knowledge, profile, logs, file-tree, plus the
-  // project-tabs case from PR #2455. SPEC-3064 Phase 3 (E6): per-window
-  // surfaces extracted from app.js count too.
-  const rowSurfacesSource = [
-    appAndProjectTabsSource,
-    boardLogsSurfaceSource,
-    knowledgeKanbanSurfaceSource,
-    profileWindowSource,
-  ].join("\n");
-  const setMatches =
-    rowSurfacesSource.match(/setAttribute\("aria-current",\s*"(true|page)"\)/g) || [];
-  const removeMatches =
-    rowSurfacesSource.match(/removeAttribute\("aria-current"\)/g) || [];
-  assert.ok(
-    setMatches.length >= 5,
-    `expected >= 5 aria-current set calls (project tab + 4 row types), got ${setMatches.length}`,
-  );
-  assert.ok(
-    removeMatches.length >= 4,
-    `expected >= 4 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
-  );
 });
 
 

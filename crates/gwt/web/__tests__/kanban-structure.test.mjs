@@ -1,10 +1,4 @@
-// SPEC-2017 Kanban View — DOM 構造アサーション
-//
-// 6 カラム Kanban (Backlog / Draft / Planning / Implementation / Review /
-// Done) が CSS とレンダラに実装されていることを検証する。実 DOM は
-// app.js の renderKnowledgeBridge() が動的に作るので、テストは
-// components.css のスタイル宣言と app.js のソースパターンを確認する
-// （chrome-structure テストと同じ手法）。
+// The Issues window and the workspace overview, read from their source and CSS.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,32 +22,6 @@ const componentsCss = readFileSync(
   "utf8",
 );
 
-const CANONICAL_PHASES = [
-  "backlog",
-  "done",
-];
-
-test("SPEC board shows only open and closed work", () => {
-  for (const phase of CANONICAL_PHASES) {
-    const pattern = new RegExp(`data-phase=\\\\?"${phase}\\\\?"`);
-    assert.match(
-      appSource,
-      pattern,
-      `expected app.js renderer to emit data-phase="${phase}"`,
-    );
-  }
-});
-
-test("Kanban toolbar exposes Hide done toggle id", () => {
-  // The Hide done toggle is the new replacement for listScope (open/closed).
-  // It is identifiable by id so localStorage persistence can wire to it.
-  assert.match(
-    appSource,
-    /kanban-hide-done/,
-    "expected Hide done toggle id (kanban-hide-done) referenced in app.js",
-  );
-});
-
 test("Knowledge windows install periodic cache-first refresh for external state changes", () => {
   assert.match(
     appSource,
@@ -72,7 +40,7 @@ test("Knowledge windows install periodic cache-first refresh for external state 
   );
   const refreshFlush = knowledgeSurfaceSource.slice(
     knowledgeSurfaceSource.indexOf("function flushVisibleKnowledgeWindows("),
-    knowledgeSurfaceSource.indexOf("function readKanbanHideDonePreference("),
+    knowledgeSurfaceSource.indexOf("function clearKnowledgeBridgeState("),
   );
   assert.match(refreshFlush, /kind: "check_knowledge_revision"/);
   assert.match(refreshFlush, /requestKnowledgeBridge\(windowId, state\.kind, false\)/,
@@ -122,9 +90,9 @@ test("Issue/SPEC semantic search uses an OPEN-only direct WebSocket send", () =>
     /pendingMessages|\bsend\(message\)/,
     "semantic direct send must have no path into the generic pending queue",
   );
-  assert.match(
+  assert.doesNotMatch(
     knowledgeSurfaceSource,
-    /!issueSurface && state\.searching/,
+    /Searching semantic index/,
     "Issue semantic searching status stays silent",
   );
 });
@@ -140,78 +108,6 @@ test("Kanban removes legacy open and closed list scope controls", () => {
     /listScope|list_scope|switchKnowledgeListScope/,
     "Kanban should not keep the legacy listScope request contract",
   );
-});
-
-test("Plain (non-spec) entries fall into the Backlog column", () => {
-  assert.match(appSource, /entry\.is_spec\s*===\s*false/,
-    "expected app.js to branch on entry.is_spec === false for plain issues",
-  );
-  assert.match(
-    appSource,
-    /\(plain\)/,
-    "expected app.js to display a (plain) marker on non-spec cards",
-  );
-});
-
-test("Closed issues land in the Done column", () => {
-  assert.match(
-    appSource,
-    /entry\?\.state === "closed"/,
-    "expected app.js to detect closed state",
-  );
-  assert.match(
-    appSource,
-    /"done"/,
-    "expected app.js to assign closed entries to the done column",
-  );
-});
-
-test("Hide done toggle persists to localStorage", () => {
-  // The toggle state must persist via localStorage so reloads honor the
-  // user's preference. This is the replacement for the old listScope.
-  assert.match(
-    appSource,
-    /localStorage[\s\S]{0,200}?kanban-hide-done|kanban-hide-done[\s\S]{0,200}?localStorage/,
-    "expected app.js to persist Hide done state via localStorage",
-  );
-});
-
-test("components.css declares the kanban-board grid layout", () => {
-  // The Kanban board must use CSS grid. Fixed-width columns risk being
-  // unreadable on narrow viewports, so we want a responsive grid template
-  // that allows horizontal scroll.
-  const boardRule = componentsCss.match(/\.kanban-board\s*\{[^}]+\}/);
-  assert.ok(boardRule, "expected .kanban-board { ... } rule in components.css");
-  assert.match(
-    boardRule[0],
-    /grid-template-columns/,
-    ".kanban-board should declare grid-template-columns",
-  );
-});
-
-test("Kanban shell lets column bodies own vertical scrolling", () => {
-  const listPaneRule = componentsCss.match(/\.kanban-shell\s+\.kanban-list-pane\s*\{[^}]+\}/);
-  assert.ok(
-    listPaneRule,
-    "expected .kanban-shell .kanban-list-pane rule to constrain the board viewport",
-  );
-  assert.match(listPaneRule[0], /display:\s*flex/);
-  assert.match(listPaneRule[0], /flex-direction:\s*column/);
-  assert.match(
-    listPaneRule[0],
-    /overflow:\s*hidden/,
-    "Kanban list pane should not own vertical scroll; column bodies should",
-  );
-
-  const boardRule = componentsCss.match(/\.kanban-board\s*\{[^}]+\}/);
-  assert.ok(boardRule, "expected .kanban-board { ... } rule in components.css");
-  assert.match(boardRule[0], /overflow-x:\s*auto/);
-  assert.match(boardRule[0], /overflow-y:\s*hidden/);
-
-  const columnBodyRule = componentsCss.match(/\.kanban-column-body\s*\{[^}]+\}/);
-  assert.ok(columnBodyRule, "expected .kanban-column-body { ... } rule");
-  assert.match(columnBodyRule[0], /overflow-y:\s*auto/);
-  assert.match(columnBodyRule[0], /min-height:\s*0/);
 });
 
 test("Workspace Overview List + Detail panes own their scroll boundaries", () => {
@@ -248,59 +144,6 @@ test("Workspace Overview List + Detail panes own their scroll boundaries", () =>
   );
 });
 
-test("components.css declares column and card classes", () => {
-  // Cards and columns need their own selectors so the renderer can style
-  // them independently. Without these classes the renderer can't apply
-  // Operator tokens consistently.
-  assert.match(
-    componentsCss,
-    /\.kanban-column\b/,
-    "expected .kanban-column rule in components.css",
-  );
-  assert.match(
-    componentsCss,
-    /\.kanban-card\b/,
-    "expected .kanban-card rule in components.css",
-  );
-});
-
-test("Closed Issue cards land in Done with a lifecycle phase chip", () => {
-  assert.match(
-    appSource,
-    /effectiveKnowledgePhase/,
-    "expected a shared effective lifecycle phase helper",
-  );
-  assert.match(
-    appSource,
-    /kanban-card-chip--phase-\$\{effectivePhase\}/,
-    "expected the card chip class to use the effective lifecycle phase",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /kanban-card-chip--state-\$\{entry\.state\}|kanban-card-chip--state-closed/,
-    "card primary chip must not expose raw GitHub state as CLOSED",
-  );
-});
-
-test("Kanban drawer uses the same display labels as the detail pane", () => {
-  const drawerStart = appSource.indexOf("function renderKanbanDrawerBody()");
-  // SPEC-3064 Phase 3 (E6d): the drawer renderer lives at the top of the
-  // extracted knowledge surface, right before ensureKnowledgeBridgeState;
-  // clamp stays behind in app.js.
-  const drawerEnd = appSource.indexOf(
-    "function ensureKnowledgeBridgeState(",
-    drawerStart,
-  );
-  assert.ok(drawerStart >= 0, "expected renderKanbanDrawerBody");
-  assert.ok(drawerEnd > drawerStart, "expected drawer body boundary");
-  const drawerBody = appSource.slice(drawerStart, drawerEnd);
-  assert.match(
-    drawerBody,
-    /visibleKnowledgeLabels/,
-    "expected shared label rendering",
-  );
-});
-
 test("Kanban card click uses targeted Issue/SPEC selection", () => {
   assert.match(
     appSource,
@@ -327,40 +170,6 @@ test("Kanban card click uses targeted Issue/SPEC selection", () => {
     /requestKnowledgeDetail\(windowId, state\.kind, entry\.number\);\s*renderKnowledgeBridge/,
     "the shared click handler must let the kind-aware dispatcher choose full versus targeted rendering",
   );
-  assert.doesNotMatch(
-    appSource,
-    /addEventListener\("click"[\s\S]{0,500}?openKanbanDrawer/,
-    "Kanban card click must not open a small Drawer as the primary detail UI",
-  );
-});
-
-test("Knowledge detail pane renders section bodies through sanitized Markdown helper", () => {
-  assert.match(
-    appSource,
-    // SPEC #5016 AC-019: sections carry the host's typed Markdown tree.
-    /content: \{ type: "markdown_tree", nodes: /,
-    "expected a shared Markdown body helper for Knowledge detail sections",
-  );
-  assert.match(
-    appSource,
-    /renderUiContent\(document, section\.content/,
-    "expected detail helper to delegate to the shared typed Markdown renderer",
-  );
-  assert.match(
-    appSource,
-    /renderUiContent\(document, section\.content, "knowledge-section-body"\)/,
-    "expected right detail pane to append section bodies through the Markdown helper",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /createNode\("pre",\s*"knowledge-section-body",\s*section\.body\)/,
-    "right detail pane must not render Markdown as plaintext pre blocks",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /\.innerHTML\s*=\s*section\.body\b/,
-    "raw section.body must never be assigned to innerHTML",
-  );
 });
 
 test("Knowledge detail surfaces related Work and Session traces with Focus or Resume actions", () => {
@@ -374,23 +183,13 @@ test("Knowledge detail surfaces related Work and Session traces with Focus or Re
     /related_work_count[\s\S]{0,300}?related_session_count|related_session_count[\s\S]{0,300}?related_work_count/,
     "expected Knowledge list rows/cards to surface related Work and Session counts",
   );
-  assert.match(
-    appSource,
-    /knowledge-related-works/,
-    "expected a dedicated related Work section in Knowledge detail",
-  );
-  assert.match(
-    appSource,
-    /Session/,
-    "expected related agent conversations to be labelled as Sessions",
-  );
   const relatedStart = appSource.indexOf("function knowledgeRelatedLiveSessionIds");
   assert.ok(relatedStart >= 0, "expected related session focus/resume helpers");
   const relatedEnd = appSource.indexOf(
-    "function renderKnowledgeDetailPane",
+    "function filteredIssueEntries",
     relatedStart,
   );
-  assert.ok(relatedEnd > relatedStart, "expected related helper before detail pane");
+  assert.ok(relatedEnd > relatedStart, "expected related helpers before the list");
   const relatedBody = appSource.slice(relatedStart, relatedEnd);
   assert.match(
     relatedBody,
@@ -423,8 +222,8 @@ test("Knowledge detail surfaces related Work and Session traces with Focus or Re
     "running related session detection should include project workspace windows",
   );
   assert.match(
-    relatedBody,
-    /findKnowledgeRelatedLiveWindow\(\s*agent,\s*session/,
+    knowledgeSurfaceSource,
+    /findKnowledgeRelatedLiveWindow\(\s*agent,\s*item, liveWindows/,
     "per-session actions must pass the specific Session row to live-window detection",
   );
   assert.match(
@@ -470,27 +269,12 @@ test("Knowledge detail surfaces related Work and Session traces with Focus or Re
   );
   assert.match(
     relatedBody,
-    /renderKnowledgeRelatedSessionAction/,
-    "expected related sessions to render a per-session action",
-  );
-  assert.match(
-    relatedBody,
-    /Focus/,
-    "running related sessions should expose Focus",
-  );
-  assert.match(
-    relatedBody,
-    /Resume/,
-    "historical related sessions should expose Resume",
-  );
-  assert.match(
-    relatedBody,
     /resume_workspace_agent/,
     "historical related sessions should reuse the Workspace resume event",
   );
   assert.match(
-    relatedBody,
-    /focusWindowLocally[\s\S]{0,240}?sendWindowFocus|sendWindowFocus[\s\S]{0,240}?focusWindowLocally/,
+    knowledgeSurfaceSource,
+    /openRelated[\s\S]{0,120}?focusWindowLocally[\s\S]{0,80}?sendWindowFocus/,
     "running related sessions should reuse the normal window focus path",
   );
   assert.doesNotMatch(
@@ -511,7 +295,7 @@ test("Issue Related Work Resume shares one canonical operation identity with pen
   );
   assert.ok(resumeStart >= 0, "expected the Issue Related Work Resume producer");
   const resumeEnd = knowledgeSurfaceSource.indexOf(
-    "function renderKnowledgeRelatedSessionAction",
+    "function filteredIssueEntries",
     resumeStart,
   );
   assert.ok(resumeEnd > resumeStart, "expected a bounded Related Work Resume producer");

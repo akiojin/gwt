@@ -22,8 +22,7 @@ const QUESTIONS = ['Which storage should the queue use?', 'Where should the task
 
 // The project page's surfaces, opened from the project's tabs, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
-  ['[data-surface="themes"]', /Themes/],
-  ['[data-surface="issues"]', /Issues/i],
+  ['[data-surface="issues"]', /Run automatically/],
   ['[data-surface="works"]', /Monitor/],
   ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
@@ -156,7 +155,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
 
       // The Decisions view on the page at `/` holds those of every project.
       await page.goto(new URL('/?view=decisions', target.url).href);
-      await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
       await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
       await compare(page, 'decisions', 'gwt', 'g-decide');
       for (const question of QUESTIONS) {
@@ -263,7 +262,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await project.keyboard.press('Escape');
 
       // Every surface of the project page, from its tabs.
-      const mockScreens = ['g-tasks', 'g-issues', '', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
+      const mockScreens = ['g-issues', '', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
         await chooseInNavigation(project, `.project-screens ${selector}`);
         await expect(project.locator('.surface-area'), selector).toContainText(content);
