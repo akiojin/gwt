@@ -7,6 +7,7 @@ members = [
     "crates/gwt-clipboard",
     "crates/gwt-config",
     "crates/gwt-core",
+    "crates/gwt-decisions",
     "crates/gwt-docker",
     "crates/gwt-git",
     "crates/gwt-github",
@@ -33,6 +34,7 @@ gwt-ai = { path = "crates/gwt-ai" }
 gwt-clipboard = { path = "crates/gwt-clipboard" }
 gwt-config = { path = "crates/gwt-config" }
 gwt-core = { path = "crates/gwt-core" }
+gwt-decisions = { path = "crates/gwt-decisions" }
 gwt-docker = { path = "crates/gwt-docker" }
 gwt-git = { path = "crates/gwt-git" }
 gwt-github = { path = "crates/gwt-github" }

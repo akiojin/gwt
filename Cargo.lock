@@ -1822,6 +1822,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwt-decisions"
+version = "9.186.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gwt-docker"
 version = "9.186.0"
 dependencies = [
