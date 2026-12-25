@@ -59,32 +59,46 @@ pub fn retry_on_sharing_violation<T>(
 /// within one filesystem — a rename across filesystems is not atomic and would
 /// reintroduce the very race this exists to close. An existing destination is
 /// replaced; a failed write or rename removes the temp file rather than leaving
-/// litter behind, which on a full disk would keep it full.
+/// litter behind.
 ///
 /// This publishes atomically, it does not make the write durable: the payload
 /// may still be lost to a machine crash because nothing is fsynced. Callers
 /// that need crash durability must sync the file and its parent directory
 /// themselves.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish(path, fs::OpenOptions::new(), |file| file.write_all(bytes))
+}
+
+/// [`write_atomic`] for a file that carries a secret: on Unix the temp file is
+/// created with mode 0600, so no other user can read it at any moment. Windows
+/// keeps the ACL of the user's profile.
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    publish(path, options, |file| file.write_all(bytes))
+}
+
+fn publish(
+    path: &Path,
+    mut options: fs::OpenOptions,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     gwt_config::home::assert_test_path(path);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     let temp = temp_path_for(path, parent);
     // A leftover or planted sibling symlink must never be followed.
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let written = file.write_all(bytes);
+    let mut file = options.write(true).create_new(true).open(&temp)?;
+    let filled = fill(&mut file);
     drop(file);
-    match written.and_then(|()| fs::rename(&temp, path)) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_file(&temp);
-            Err(error)
-        }
+    let result = filled.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
+    result
 }
 
 /// Builds a temp path beside `path` that no concurrent writer can collide
@@ -128,6 +142,23 @@ mod tests {
 
         assert_eq!(fs::read(&previous).expect("read previous descriptor"), old);
         assert_eq!(fs::read(&path).expect("read published descriptor"), new);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_destination_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("marker");
+        fs::write(&path, b"old").expect("seed the destination");
+
+        let error = publish(&path, fs::OpenOptions::new(), |file| {
+            file.write_all(b"half")?;
+            Err(io::ErrorKind::StorageFull.into())
+        })
+        .expect_err("the disk is full");
+
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&path).expect("read back"), b"old");
+        assert_eq!(fs::read_dir(dir.path()).expect("list").count(), 1);
     }
 
     #[test]

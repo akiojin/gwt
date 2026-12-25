@@ -399,3 +399,65 @@ fn unused_dependency_check_blocks_the_required_lint_job() {
         );
     }
 }
+
+/// Issue #9159: the required dependency job judges crate licenses, and an
+/// exception names one crate, one exact version, its license and a reason.
+/// cargo-deny has no reason field for a license exception, so the reason is the
+/// comment line right above the entry.
+#[test]
+fn rust_license_exceptions_name_an_exact_version_and_a_reason() {
+    let lint = workflow("lint.yml");
+    assert!(lint["jobs"]["audit"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|step| step["run"] == "cargo deny check advisories licenses sources"));
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("deny.toml")).unwrap();
+    assert_eq!(license_exception_problems(&text), Vec::<String>::new());
+
+    let config = |entries: &str| format!("[licenses]\nexceptions = [\n{entries}\n]\n");
+    let good = "# Reviewed: data only.\n{ crate = \"a@=1.0.0\", allow = [\"X\"] },";
+    assert!(license_exception_problems(&config(good)).is_empty());
+    for bad in [
+        "{ crate = \"a@=1.0.0\", allow = [\"X\"] },",
+        "#\n{ crate = \"a@=1.0.0\", allow = [\"X\"] },",
+        "# Reviewed.\n{ crate = \"a\", allow = [\"X\"] },",
+        "# Reviewed.\n{ crate = \"a@1.0\", allow = [\"X\"] },",
+        "# Reviewed.\n{ crate = \"a@=1.0.0\", allow = [] },",
+        "# Reviewed.\n{ crate = \"a@=1.0.0\", allow = [\"X\"] }, { crate = \"b@=1.0.0\", allow = [\"X\"] },",
+    ] {
+        assert!(!license_exception_problems(&config(bad)).is_empty(), "{bad}");
+    }
+}
+
+fn license_exception_problems(text: &str) -> Vec<String> {
+    let config: toml::Value = toml::from_str(text).unwrap();
+    let entries = config["licenses"]["exceptions"].as_array().unwrap();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut problems = Vec::new();
+    for entry in entries {
+        let name = entry["crate"].as_str().unwrap_or_default();
+        if name
+            .split_once("@=")
+            .is_none_or(|(_, version)| version.split('.').count() < 3)
+        {
+            problems.push(format!("{name}: name one exact version, `crate@=x.y.z`"));
+        }
+        if entry["allow"].as_array().is_none_or(Vec::is_empty) {
+            problems.push(format!("{name}: name the accepted license"));
+        }
+        let reason = lines
+            .iter()
+            .position(|line| line.starts_with(&format!("{{ crate = \"{name}\"")))
+            .and_then(|index| lines[..index].last())
+            .and_then(|line| line.strip_prefix('#'));
+        if reason.is_none_or(|reason| reason.trim().is_empty()) {
+            problems.push(format!(
+                "{name}: give the reason in the comment line above it"
+            ));
+        }
+    }
+    problems
+}
