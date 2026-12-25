@@ -1843,6 +1843,7 @@ const SELECTION_SURFACES = [
 const SELECTION_FIRST_NUMBER = 4001;
 const SELECTION_ROW_COUNT = 500;
 const SELECTION_P95_BUDGET_MS = 50;
+const SECOND_REPLY_MS = 200;
 
 test.describe("SPEC #3170 immediate selection under delayed and reversed responses", () => {
   const errors = new WeakMap<object, string[]>();
@@ -1945,8 +1946,8 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
         ...surface,
         theme: testInfo.project.name.includes("light") ? "light" : "dark",
         // The first request (row A) is answered last; row B's reply overtakes
-        // it by 350 ms.
-        detailDelayPlan: [400, 50],
+        // it by 200 ms.
+        detailDelayPlan: [400, SECOND_REPLY_MS],
       });
 
       await page.goto(APP_URL);
@@ -1966,7 +1967,9 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       });
 
       expect(result.secondSettleMs).toBeGreaterThanOrEqual(0);
-      expect(result.secondSettleMs).toBeLessThan(SELECTION_P95_BUDGET_MS);
+      // Row B's preview must not wait for row B's reply. How fast it settles is
+      // the 30-sample p95 above; one click cannot measure that.
+      expect(result.secondSettleMs).toBeLessThan(SECOND_REPLY_MS);
       expect(result.finalIdentity).toBe(second);
       expect(result.finalSelected).toBe(second);
       expect(result.finalBodyHasSecond).toBe(true);
@@ -1974,7 +1977,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       expect(result.staleBodyFrames).toBe(0);
       expect(result.mismatchedFrames).toBe(0);
       // Both replies must have been delivered for the assertion above to mean
-      // anything: B at ~50 ms and A's stale answer at ~400 ms.
+      // anything: B at ~200 ms and A's stale answer at ~400 ms.
       expect(result.deliveredDetails).toBe(2);
     });
 
