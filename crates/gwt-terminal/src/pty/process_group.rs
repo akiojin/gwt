@@ -260,6 +260,16 @@ mod imp {
             self.detached = DetachedDescendants::default();
         }
 
+        /// Tell the group that its terminal is gone, so that a shell can save
+        /// its history. What detached itself is looked up first: once the shell
+        /// has ended, nothing links to it.
+        pub fn hang_up(&mut self) -> Result<(), String> {
+            let pgid = self.pgid.ok_or("PTY process group was not captured")?;
+            self.validate_root_identity()?;
+            self.detached.look(pgid.as_raw())?;
+            killpg(pgid, Signal::SIGHUP).map_err(|error| format!("killpg({pgid}, SIGHUP): {error}"))
+        }
+
         /// Signal every process in the group without waiting for reap.
         ///
         /// Idempotent: subsequent calls (including via `Drop`) become no-ops.
