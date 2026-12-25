@@ -1901,6 +1901,28 @@ impl PtyHandle {
         group_result
     }
 
+    /// Hang up on a shell and give it up to `grace` to save its history and
+    /// end by itself. Whatever is left is for [`Self::kill`]. Waits, so never
+    /// call it on an event loop. Windows has no such signal.
+    pub fn hang_up(&self, grace: Duration) {
+        #[cfg(unix)]
+        {
+            let sent = self.ensure_termination_armed().is_ok()
+                && self
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hang_up()
+                    .is_ok();
+            let started = Instant::now();
+            while sent && started.elapsed() < grace && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100).min(grace));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = grace;
+    }
+
     /// Record a teardown request before signalling the exact captured child.
     pub fn record_finalizer_stop(&self) {
         if matches!(self.child.try_wait(), Ok(None)) {
@@ -4343,6 +4365,41 @@ mod tests {
             !next_unsent_user_input(false, b"\x1b[1;1R"),
             "cursor-position replies are not composer content"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_can_save_its_history_before_it_is_ended() {
+        let _pty_guard = lock_pty_test();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (ready, saved) = (temp.path().join("ready"), temp.path().join("saved"));
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 60; done"
+                    .to_string(),
+                ready.display().to_string(),
+                saved.display().to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        handle.hang_up(Duration::from_secs(20));
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "history");
+        assert!(handle
+            .terminate_and_wait_for_tree(Duration::from_secs(20))
+            .expect("nothing is left"));
     }
 
     #[test]

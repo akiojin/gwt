@@ -14146,6 +14146,9 @@ fn keep_final_output(runtime: &WindowRuntime) {
     }
 }
 
+/// How long a closed shell may take to save its history.
+const SHELL_HANG_UP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn close_runtime_inner(
     id: &str,
     runtime: &mut WindowRuntime,
@@ -14188,12 +14191,14 @@ fn close_runtime_inner(
             cause.restore_policy(),
             matches!(cause, CloseCause::AccountSwitch),
         )
-    } else if !crate::session_finalizer::kill_and_reap(&runtime.pty, id)
-        .map_err(|e| e.to_string())?
-    {
-        Err("owned process tree did not exit".into())
     } else {
-        Ok(false)
+        // A shell keeps its history in memory until it ends by itself.
+        runtime.pty.hang_up(SHELL_HANG_UP_GRACE);
+        if crate::session_finalizer::kill_and_reap(&runtime.pty, id).map_err(|e| e.to_string())? {
+            Ok(false)
+        } else {
+            Err("owned process tree did not exit".into())
+        }
     };
     if let Some(handoff) = runtime.close_handoff.as_mut() {
         if runtime.pty.tree_exit_confirmed() {
