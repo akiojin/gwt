@@ -125,7 +125,7 @@ const PREVIEW_LINES = 3;
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle,
   summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
   issueQuestion = () => "", issueTitle = () => "", getIssuePanels = () => null, scheduleModel = null, onOpenIssue, onAnswer, onTalkToPm,
-  onOpenHistory = () => {}, onOpenAgents, onOpenShell, onLoadResults = null, onCopyOutput, onAttachFiles, onTerminalKey }) {
+  onOpenHistory = () => {}, onOpenAgents, onOpenShell, onCopyOutput, onAttachFiles, onTerminalKey }) {
   const element = document.createElement("section");
   element.className = "works-surface"; element.setAttribute("aria-label", "Monitor");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"></header>
@@ -155,8 +155,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   let fleetSpark;
   let view = "now", detailId = null, detailsOpen = false;
   let splitIds = null, splitNote = "";
-  let results = { rows: null, error: "", loading: false }, resultsRequest = 0;
-  const overviewIsland = mountIsland("works-overview", heading, { summaryModel, view, onView: setView, hasResults: Boolean(onLoadResults), onOpenShell });
+  const overviewIsland = mountIsland("works-overview", heading, { summaryModel, view, onView: setView, onOpenShell });
   const viewIsland = mountIsland("monitor-view", viewHost, { view });
   const navigation = { onBack: () => back(), onStep: stepWork, detailsHost: fullDetails,
     questionHost: full.querySelector(".works-full-question"), keysHost: full.querySelector(".works-full-keys") };
@@ -490,7 +489,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function updateOverview(activity) {
     const now = view === "now" && !selected;
     const picked = now && detailId && entries.get(detailId)?.work;
-    overviewIsland.update({ summaryModel, hasResults: Boolean(onLoadResults), onOpenIssues, rows, list, emptyHost, unavailable: activity.count === null,
+    overviewIsland.update({ summaryModel, onOpenIssues, rows, list, emptyHost, unavailable: activity.count === null,
       view, onView: setView, onOpenShell, holdsHost, detailHost, detail: picked ? detailProps(picked, telemetryFor(picked)) : null,
       panelsHost, panels: now ? panelProps() : null });
   }
@@ -600,29 +599,15 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       if (moved || rehost || before !== chosen.length) onLayout();
       return;
     }
-    viewIsland.update(view === "history" ? { view, history: historyAgents(), onOpenIssue, onOpenAgents }
-      : view === "results" ? { view, results, onReload: loadResults } : { view });
+    viewIsland.update(view === "history" ? { view, history: historyAgents(), onOpenIssue, onOpenAgents } : { view });
   }
   function setView(next) {
     if (view === next) return;
     if (view === "split") for (const entry of entries.values()) if (splitIds?.includes(entry.work.data.id)) park(entry);
     view = next; splitNote = ""; element.dataset.view = view;
     if (view === "history") onOpenHistory();
-    if (view === "results" && !results.loading) loadResults();
     updateOverview(renderedActivity); updateView(true);
     if (view !== "split") onLayout();
-  }
-  function loadResults() {
-    resultsRequest += 1;
-    const sent = onLoadResults(resultsRequest);
-    results = sent ? { ...results, error: "", loading: true } : { ...results, loading: false, error: "Not connected. Try again when the connection is back." };
-    if (view === "results") updateView();
-  }
-  function applyResults(event) {
-    if (event?.request_id !== resultsRequest) return false;
-    results = event.error ? { ...results, loading: false, error: event.error } : { rows: event.rows || [], error: "", loading: false };
-    if (view === "results") updateView();
-    return true;
   }
   function render(rehost) {
     if (disposed) return;
@@ -706,7 +691,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       updateOverview(renderedActivity);
     }),
   ];
-  return { element, prepareWorkspaceReconciliation, applyResults,
+  return { element, prepareWorkspaceReconciliation,
     nativeIdentity: (id, root) => { const entry = entries.get(id); return entry && entry.terminal === root ? targetFor(entry.work) : null; },
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false),

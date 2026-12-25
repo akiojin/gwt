@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
 // The Tasks tab of a project (issue-window-sole-work-surface FR-057 to FR-062):
@@ -16,6 +17,7 @@ const COPY = {
   add: "Task",
   views: "Other views",
   split: "Terminals side by side",
+  results: "Results",
   terminal: "Open a terminal",
   reload: "Read from GitHub again",
   back: "Tasks",
@@ -104,6 +106,7 @@ function ViewsMenu({ capacity, reloaded, reloading, actions }) {
       {open ? (
         <div className="task-menu" role="menu" aria-label={COPY.views}>
           <button type="button" role="menuitem" data-issue-view="split" onClick={choose(() => actions.setView("split"))}>{COPY.split}</button>
+          <button type="button" role="menuitem" data-issue-view="results" onClick={choose(() => actions.setView("results"))}>{COPY.results}</button>
           {actions.openShell ? <button type="button" role="menuitem" data-action="open-shell" onClick={choose(actions.openShell)}>{COPY.terminal}</button> : null}
           {capacity && !capacity.attention ? <CapacityButton role="menuitem" capacity={capacity} onOpen={choose(actions.openCapacity)} /> : null}
           <button type="button" role="menuitem" data-action="refresh-knowledge" disabled={reloading} onClick={choose(actions.reload)}>
@@ -203,7 +206,7 @@ function List({ view, selected, actions }) {
         <div className="task-filters" role="group" aria-label={COPY.filters}>
           {view.filters.map(filter => (
             <button key={filter.key} type="button" className="task-chip" data-issue-list-filter={filter.key} aria-pressed={filter.current}
-              onClick={() => actions.setFilter(filter.key)}>{filter.label} <span>{filter.count}</span></button>
+              onClick={() => actions.setFilter(filter.key)}>{filter.label}{filter.count === null ? null : <> <span>{filter.count}</span></>}</button>
           ))}
         </div>
         <span className="task-bar__actions">
@@ -234,6 +237,8 @@ function List({ view, selected, actions }) {
           </div>
         </div>
       ) : null}
+      {view.finished ? <FinishedTasks view={view.finished} selected={selected} onOpen={actions.open}
+        onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
       {view.sections.map(section => <Section key={section.id} section={section} selected={selected} actions={actions} />)}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
         <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>What is sent</button></p> : null}
@@ -242,12 +247,13 @@ function List({ view, selected, actions }) {
 }
 
 export function TasksScreen({ view, selected, actions }) {
-  if (!view.split) return <List view={view} selected={selected} actions={actions} />;
-  return (
+  if (!view.split && !view.results) return <List view={view} selected={selected} actions={actions} />;
+  const head = (
     <div className="task-subhead">
       <button type="button" className="wizard-button is-compact" data-issue-view="list" onClick={() => actions.setView("list")}>← {COPY.back}</button>
-      <h2>{COPY.split}</h2>
-      {view.splitEmpty ? <p className="task-note">{view.splitEmpty}</p> : null}
+      <h2>{view.split ? COPY.split : COPY.results}</h2>
+      {view.split && view.splitEmpty ? <p className="task-note">{view.splitEmpty}</p> : null}
     </div>
   );
+  return view.split ? head : <>{head}<WorkResults view={view.results} onReload={actions.loadFinished} /></>;
 }

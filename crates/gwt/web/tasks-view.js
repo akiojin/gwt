@@ -19,6 +19,8 @@ const FILTERS = [
   { key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] },
   { key: "waiting", label: "Queued", groups: ["queued"] },
   { key: "unqueued", label: "Not queued", groups: ["backlog"], optional: true },
+  // Read from the records when it is chosen, so it has no count.
+  { key: "finished", label: "Finished", groups: null },
 ];
 
 const NO_THEME = "none";
@@ -86,9 +88,13 @@ export function tasksView({ tasks, themes = [], filter = "open", query = "", pic
   folds = {}, shown = {}, closed = 0, ready = true, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
   const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
-  const count = key => listed.filter(task => FILTERS.find(item => item.key === key).groups.includes(task.group)).length;
+  const count = key => {
+    const { groups } = FILTERS.find(item => item.key === key);
+    return groups && listed.filter(task => groups.includes(task.group)).length;
+  };
   const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
     .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
+  if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
   const text = query.trim();
   const inFilter = listed.filter(task => FILTERS.find(item => item.key === filter).groups.includes(task.group));
   // A search and one state are each one list, where rows can be selected.

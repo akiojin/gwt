@@ -840,6 +840,11 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// The tasks of this project that finished and how work ended, for the
+    /// Tasks screen (issue-window-sole-work-surface FR-063, FR-064).
+    LoadFinishedWork {
+        request_id: u64,
+    },
     /// SPEC #7007: the Branches screen reads the project's repository. Cleaning
     /// up goes through [`FrontendEvent::RunBranchCleanup`].
     Repository {
@@ -3742,6 +3747,15 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
+    /// why nothing could be read.
+    FinishedWork {
+        request_id: u64,
+        #[serde(flatten)]
+        work: Box<crate::work_results::FinishedWork>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped replies to [`FrontendEvent::Repository`].
     Repository {
         request_id: u64,
@@ -4688,6 +4702,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "finished_work",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "theme_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5503,6 +5522,7 @@ impl BackendEvent {
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
             BackendEvent::Specs { .. } => "specs",

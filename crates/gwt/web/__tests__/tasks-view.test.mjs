@@ -17,7 +17,7 @@ test("tasks stand under their theme, and the theme with the most urgent task com
   assert.deepEqual(sections.map(section => [section.title, numbers(section.rows), section.folded]),
     [["Theme 20", [3], false], ["Theme 10", [2, 1], false], ["Theme 30", [], true], ["No theme", [4], false]],
     "a theme's own issue is no task, a finished theme is folded, and tasks without a theme come last");
-  assert.deepEqual(filters.map(({ label, count }) => [label, count]), [["All", 4], ["Active", 2], ["Queued", 1], ["Not queued", 1]]);
+  assert.deepEqual(filters.map(({ label, count }) => [label, count]), [["All", 4], ["Active", 2], ["Queued", 1], ["Not queued", 1], ["Finished", null]]);
 });
 
 test("a section shows everything that moves and four that wait", () => {

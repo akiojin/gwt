@@ -28,24 +28,23 @@ function Counts({ summary }) {
   );
 }
 
-const VIEWS = [["now", "Now"], ["split", "Side by side"], ["history", "Agent history"], ["results", "Results"]];
+const VIEWS = [["now", "Now"], ["split", "Side by side"], ["history", "Agent history"]];
 
-// Results stay out of the switch until the host can read them (AC-127).
-function ViewSwitch({ view, onView, hasResults }) {
+function ViewSwitch({ view, onView }) {
   return (
     <div className="works-views" role="group" aria-label="Monitor view">
-      {VIEWS.filter(([id]) => id !== "results" || hasResults).map(([id, label]) => (
+      {VIEWS.map(([id, label]) => (
         <button key={id} type="button" data-view={id} aria-pressed={view === id} onClick={() => onView(id)}>{label}</button>
       ))}
     </div>
   );
 }
 
-function OverviewHeading({ summary, view = "now", onView = () => {}, hasResults = false, onOpenShell }) {
+function OverviewHeading({ summary, view = "now", onView = () => {}, onOpenShell }) {
   return (
     <>
       <h2>Monitor</h2>
-      <ViewSwitch view={view} onView={onView} hasResults={hasResults} />
+      <ViewSwitch view={view} onView={onView} />
       {onOpenShell && <button type="button" className="wizard-button is-compact works-shell" data-action="open-shell"
         title="Open a terminal in this project without an agent" onClick={onOpenShell}>Open a shell</button>}
       <Counts summary={summary} />
@@ -285,7 +284,7 @@ function Rows({ rows }) {
 }
 
 export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, onOpenIssues,
-  view, onView, hasResults, onOpenShell, holdsHost, detail, detailHost, panels, panelsHost }) {
+  view, onView, onOpenShell, holdsHost, detail, detailHost, panels, panelsHost }) {
   const emptyNote = (
     <p className="works-empty" hidden={rows.length > 0}>
       {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
@@ -294,7 +293,7 @@ export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavai
       ) : null}
     </p>
   );
-  const heading = { view, onView, hasResults, onOpenShell };
+  const heading = { view, onView, onOpenShell };
   return (
     <>
       {summaryModel

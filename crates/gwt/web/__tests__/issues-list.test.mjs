@@ -74,7 +74,7 @@ test("AC-040: the filters count what they show, and closed issues are not in the
   t.after(page.close);
   page.show([issue(1, "launch_failed"), issue(2), issue(3, null, { state: "closed" }), issue(4, "released")]);
   const labels = [...page.body.querySelectorAll("[data-issue-list-filter]")].map(node => node.textContent);
-  assert.deepEqual(labels, ["All 3", "Active 1", "Queued 0", "Not queued 1"]);
+  assert.deepEqual(labels, ["All 3", "Active 1", "Queued 0", "Not queued 1", "Finished"]);
   assert.equal(page.filter("open").getAttribute("aria-pressed"), "true");
   assert.deepEqual(page.rows()[1], [4, "Done"], "work that landed on an issue GitHub still has open stays reachable");
   page.filter("active").click();

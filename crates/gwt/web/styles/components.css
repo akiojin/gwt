@@ -1220,6 +1220,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   cursor: pointer;
 }
 
+/* A day of finished tasks has nothing to fold. */
+.task-section__head > h2 { flex: 1 1 auto; min-height: 38px; padding: 0 var(--space-3); font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 38px; }
 .task-section__fold h2 { min-width: 0; font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .tasks-screen :is(.task-section__fold, .knowledge-row-select, .task-more):focus-visible { outline-offset: -2px; }
 

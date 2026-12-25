@@ -775,7 +775,7 @@ test.describe("Issue Bridge load recovery", () => {
     await page.goto(APP_URL);
 
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
-    await expect(page.locator(".surface-knowledge [data-issue-list-filter]")).toHaveText(["All 4", "Active 1", "Queued 2", "Not queued 1"]);
+    await expect(page.locator(".surface-knowledge [data-issue-list-filter]")).toHaveText(["All 4", "Active 1", "Queued 2", "Not queued 1", "Finished"]);
     await expect(page.locator(".surface-knowledge .tasks-screen")).not.toContainText("Closed issue hidden by default");
   });
 
