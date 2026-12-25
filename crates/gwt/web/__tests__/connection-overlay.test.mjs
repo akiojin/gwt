@@ -166,3 +166,17 @@ test("discarded input is reported immediately and again after reconnect, indepen
   overlay.setConnected(true);
   assert.deepEqual(notices, [false, true], "a later outage without input adds no reminder");
 });
+
+test("the overlay leaves the chat alone, which tells of the outage itself", () => {
+  const { document } = createFixture();
+  const timers = createFakeTimers();
+  const overlay = createConnectionOverlay({ document, ...timers });
+  overlay.setQuiet(true);
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.equal(document.querySelector(".connection-overlay"), null);
+  overlay.setQuiet(false);
+  assert.ok(document.querySelector(".connection-overlay"), "another screen still sends what is pressed");
+  overlay.setConnected(true);
+  assert.equal(document.querySelector(".connection-overlay"), null);
+});

@@ -11,21 +11,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
+import { openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-async function importSurfaceModule() {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8")
-    .replace(
-      'from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-    )
-    .replace(
-      'from "./launch-pending-controller.js"',
-      'from "data:text/javascript,export function createLaunchOperationId(){return%20%22t%22}"',
-    );
-  return import(`data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`);
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function entry(number, monitorState, extra = {}) {
   return {
@@ -52,6 +42,8 @@ async function makeFixture(options = {}) {
   const sent = [];
   const reported = [];
   const resolved = [];
+  const opened = [];
+  const windowMap = new Map([[windowData.id, body]]);
   const surface = mod.createKnowledgeKanbanSurface({
     scheduleFrame: run => { run(); return () => {}; },
     send: (message) => sent.push(message),
@@ -70,7 +62,7 @@ async function makeFixture(options = {}) {
       node.textContent = section?.body || "";
       return node;
     },
-    windowMap: new Map([[windowData.id, body]]),
+    windowMap,
     workspaceWindowById: (id) => (id === windowData.id ? windowData : null),
     getWorkspaceWindows: () => [windowData, ...(options.windows || [])],
     pendingIndexOpenTargetsByPreset: new Map(),
@@ -82,11 +74,13 @@ async function makeFixture(options = {}) {
     launchPending: {},
     reportSurfaceError: (error) => reported.push(error),
     resolveSurfaceError: (key) => resolved.push(key),
+    openSurfaceNotice: (key) => { opened.push(key); return true; },
+    projectAutonomy: () => ({ autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } }),
     ...options.surface,
   });
   surface.mountKnowledgeWindow(windowData, body);
   const state = surface.knowledgeBridgeStateMap.get("win-1");
-  return { body, document, mod, sent, surface, state, reported, resolved };
+  return { body, document, mod, sent, surface, state, reported, resolved, opened, windowMap };
 }
 
 const STATUS = {
@@ -99,70 +93,32 @@ const STATUS = {
   launch_profile_summary: "codex / gpt-5 / high",
 };
 
+// The key of the failure the "Details" button on the run bar opens, or "".
+function failureShown({ body, opened }) {
+  const button = body.querySelector('[data-action="monitor-diagnostics"]');
+  button?.click();
+  return button ? opened.at(-1) : "";
+}
+
 // --- T-032 / AC-23 ---------------------------------------------------------
 
-test("AC-23: the toolbar is two bands and no summary/settings/quick/error/status rows exist", async (t) => {
+test("AC-23: the switch, the search and the filters stand above the tasks and nothing else does", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const root = body.querySelector(".issue-bridge-root");
-  const bands = [...root.children].filter(
-    (node) =>
-      node.classList.contains("workspace-toolbar") ||
-      node.classList.contains("knowledge-monitor-bar"),
-  );
-  assert.equal(bands.length, 2, "exactly the Issue band and the Issues band");
-  for (const gone of [
-    ".knowledge-monitor-panel",
-    ".knowledge-monitor-summary",
-    ".knowledge-monitor-settings-copy",
-    ".knowledge-monitor-effective-copy",
-    ".knowledge-monitor-quick",
-    ".knowledge-monitor-quick-title",
-    ".knowledge-monitor-blackout",
-    ".knowledge-monitor-error",
-    ".knowledge-status",
-  ]) {
-    assert.equal(body.querySelector(gone), null, `${gone} is not in the DOM`);
-  }
-  const toolbar = root.querySelector(".workspace-toolbar");
-  assert.ok(toolbar.querySelector('[data-action="issue-new"]'), "+ New sits in band 1");
-  assert.ok(toolbar.querySelector('[data-action="refresh-knowledge"]'), "↻ sits in band 1");
-});
-
-test("AC-23: the Issues bar carries only its frequent controls", async (t) => {
-  const { body, surface } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const bar = body.querySelector(".knowledge-monitor-bar");
-  const details = bar.querySelector('[data-action="monitor-diagnostics"]');
-
-  assert.equal(bar.querySelector(".knowledge-monitor-status"), null, "the numbers are in the bottom strip and Monitor");
-  // Issue #7728 AC-2: no Start/Stop here; monitoring follows the project stop/start.
-  assert.equal(bar.querySelector('[data-action="monitor-toggle"]'), null);
-  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
-
   surface.applyIssueMonitorStatus(STATUS);
-  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Assigning");
-  assert.ok(bar.querySelector('[data-action="monitor-autonomous"][role="switch"]'));
-  for (const selector of [".knowledge-monitor-max-active", '[data-action="monitor-auto-apply"]', ".knowledge-monitor-labels", ".knowledge-monitor-pool"]) {
-    assert.equal(body.querySelector(selector), null, `${selector} belongs to Settings`);
-  }
-
-  surface.applyIssueMonitorStatus({
-    ...STATUS,
-    quota_hold: { provider: "codex", reset_at: "2026-09-04T09:30:00Z" },
-  });
-  assert.equal(details.hidden, true, "a hold is no failure");
-
-  surface.applyIssueMonitorStatus({ ...STATUS, enabled: false, state: "disabled" });
-  assert.equal(details.hidden, true);
-  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
+  const screen = body.querySelector(".tasks-screen");
+  assert.ok(screen.children[0].matches(".task-run") && screen.children[1].matches(".task-bar"));
+  for (const gone of [
+    ".knowledge-monitor-bar", ".knowledge-status", ".workspace-toolbar", ".knowledge-monitor-max-active",
+    '[data-action="monitor-toggle"]', '[data-action="monitor-auto-apply"]', '[data-action="monitor-autonomous"]',
+  ]) assert.ok(!body.querySelector(gone), `${gone} is not on the screen`);
+  assert.ok(screen.querySelector('.task-bar [data-action="issue-new"]'));
 });
 
 test("AC-23: labelled settings holds the settings copy and the held fallback in its tooltip", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const gear = body.querySelector('.knowledge-monitor-bar [data-action="monitor-settings"]');
-  assert.equal(gear.textContent, "⚙ Issues settings");
+  const gear = body.querySelector('[data-action="monitor-settings"]');
 
   surface.applyIssueMonitorStatus({
     ...STATUS,
@@ -179,29 +135,25 @@ test("AC-23: labelled settings holds the settings copy and the held fallback in 
   assert.equal(gear.title, "Agent settings Saved: codex / gpt-5 / high");
 });
 
-test("AC-23: ↻ carries the cached count and the refreshed time in its tooltip", async (t) => {
+test("AC-23: reading from GitHub again says when it was last read", async (t) => {
   const { body, sent, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const load = sent.find((message) => message.kind === "load_knowledge_bridge");
-  surface.applyKnowledgeReceiveEvent({
-    kind: "knowledge_entries",
-    id: "win-1",
-    knowledge_kind: "issue",
-    request_id: load.request_id,
-    entries: [entry(1, "queued", { queue_position: 1 }), entry(2, null)],
-    selected_number: null,
-    empty_message: "",
-    refresh_enabled: true,
-  });
-  const refresh = body.querySelector('[data-action="refresh-knowledge"]');
-  assert.match(refresh.title, /2 cached/);
-  assert.match(refresh.title, /Refreshed \d{2}:\d{2}/);
+  const loads = () => sent.filter((message) => message.kind === "load_knowledge_bridge");
+  surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
+    request_id: loads()[0].request_id, entries: [entry(1, "queued", { queue_position: 1 }), entry(2, null)],
+    selected_number: null, empty_message: "", refresh_enabled: true });
+  let label;
+  body.addEventListener("click", ({ target }) => { label = target.closest('[data-action="refresh-knowledge"]')?.textContent ?? label; }, true);
+  await openTasksMenu(body, '[data-action="refresh-knowledge"]');
+  assert.match(label, /^Read from GitHub againLast read \d{2}:\d{2}/);
+  assert.equal(loads().length, 2);
+  assert.equal(loads()[1].refresh, true);
 });
 
 test("Issue #5321: only a current failure is offered; waiting and stopped history are not", async (t) => {
-  const { body, surface, reported } = await makeFixture();
+  const page = await makeFixture();
+  const { surface, reported } = page;
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const details = body.querySelector('[data-action="monitor-diagnostics"]');
   for (const [status, key] of [
     [{ enabled: false, state: "disabled", last_error: "old error", agent_blackout: "old blackout" }, ""],
     [{ state: "idle", active_count: 0, queue_len: 0, last_error: "old error" }, ""],
@@ -211,8 +163,7 @@ test("Issue #5321: only a current failure is offered; waiting and stopped histor
     [{ state: "error", last_error: "scan failed" }, monitorDiagnostic({ message: "scan failed" }).key],
   ]) {
     surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
-    assert.equal(details.dataset.notificationKey, key);
-    assert.equal(details.hidden, !key);
+    assert.equal(failureShown(page), key);
   }
   assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
@@ -284,20 +235,19 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
 // --- T-034 / AC-24 ---------------------------------------------------------
 
 test("AC-24: a monitor error offers its center item without adding a row", async (t) => {
-  const { body, surface, reported } = await makeFixture();
+  const page = await makeFixture();
+  const { body, surface, reported } = page;
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const root = body.querySelector(".issue-bridge-root");
+  const root = body.querySelector(".tasks-screen");
   const childCount = root.childElementCount;
-  const details = body.querySelector('[data-action="monitor-diagnostics"]');
 
   surface.applyIssueMonitorStatus({
     ...STATUS,
     state: "error",
     last_error: "issue #3785: scan failed\nstack line",
   });
-  assert.equal(details.hidden, false);
-  assert.equal(details.dataset.notificationKey, monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
-  assert.equal(root.childElementCount, childCount, "no row is added to the toolbar");
+  assert.equal(failureShown(page), monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
+  assert.equal(root.childElementCount, childCount, "no row is added to the screen");
   assert.deepEqual(reported.at(-1), {
     key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
     title: "Issues",
@@ -307,14 +257,13 @@ test("AC-24: a monitor error offers its center item without adding a row", async
 });
 
 test("AC-24: a fleet outage is announced through the button and the center, not a banner row", async (t) => {
-  const { body, surface, reported, resolved } = await makeFixture();
+  const page = await makeFixture();
+  const { surface, reported, resolved } = page;
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const details = body.querySelector('[data-action="monitor-diagnostics"]');
   const outage = "No implementation agent has been running for 1800s while 9 issue(s) were runnable";
 
   surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: outage });
-  assert.equal(details.hidden, false);
-  assert.equal(details.dataset.notificationKey, "issue-monitor:agent_blackout");
+  assert.equal(failureShown(page), "issue-monitor:agent_blackout");
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
@@ -323,7 +272,7 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
   });
 
   surface.applyIssueMonitorStatus(STATUS);
-  assert.equal(details.hidden, true);
+  assert.equal(failureShown(page), "");
   assert.ok(resolved.includes("issue-monitor:agent_blackout"));
 });
 
@@ -469,7 +418,7 @@ test("AC-25: issueDetailActionModel gives each state its FR-023 action set", asy
   }
 });
 
-test("AC-25: the detail pane renders in FR-023 order with the row's badge vocabulary", async (t) => {
+test("AC-25: the detail pane renders in FR-023 order ", async (t) => {
   const { body, sent, surface, state } = await makeFixture({
     surface: {
       getActiveWorkProjection: () => ({
@@ -527,8 +476,7 @@ test("AC-25: the detail pane renders in FR-023 order with the row's badge vocabu
   assert.match(order[0].textContent, /#11/);
   assert.match(order[0].textContent, /work\/issue-11/);
   const pill = order[2].querySelector(".knowledge-row-badge");
-  const row = body.querySelector('.knowledge-row[data-issue-number="11"] .knowledge-row-badge');
-  assert.equal(pill.textContent, row.textContent, "same vocabulary as the row badge");
+  assert.equal(pill.textContent, "Queued");
   assert.match(order[2].textContent, /PR #9/);
 
   const actionIds = [...order[3].querySelectorAll(":scope > [data-action]")].map(
@@ -544,8 +492,8 @@ test("AC-25: the detail pane renders in FR-023 order with the row's badge vocabu
 
   const sections = [...pane.querySelectorAll(".issue-detail-body details.knowledge-section")];
   assert.equal(sections.length, 2);
-  assert.equal(sections[0].open, true, "the summary section is expanded");
-  assert.equal(sections[1].open, false, "other sections are folded to their heading");
+  assert.equal(sections[0].hasAttribute("open"), true, "the summary section is expanded");
+  assert.equal(sections[1].hasAttribute("open"), false, "other sections are folded to their heading");
 
   order[3].querySelector('[data-action="move-to-top"]').click();
   assert.deepEqual(sent.at(-1), {
@@ -560,7 +508,6 @@ test("Issue #5321: the default board has no open preview", async (t) => {
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   assert.equal(body.querySelector(".issue-bridge-root").dataset.previewHidden, "true");
   assert.equal(body.querySelector(".knowledge-detail-pane").hidden, true);
-  assert.equal(body.querySelector('[data-action="toggle-issue-preview"]').hidden, true);
 });
 
 // --- AC-28: tokens only ----------------------------------------------------
@@ -576,19 +523,11 @@ test("AC-28: the Phase 5 CSS uses Operator tokens only", () => {
   assert.doesNotMatch(block, /\bposition:\s*fixed/, "no private overlay shell");
 });
 
-test("Issue #5284: capacity uses a linked badge and Operator tokens without an overlay", async (t) => {
-  const { body, surface } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const badge = body.querySelector(".knowledge-monitor-capacity-badge");
-  assert.equal(badge?.tagName, "BUTTON");
-  assert.equal(badge.getAttribute("aria-haspopup"), "dialog");
-  assert.equal(body.querySelector(".knowledge-monitor-capacity"), null);
-  assert.equal(body.querySelector(".knowledge-monitor-capacity-warning"), null);
+test("Issue #5284: linked notices use Operator tokens without an overlay", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  const block = css.split("/* Issue #5284: linked status only; diagnostics live in notifications. */")[1]?.split(".issue-new-body")[0];
-  assert.ok(block, "linked capacity styles are present");
+  const block = css.split("/* Issue #5284: linked status only; diagnostics live in notifications. */")[1]?.split("/* /Issue #5284 */")[0];
+  assert.ok(block, "linked notice styles are present");
   assert.match(block, /white-space:\s*nowrap/);
-  assert.match(block, /var\(--color-state-needs-input\)/);
   assert.doesNotMatch(block, /#[\da-f]{3,8}\b|\brgba?\(|\bposition:\s*(?:fixed|absolute)/i);
 });
 
@@ -721,34 +660,31 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
     Object.assign(e, extra);
     target.dispatchEvent(e);
   };
-  const autonomous = root.querySelector('[data-action="monitor-autonomous"]');
+  const close = root.querySelector('[data-action="close-issue-preview"]');
   const before = sent.length;
-  event(autonomous, "focusin");
-  const popup = document.getElementById(autonomous.getAttribute("aria-describedby"));
+  event(close, "focusin");
+  const popup = document.getElementById(close.getAttribute("aria-describedby"));
   assert.ok(popup, "focused control is associated with its visible explanation");
   assert.equal(popup.getAttribute("role"), "tooltip");
   assert.ok(popup.classList.contains("op-runtime-health-detail"), "reuse the existing popover shell");
   assert.equal(popup.hidden, false);
-  assert.match(popup.textContent, /without waiting for human approval/i);
-  event(autonomous, "mouseover");
-  event(autonomous, "keydown", { key: "Escape" });
-  assert.equal(popup.hidden, true, "Escape dismisses without changing focus or settings");
-  event(autonomous, "mouseout");
-  assert.equal(popup.hidden, true, "pointer departure must not reopen an Escape-dismissed explanation");
-  event(autonomous, "focusout");
-  let heading = root.querySelector('[data-queue-column="queued"] .issue-queue-heading');
-  assert.equal(heading.getAttribute("tabindex"), "0", "static headings are keyboard reachable");
+  assert.match(popup.textContent, /return to the list/i);
+  event(close, "focusout");
+  const state11 = () => root.querySelector(".issue-detail-status .knowledge-row-badge");
+  let heading = state11();
+  assert.equal(heading.getAttribute("tabindex"), "0", "a static state is keyboard reachable");
   event(heading, "mouseover");
   assert.equal(popup.hidden, false);
-  assert.match(popup.textContent, /launch order/i);
+  assert.match(popup.textContent, /queued for the monitor to launch/i);
   event(document, "scroll");
   assert.equal(popup.hidden, false, "scrolling the anchor into view keeps its explanation readable");
   event(heading, "mouseout", { relatedTarget: popup });
   assert.equal(popup.hidden, false, "the explanation stays visible while reading it");
   surface.applyIssueMonitorStatus(STATUS);
   assert.equal(popup.hidden, false, "a monitor redraw keeps a hovered explanation readable");
-  heading = root.querySelector('[data-queue-column="queued"] .issue-queue-heading');
-  assert.equal(heading.getAttribute("aria-describedby"), popup.id, "the redrawn heading owns the visible explanation");
+  surface.renderKnowledgeBridge("win-1");
+  heading = state11();
+  assert.equal(heading.getAttribute("aria-describedby"), popup.id, "the redrawn state owns the visible explanation");
   const at = bottom => { heading.getBoundingClientRect = () => ({ left: 20, right: 220, top: bottom - 30, bottom, width: 200, height: 30 }); };
   at(130);
   event(heading, "mouseover");
@@ -759,35 +695,20 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(popup.style.top, "129px", "an explanation stays under the pointer that reads it");
   event(popup, "mouseleave");
   event(heading, "mouseover");
-  assert.equal(popup.style.top, "167px", "it follows the heading again afterwards");
+  assert.equal(popup.style.top, "167px", "it follows the state again afterwards");
   event(heading, "mouseout");
   event(popup, "mouseleave");
   assert.equal(popup.hidden, true);
   event(heading, "focusin");
-  assert.match(popup.textContent, /launch order/i, "focus exposes the same explanation as hover");
+  assert.match(popup.textContent, /queued for the monitor to launch/i, "focus exposes the same explanation as hover");
   assert.equal(sent.length, before, "reading explanations sends no control messages");
-  for (const selector of [
-    '[data-action="monitor-settings"]', '[data-role="monitor-state"]',
-    '[data-action="close-issue-preview"]', '.issue-detail-provenance',
-  ]) {
-    assert.ok(root.querySelector(selector)?.getAttribute("aria-description"), `${selector} has an accessible explanation`);
-  }
-  const select = root.querySelector('.knowledge-row[data-issue-number="11"] .knowledge-row-select');
-  assert.match(select.getAttribute("aria-description"), /earlier version of gwt/i);
-  assert.equal(select.querySelectorAll('[tabindex="0"]').length, 0, "no extra tab stops inside a button");
+  assert.match(root.querySelector(".issue-detail-provenance").getAttribute("aria-description"), /earlier version of gwt/i);
   event(heading, "focusout");
   event(heading, "mouseover");
   event(document, "keydown", { key: "Escape" });
   assert.equal(popup.hidden, true, "Escape also dismisses a hovered explanation when focus is outside the window");
   event(document, "scroll");
   assert.equal(popup.hidden, true, "scrolling cannot reopen a dismissed explanation");
-  const selectBadge = select.querySelector(".knowledge-row-badge");
-  event(selectBadge, "mouseover");
-  event(selectBadge, "mouseout", { relatedTarget: select });
-  assert.equal(popup.hidden, false, "moving from a badge through its card keeps the explanation readable");
-  event(select, "mouseout", { relatedTarget: popup });
-  assert.equal(popup.hidden, false, "card explanation is reachable beyond the card's actions");
-  event(popup, "mouseleave");
   event(heading, "mouseover");
   event(heading, "pointerdown");
   assert.equal(popup.hidden, true, "beginning a pointer action dismisses the explanation");
@@ -828,10 +749,10 @@ test("T-7a: known monitor, agent and Work states explain their meaning", async (
   });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   state.entries = [entry(11, "not_ready"), entry(12, null), entry(13, null, { related_work_refs: [{ id: "work-13" }] })];
-  surface.renderKnowledgeBridge("win-1");
   for (const [number, meaning] of [[11, /launch requirements/i], [12, /agent is working/i], [13, /work is paused/i]]) {
-    const select = body.querySelector(`.knowledge-row[data-issue-number="${number}"] .knowledge-row-select`);
-    assert.match(select.getAttribute("aria-description"), meaning);
+    selectDetail(state, number);
+    surface.renderKnowledgeBridge("win-1");
+    assert.match(body.querySelector(".issue-detail-status .knowledge-row-badge").getAttribute("aria-description"), meaning);
   }
   state.selectedNumber = 12;
   state.previewHidden = false;
@@ -848,14 +769,20 @@ test("T-7a: known monitor, agent and Work states explain their meaning", async (
 });
 
 test("T-7a: two Issue windows keep independent explanation identities and cleanup", async (t) => {
-  const { body, document, surface } = await makeFixture();
+  const { body, document, surface, windowMap } = await makeFixture();
   const second = document.createElement("div");
   document.body.appendChild(second);
+  windowMap.set("win-2", second);
   surface.mountKnowledgeWindow({ id: "win-2", preset: "issue" }, second);
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); surface.clearKnowledgeBridgeState("win-2"); });
   const focus = target => target.dispatchEvent(new window.Event("focusin", { bubbles: true }));
-  const firstControl = body.querySelector('[data-action="monitor-autonomous"]');
-  const secondControl = second.querySelector('[data-role="monitor-state"]');
+  for (const id of ["win-1", "win-2"]) {
+    const state = surface.knowledgeBridgeStateMap.get(id);
+    state.entries = [entry(11, "queued")];
+    selectDetail(state, 11);
+    surface.renderKnowledgeBridge(id);
+  }
+  const [firstControl, secondControl] = [body, second].map(root => root.querySelector('[data-action="close-issue-preview"]'));
   focus(firstControl);
   focus(secondControl);
   const firstId = firstControl.getAttribute("aria-describedby");
@@ -864,10 +791,10 @@ test("T-7a: two Issue windows keep independent explanation identities and cleanu
   assert.notEqual(firstId, secondId);
   surface.clearKnowledgeBridgeState("win-1");
   assert.equal(document.getElementById(firstId), null);
-  assert.match(document.getElementById(secondId)?.textContent, /queued issues/i);
+  assert.match(document.getElementById(secondId)?.textContent, /return to the list/i);
 });
 
-test("T-7b.2a: tier chips show only reported minimums and agent failures with attempt history", async (t) => {
+test("T-7b.2a: a task's page shows only reported minimums and agent failures with attempt history", async (t) => {
   const { body, surface, state } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   state.entries = [entry(11, "queued"), entry(12, "queued"), entry(13, "queued")];
@@ -877,23 +804,19 @@ test("T-7b.2a: tier chips show only reported minimums and agent failures with at
     { issue_number: 12, history_floor: 2, minimum_tier_override: 1, agent_failures: 9, next_minimum_tier: 2 },
     { issue_number: 13, recorded_landing_tier: 0, history_floor: 1, agent_failures: 1 },
   ] });
-  const chips = number => [...body.querySelectorAll(`[data-issue-number="${number}"] [data-kind="tier"]`)];
-  assert.deepEqual(chips(11).map(node => node.textContent), ["Min tier 0", "2 agent failures"]);
-  assert.match(chips(11)[1].getAttribute("aria-description"), /Failures do not increase reasoning effort/);
-  assert.deepEqual(chips(12), [], "override and counters alone do not prove launch-attempt history");
+  const chips = number => {
+    selectDetail(state, number);
+    surface.renderKnowledgeBridge("win-1");
+    return [...body.querySelectorAll(".issue-detail-tier .knowledge-monitor-chip")];
+  };
+  const [minimum, failures] = chips(11);
+  assert.deepEqual([minimum.textContent, failures.textContent], ["Min tier 0", "2 agent failures"]);
+  assert.match(minimum.getAttribute("aria-description"), /zero-based.*not a profile lock.*availability.*higher/i);
+  assert.match(failures.getAttribute("aria-description"), /Failures do not increase reasoning effort/);
+  assert.equal(chips(12).length, 0, "override and counters alone do not prove launch-attempt history");
   assert.deepEqual(chips(13).map(node => node.textContent), ["1 agent failure"], "no invented next tier or Fixed from history floor");
-  for (const chip of [...chips(11), ...chips(13)]) {
-    assert.ok(chip.classList.contains("knowledge-monitor-chip"), "reuse the Operator chip primitive");
-    assert.equal(chip.hasAttribute("tabindex"), false, "no nested tab stop inside the row button");
-    assert.ok(chip.getAttribute("aria-description"));
-  }
-  const select = body.querySelector('[data-issue-number="11"] .knowledge-row-select');
-  assert.match(select.getAttribute("aria-description"), /zero-based/);
-  assert.match(select.getAttribute("aria-description"), /minimum.*not.*lock/i);
-  assert.match(select.getAttribute("aria-description"), /availability.*higher/i);
-  assert.doesNotMatch(select.getAttribute("aria-description"), /currently running|successfully started/i);
   surface.applyIssueMonitorStatus({ ...STATUS });
-  assert.equal(body.querySelectorAll('[data-kind="tier"]').length, 0, "omitted facts clear stale chips");
+  assert.ok(!body.querySelector(".issue-detail-tier"), "omitted facts clear stale chips");
 });
 
 test("Issue #4499: next tier and per-Issue raise use confirmed selection and CAS without inventing history", async (t) => {
@@ -910,8 +833,6 @@ test("Issue #4499: next tier and per-Issue raise use confirmed selection and CAS
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
   const report = value => surface.applyIssueMonitorStatus({ ...STATUS, tier_config_token: "observed-config", tier_facts: [value] });
   report(facts);
-  assert.equal(body.querySelector('[data-issue-number="11"] [data-key="tier-next"]')?.textContent, "Next tier 1");
-  assert.equal(body.querySelector('[data-issue-number="12"] [data-key="tier-next"]'), null);
   const preview = () => body.querySelector(".issue-detail-tier");
   assert.match(preview()?.textContent || "", /claude.*sonnet.*medium/);
   assert.match(preview().textContent, /launch-time checks/i);
@@ -959,8 +880,8 @@ test("Issue #4499: running profile is separate from next-tier overrides in both 
     assert.match(body.querySelector(".issue-detail-tier").textContent, /next launch/i);
   }
   agentActivityModel.update(() => ({ byIssue: {} }));
-  assert.ok(!body.querySelector('[data-key="tier-running"]'), "a stale running window without current activity cannot prove a running tier");
-  assert.doesNotMatch(body.querySelector(".issue-detail-tier").textContent, /Running tier|gpt-6-luna/);
+  assert.doesNotMatch(body.querySelector(".issue-detail-tier").textContent, /Running tier|gpt-6-luna/,
+    "a stale running window without current activity cannot prove a running tier");
   agentActivityModel.update(() => ({ byIssue: { 11: [{ window_id: agent.id, session_id: agent.session_id }] } }));
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: "stopped" } } }));
   assert.doesNotMatch(body.querySelector(".issue-detail-tier").textContent, /Running tier|gpt-6-luna/);
@@ -969,7 +890,7 @@ test("Issue #4499: running profile is separate from next-tier overrides in both 
 test("Issues list bursts render once while controls and notifications stay synchronous", async (t) => {
   const frames = new Set();
   let renders = 0;
-  const { body, surface, state, reported, resolved, sent } = await makeFixture({ surface: {
+  const { body, surface, state, reported, resolved } = await makeFixture({ surface: {
     scheduleFrame(run) { frames.add(run); return () => frames.delete(run); },
     renderOtherWork() { renders++; },
   } });
@@ -993,16 +914,12 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(surface.issueMonitorModel.read().counts.queue, 49, "the shared counts stay current");
-  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning", "independent controls stay current");
-  body.querySelector('[data-action="monitor-autonomous"]').click();
-  assert.ok(sent.some(message => message.kind === "set_issue_monitor_autonomous_mode"));
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");
   assert.equal(body.querySelector(".knowledge-row"), row);
   assert.equal(frames.size, 1);
   for (const run of [...frames]) { frames.delete(run); run(); }
   assert.equal(renders, 1, "status and inbox use the same latest render");
-  assert.match(body.querySelector(".knowledge-row").textContent, /Min tier 49/);
-  assert.ok(body.querySelector('[data-queue-column="backlog"] [data-issue-number="11"]'));
+  assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="11"]'));
   surface.applyIssueMonitorStatus({ ...STATUS, queue_len: 50 });
   body.querySelector(".knowledge-row-select").click();
   assert.equal(state.selectedNumber, 11, "selection stays synchronous with a pending frame");
@@ -1022,16 +939,10 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
     frames.add(run);
     return () => frames.delete(run);
   } });
-  let rows = 0;
+  let drawn = 0;
   const { body, surface, state, sent } = await makeFixture({ surface: {
     windowCatalogModel: model,
-    createNode(tag, className, text) {
-      if (className === "knowledge-row") rows++;
-      const node = document.createElement(tag);
-      if (className) node.className = className;
-      if (text != null) node.textContent = String(text);
-      return node;
-    },
+    renderOtherWork() { drawn++; },
   } });
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); model.dispose(); });
   state.entries = [entry(11, "launched")];
@@ -1040,7 +951,7 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
   }] });
   const previous = model.read();
   const row = body.querySelector(".knowledge-row");
-  rows = 0;
+  drawn = 0;
   model.update(current => ({ catalog: { ...current.catalog, focusedId: "win-1", version: 1 } }));
   assert.equal(frames.size, 0, "unrelated focus changes do not render Issues");
   for (let i = 0; i < 50; i++) model.update(current => ({ catalog: {
@@ -1048,12 +959,11 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
   } }));
   assert.equal(model.read().catalog.runtimeStates["agent-11"], "idle", "model commits synchronously");
   assert.deepEqual(previous.catalog.runtimeStates, {}, "prior snapshots remain immutable");
-  assert.equal(rows, 0, "catalog receipts wait for the shared frame");
+  assert.equal(drawn, 0, "catalog receipts wait for the shared frame");
   assert.equal(body.querySelector(".knowledge-row"), row);
   assert.equal(frames.size, 1);
   for (const run of [...frames]) { frames.delete(run); run(); }
-  assert.equal(rows, 1, "only the latest runtime presentation is built");
-  assert.equal(body.querySelector('[data-key="tier-running"]'), null);
+  assert.equal(drawn, 1, "only the latest runtime presentation is built");
   model.update(current => ({ catalog: { ...current.catalog, runtimeStates: { "agent-11": "running" } } }));
   body.querySelector(".knowledge-row-select").click();
   assert.equal(state.selectedNumber, 11, "local selection stays synchronous while a frame is held");
@@ -1072,11 +982,12 @@ test("T-7b.2b.2: Running tier follows exact confirmation and raw catalog runtime
   const { body, surface, state } = await makeFixture({ surface: { windowCatalogModel } });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   state.entries = [entry(11, "launched")];
+  selectDetail(state, 11);
   const facts = { issue_number: 11, confirmed_launch: { tier: 0, window_id: agent.id, delivery_id: "delivery-11" } };
   const report = value => surface.applyIssueMonitorStatus({ ...STATUS, tier_facts: [value] });
-  const chip = () => body.querySelector('[data-key="tier-running"]');
+  const running = () => body.querySelector(".issue-detail-tier")?.textContent.match(/Running tier \d/)?.[0] ?? null;
   report(facts);
-  assert.equal(chip()?.textContent, "Running tier 0", "confirmation itself proves a launch, without recorded history");
+  assert.equal(running(), "Running tier 0", "confirmation itself proves a launch, without recorded history");
   const selectedRow = body.querySelector(".knowledge-row-select");
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog, focusedId: "win-1", version: 1 } }));
   assert.ok(body.querySelector(".knowledge-row-select") === selectedRow, "focusing the Issues window must preserve the click target");
@@ -1084,32 +995,29 @@ test("T-7b.2b.2: Running tier follows exact confirmation and raw catalog runtime
     appState: { tabs: [{ workspace: { windows: [agent, { id: "win-1", z_index: 2 }] } }] },
   } }));
   assert.ok(body.querySelector(".knowledge-row-select") === selectedRow, "the server focus response must preserve the pressed row");
-  assert.ok(chip().classList.contains("knowledge-monitor-chip"));
-  assert.equal(chip().hasAttribute("tabindex"), false);
-  assert.match(body.querySelector(".knowledge-row-select").getAttribute("aria-description"), /acknowledged.*zero-based.*running/i);
   report({ ...facts, recorded_launch_tier: 2 });
-  assert.equal(chip()?.textContent, "Running tier 0", "history never replaces exact tier");
+  assert.equal(running(), "Running tier 0", "history never replaces exact tier");
   for (const status of ["stopped", "unknown", "", "starting", "idle", "waiting", "error"]) {
     windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: status } } }));
-    assert.equal(chip(), null, `${status || "empty"} raw state overrides persisted running`);
+    assert.equal(running(), null, `${status || "empty"} raw state overrides persisted running`);
   }
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: "running" } } }));
-  assert.equal(chip()?.textContent, "Running tier 0");
+  assert.equal(running(), "Running tier 0");
   report({ ...facts, confirmed_launch: { ...facts.confirmed_launch, window_id: "different-agent" } });
-  assert.equal(chip(), null, "another running window for this issue cannot prove the confirmation");
+  assert.equal(running(), null, "another running window for this issue cannot prove the confirmation");
   report({ ...facts, confirmed_launch: { ...facts.confirmed_launch, delivery_id: "" } });
-  assert.equal(chip(), null, "incomplete confirmation fails closed");
+  assert.equal(running(), null, "incomplete confirmation fails closed");
   report(facts);
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog,
     appState: { tabs: [{ workspace: { windows: [{ ...agent, linked_issue_number: 12 }] } }] },
   } }));
-  assert.equal(chip(), null, "a replaced issue identity clears Running");
+  assert.equal(running(), null, "a replaced issue identity clears Running");
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog,
     appState: { tabs: [{ workspace: { windows: [] } }] },
   } }));
-  assert.equal(chip(), null, "removed windows cannot remain Running");
+  assert.equal(running(), null, "removed windows cannot remain Running");
   surface.applyIssueMonitorStatus(STATUS);
-  assert.doesNotMatch(body.querySelector(".knowledge-row-select").getAttribute("aria-description"), /acknowledged/i);
+  assert.equal(running(), null);
   surface.clearKnowledgeBridgeState("win-1");
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: {} } }));
   assert.equal(surface.knowledgeBridgeStateMap.has("win-1"), false, "catalog subscription is disposed with the window");

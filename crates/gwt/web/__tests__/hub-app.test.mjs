@@ -579,19 +579,27 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   assert.ok(document.querySelector(`[data-close-project="${projectB.project_key}"]`));
 });
 
-test("the Hub says that nothing reaches gwt while the connection is down, and only after a moment", () => {
+test("a lost connection is told in Home's chat and marked on Home, only after a moment, with nothing to press", async () => {
   const { document, sockets, timers } = fixture();
-  const offline = () => document.querySelector(".gwt-hub__offline").hidden;
+  const notice = () => document.querySelector('[data-chat-notice="connection"]');
+  const home = () => document.querySelector('[data-destination="home"]');
   sockets[0].open();
-  assert.equal(offline(), true);
   const before = timers.length;
   sockets[0].handlers.close();
-  assert.equal(offline(), true, "a quick reconnect shows nothing");
-  timers.slice(before).forEach(run => run());
-  assert.equal(offline(), false);
-  assert.match(document.querySelector(".gwt-hub__offline").textContent, /does not reach gwt/);
+  await settled();
+  assert.ok(!notice(), "a quick reconnect shows nothing");
+  timers[before]();
+  await settled();
+  assert.match(notice().textContent, /does not reach gwt/);
+  assert.ok(!notice().querySelector("button"));
+  assert.equal(home().getAttribute("aria-label"), "Home: Connection to gwt was lost");
+  assert.equal(document.querySelector(".gwt-hub__offline").hidden, true, "only the first setup, which has no chat, says it itself");
+  timers.slice(before + 1).forEach(run => run());
   sockets.at(-1).open();
-  assert.equal(offline(), true);
+  await settled();
+  assert.ok(!notice());
+  assert.match(document.querySelector('[data-chat-notice="past"]').textContent, /Connected again/);
+  assert.equal(home().getAttribute("aria-label"), null);
 });
 
 test("Hub retries Close after its preview connection is lost", () => {

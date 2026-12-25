@@ -1,5 +1,5 @@
-/* Issue #7643 (SPEC #7007 T-025) — the Themes host: what it asks the backend
- * and how an answer, a refusal and a stale reply change the screen.
+/* Issue #7643 (SPEC #7007 T-025) — the host of one theme and of the themes the
+ * Tasks screen lists: what it asks the backend and how an answer, a refusal and a stale reply change the screen.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,19 +22,21 @@ const settle = async () => {
   await new Promise(resolve => setImmediate(resolve));
 };
 
-function fixture({ sendResult = "sent", getProjectKey } = {}) {
+function fixture({ sendResult = "sent", getProjectKey = () => "project" } = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const sent = [];
   const opened = [];
   const conversations = [];
+  const closed = [];
   const repliesModel = createUiStateStore({ reply: null });
   const themes = createProjectThemes({
     document, repliesModel,
     send: message => { sent.push(message); return sendResult; },
     onOpenIssue: number => opened.push(number),
     onOpenConversation: source => conversations.push(source),
+    onClose: change => closed.push(change),
     getProjectKey,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
@@ -42,29 +44,25 @@ function fixture({ sendResult = "sent", getProjectKey } = {}) {
   const reply = async event => { repliesModel.update(() => ({ reply: event })); await settle(); };
   const click = async selector => { document.querySelector(selector).click(); await settle(); };
   const text = () => themes.element.textContent;
-  return { document, themes, sent, opened, conversations, reply, click, text };
+  return { document, themes, sent, opened, conversations, closed, reply, click, text };
 }
 
-test("opening the screen asks for the themes and shows the answer", async () => {
+test("the host asks for the themes and hands the Tasks screen what it lists", async () => {
   const page = fixture();
+  assert.deepEqual(page.themes.view(), { themes: [], truncated: false, completedToday: null }, "nothing was read yet");
   page.themes.reload();
-  await settle();
   assert.deepEqual(page.sent, [{ kind: "load_themes", request_id: 1 }]);
-  assert.match(page.text(), /Loading themes/);
-
   await page.reply({ kind: "themes", request_id: 1, view: view([theme(7), theme(20, 3, 3)], 4) });
-  assert.match(page.text(), /Theme 7 \(#7\)/);
-  assert.equal(page.document.querySelector('[data-themes-stat="completed_today"]').textContent, "4");
+  const { themes, completedToday } = page.themes.view();
+  assert.equal(completedToday, 4);
   // Progress is GitHub's sub-issue total; a theme whose every issue is
   // completed reads as almost done.
-  const done = page.document.querySelector('[data-theme-number="20"]');
-  assert.match(done.textContent, /3 issues under it · 3 completed/);
-  assert.match(done.textContent, /Almost done/);
-  const bar = page.document.querySelector('[data-theme-number="7"] [role=progressbar]');
-  assert.deepEqual([bar.getAttribute("aria-valuenow"), bar.getAttribute("aria-valuemax")], ["1", "2"]);
-  assert.match(page.document.querySelector('[data-theme-number="7"]').textContent, /In progress/);
+  assert.deepEqual(themes.map(({ number, completed, total, status }) => [number, completed, total, status]),
+    [[7, 1, 2, "in_progress"], [20, 3, 3, "almost_done"]]);
 
-  await page.click('[data-theme-number="7"]');
+  page.themes.openTheme(7);
+  await settle();
+  assert.match(page.text(), /Theme 7/);
   await page.click('[data-theme-issue="8"]');
   assert.deepEqual(page.opened, [8]);
   page.themes.dispose();
@@ -72,12 +70,13 @@ test("opening the screen asks for the themes and shows the answer", async () => 
 
 test("an answer to an older request does not replace the newer one", async () => {
   const page = fixture();
+  const shown = () => page.themes.view().themes.map(item => item.number);
   page.themes.reload();
   page.themes.reload();
   await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
-  assert.doesNotMatch(page.text(), /Theme 7/, "the first request was superseded");
+  assert.deepEqual(shown(), [], "the first request was superseded");
   await page.reply({ kind: "themes", request_id: 2, view: view([theme(20)]) });
-  assert.match(page.text(), /Theme 20/);
+  assert.deepEqual(shown(), [20]);
   page.themes.dispose();
 });
 
@@ -110,18 +109,21 @@ test("a refusal says why, and the themes already shown stay", async () => {
   const page = fixture();
   page.themes.reload();
   await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
-  await page.click("[data-themes-refresh]");
+  page.themes.openTheme(7);
+  page.themes.reload();
+  await settle();
   await page.reply({ kind: "theme_error", request_id: 2, message: "GitHub could not be reached: timeout" });
   assert.match(page.document.querySelector("[role=alert]").textContent, /could not be reached/);
   assert.match(page.text(), /Theme 7/);
   page.themes.dispose();
 });
 
-test("a confirmed delete asks the backend, then returns to the list without the theme", async () => {
+test("a confirmed delete asks the backend, then returns to Tasks without the theme", async () => {
   const page = fixture();
   page.themes.reload();
   await page.reply({ kind: "themes", request_id: 1, view: view([theme(7), theme(20)]) });
-  await page.click('[data-theme-number="7"]');
+  page.themes.openTheme(7);
+  await settle();
   await page.click("[data-theme-delete]");
   assert.equal(page.sent.length, 1, "asking is not deleting");
   await page.click("[data-theme-delete-confirm]");
@@ -132,9 +134,9 @@ test("a confirmed delete asks the backend, then returns to the list without the 
 
   await page.reply({ kind: "themes", request_id: 2, view: view([theme(20)]) });
   assert.equal(page.document.querySelector("[data-theme-delete-dialog]"), null);
-  assert.equal(page.document.querySelector(".project-themes").getAttribute("data-themes-view"), "themes");
-  assert.match(page.text(), /Theme #7 was deleted\./);
-  assert.doesNotMatch(page.text(), /Theme 7 \(#7\)/);
+  assert.equal(page.document.querySelector(".project-themes").getAttribute("data-themes-view"), "none");
+  assert.deepEqual(page.closed, [{ deleted: 7 }], "the page goes back to Tasks and says what was deleted");
+  assert.deepEqual(page.themes.view().themes.map(item => item.number), [20]);
   page.themes.dispose();
 });
 
@@ -142,7 +144,8 @@ test("a refused delete keeps the dialog open with the reason", async () => {
   const page = fixture();
   page.themes.reload();
   await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
-  await page.click('[data-theme-number="7"]');
+  page.themes.openTheme(7);
+  await settle();
   await page.click("[data-theme-delete]");
   await page.click("[data-theme-delete-confirm]");
   await page.reply({ kind: "theme_error", request_id: 2, message: "Closing an Issue needs write access to the repository." });
@@ -176,15 +179,16 @@ test("a recorded theme opens the conversation it came from", async () => {
   const recorded = { ...theme(7, 0, 0), issues: [],
     recorded_from: { session_id: "pm-session", message_id: "native-turn", recorded_at: "2026-11-23T10:00:00Z" } };
   await page.reply({ kind: "themes", request_id: 1, view: view([recorded, theme(20)]) });
-  assert.match(page.document.querySelector('[data-theme-number="7"]').textContent, /0 issues under it/);
-
-  await page.click('[data-theme-number="7"]');
+  page.themes.openTheme(7);
+  await settle();
   assert.match(page.text(), /Recorded automatically from the conversation on Home/);
   await page.click("[data-theme-conversation]");
   assert.deepEqual(page.conversations, [{ sessionId: "pm-session", messageId: "native-turn" }]);
 
   await page.click("[data-themes-back]");
-  await page.click('[data-theme-number="20"]');
+  assert.deepEqual(page.closed, [{}]);
+  page.themes.openTheme(20);
+  await settle();
   assert.equal(page.document.querySelector("[data-theme-conversation]"), null,
     "a theme made on GitHub has no conversation to open");
   page.themes.dispose();

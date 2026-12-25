@@ -1,0 +1,117 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+import { createTaskScreen } from "../task-screen.js";
+import { createUiStateStore } from "../ui-state-store.js";
+
+const { window, document } = parseHTML("<html><body></body></html>");
+globalThis.window ??= window;
+globalThis.document ??= document;
+
+const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
+
+// The page around the screen: its state, what it was asked, and its terminals.
+function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {}) {
+  const frames = new Set();
+  const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
+  const model = createUiStateStore({ windows, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
+  const sent = [], terminals = [], calls = [];
+  const screen = createTaskScreen({
+    document,
+    read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox }),
+    sources: [model],
+    send: message => { sent.push(message); return answer; },
+    openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onBack: () => calls.push("list"),
+  });
+  const host = document.createElement("section");
+  document.body.appendChild(host);
+  return { screen, model, host, sent, terminals, calls, flush, asked: kind => sent.filter(message => message.kind === kind),
+    click: selector => { const node = host.querySelector(selector); assert.ok(node, selector); node.dispatchEvent(new window.Event("click", { bubbles: true })); },
+    close() { screen.dispose(); host.remove(); } };
+}
+const reply = (request, extra = {}) => ({ kind: "session_history", request_id: request.request_id, session_id: request.session_id, history: {
+  record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
+  conversation: { conversation_id: "c", availability: "ready", messages: [{ id: "m1", role: "assistant", text: "Done.", timestamp: "2026-12-25T01:00:00Z" }], older_messages: [], has_older: false }, ...extra } });
+
+test("a task has a screen while an agent worked on it or none could start", () => {
+  const at = page({ inbox: { 8: { state: "launch_failed", error_message: "The disk is full." }, 9: { state: "queued" } } });
+  assert.deepEqual([7, 8, 9].map(number => at.screen.has(number)), [true, true, false]);
+  assert.deepEqual([at.screen.has(7, "w1"), at.screen.has(7, "elsewhere")], [true, false], "a named window has to be one of the task's");
+  assert.deepEqual(at.sent, [], "looking asks for nothing");
+  at.close();
+});
+
+test("the screen reads its task when it is shown, and follows the page while it is", () => {
+  const at = page();
+  at.screen.open(7);
+  assert.deepEqual(at.sent, []);
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  assert.deepEqual(at.calls, ["open"]);
+  assert.equal(at.asked("load_session_history").length, 1);
+  assert.equal(at.screen.receive(reply(at.asked("load_session_history")[0])), true);
+  assert.match(at.host.querySelector("[data-message]").textContent, /Done\./);
+
+  at.model.update(state => ({ ...state, windows: [agentWindow("w1", { status: "waiting" })] }));
+  at.flush();
+  assert.match(at.host.querySelector(".task-talk__status").textContent, /Waiting/);
+  assert.equal(at.asked("load_session_history").length, 2, "a changed agent is read again");
+  at.screen.receive(reply(at.asked("load_session_history")[1]));
+
+  at.screen.setHost(null);
+  assert.equal(at.host.childElementCount, 0);
+  at.model.update(state => ({ ...state, windows: [agentWindow("w1")] }));
+  at.flush();
+  at.screen.connected();
+  assert.equal(at.asked("load_session_history").length, 2, "nothing is read while another screen is on");
+  at.screen.setHost(at.host);
+  assert.ok(at.host.querySelector("[data-message]"), "what was read stands at once");
+  assert.equal(at.asked("load_session_history").length, 3, "and is read again");
+  at.close();
+});
+
+test("a terminal goes back to its window when the screen leaves it", () => {
+  const at = page();
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  at.click('[data-view="terminal"]');
+  assert.deepEqual(at.terminals.map(({ id, output }) => [id, output]), [["w1", null]]);
+  at.click('[data-view="conversation"]');
+  assert.deepEqual(at.calls, ["open", "back w1"]);
+  at.click('[data-view="terminal"]');
+  at.screen.setHost(null);
+  assert.deepEqual(at.calls, ["open", "back w1", "back w1"]);
+  at.close();
+});
+
+test("a task that could not start goes back into the queue from here", () => {
+  const at = page({ windows: [], inbox: { 8: { state: "launch_failed", error_message: "The disk is full." } } });
+  at.screen.open(8);
+  at.screen.setHost(at.host);
+  assert.match(at.host.querySelector("[data-task-failure]").textContent, /The disk is full\./);
+  at.click('[data-action="retry"]');
+  assert.deepEqual(at.sent, [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
+  at.click('[data-action="open-issue"]');
+  at.click('[data-action="back"]');
+  assert.deepEqual(at.calls, ["open", "issue 8", "list"]);
+  at.close();
+});
+
+test("a link to one of a task's agents begins with that agent", () => {
+  const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
+  at.screen.open(7, { title: "Output tabs", windowId: "w2" });
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Codex");
+  at.click('[data-session="s-w1"]');
+  at.model.update(state => ({ ...state }));
+  at.flush();
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Claude Code", "only the first look follows the link");
+  at.screen.open(7, { windowId: "w2" });
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Codex");
+  assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
+  at.close();
+});

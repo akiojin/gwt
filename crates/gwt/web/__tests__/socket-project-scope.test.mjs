@@ -91,7 +91,7 @@ function fixture({ routeProjectKey = null } = {}) {
       open: (...args) => { opened.push(args); return null; },
     },
     document: { getElementById: () => null },
-    droppedInputs: 0, connectionOverlay: {
+    droppedInputs: 0, chatNotices: { setConnected() {} }, connectionOverlay: {
       setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
@@ -507,8 +507,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    finishedWork: { disconnected() {} },
+    requestDecisionCounts() {}, taskScreen: { connected() {} },
     projectsFolder: { connected() {}, connectionLost() {} },
-    requestDecisionCounts() {},
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,
       // The actual handlers run in the VM, but the store belongs to this realm.

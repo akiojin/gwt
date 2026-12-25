@@ -41,7 +41,9 @@ export function projectAutonomyState(autonomy) {
   return { state: "stopped", label: COPY.stopped };
 }
 
-export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning }) {
+// `switchLabel` draws the one operation that fits the state as a switch; the
+// forced stops stay buttons, because each names the work it ends.
+export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "" }) {
   const view = projectAutonomyState(autonomy);
   const rootRef = useRef(null);
   const actionRef = useRef(null);
@@ -115,10 +117,22 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning }) {
       run: event => { actionRef.current = event.currentTarget; setConfirming({ deadline_ms: deadline, target }); } });
   }
 
+  const main = switchLabel ? actions.find(action => action.kind === (view.state === "running" ? "stop" : "start")) : null;
+  const buttons = switchLabel ? actions.filter(action => action.kind.startsWith("force-stop")) : actions;
+  const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
+
   return (
     <span className="project-autonomy" ref={rootRef} data-state={view.state}>
-      <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}{details.length > 0 && ` · Overdue · ${details.join(", ")}`}</span>
-      {actions.map(action => (
+      {switchLabel ? (
+        <>
+          <button type="button" role="switch" className="task-switch" aria-label={switchLabel} aria-checked={view.state === "running"}
+            disabled={!main} title={view.label} data-project-autonomy-action={main?.kind} data-state={view.state} onClick={main?.run} />
+          {overdueWork && <span className="project-autonomy__state" role="status">{overdueWork}</span>}
+        </>
+      ) : (
+        <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}{overdueWork && ` · ${overdueWork}`}</span>
+      )}
+      {buttons.map(action => (
         <button type="button" className="text-button" key={action.kind}
           data-project-autonomy-action={action.kind} onClick={action.run}>
           {action.label}

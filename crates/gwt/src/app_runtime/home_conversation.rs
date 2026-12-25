@@ -48,6 +48,7 @@ impl AppRuntime {
             Some(_) => None,
             None => self.overall_home_request(all_before),
         };
+        let in_project = only.is_some();
         let open_projects: Vec<_> = tabs()
             .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
             .collect();
@@ -87,6 +88,11 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions(&root)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
+                        // Home reads every open project and draws neither list.
+                        if !in_project {
+                            project.withdrawn = Vec::new();
+                            project.answered = Vec::new();
+                        }
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
                         let conversation = reader.and_then(|reader| {

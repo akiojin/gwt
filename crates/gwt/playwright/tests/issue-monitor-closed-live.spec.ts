@@ -106,7 +106,7 @@ test.describe("Closed Issue retirement (live backend)", () => {
       await expect.poll(async () => (await status(page)).active_count, { timeout: 90_000 }).toBe(closed.active_launches.length);
       await expect.poll(async () => (await status(page)).terminal_queue.map((entry: any) => entry.number), { timeout: 90_000 }).not.toContain(number);
       await expect.poll(() => inboxNumbers(page), { timeout: 90_000 }).not.toContain(number);
-      await expect(windows.first().locator(`[data-queue-column="active"] .knowledge-row[data-issue-number="${number}"]`)).toHaveCount(0);
+      await expect(windows.first().locator(`.knowledge-row[data-group="active"][data-issue-number="${number}"]`)).toHaveCount(0);
       await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.endsWith("light") ? "light" : "dark");
       // Restored presentation presets can arrive after the initial canvas.
       // Keep the isolated fixture's capture unobscured by another Issue view.

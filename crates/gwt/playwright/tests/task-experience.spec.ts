@@ -92,7 +92,7 @@ test.describe('T-022 PM view retirement (isolated checkout)', () => {
       await expect(pmEntry).toBeVisible();
       await pmEntry.click({ timeout: 15_000 });
       await expect(page).toHaveURL(/\?view=decisions$/);
-      await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
       const decision = page.locator('[data-home-topic]').filter({ hasText: first.question });
       await expect(decision).toHaveCount(1);
       await decision.getByRole('button', { name: 'Keep the current layout', exact: true }).click();

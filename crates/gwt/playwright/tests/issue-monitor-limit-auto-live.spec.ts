@@ -43,7 +43,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await expect.poll(() => latestStatus(page)).toMatchObject({ enabled: false, max_active_agents_override: 8 });
       const roster = JSON.parse(await readFile(preferences, "utf8")).agent_roster;
       expect(roster.members.length).toBeGreaterThan(0);
-      await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+      await surface.locator('[data-action="monitor-settings"]').click();
       await page.locator('[data-settings-tab="work"]:visible').click();
       const work = page.locator('[data-settings-panel="work"]:visible');
       await expect(work.getByLabel("Agent limit", {exact:true})).toHaveValue("8");
@@ -68,7 +68,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await expect.poll(() => latestStatus(page)).toMatchObject({ enabled: false, max_active_agents_override: null });
       if (!await work.isVisible()) {
         await page.locator('button[data-surface="issues"]').click();
-        await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+        await surface.locator('[data-action="monitor-settings"]').click();
         await page.locator('[data-settings-tab="work"]:visible').click();
       }
       await expect(auto).toBeDisabled();

@@ -67,13 +67,13 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
         max_active_agents: 1, terminal_queue: [{ number: 422402, queued_by: "operator" }], queue_len: 1 } });
       inject({ kind: "issue_monitor_inbox", items });
     }, items);
-    const auth = surface.locator('[data-queue-column="needs"] .knowledge-row[data-issue-number="422401"]');
+    const auth = surface.locator('.knowledge-row[data-group="needs"][data-issue-number="422401"]');
     await expect(auth).toBeVisible();
-    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs your attention");
+    await expect(auth.locator(".task-row__state")).toHaveText("Needs you");
     await expect(auth.locator('[data-key="reason"]')).toHaveText(authReason);
-    const quota = surface.locator('[data-queue-column="queued"] .knowledge-row[data-issue-number="422402"]');
+    const quota = surface.locator('.knowledge-row[data-group="queued"][data-issue-number="422402"]');
     await expect(quota).toBeVisible();
-    await expect(quota.locator(".knowledge-row-badge")).toHaveText("Queued");
+    await expect(quota.locator(".task-row__state")).toHaveText("Queued · 1");
     await expect(quota).not.toContainText("re-authenticate");
     await info.attach(`provider-auth-notice-${theme}`, { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
     await info.attach("provider-auth-inbox-projections", { body: JSON.stringify({ theme, items,

@@ -1229,6 +1229,7 @@ enum WorktreeFormProjection {
 }
 
 mod execution_environments;
+mod finished_work;
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
 mod issue_monitor_profiles;
@@ -14155,6 +14156,9 @@ impl AppRuntime {
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
+            }
+            FrontendEvent::LoadFinishedWork { request_id } => {
+                self.finished_work_events(client_id, context, request_id)
             }
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)

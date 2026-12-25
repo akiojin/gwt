@@ -1000,6 +1000,10 @@ fn app_runtime_issue_monitor_agent_settings_sets_are_added_reordered_and_saved_i
     );
     let pool = view.issue_monitor_pool.as_ref().expect("pool view");
     assert_eq!(pool.active_index, 2, "the new set opens for editing");
+    assert_eq!(
+        view.answered_actions, 2,
+        "the form of another set goes on counting (launch-wizard FR-188)"
+    );
     assert_eq!(view.selected_agent_id, "grok");
     assert!(
         pool.add_disabled_reason.is_some(),
@@ -1020,6 +1024,7 @@ fn app_runtime_issue_monitor_agent_settings_sets_are_added_reordered_and_saved_i
         "a second set for the same agent is refused and names the set that has it: {:?}",
         view.error
     );
+    assert_eq!(view.answered_actions, 3, "a refusal is an answer too");
     assert_eq!(view.selected_agent_id, "grok");
 
     let events = runtime.handle_launch_wizard_action(
