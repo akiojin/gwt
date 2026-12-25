@@ -264,6 +264,18 @@ pub enum HookError {
 }
 
 impl HookError {
+    /// Whether the step gave up waiting for a lock that something else holds.
+    pub(crate) fn is_lock_wait_expired(&self) -> bool {
+        match self {
+            Self::Io(error) => {
+                error.kind() == std::io::ErrorKind::TimedOut
+                    || gwt_core::operation_deadline::is_lock_contended(error)
+            }
+            Self::HandlerFailure { source, .. } => source.is_lock_wait_expired(),
+            _ => false,
+        }
+    }
+
     pub fn handler_failure(self, event: &str, handler: &str) -> Self {
         match self {
             already @ Self::HandlerFailure { .. } => already,

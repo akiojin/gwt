@@ -153,6 +153,17 @@ pub fn update_custom_agent(
         };
         let mut updated = updated;
         preserve_redacted_secret_env_values(&mut updated, &entry.agent);
+        // The placeholder is what the screen shows for a secret, never a value.
+        // Two secrets renamed at once leave no way to tell which is which.
+        if let Some((key, _)) = updated
+            .env
+            .iter()
+            .find(|(key, value)| *value == REDACTED_PLACEHOLDER && is_secret_env_key(key))
+        {
+            return Err(CustomAgentsServiceError::InvalidInput(format!(
+                "the value of {key} is unknown after the rename; enter it again, or rename one secret at a time"
+            )));
+        }
         entry.agent = updated.clone();
         Ok(updated)
     })
@@ -454,6 +465,32 @@ mod tests {
         assert!(!saved.env.contains_key("ANTHROPIC_API_KEY"));
         assert_eq!(saved.env["ANTHROPIC_AUTH_TOKEN"], original_api_key);
         assert_eq!(reloaded[0].env["ANTHROPIC_AUTH_TOKEN"], original_api_key);
+    }
+
+    #[test]
+    fn update_custom_agent_refuses_two_renamed_secrets_instead_of_losing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut agent = add_sample_from_preset(&path, &sample_input()).unwrap();
+        agent
+            .env
+            .insert("FIRST_TOKEN".to_string(), "first".to_string());
+        let mut agent = update_custom_agent(&path, agent).unwrap();
+        for (old, new) in [
+            ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+            ("FIRST_TOKEN", "SECOND_TOKEN"),
+        ] {
+            agent.env.remove(old);
+            agent
+                .env
+                .insert(new.to_string(), REDACTED_PLACEHOLDER.to_string());
+        }
+
+        let refused = update_custom_agent(&path, agent).unwrap_err();
+
+        assert!(matches!(refused, CustomAgentsServiceError::InvalidInput(_)));
+        let kept = list_custom_agents(&path).unwrap();
+        assert_eq!(kept[0].env["FIRST_TOKEN"], "first");
     }
 
     #[test]

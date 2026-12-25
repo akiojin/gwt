@@ -68,6 +68,10 @@ const MANAGED_EVENT_ORDER: &[&str] = &[
     "PostToolUse",
     "Stop",
 ];
+/// Claude Code reports a tool call that failed or was interrupted with an event
+/// of its own and sends no `PostToolUse` for it. gwt takes it as the end of the
+/// call: a call that never ends keeps an idle pane marked as working.
+const CLAUDE_FAILED_TOOL_EVENT: &str = "PostToolUseFailure";
 pub const CODEX_HOOKS_PATH: &str = ".codex/hooks.json";
 pub const CLAUDE_SETTINGS_PATH: &str = ".claude/settings.local.json";
 static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -499,6 +503,7 @@ pub fn prints_hook_example(command: &str) -> bool {
 /// earlier version. A command that only mentions a gwt hook belongs to the user
 /// or to another tool.
 pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
+    let event = dispatched_event(event);
     let decoded = decode_powershell_encoded_command(command);
     let command = decoded.as_deref().unwrap_or(command);
     // Before the runtime guard, the entire dispatcher was a single
@@ -537,8 +542,10 @@ pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
         return false;
     };
     let name = program.trim_matches('\'').rsplit(['/', '\\']).next();
-    matches!(name, Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe"))
-        && !args.contains(['\'', '"', ';', '|', '&'])
+    matches!(
+        name,
+        Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe")
+    ) && !args.contains(['\'', '"', ';', '|', '&'])
         && contains_gwt_hook_subcmd(invocation)
 }
 
@@ -561,16 +568,16 @@ fn merge_managed_and_user_hooks(
     let managed_hooks = managed_hooks(shell, bin);
     let mut merged = Map::new();
 
-    for event in MANAGED_EVENT_ORDER {
+    for event in claude_events() {
         let mut entries = managed_hooks
-            .get(*event)
+            .get(event)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if let Some(Value::Array(user_entries)) = user_hooks.get(*event) {
+        if let Some(Value::Array(user_entries)) = user_hooks.get(event) {
             entries.extend(user_entries.clone());
         }
-        merged.insert((*event).to_string(), Value::Array(entries));
+        merged.insert(event.to_string(), Value::Array(entries));
     }
 
     for (event, value) in user_hooks {
@@ -653,9 +660,25 @@ fn contains_gwt_hook_subcmd(command: &str) -> bool {
         .any(|suffix| command.contains(suffix))
 }
 
+/// The gwt event a registration for `event` reports.
+fn dispatched_event(event: &str) -> &str {
+    match event {
+        CLAUDE_FAILED_TOOL_EVENT => "PostToolUse",
+        event => event,
+    }
+}
+
+/// The events gwt registers with Claude Code.
+fn claude_events() -> impl Iterator<Item = &'static str> {
+    MANAGED_EVENT_ORDER
+        .iter()
+        .copied()
+        .chain([CLAUDE_FAILED_TOOL_EVENT])
+}
+
 fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
     let mut hooks = Map::new();
-    for event in MANAGED_EVENT_ORDER {
+    for event in claude_events() {
         hooks.insert(
             event.to_string(),
             Value::Array(vec![event_hook(event, shell, bin)]),
@@ -669,7 +692,7 @@ fn event_hook(event: &str, shell: HookShell, bin: &str) -> Value {
         "matcher": "*",
         "hooks": [
             {
-                "command": event_hook_command_with_bin(bin, event, shell),
+                "command": event_hook_command_with_bin(bin, dispatched_event(event), shell),
                 "type": CLAUDE_HOOK_COMMAND_TYPE,
             }
         ]
@@ -2096,6 +2119,35 @@ mod tests {
                 .all(|c| !c.contains(" hook runtime-state ")),
             "legacy runtime-state entry must be replaced, not duplicated; got: {session_start:?}"
         );
+    }
+
+    /// Without it a failed call never ends for gwt, and the pane counts as busy.
+    #[test]
+    fn claude_reports_failed_tool_calls_as_finished_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CLAUDE_SETTINGS_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"hooks":{"PostToolUseFailure":[{"hooks":[{"type":"command","command":"notify-me"}]}]}}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            generate_settings_local(dir.path()).unwrap();
+            let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let commands = commands_for_event(&value, "PostToolUseFailure");
+            assert_eq!(commands.len(), 2, "{commands:?}");
+            assert!(
+                commands[0].contains(" hook event PostToolUse;"),
+                "{commands:?}"
+            );
+            assert_eq!(commands[1], "notify-me");
+        }
+
+        // Codex reports a failed call with its usual event.
+        generate_codex_hooks(dir.path()).unwrap();
+        let codex = fs::read_to_string(dir.path().join(CODEX_HOOKS_PATH)).unwrap();
+        assert!(!codex.contains(CLAUDE_FAILED_TOOL_EVENT));
     }
 
     #[test]
