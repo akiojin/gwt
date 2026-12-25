@@ -440,6 +440,7 @@ test.describe("Browser file drop attachments", () => {
     await expect(agentProgress).toBeVisible();
     await expect(agentProgress).toContainText("disk full");
     await expect(agentProgress).toHaveAttribute("data-state", "error");
+    await page.screenshot({ path: testInfo.outputPath("attachment-failed.png") });
     const surfaceNode = await agentProgress.elementHandle();
 
     // Unlike Attached, a failure has no auto-hide timer — it must stay visible
