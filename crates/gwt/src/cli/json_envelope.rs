@@ -2575,6 +2575,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     submission: Box::new(submission),
                 })
             } else {
+        "pm.plan.receipts" => {
+            reject_unknown_params(params, &["before_revision", "limit"], "pm.plan.receipts")?;
+            let limit = optional_usize(params, "limit")?.unwrap_or(50);
+            if !(1..=crate::pm_planning::MAX_RECEIPT_PAGE).contains(&limit) {
+                return Err(CliParseError::InvalidJson(format!(
+                    "limit must be 1 to {}",
+                    crate::pm_planning::MAX_RECEIPT_PAGE
+                )));
+            }
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: optional_u64(params, "before_revision")?,
+                limit,
+            })
+        }
                 let kind: gwt_core::pm_report::PmReportKind =
                     serde_json::from_value(Value::String(required_string(params, "kind")?))
                         .map_err(|_| CliParseError::InvalidValue {
@@ -10143,6 +10157,27 @@ mod tests {
         assert!(
             crate::cli::run_collect(&mut env, ok("pm.pause", json!({}))).is_err(),
             "an unrelated Agent must not control the PM"
+    #[test]
+    fn pm_plan_receipts_bounds_its_page() {
+        assert!(matches!(
+            ok("pm.plan.receipts", json!({})),
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: None,
+                limit: 50
+            })
+        ));
+        for params in [
+            json!({"limit": 0}),
+            json!({"limit": 201}),
+            json!({"path": "/tmp/receipts"}),
+        ] {
+            assert!(matches!(
+                err("pm.plan.receipts", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+    }
+
         );
         let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
         let (_, out) = crate::cli::run_collect(&mut env, ok("pm.pause", json!({}))).unwrap();

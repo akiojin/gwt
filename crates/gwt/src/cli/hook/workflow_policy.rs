@@ -1022,6 +1022,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "pm.projects"
             | "pm.plan.status"
             | "pm.request_tasks.read"
+            | "pm.plan.receipts"
             | "pm.status"
             | "project.execution.status"
             | "pm.report.list"
@@ -2541,6 +2542,7 @@ JSON"#;
             ("pm.plan.status", true),
             ("pm.plan.apply", false),
             ("pm.request_tasks.read", true),
+            ("pm.plan.receipts", true),
             ("pm.request_tasks.apply", false),
             ("pm.request_tasks.capture", false),
             ("pm.request_tasks.sync", false),

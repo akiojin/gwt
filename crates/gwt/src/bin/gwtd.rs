@@ -974,7 +974,10 @@ fn format_pm_help() -> String {
         "               Use issue.monitor.profiles.set to select the member for Issues launches.",
         "  pm.plan.status Read the stored typed planning snapshot (read-only, ownerless-safe).",
         "                 Params must be empty; no derived health or WIP projections.",
-        "  pm.plan.apply Upsert one typed planning record (registered PM only).",
+        "                 Returns the 5 newest change receipts; older_audit_receipts says whether more exist.",
+        "  pm.plan.receipts Read the receipts of past planning changes, newest first (read-only).",
+        "                 Params: limit (1..200; default 50), before_revision (next_before_revision of a page).",
+        "  pm.plan.apply Create, replace or delete one typed planning record (registered PM only).",
         "                Required: action {kind, value}, expected_revision, reason, idempotency_key.",
         "                kind: goal|milestone|risk|decision|policy|recurring|link; link uses RoadmapItem.",
         "                reason and idempotency_key must be nonempty. Exact retries return the receipt.",
@@ -988,6 +991,7 @@ fn format_pm_help() -> String {
         "               Requires a registered PM or a direct user CLI call.",
         "               Identical content and Monitor state do not renew it.",
         "  pm.branch_freshness.refresh Fetch origin and record success for the current PM turn.",
+        "                kind=delete takes value {kind, id}; a record that a link still references is refused.",
         "               Registered PM only. Params must be empty.",
         "  pm.theme.record Record the current human PM turn's theme decision (registered PM only).",
         "               Required: original (the latest human message), decision create|update|none|declined.",
@@ -1783,6 +1787,8 @@ mod tests {
                 "PM help must document {expected}: {help}"
             );
         }
+            "pm.plan.receipts",
+            "kind=delete",
     }
 
     /// Issue #4061: the PM steering route must be discoverable from the PM,

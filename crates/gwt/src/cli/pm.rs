@@ -62,6 +62,11 @@ pub enum PmCommand {
     /// Apply one planning-only update as the ambient registered PM.
     PlanApply {
         request: Box<crate::pm_planning::PlanningApplyRequest>,
+    /// Read the receipts of past planning changes, newest first.
+    PlanReceipts {
+        before_revision: Option<u64>,
+        limit: usize,
+    },
     },
     /// Direct project-to-project PM communication; never a pane command.
     PeerSend {
@@ -475,10 +480,12 @@ pub(super) fn run<E: CliEnv>(
             Ok(0)
         }
         PmCommand::PlanStatus => {
-            let state = crate::pm_planning::load_planning_state(
-                &peer_project_dir(env.repo_path()).join("project-state/pm-planning.json"),
-            )
-            .map_err(|error| refusal(format!("pm.plan.status: {error}")))?;
+            let path = peer_project_dir(env.repo_path()).join("project-state/pm-planning.json");
+            let mut state = crate::pm_planning::load_planning_state(&path)
+                .map_err(|error| refusal(format!("pm.plan.status: {error}")))?;
+            // A file from before the receipt history can hold every receipt.
+            let older_receipts = state.keep_recent_receipts()
+                || crate::pm_planning::planning_receipts_path(&path).exists();
             // Optional observation must not hide the canonical planning data.
             // Read the atomic publication directly: the combined status loader
             // also refreshes capacity and can emit diagnostics.
@@ -510,10 +517,13 @@ pub(super) fn run<E: CliEnv>(
                 &serde_json::to_string_pretty(&receipt)
                     .map_err(|error| refusal(format!("pm.plan.apply: {error}")))?,
             );
+                /// `pm.plan.receipts` reads the ones not listed here.
+                older_audit_receipts: bool,
             out.push('\n');
             Ok(0)
         }
         PmCommand::PeerSend {
+                older_audit_receipts: older_receipts,
             project,
             kind,
             text,
@@ -523,6 +533,23 @@ pub(super) fn run<E: CliEnv>(
             let from = peer_registration(env.repo_path())
                 .map_err(|error| refusal(error.to_string()))?
                 .filter(|record| {
+        PmCommand::PlanReceipts {
+            before_revision,
+            limit,
+        } => {
+            let page = crate::pm_planning::load_planning_receipts(
+                &peer_project_dir(env.repo_path()).join("project-state/pm-planning.json"),
+                before_revision,
+                limit,
+            )
+            .map_err(|error| refusal(format!("pm.plan.receipts: {error}")))?;
+            out.push_str(
+                &serde_json::to_string_pretty(&page)
+                    .map_err(|error| refusal(format!("pm.plan.receipts: {error}")))?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
                     ambient_session_id().as_deref() == Some(record.registration.session_id.as_str())
                 })
                 .ok_or_else(|| {

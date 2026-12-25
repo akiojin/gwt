@@ -63,6 +63,13 @@ key. Link each queued/active Issue to one complete goal or an explicit
 maintenance/compliance category. Never justify priority from an orphan or invalid trace.
 Resolve missing goals, conflicting links and missing milestone metadata
 through the existing protected planning operation, then read back the result.
+Delete a finished or mistaken record with `pm.plan.apply` and
+`action:{"kind":"delete","value":{"kind":"goal","id":"<id>"}}` (any of the seven
+kinds) under the same revision, reason and idempotency key. A goal or milestone
+that a link still names is refused with the links to change first.
+`audit_receipts` holds only the five newest changes; when `older_audit_receipts`
+is true, `pm.plan.receipts` pages through the rest, including who deleted a
+record, when and why. Read that history only for a question about the past.
 Each `policy.roadmap_items` row observes only its own directly saved Issues.
 Preserve the saved `issues` order and duplicates; `observed_issue_states` and
 `unobserved_issues` use distinct Issue numbers in ascending order. Typed states
