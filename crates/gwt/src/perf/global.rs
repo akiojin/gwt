@@ -26,6 +26,7 @@ use gwt_core::workspace_projection::io_profile::{ProjectionIoProfileScope, Proje
 
 use super::{
     budget::PerfBudgets,
+    developer::{self, CpuClock},
     record::{PerfRecord, PerfStream, PerfUnit},
     route::PerfRoute,
     self_budget::SelfBudgetGovernor,
@@ -265,6 +266,8 @@ pub fn install(config: &PerfConfig) -> bool {
 /// Install the collector from `~/.gwt/config.toml`, falling back to defaults.
 pub fn install_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
+    developer::install(&settings.developer_mode);
+    developer::begin_reserved_capture(&settings.developer_mode);
     install(&settings.perf)
 }
 
@@ -275,6 +278,7 @@ pub fn install_from_settings() -> bool {
 /// writes nothing at all otherwise.
 pub fn install_appending_to_established_log_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
+    developer::install(&settings.developer_mode);
     let Ok(runtime) = PerfRuntime::appending_to_established_log(&settings.perf) else {
         return false;
     };
@@ -309,6 +313,11 @@ fn with_runtime(action: impl FnOnce(&mut PerfRuntime)) {
 
 /// Record one end-to-end route measurement, or do nothing when uninstalled.
 pub fn record_route(route: PerfRoute, elapsed: Duration) {
+    record_route_with_cpu(route, elapsed, None);
+}
+
+fn record_route_with_cpu(route: PerfRoute, elapsed: Duration, cpu: Option<CpuClock>) {
+    developer::record_route(route, None, elapsed, cpu);
     with_runtime(|runtime| runtime.record_route(route, elapsed));
 }
 
@@ -329,6 +338,7 @@ pub fn record_operation_phase(operation: &str, phase: &str, elapsed: Duration) {
 
 /// Record one gwtd operation measurement, or do nothing when uninstalled.
 pub fn record_operation(operation: &str, elapsed: Duration, read_only: bool) {
+    developer::record_operation(operation, elapsed);
     with_runtime(|runtime| runtime.record_operation(operation, elapsed, read_only));
 }
 
@@ -347,23 +357,30 @@ pub(crate) fn record_startup_sample(record: &PerfRecord) {
 pub struct RouteTimer {
     route: PerfRoute,
     started: Instant,
+    cpu: Option<CpuClock>,
 }
 
 impl RouteTimer {
     /// Start timing `route`.
     pub fn start(route: PerfRoute) -> Self {
-        Self::from_start(route, Instant::now())
+        let mut timer = Self::from_start(route, Instant::now());
+        timer.cpu = CpuClock::start();
+        timer
     }
 
     /// Record from a boundary captured before the work was admitted.
     pub(crate) fn from_start(route: PerfRoute, started: Instant) -> Self {
-        Self { route, started }
+        Self {
+            route,
+            started,
+            cpu: None,
+        }
     }
 }
 
 impl Drop for RouteTimer {
     fn drop(&mut self) {
-        record_route(self.route, self.started.elapsed());
+        record_route_with_cpu(self.route, self.started.elapsed(), self.cpu);
     }
 }
 
@@ -422,6 +439,7 @@ pub struct RoutePhaseClock {
     route: PerfRoute,
     started: Instant,
     last_mark: Instant,
+    last_mark_cpu: Option<CpuClock>,
 }
 
 impl RoutePhaseClock {
@@ -432,6 +450,7 @@ impl RoutePhaseClock {
             route,
             started: now,
             last_mark: now,
+            last_mark_cpu: CpuClock::start(),
         }
     }
 
@@ -447,14 +466,13 @@ impl RoutePhaseClock {
     }
 
     /// Record the span since the previous mark as `phase`.
-    pub fn mark(&mut self, phase: &str) {
+    pub fn mark(&mut self, phase: &'static str) {
         let now = Instant::now();
-        record_route_phase(
-            self.route,
-            phase,
-            now.saturating_duration_since(self.last_mark),
-        );
+        let elapsed = now.saturating_duration_since(self.last_mark);
+        developer::record_route(self.route, Some(phase), elapsed, self.last_mark_cpu);
+        record_route_phase(self.route, phase, elapsed);
         self.last_mark = now;
+        self.last_mark_cpu = CpuClock::start();
     }
 }
 

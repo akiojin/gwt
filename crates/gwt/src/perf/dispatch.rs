@@ -67,6 +67,8 @@ pub struct DispatchCollector {
 
 impl DispatchCollector {
     pub fn start() -> Self {
+        // The event loop is about to run: this is the gwt that stays.
+        super::developer::startup_claimed();
         Self::with_enabled(super::global::is_enabled())
     }
 
@@ -119,6 +121,7 @@ impl DispatchCollector {
     }
 
     pub fn record(&mut self, event: &str, elapsed: Duration, pending: Option<usize>, now: Instant) {
+        super::developer::record_event(event, elapsed);
         let Some(sender) = self.sender.as_ref() else {
             return;
         };

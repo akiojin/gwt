@@ -35,8 +35,12 @@ pub use housekeep::{housekeep, HousekeepReport};
 pub use init::{apply_log_level_to_handle, init, LoggingHandles, ReloadHandle};
 pub use reader::{read_log_file, read_log_file_tail, LogFileEntry, ReadDiagnostics, ReadOutcome};
 pub use writer::{
-    current_log_file, log_file_for_date, ProjectLogRouter, ProjectLogScope, LOG_FILE_BASENAME,
+    current_log_file, log_file_for_date, log_losses, LogLosses, ProjectLogRouter, ProjectLogScope,
+    LOG_FILE_BASENAME,
 };
+
+/// Target of the detailed records of Developer Mode in the canonical log.
+pub const DEVELOPER_LOG_TARGET: &str = "gwt_developer";
 
 // SPEC-1924 Update 2026-05-20: re-export ProcessConsoleHub family so
 // downstream crates can access them through `gwt_core::logging::...`

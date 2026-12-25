@@ -8,6 +8,7 @@ pub mod ai_settings;
 pub mod atomic;
 pub mod board_config;
 pub mod build_artifact_gc_config;
+pub mod developer_mode_config;
 pub mod env;
 pub mod error;
 pub mod github_budget_config;
@@ -32,6 +33,7 @@ pub use board_config::{
     TeamsConfig, DEFAULT_OAUTH_REDIRECT_PORT, PROJECT_BOARD_FILE,
 };
 pub use build_artifact_gc_config::BuildArtifactGcConfig;
+pub use developer_mode_config::{DeveloperCaptureScope, DeveloperModeConfig};
 pub use error::{ConfigError, Result};
 pub use github_budget_config::GitHubBudgetConfig;
 pub use locale::{
