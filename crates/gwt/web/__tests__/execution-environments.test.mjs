@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPools, accountRows, environmentRows, providerRows, toolRows, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { accountPools, accountRows, environmentRows, providerRows, toolRows, toolVersion, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -414,6 +414,24 @@ test("installing says what it does first, and offers no command that would fail"
   const byHand = tool(toolRows(catalog, used, canAdd, { plan: "zcode" }), "zcode");
   assert.deepEqual(kinds(byHand), ["cancelPlan"]);
   assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
+});
+
+test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {
+  const maintenanceByAgent = { codex: { pending: false, success: true, message: "Installed Codex.\nAdd it to your terminal's PATH." } };
+  const problems = { claude: "gwt cannot follow this tool in this project.", codex: "Later.", opencode: "Not installed, so nothing to follow." };
+  const rows = toolRows({ ...catalog, maintenanceByAgent }, used, canAdd, {}, problems);
+  assert.match(tool(rows, "codex").help, /terminal's PATH/);
+  assert.equal(tool(rows, "claude").error, problems.claude);
+  assert.equal(tool(rows, "opencode").error, "");
+  const failed = toolRows({ ...catalog, maintenanceByAgent: { claude: { pending: false, success: false, message: "In use." } } }, used, canAdd, {}, problems);
+  assert.equal(tool(failed, "claude").error, "In use.", "the answer to what was just pressed comes first");
+});
+
+test("Issue #5594: a version is shown without the name and the build beside it", () => {
+  const shown = { "2.1.301 (Claude Code)": "2.1.301", "codex-cli 0.162.1": "0.162.1", "grok 1.0.46 (2765805b9442) [stable]": "1.0.46",
+    "OpenClaw 2026.3.23-2 (7ffe7e4)": "2026.3.23-2", "Unknown (version unavailable)": null, "v1.2.3+build.5": "1.2.3" };
+  for (const [raw, version] of Object.entries(shown)) assert.equal(toolVersion(raw), version, raw);
+  assert.equal(toolVersion(null), null);
 });
 
 test("one tool is installed at a time and a failure stays on its row", () => {

@@ -168,10 +168,10 @@ const submit = async document => act(async () => {
   document.querySelector("form.gwt-env__form").dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true }));
 });
 
-test("Issue #8713 puts the accounts first and has no section for distribution", async () => {
+test("Issue #8713 puts the accounts first and has no section for distribution or hooks", async () => {
   const { document } = await mount({ accounts: [] });
   const sections = [...document.querySelectorAll("[data-tool-section]")];
-  assert.deepEqual(sections.map(item => item.textContent), ["Accounts", "Tools", "Hooks"]);
+  assert.deepEqual(sections.map(item => item.textContent), ["Accounts", "Tools"]);
   assert.equal(sections[0].getAttribute("aria-current"), "page");
 });
 
