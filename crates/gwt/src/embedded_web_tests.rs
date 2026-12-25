@@ -2803,8 +2803,7 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
     let japanese_scripts = regex::Regex::new(r"[ぁ-んァ-ン一-龯]").expect("valid regex");
 
     assert!(
-            html.contains("Open a project")
-                && html.contains("Restore previous work or choose a new folder.")
+            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("Restore previous work or choose a new folder.")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
                 && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
@@ -3278,13 +3277,14 @@ fn embedded_web_existing_modals_compose_with_modal_shell_primitive() {
 #[test]
 fn embedded_web_project_picker_exposes_github_clone_action_and_modal() {
     let html = index_html();
+    let entry = include_str!("../web-react/src/surfaces/ProjectEntry.jsx");
 
     assert!(
-        html.contains("id=\"picker-open-project\"") && html.contains("Open Folder…"),
+        entry.contains("id=\"picker-open-project\"") && entry.contains("Open Folder…"),
         "Project Picker must expose the Open Folder action"
     );
     assert!(
-        html.contains("id=\"picker-clone-project\"") && html.contains("Clone from GitHub…"),
+        entry.contains("id=\"picker-clone-project\"") && entry.contains("Clone from GitHub…"),
         "Project Picker must expose the GitHub clone action next to Open Folder"
     );
     assert!(

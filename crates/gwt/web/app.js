@@ -4587,7 +4587,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         migrationDialog,
         isModalOpen: () =>
           wizardModal.classList.contains("open") ||
-          branchCleanupModal?.classList.contains("open"),
+          branchCleanupModal?.classList.contains("open") ||
+          document.getElementById("close-project-modal")?.classList.contains("open"),
       });
 
       // SPEC #3885 FR-011 / AC-11: a Windowized agent is an Issue window — Issue

@@ -353,7 +353,7 @@ export function createProjectShellSurface({
       // Esc handler. Returns true when the open migration modal consumed
       // the event so the caller stops walking the remaining branches.
       function handleMigrationModalEscape(event) {
-        if (migrationModal && migrationModal.classList.contains("open")) {
+        if (migrationModel.read().open) {
           // SPEC-1934 US-7 / FR-032: the confirmation modal is Accept-only.
           // Esc no longer routes to skip — at the confirm stage it is
           // swallowed (so the user can't bypass migration), at the error
@@ -373,10 +373,9 @@ export function createProjectShellSurface({
       function projectShellModalOrDropdownOpen() {
         return (
           Boolean(isModalOpen?.()) ||
-          document.getElementById("close-project-modal")?.classList.contains("open") ||
           openPathDialog.isOpen() ||
-          cloneProjectModal?.classList.contains("open") ||
-          migrationModal?.classList.contains("open")
+          cloneProjectModel.read().modal.open ||
+          migrationModel.read().open
         );
       }
 

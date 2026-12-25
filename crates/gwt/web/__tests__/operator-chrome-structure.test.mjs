@@ -1799,12 +1799,12 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   // project shell surface, which owns the migration modal state.
   assert.doesNotMatch(
     projectShellSurfaceSource,
-    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]{0,400}skip_migration/,
+    /migrationModel\.read\(\)\.open\)\s*\{[\s\S]{0,400}skip_migration/,
     "Esc must not send skip_migration when the Accept-only migration modal is open",
   );
   assert.match(
     projectShellSurfaceSource,
-    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]*migrationModel\.read\(\)\.stage\s*===\s*"error"[\s\S]*migrationModel\.update\([\s\S]*open:\s*false/,
+    /migrationModel\.read\(\)\.open\)\s*\{[\s\S]*migrationModel\.read\(\)\.stage\s*===\s*"error"[\s\S]*migrationModel\.update\([\s\S]*open:\s*false/,
     "expected Esc on the migration modal error stage to dismiss the dialog without backend skip",
   );
   assert.match(
