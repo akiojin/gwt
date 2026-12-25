@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar } from "./agent-avatar.js";
+import { createSideList } from "./side-list.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
 // the navigation on the left, the footer, and the tabs of a phone.
@@ -18,41 +19,43 @@ import { agentAvatar } from "./agent-avatar.js";
 const COPY = {
   brand: "gwt",
   navLabel: "App",
-  sideLabel: "Screens",
-  machineLabel: "This machine",
+  sideLabel: "gwt",
+  machineLabel: "This computer",
+  tabsLabel: "Project screens",
   pm: {
     title: "Project Manager",
     waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
     none: "no decisions waiting",
-  },
-  // Mock v4: people have one entry for everything that waits for them.
-  decisions: {
-    title: "Decisions waiting for you",
-    unknown: "Decision count unavailable",
-    partial: count => `At least ${count} decision${count === 1 ? "" : "s"} waiting; some projects could not be checked`,
   },
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
     unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
-    decisions: { label: "Needs you", title: "Decisions waiting for you" },
-    pm: { label: "PM", title: "Project Manager" },
-    notifications: { label: "Notifications", title: "Notifications" },
-    projects: { label: "Projects", title: "Projects" },
-    agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
-    environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
-    updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
-    bug: { label: "Report a bug", title: "Report a bug in gwt: you see everything before it is sent" },
-    settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
     home: { label: "Home", title: "Home: talk with the Project Manager" },
-    themes: { label: "Themes", title: "Themes: groups of issues and how far each has come" },
-    issues: { label: "Issues", title: "Issues: what is waiting, running and done" },
-    works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
-    board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents" },
-    specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
-    index: { label: "Search", title: "Search: find issues, specs, conversations and files in this project" },
+    projects: { label: "Projects", title: "Projects on this computer" },
+    open: { label: "Open a project", title: "Open or clone a project" },
+    tasks: { label: "Tasks", title: "Tasks at work in every project" },
+    environments: { label: "Tools and accounts", title: "Tools and accounts: usage and limits" },
+    agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
+    settings: { label: "gwt settings", title: "Settings: agents, concurrency limit, and theme" },
+    updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
+    pm: { label: "PM", title: "Project Manager" },
+    bug: { label: "Report a gwt bug", title: "Report a bug in gwt: you see everything before it is sent" },
+    notifications: { label: "Notifications", title: "Notifications: what the PM and the agents reported" },
     more: { label: "More", title: "All screens" },
+    chat: { label: "PM", title: "Talk with this project's Project Manager" },
+    needs: { label: "Needs you", title: "Decisions waiting in this project" },
+    issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
+    works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
+    history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
+    board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents (⌘B)" },
+    specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
+    index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
+    branches: { label: "Branches", title: "Branches: this project's local branches, worktrees and files on this computer" },
+    logs: { label: "Logs", title: "Logs: application events and process activity (⌘L)" },
+    profile: { label: "Env vars", title: "Manage environment variable sets" },
+    "project-settings": { label: "Settings", title: "Settings of this project" },
   },
   unavailable: {
     needsProject: "Open a project to use this.",
@@ -66,36 +69,42 @@ const COPY = {
 // The entries, in display order. `place` is the part of the frame that draws
 // it, and `surface` marks the entry while that surface is showing. `opens`
 // names the handler when a second entry leads to the same screen, so that each
-// data-destination stays one element. `needsProject` entries are drawn only on
-// pages without a project's own rail.
+// data-destination stays one element.
 const DESTINATIONS = Object.freeze([
-  { id: "decisions", kind: "decisions", surface: "decisions", place: "head" },
   { id: "notifications", kind: "notifications", surface: "notifications", place: "head" },
   { id: "home", surface: "home", place: "main", opens: "pm" },
-  { id: "side-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "main", opens: "decisions" },
-  { id: "themes", surface: "themes", place: "project" },
-  { id: "issues", surface: "issues", place: "project" },
-  { id: "works", surface: "works", place: "project" },
-  { id: "board", surface: "board", place: "project" },
-  { id: "specs", surface: "specs", place: "project" },
-  { id: "side-notifications", copy: "notifications", surface: "notifications", place: "project", opens: "notifications" },
-  { id: "index", surface: "index", place: "project" },
-  { id: "projects", surface: "projects", place: "machine" },
+  { id: "projects", surface: "projects", place: "projects" },
+  { id: "open", place: "open" },
   { id: "environments", surface: "environments", place: "machine" },
   { id: "agents", surface: "agents", place: "machine" },
+  { id: "settings", surface: "settings", place: "machine" },
   { id: "updates", surface: "updates", place: "machine" },
-  { id: "bug", place: "machine" },
-  { id: "settings", surface: "settings", place: "page-machine" },
   { id: "pm", kind: "pm", surface: "home", place: "pm" },
+  { id: "bug", place: "bug" },
+  // A phone's own tabs.
   { id: "tab-home", copy: "home", surface: "home", place: "tabs", opens: "pm" },
-  { id: "tab-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "tabs", opens: "decisions" },
-  { id: "tab-issues", copy: "issues", surface: "issues", place: "tabs", opens: "issues" },
-  { id: "tab-works", copy: "works", surface: "works", place: "tabs", opens: "works" },
-  { id: "tab-more", copy: "more", kind: "more", place: "tabs", opens: "more" },
+  { id: "tab-projects", copy: "projects", kind: "decisions", surface: "projects", place: "tabs", opens: "projects" },
+  { id: "tab-tasks", copy: "tasks", kind: "sheet", sheet: "tasks", place: "tabs", opens: "tasks" },
+  { id: "tab-notifications", copy: "notifications", kind: "notifications", surface: "notifications", place: "tabs", opens: "notifications" },
+  { id: "tab-more", copy: "more", kind: "sheet", sheet: "more", place: "tabs", opens: "more" },
+  // The tabs of a project: three it needs most, and the rest behind More.
+  { id: "chat", surface: "chat", place: "project" },
+  { id: "needs", kind: "needs", surface: "needs", place: "project" },
+  { id: "issues", surface: "issues", place: "project" },
+  { id: "works", surface: "works", place: "project-more" },
+  { id: "history", surface: "project-agents", rail: "agents", place: "project-more" },
+  { id: "board", surface: "board", place: "project-more" },
+  { id: "specs", surface: "specs", place: "project-more" },
+  { id: "index", surface: "index", place: "project-more" },
+  { id: "branches", surface: "branches", place: "project-more" },
+  { id: "logs", surface: "logs", place: "project-more" },
+  { id: "profile", surface: "profile", place: "project-more" },
+  { id: "project-settings", surface: "settings", rail: "settings", place: "project-more", opens: "settings" },
 ]);
 
-// On a phone every screen without a tab of its own is reached through More.
-const TAB_SURFACES = DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface);
+// The screens that belong to the project a page shows.
+const PROJECT_SURFACES = new Set(DESTINATIONS.filter(({ place }) => place.startsWith("project-") || place === "project").map(({ surface }) => surface));
+const TAB_SURFACES = new Set(DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface));
 
 const BADGE_MAX = 99;
 
@@ -105,15 +114,18 @@ function countOf(value) {
 
 // The model the React surfaces render: every label, title and reason is
 // decided here, from the definition, the page's handlers and the live state.
-function chromeView(state, handlers) {
+function chromeView(shown, handlers) {
+  // One theme is a page of the Tasks tab.
+  const state = shown.surface === "themes" ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
-    const reason = destination.kind === "more" || typeof handlers[destination.opens || destination.id] === "function"
+    const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
       ? "" : COPY.unavailable.needsProject;
     return {
       id: destination.id,
       place: destination.place,
       icon: destination.copy || destination.id,
+      surface: destination.place.startsWith("project") && destination.place !== "projects" ? destination.rail || destination.surface : undefined,
       opens: destination.opens || destination.id,
       kind: destination.kind || "screen",
       label: copy.label,
@@ -136,23 +148,23 @@ function chromeView(state, handlers) {
         view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
-    } else if (destination.kind === "decisions") {
-      // Unknown is never drawn as zero (gui-full-refresh, edge cases): an
-      // unreadable project leaves a dash, or the readable part as a minimum.
-      const unknown = state.decisions == null;
-      const atLeast = unknown ? countOf(state.decisionsAtLeast) : countOf(state.decisions);
-      view.count = unknown ? (atLeast ? `${atLeast}+` : "—") : atLeast;
-      view.unknown = unknown || undefined;
-      if (!view.reason) {
-        view.title = unknown ? (atLeast ? COPY.decisions.partial(atLeast) : COPY.decisions.unknown)
-          : atLeast ? COPY.pm.waiting(atLeast) : "No decisions waiting";
-        view.ariaLabel = `${view.label}: ${view.title}`;
+    } else if (destination.kind === "decisions" || destination.kind === "needs") {
+      // Unknown is never drawn as zero (gui-full-refresh, edge cases): the
+      // readable part is a minimum, and without one there is no number.
+      const own = destination.kind === "needs";
+      const waiting = own ? state.needs : state.decisions;
+      const atLeast = waiting == null && !own ? countOf(state.decisionsAtLeast) : countOf(waiting);
+      view.count = waiting == null && atLeast ? `${atLeast}+` : atLeast;
+      if (!view.reason && atLeast) {
+        view.title = `${view.label}: ${COPY.pm.waiting(atLeast)}`;
+        view.ariaLabel = view.title;
       }
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
       const decisions = countOf(state.unreadDecisions);
-      // The notification screen and its tests address the entry by this id.
-      view.elementId = "op-notifications-button";
+      // The notification screen and its tests address the entry by this id; a
+      // phone shows the same marks on its own tab.
+      if (destination.id === "notifications") view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
       view.unread = String(unread);
@@ -163,10 +175,20 @@ function chromeView(state, handlers) {
         view.title = COPY.notifications.unread(unread, decisions, view.hasError);
         view.ariaLabel = view.title;
       }
-    } else if (destination.kind === "more") {
-      view.expanded = Boolean(state.navigationOpen);
-      view.current = Boolean(state.surface) && ![...TAB_SURFACES, "pm"].includes(state.surface);
+    } else if (destination.kind === "sheet") {
+      view.expanded = state.navigationOpen === destination.sheet;
+      // On a phone a project's screens belong to Projects, and every screen
+      // without a tab of its own is reached through More.
+      view.current = destination.sheet === "more" && Boolean(state.surface)
+        && !TAB_SURFACES.has(state.surface) && state.surface !== "pm" && !(state.project && PROJECT_SURFACES.has(state.surface));
     }
+    // What is wrong with gwt as a whole is told in the chat; Home carries its mark.
+    if (view.icon === "home" && state.notice) {
+      view.mark = state.notice.tone === "error" ? "error" : "queued";
+      view.title = `${view.label}: ${state.notice.label}`;
+      view.ariaLabel = view.title;
+    }
+    if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;
     return view;
   });
   return {
@@ -176,6 +198,7 @@ function chromeView(state, handlers) {
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
     machineLabel: COPY.machineLabel,
+    tabsLabel: COPY.tabsLabel,
     navigationOpen: state.navigationOpen,
     entries,
     footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
@@ -200,47 +223,54 @@ export function projectPm(roster, pmWindow) {
 
 // `handlers` maps a destination id to the function that opens its screen.
 // A page without a project passes none, which disables every such entry.
-export function createAppChrome({ document, handlers = {} }) {
+// `currentKey` is the project the page shows, if any.
+export function createAppChrome({ document, handlers = {}, currentKey = null }) {
+  const sideList = createSideList({ currentKey });
   let state = {
-    connection: "unavailable",
-    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    connection: "unavailable", notice: null,
+    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
     state = { ...state, ...patch };
     model.update(() => chromeView(state, handlers));
   };
-  // On a phone the navigation is a sheet over the page. components.css shows
-  // it while the More tab says it is expanded.
+  // On a phone the navigation is a sheet over the page: all of it ("more") or
+  // the tasks alone ("tasks"). components.css shows what the open tab names.
   const setNavigationOpen = open => {
     if (open !== state.navigationOpen) set({ navigationOpen: open });
   };
   const choose = opens => {
-    setNavigationOpen(opens === "more" && !state.navigationOpen);
-    if (opens !== "more") handlers[opens]?.();
+    const part = opens === "more" || opens === "tasks" ? opens : false;
+    setNavigationOpen(part !== state.navigationOpen && part);
+    if (!part) handlers[opens]?.();
+  };
+  // A project or a task is a link. What this page already shows opens in place;
+  // anything else is the browser's own navigation.
+  const follow = (row, event) => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    setNavigationOpen(false);
+    const inPlace = "issue" in row ? row.projectKey === currentKey && handlers.openTask : row.current && handlers.chat;
+    if (!inPlace) return;
+    event.preventDefault();
+    inPlace(row);
   };
   const closeOnEscape = () => document.addEventListener("keydown", event => {
     if (event.key === "Escape") setNavigationOpen(false);
   });
-  // The skeleton's own rail buttons close the sheet like the shared entries.
-  const adoptSide = side => {
-    side.addEventListener("click", event => {
-      if (event.target.closest?.(".op-rail__surface")) setNavigationOpen(false);
-    });
-    closeOnEscape();
-  };
   const mount = (name, container, props = {}) => {
-    mountIsland(name, container, { ...props, store: model, onChoose: choose });
+    mountIsland(name, container, { ...props, store: model, side: sideList.store, onChoose: choose, onFollow: follow });
     return container;
   };
   return {
     // A page that ships the frame's skeleton in its HTML mounts only the
     // parts that change. It draws its project's screens itself.
     mountNav: container => {
-      adoptSide(document.getElementById("workspace-tools"));
-      return mount("app-header-nav", container, { hosts: Object.fromEntries(["head", "main", "machine", "pm", "tabs"]
+      closeOnEscape();
+      return mount("app-header-nav", container, { hosts: Object.fromEntries(["head", "main", "machine", "pm", "bug", "tabs"]
         .map(place => [place, document.getElementById(`app-side-${place}`)])) });
     },
+    mountProjectScreens: container => mount("project-screens", container),
     mountContext: container => mount("app-header-context", container),
     mountFooterPm: container => mount("app-footer-pm", container),
     // Any other page gets the whole frame to place around its content.
@@ -252,6 +282,13 @@ export function createAppChrome({ document, handlers = {} }) {
     },
     setPm: ({ name = "", decisions = null, decisionsAtLeast = 0, avatar = null } = {}) =>
       set({ pmName: name, decisions, decisionsAtLeast, pmAvatar: avatar }),
+    // The waiting decisions by project key, and those of this page's project.
+    setWaiting: counts => {
+      sideList.setWaiting(counts);
+      const needs = counts[currentKey] ?? null;
+      if (currentKey && needs !== state.needs) set({ needs });
+    },
+    receive: event => sideList.receive(event),
     // The machine this page is served from; several can be open in one browser.
     setDevice: device => { if ((device || "") !== state.device) set({ device: device || "" }); },
     // The project this page shows and its one-word state, or null on `/`.
@@ -262,6 +299,7 @@ export function createAppChrome({ document, handlers = {} }) {
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
     setConnection: connection => set({ connection }),
+    setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),
   };
 }

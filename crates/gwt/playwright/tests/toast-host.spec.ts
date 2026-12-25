@@ -37,12 +37,12 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
     await info.attach(`${surface}-${theme}`, { path, contentType: "image/png" });
   };
 
-  await chooseInNavigation(page, '#op-rail [data-surface="issues"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Auto-run:/);
   await capture("issues");
 
-  await page.locator('#app-tools [data-surface="settings"]').click();
+  await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "This project", exact: true }).click();
@@ -1077,7 +1077,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     // Esc goes back to the screen before and returns aria-expanded.
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
-    await expect(page.locator('.split-pane[data-active="true"]')).toHaveAttribute("data-surface", "issues");
+    await expect(page.locator('.split-pane')).toHaveAttribute("data-surface", "issues");
     await expect(bell).toHaveAttribute("aria-expanded", "false");
   });
 

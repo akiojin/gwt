@@ -16,7 +16,6 @@ async function installHookBackend(page: Page, hooks: Hook[]) {
   await page.addInitScript(({ hooks, appOrigin, theme }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-    try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
     (window as any).__gwtPlaywrightTestBridge = true;
     let current = hooks as any[];
     const sent: unknown[] = [];

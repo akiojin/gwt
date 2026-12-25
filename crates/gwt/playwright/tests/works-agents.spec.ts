@@ -14,13 +14,13 @@ const appUrl = process.env.GWT_PLAYWRIGHT_BASE_URL
   : APP_URL;
 const capturedErrors = new WeakMap<Page, string[]>();
 const main = (page: Page) => page.getByRole("region", { name: "Main pane", exact: true });
-const works = (page: Page) => main(page).locator(".works-surface:not(.works-surface--preview)");
-const roster = (page: Page) => main(page).locator(".agents-surface:not(.agents-surface--preview)");
+const works = (page: Page) => main(page).locator(".works-surface");
+const roster = (page: Page) => main(page).locator(".agents-surface");
 const workRow = (page: Page, id: string) => works(page).locator(`.work-row[data-window-id="${id}"]`);
 const full = (page: Page) => works(page).locator(".works-full");
 // Issue #7880 (design item 137): Works has no rail entry.
 const openRail = (page: Page, surface: string) => surface === "works" ? openWorks(page)
-  : chooseInNavigation(page, `.op-rail__surface[data-surface="${surface}"]`);
+  : chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
 const sent = (page: Page) => page.evaluate(() => [...(window as any).__worksAgentsFixture.sent]);
 
 async function expectNoHorizontalOverflow(page: Page, selector: string) {
@@ -29,6 +29,9 @@ async function expectNoHorizontalOverflow(page: Page, selector: string) {
 }
 
 test.describe("Works and Agents approved baseline", () => {
+  // Times follow the reader's own clock, so the reader's timezone is fixed here.
+  test.use({ timezoneId: "UTC" });
+
   test.setTimeout(60_000);
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
   let managedSource: Awaited<ReturnType<typeof startWorksManagedSource>> | undefined;
@@ -110,7 +113,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.setViewportSize({ width: 400, height: 900 });
     const landed = works(page).locator('[data-metric="today-landed"]');
     await expect(landed).toHaveText("0");
-    await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".works-surface");
     await page.screenshot({ path: info.outputPath("landed-prs.png") });
     await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
     await expect(landed).toHaveText("—");
@@ -163,7 +166,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("live Works never disappear while activity and catalogs converge", async ({ page }, info) => {
     await page.evaluate(() => {
-      const surface = document.querySelector(".works-surface:not(.works-surface--preview)")!;
+      const surface = document.querySelector(".works-surface")!;
       (window as any).__worksUnderTest = surface;
       const list = surface.querySelector(".works-list")!;
       (window as any).__emptyWorks = [];
@@ -314,6 +317,8 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "\u001b[?1000l\u001b[?1006l\u001b[?1049l"));
     await expect(root.locator(".xterm")).not.toHaveClass(/enable-mouse-events/);
     await expect.poll(buffer).toContain("draft-T790");
+    // The buffer switches back before the terminal paints it.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.screenshot({ path: info.outputPath("works-retained-real-xterm-400px.png") });
     const previousInputs = (await received()).length;
     await page.evaluate(() => (window as any).__worksAgentsFixture.rebindForWorks());
@@ -335,7 +340,7 @@ test.describe("Works and Agents approved baseline", () => {
   test("workspace snapshots refresh Works and Agents while preserving native controls", async ({ page }, info) => {
     const terminal = works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm');
     await terminal.evaluate(node => { (window as any).__workspaceTerminal = node; });
-    const rail = page.locator('.op-rail__surface[data-surface="issues"]');
+    const rail = page.locator('.project-screens [data-surface="issues"]');
     await rail.focus();
     for (const title of ['First workspace snapshot', '<img src=x> latest workspace']) {
       await page.evaluate(title => (window as any).__worksAgentsFixture.workspaceTitle(title), title);
@@ -469,10 +474,10 @@ test.describe("Works and Agents approved baseline", () => {
       await expect(main(page)).toHaveAttribute("data-surface", "agents");
       await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(open).toBeFocused();
-      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await expectNoHorizontalOverflow(page, ".agents-surface");
       await page.screenshot({ path: info.outputPath(`review-navigation-${width}.png`) });
     }
-    await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface");
     await page.screenshot({ path: info.outputPath("issue-7035-review-windows.png") });
     await page.evaluate(() => (window as any).__worksAgentsFixture.bindReviewer());
     await expect(reviews).toBeHidden();
@@ -497,7 +502,7 @@ test.describe("Works and Agents approved baseline", () => {
       await action.scrollIntoViewIfNeeded();
       await expect(next).toBeInViewport({ ratio: 1 });
       await expect(action).toBeInViewport({ ratio: 1 });
-      await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+      await expectNoHorizontalOverflow(page, ".works-surface");
       await page.screenshot({ path: info.outputPath(`works-pm-status-${width}.png`) });
     }
   });
@@ -511,7 +516,7 @@ test.describe("Works and Agents approved baseline", () => {
       await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
       const open = pm.getByRole("button", { name: "View Yuu in Monitor" });
       await expect(open).toBeFocused();
-      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await expectNoHorizontalOverflow(page, ".agents-surface");
       await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
       await open.press("Space");
       await expect(main(page)).toHaveAttribute("data-surface", "works");
@@ -560,7 +565,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(workRow(page, "pm-window").locator(".work-tail .terminal-text-preview")).toHaveText("Project supervision\nReviewing current work\nWaiting for agent updates");
     await expect(workRow(page, "agent-two").locator(".work-tail .terminal-text-preview")).toHaveText("Reading the assigned issue\nChanges saved\nWaiting for input");
     await page.evaluate(() => {
-      const target = document.querySelector('.works-surface:not(.works-surface--preview)')!;
+      const target = document.querySelector('.works-surface')!;
       const row = target.querySelector('[data-window-id="agent-one"].work-row')!;
       const probe = { active: true, frames: 0, empty: [] as string[], row,
         output: row.querySelector(".terminal-text-preview"),
@@ -585,7 +590,7 @@ test.describe("Works and Agents approved baseline", () => {
     }
     const continuity = await page.evaluate(() => {
       const probe = (window as any).__worksReactivationProbe; probe.active = false;
-      const target = document.querySelector('.works-surface:not(.works-surface--preview)')!;
+      const target = document.querySelector('.works-surface')!;
       return { frames: probe.frames, empty: probe.empty,
         sameRow: target.querySelector('[data-window-id="agent-one"].work-row') === probe.row,
         sameOutput: target.querySelector('[data-window-id="agent-one"] .terminal-text-preview') === probe.output,
@@ -702,6 +707,10 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("0");
     await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "25");
     await expect(workRow(page, "agent-one").locator('[data-stat="context"]')).toHaveText("0%");
+    // The detail panel narrows the list: an ordinary title still shows whole.
+    const purposeOne = workRow(page, "agent-one").locator(".work-purpose");
+    await expect(purposeOne).toHaveText("Updated before opening terminal");
+    expect(await purposeOne.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
     await page.screenshot({ path: info.outputPath("works-measured-zero.png") });
   });
 
@@ -811,49 +820,36 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-telemetry-preserved.png") });
   });
 
-  test("saved Works output lines preserve raw text, readonly mirrors and native controls", async ({ page }, info) => {
-    // Keep each source line short enough for the narrow split terminal grid;
+  test("the last output lines keep raw text, readonly rows and native controls", async ({ page }, info) => {
+    // Keep each source line short enough for the narrow terminal grid;
     // the preview intentionally preserves parsed visual wraps, not source rows.
     const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
     const output = async () => page.evaluate(text => (window as any).__worksAgentsFixture.output("agent-one", `\u001b[2J\u001b[H${text}\r\n`), lines.join("\r\n"));
-    const tail = () => page.locator('.works-surface:not(.works-surface--preview) .work-row[data-window-id="agent-one"] .terminal-text-preview');
-    const expectLines = async (count: number, mirror = false) => {
-      const surfaces = page.locator(mirror ? ".works-surface" : ".works-surface:not(.works-surface--preview)");
-      await expect(surfaces).toHaveCount(mirror ? 2 : 1);
-      for (const surface of await surfaces.all()) {
-        await expect(surface).toHaveCSS("--works-preview-lines", String(count));
-        await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview'))
-          .toHaveText(lines.slice(-count).join("\n"), { useInnerText: false });
-        await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
-        await expect(surface.locator(".work-row")).toHaveCount(3);
-        await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
-        await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
-        await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
-      }
+    const tail = () => page.locator('.works-surface .work-row[data-window-id="agent-one"] .terminal-text-preview');
+    const count = 3;
+    const expectLines = async () => {
+      const surface = page.locator(".works-surface");
+      await expect(surface).toHaveCount(1);
+      await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview'))
+        .toHaveText(lines.slice(-count).join("\n"), { useInnerText: false });
+      await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
+      await expect(surface.locator(".work-row")).toHaveCount(3);
+      await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
+      await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
+      await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
+      await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
     };
-    await output(); await expectLines(3);
+    await output(); await expectLines();
     await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => {
       (window as any).__worksLineTerminal = node;
     });
+    // Leaving the screen and coming back keeps the lines and the live terminal.
     await openRail(page, "settings");
     await page.locator('[data-settings-tab="work"]').click();
-    const input = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
-    await expect(input).toHaveValue("3");
-    for (const count of [5, 10]) {
-      await input.fill(String(count)); await input.press("Tab");
-      await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
-      await openRail(page, "works"); await expectLines(count);
-      expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')
-        .evaluate(node => node === (window as any).__worksLineTerminal)).toBe(true);
-      await openRail(page, "settings");
-    }
-    await page.screenshot({ path: info.outputPath("settings-works-output-lines.png") });
-    const saves = (await sent(page)).filter(message => message.kind === "update_system_settings").length;
-    await input.fill("2"); await input.press("Tab");
-    await expect(page.locator('[data-role="system-settings-status"]')).toContainText("whole number from 3 to 10");
-    expect((await sent(page)).filter(message => message.kind === "update_system_settings")).toHaveLength(saves);
-    await openRail(page, "works"); await expectLines(10);
+    await expect(page.getByLabel("Monitor output lines")).toHaveCount(0);
+    await openRail(page, "works"); await expectLines();
+    expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')
+      .evaluate(node => node === (window as any).__worksLineTerminal)).toBe(true);
     await tail().click();
     await tail().evaluate(node => {
       const range = document.createRange(); range.selectNodeContents(node);
@@ -861,23 +857,18 @@ test.describe("Works and Agents approved baseline", () => {
     });
     await tail().hover(); await page.mouse.wheel(200, 0);
     await expect(full(page)).toBeHidden();
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expectLines(10, true);
     await page.setViewportSize({ width: 400, height: 1000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await expectLines(10, true);
+    await expectLines();
     const graphLabels = await page.locator(".works-surface .work-side small").evaluateAll(nodes => nodes.map(node => {
       const style = getComputedStyle(node);
       return { height: node.getBoundingClientRect().height, line: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5 };
     }));
-    for (const label of graphLabels) expect(label.height, "graph explanation remains readable in each narrow split pane").toBeLessThanOrEqual(label.line * 4);
-    for (const surface of await page.locator(".works-surface").all()) {
-      await surface.locator('.work-row[data-window-id="agent-one"]').scrollIntoViewIfNeeded();
-    }
-    await page.screenshot({ path: info.outputPath("works-output-lines-split-400.png") });
+    for (const label of graphLabels) expect(label.height, "graph explanation remains readable at a narrow width").toBeLessThanOrEqual(label.line * 4);
+    await workRow(page, "agent-one").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("works-output-lines-400.png") });
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.reload(); await openRail(page, "works"); await output(); await expectLines(10);
+    await page.reload(); await openRail(page, "works"); await output(); await expectLines();
     await workRow(page, "agent-one").getByRole("button", { name: "Open terminal" }).click();
     await expect(full(page)).toBeVisible();
     const nativeInput = full(page).locator(".xterm-helper-textarea");
@@ -889,8 +880,8 @@ test.describe("Works and Agents approved baseline", () => {
     await full(page).getByRole("button", { name: "Next work" }).click();
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
     await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expectLines(10);
-    await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
+    await expectLines();
+    await page.screenshot({ path: info.outputPath("works-output-lines.png") });
   });
 
   test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
@@ -1128,19 +1119,15 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
 
     await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-approved-400.png") });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("agents");
-    const previewName = page.locator('.agents-surface--preview [aria-label="Name for new member"]');
-    await expect(previewName).toBeDisabled();
-    await expect(previewName).toHaveAttribute("tabindex", "-1");
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
+    // The roster itself has no tabs: Past is on the project's agent history.
+    await openRail(page, "agents");
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await openRail(page, "works");
     await expect(works(page).locator(".work-row")).toHaveCount(2);
-    await expectNoHorizontalOverflow(page, ".works-surface:not([hidden]):not(.works-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".works-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("works-approved-400.png") });
     await expect(works(page).locator('[data-availability="today"]')).toBeVisible();
     await expect(works(page).locator('[data-availability="fleet"]')).toBeVisible();
@@ -1171,7 +1158,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4");
     expect(await roster(page).locator(".roster-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.memberId)))
       .toEqual(["m-one", "m-two", "m-idle", "m-added"]);
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await added.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("agents-registered-reload-400.png") });
     // The collision route reveals the registered identity without a write.
@@ -1205,7 +1192,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-history")).toContainText("Later slice");
     await expect(roster(page).locator(".roster-now, .roster-detail .roster-open")).toHaveCount(0);
     expect((await sent(page)).slice(beforeWorkEnded.length).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual([]);
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-registered-after-work-400.png") });
 
   });
@@ -1217,7 +1204,7 @@ test.describe("Works and Agents approved baseline", () => {
   test("Agents controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
-    const controls = ".agents-surface:not(.agents-surface--preview) :is(button, input, select, textarea):visible";
+    const controls = ".agents-surface :is(button, input, select, textarea):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
       return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40) || node.tagName, width: box.width, height: box.height };
@@ -1241,7 +1228,7 @@ test.describe("Works and Agents approved baseline", () => {
           expect(control.height, `${tab} ${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
           expect(control.width, `${tab} ${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
         }
-        await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+        await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
         await page.screenshot({ path: info.outputPath(`agents-${tab.toLowerCase()}-${width}.png`) });
       }
     }
@@ -1271,7 +1258,7 @@ test.describe("Works and Agents approved baseline", () => {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
       }
-      await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+      await expectNoHorizontalOverflow(page, ".works-surface");
       await page.screenshot({ path: info.outputPath(`works-open-${width}.png`) });
     }
     await workRow(page, "agent-one").locator(".work-member").click();
@@ -1367,18 +1354,9 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(full(page).locator(".works-full-name")).toContainText("Draft after conflict");
     await chooseInNavigation(page, "[data-destination=agents]");
     await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await name.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("inline-name-400.png") });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("agents");
-    await expect(page.locator('.agents-surface--preview [aria-label="Display name"]')).toBeDisabled();
-    await expect(page.locator(".agents-surface--preview .roster-history-config")).toHaveText([
-      "Recorded name: — · Tool: — · Recorded model: —",
-      "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
-    ]);
-    await expect(page.locator(".agents-surface--preview .roster-saved-settings")).toHaveCount(0);
-    await expect(page.locator(".agents-surface--preview .roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
   });
 
   test("#8920 explains why switching is disabled without requiring a reassignment", async ({ page }) => {
@@ -1424,13 +1402,13 @@ test.describe("Works and Agents approved baseline", () => {
     await target.evaluate(node => { (window as any).__t20aSelectedTarget = node; });
     const previousCatalogVersion = await roster(page).getAttribute("data-catalog-version");
     await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-two", "running"));
-    await page.waitForFunction(previous => document.querySelector(".agents-surface:not(.agents-surface--preview)")?.getAttribute("data-catalog-version") !== previous, previousCatalogVersion);
+    await page.waitForFunction(previous => document.querySelector(".agents-surface")?.getAttribute("data-catalog-version") !== previous, previousCatalogVersion);
     await expect(target).toHaveValue("m-idle");
     await expect(target).toBeFocused();
     expect(await target.evaluate(node => node === (window as any).__t20aSelectedTarget)).toBe(true);
     const updatedCatalogVersion = await roster(page).getAttribute("data-catalog-version");
     await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-two", "waiting"));
-    await page.waitForFunction(previous => document.querySelector(".agents-surface:not(.agents-surface--preview)")?.getAttribute("data-catalog-version") !== previous, updatedCatalogVersion);
+    await page.waitForFunction(previous => document.querySelector(".agents-surface")?.getAttribute("data-catalog-version") !== previous, updatedCatalogVersion);
     await plan(5002).getByRole("button", { name: "Reassign issue #5002", exact: true }).click();
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "agent_schedule" && message.action.kind === "reassign").length).toBe(1);
     const first = (await sent(page)).filter(message => message.kind === "agent_schedule" && message.action.kind === "reassign")[0];
@@ -1464,7 +1442,7 @@ test.describe("Works and Agents approved baseline", () => {
     expect(mutations[1].action).toEqual({ ...first.action, expected_queue_revision: "queue-v1:fixture-2" });
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedScheduleRevisions)).toHaveLength(1);
     await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await plans.scrollIntoViewIfNeeded();
     await expect(plan(5004).getByRole("combobox", { name: "Assign issue #5004 to member", exact: true })).toBeInViewport();
     await expect(plan(5004).getByRole("button", { name: "Reassign issue #5004", exact: true })).toBeInViewport();
@@ -1541,7 +1519,7 @@ test.describe("Works and Agents approved baseline", () => {
     await link.click();
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface");
   });
 
   test("Issue #8623 offers a new PM conversation after a restore failure", async ({ page }, info) => {
@@ -1658,7 +1636,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect.poll(() => choices.evaluate(node => node.clientWidth)).toBeGreaterThan(200);
     await page.screenshot({ path: info.outputPath("pm-registration-repair.png") });
     await page.setViewportSize({width: 400, height: 1000});
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     page.once("dialog", dialog => dialog.accept());
     await register.click();
     await expect(register).toHaveCount(0);
@@ -1735,7 +1713,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("agent-ledger-traits-saved.png") });
 
     await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface");
     const box = await traits.getByLabel("Personality", { exact: true }).boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
   });
@@ -1806,7 +1784,7 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
 
     await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface");
   });
 
   test("Issue #7636 the ledger uploads an avatar image, refuses a bad file and returns to a preset", async ({ page }, info) => {
@@ -1872,7 +1850,7 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
 
     await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface");
     await openRail(page, "agents");
     await expect(roster(page)).toHaveAttribute("data-view", "project");
     await expect(row.locator(".roster-avatar")).toHaveText("🦉");
@@ -1919,7 +1897,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('.roster-history').filter({ hasText: "Assignment history" })).toBeVisible();
     await chooseInNavigation(page, "[data-destination=agents]");
     await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await detail.locator('[data-trait="reasoning_level"]').scrollIntoViewIfNeeded();
     await expect(detail.locator('[data-trait="reasoning_level"]')).toBeInViewport();
     await page.screenshot({ path: info.outputPath("agents-shared-pm-tuning-400.png") });
@@ -1939,7 +1917,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
     await expect(support).toHaveText(reason);
     await support.scrollIntoViewIfNeeded();
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-ultrafast-unavailable-400.png") });
     await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null, null));
     await expect(support).toHaveText("Choose a model to see whether Codex offers Ultrafast for it.");
@@ -1971,7 +1949,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(models).toBeInViewport();
     const [level, note] = [await proficiency.boundingBox(), await models.boundingBox()];
     expect(note!.y - (level!.y + level!.height)).toBeLessThan(24);
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
   });
 
@@ -2037,7 +2015,6 @@ async function installWorksAgentsBackend(page: Page) {
       configured_reasoning: pmProfile.reasoning, configured_codex_speed: pmProfile.codex_speed, running_agent_id: "claude", running_model: "running-model", running_reasoning: "high", is_running: true, available: true, paused: false, auto_start: true, loop_interval_secs: 60,
       agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }] });
     // Fixture-only backing storage models backend persistence across page reload.
-    let worksPreviewLines = Number(sessionStorage.getItem("fixture:works-preview-lines") || 3);
     let revision = savedRoster?.revision ?? 3, activityRevision = 0;
     let agents: any[] = [
       { window_id: "agent-two", session_id: "s-two", runtime_incarnation: 2, issue_number: 4001, is_pm: false },
@@ -2133,14 +2110,8 @@ async function installWorksAgentsBackend(page: Page) {
         }
         if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
           request_id: message.request_id, count: 0, valid_for_ms: 120000 });
-        if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto", works_preview_lines: worksPreviewLines });
-        if (message.kind === "update_system_settings") {
-          if (Number.isInteger(message.works_preview_lines) && message.works_preview_lines >= 3 && message.works_preview_lines <= 10) {
-            worksPreviewLines = message.works_preview_lines;
-            sessionStorage.setItem("fixture:works-preview-lines", String(worksPreviewLines));
-            this.emit({ kind: "system_settings_updated", language: message.language, works_preview_lines: worksPreviewLines });
-          } else this.emit({ kind: "system_settings_error", message: "Invalid fixture Monitor output lines" });
-        }
+        if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto" });
+        if (message.kind === "update_system_settings") this.emit({ kind: "system_settings_updated", language: message.language });
         if (message.kind === "list_supported_agents" && !holdCatalogs) this.emit({ kind: "supported_agent_list", agents: [
           { id: "codex", name: "Codex", installed: true }, { id: "claude", name: "Claude Code", installed: true },
         ] });

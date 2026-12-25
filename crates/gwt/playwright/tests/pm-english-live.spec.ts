@@ -42,23 +42,22 @@ test.describe('English application UI', () => {
       await expect(issues.locator('.settings-root')).toHaveCount(0);
       await expect(issues).toHaveCount(1);
       await expect(issues.locator('.issue-bridge-root')).toBeVisible();
-      await expect(issues.getByRole('group', { name: 'Issue view mode', exact: true })).toBeVisible();
-      await expect(issues.getByRole('button', { name: 'Refresh cached work items', exact: true })).toBeVisible();
-      await expect(issues.getByRole('switch', { name: 'Autonomous mode', exact: true })).toBeVisible();
-      const fixedIssues = await issues.locator('.workspace-toolbar, .knowledge-monitor-bar').allTextContents();
+      await expect(issues.getByRole('switch', { name: 'Run automatically', exact: true })).toBeVisible();
+      await issues.locator('[data-action="task-views"]').click();
+      await expect(issues.getByRole('menuitem', { name: 'Read from GitHub again' })).toBeVisible();
+      const fixedIssues = await issues.locator('.task-run, .task-bar').allTextContents();
       expect(fixedIssues.join('\n')).not.toMatch(CJK);
       expect(await issues.locator('.knowledge-search').getAttribute('placeholder')).not.toMatch(CJK);
       const issuesScreenshot = info.outputPath(`english-issues-${theme}.png`);
       await issues.screenshot({ path: issuesScreenshot });
       await info.attach(`english-issues-${theme}`, { path: issuesScreenshot, contentType: 'image/png' });
 
-      await issues.getByRole('button', { name: 'Issues settings', exact: true }).click();
+      await issues.locator('[data-action="monitor-settings"]').click();
       const issuesSettings = settings.locator('[data-settings-panel="issues"]');
       await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute('aria-selected', 'true');
       await expect(issuesSettings).toBeVisible();
       await expect(issuesSettings.getByLabel('Max active', { exact: true })).toHaveCount(0);
       await expect(issuesSettings.getByLabel('Autonomous', { exact: true })).toBeVisible();
-      await expect(issuesSettings.getByLabel('Allowed labels', { exact: true })).toBeVisible();
       expect(await issuesSettings.innerText()).not.toMatch(CJK);
       for (const tab of ['work', 'board', 'metrics', 'system']) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();

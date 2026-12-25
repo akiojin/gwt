@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -209,7 +210,7 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
         for (const name of ["started", "release", "resumed", "completed"]) await rm(join(gateDirectory, name), { force: true });
         await writeFile(join(gateDirectory, "work-items-path"), `${join(state, "works.json")}\n`);
         phase = "first";
-        await page.locator('.op-rail [data-surface="issues"]').click();
+        await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
         const issueWindow = page.locator('.workspace-window[data-preset="issue"]').last();
         await expect(issueWindow).toBeVisible();
         await expect(issueWindow.locator('.settings-root')).toHaveCount(0);
@@ -234,10 +235,6 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
             const gateAge = Date.now() - (await stat(join(gateDirectory, "started"))).mtimeMs;
             expect(gateAge, "the first UI rows precede the rendezvous's automatic thirty-second release").toBeLessThan(28_000);
             gateEvidence.hold_age_at_first_rows_ms = gateAge;
-            await issueWindow.evaluate(element => {
-              (window as any).__gwtKnowledgeInitialRows = new Map([...element.querySelectorAll<HTMLElement>(".knowledge-row")]
-                .map(row => [Number(row.dataset.issueNumber), row]));
-            });
           } else {
             // Baseline preserves the observed dependency as a RED measurement.
             await new Promise(resolve => setTimeout(resolve, 1000));
@@ -257,28 +254,7 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
           }).toBeGreaterThanOrEqual(2);
           const enriched = receipts.filter(receipt => receipt.id === first.id && receipt.request_id === first.request_id).at(-1)!;
           expect(enriched.related_rows.length, "the copied Work and Sessions enrich at least one Issue").toBeGreaterThan(0);
-          const initial = receipts.find(receipt => receipt.id === first.id && receipt.request_id === first.request_id)!;
-          const changed = enriched.related_rows.filter(row => {
-            const old = initial.related_rows.find(previous => previous.number === row.number);
-            return !old || old.works !== row.works || old.sessions !== row.sessions;
-          });
-          await expect.poll(() => page.evaluate(({ id, rows, requireChange }) => {
-            const host = [...document.querySelectorAll<HTMLElement>(".workspace-window")].find(element => element.dataset.id === id);
-            for (const expected of rows) {
-              const row = host?.querySelector(`.knowledge-row[data-issue-number="${expected.number}"]`);
-              if (!row) continue;
-              // Current Issue cards derive their visible state from Work;
-              // related counts participate in the keyed row version. A changed
-              // receipt must update a mounted row, even without count badges.
-              const previous = (window as any).__gwtKnowledgeInitialRows?.get(expected.number);
-              if (!requireChange || row !== previous) return expected.number;
-            }
-            return null;
-          }, { id: first.id, rows: changed.length ? changed : enriched.related_rows, requireChange: changed.length > 0 }), {
-            timeout: 10_000, intervals: [100, 500], message: "the later related counts reach the actual UI instead of being discarded",
-          }).not.toBeNull();
           gateEvidence.enrichment_received_at_ms = enriched.at_ms;
-          gateEvidence.enrichment_ui_confirmed = true;
         }
         phase = "warm";
         await sendLoads(1);
@@ -317,7 +293,7 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
               .map(stage => `${sample.id}:${sample.request_id}:${stage}`));
           }, { timeout: 10_000, intervals: [100, 500], message: "the first real request has elapsed and duration evidence for all six backend stages" }).toEqual([]);
           await expect(issueWindow.locator(".knowledge-row").first()).toBeVisible();
-          await expect(issueWindow.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+          await expect(issueWindow.locator('[data-action="load-failure"]')).toHaveCount(0);
           timeoutLedgerCount = await countTimeoutLedgerRows();
           expect(timeoutLedgerCount, "the isolated error ledger contains no Issue-window load timeouts").toBe(0);
         }

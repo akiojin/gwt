@@ -96,15 +96,15 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `page at ${width}px`).toBeLessThanOrEqual(0);
     expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `screen at ${width}px`).toBeLessThanOrEqual(0);
     if (width > 600) continue;
-    // Both marks are on the bell: a decision and a failure.
-    await expect(page.locator("#op-notifications-button .app-head__count")).toBeVisible();
-    await expect(page.locator("#op-notifications-button .app-head__error")).toBeVisible();
-    expect(await page.locator("#op-notifications-button").evaluate(bell => {
+    // Both marks are on the phone's tab: a decision and a failure.
+    const tab = page.locator('[data-destination="tab-notifications"]');
+    await expect(tab.locator(".app-head__count")).toBeVisible();
+    await expect(tab.locator(".app-head__error")).toBeVisible();
+    expect(await tab.evaluate(bell => {
       const box = (selector: string) => bell.querySelector(selector)!.getBoundingClientRect();
       const icon = box(".app-head__icon");
       return Math.max(...[".app-head__count", ".app-head__error"].map(mark => icon.right - box(mark).left)) / icon.width;
     }), `the marks leave the bell in sight at ${width}px`).toBeLessThan(0.25);
-    await expect(page.locator("#split-view-button")).toBeInViewport({ ratio: 1 });
     await expect(page.locator("#close-project-button")).toBeInViewport({ ratio: 1 });
     expect(await page.locator(".app-head__row").evaluate(row => row.scrollWidth - row.clientWidth), `header at ${width}px`).toBeLessThanOrEqual(0);
     const short = await screen.locator("button:visible, label.notification-settings__switch, input[type=time]").evaluateAll(nodes => nodes
@@ -123,7 +123,7 @@ test("AC-029 / AC-030: kinds narrow the list, and a row opens its issue and is r
   await expect(screen.locator(".notification-center__item")).toHaveCount(1);
   await expect(bell).toHaveAttribute("data-unread", "5");
   await screen.getByRole("button", { name: /Needs your attention/ }).click();
-  await expect(page.locator('.split-pane[data-active="true"]')).toHaveAttribute("data-surface", "issues");
+  await expect(page.locator('.split-pane')).toHaveAttribute("data-surface", "issues");
   await expect(bell).toHaveAttribute("data-unread", "4");
 });
 

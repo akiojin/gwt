@@ -76,8 +76,8 @@ test.describe("Closed Issue retirement (live backend)", () => {
       await expect(page.locator("#close-project-button")).toBeVisible();
       await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? []).some((entry: any) =>
         entry.payload.kind === "workspace_state"));
-      await page.locator(".op-rail").getByRole("button", { name: "Issues", exact: true }).click();
-      const windows = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
+      await page.locator('.project-screens [data-surface="issues"]').click();
+      const windows = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
       await expect(windows.first()).toBeVisible();
       await expect(windows.first().locator(".issue-bridge-root")).toBeVisible();
       const windowId = await windows.first().getAttribute("data-id");
@@ -106,7 +106,7 @@ test.describe("Closed Issue retirement (live backend)", () => {
       await expect.poll(async () => (await status(page)).active_count, { timeout: 90_000 }).toBe(closed.active_launches.length);
       await expect.poll(async () => (await status(page)).terminal_queue.map((entry: any) => entry.number), { timeout: 90_000 }).not.toContain(number);
       await expect.poll(() => inboxNumbers(page), { timeout: 90_000 }).not.toContain(number);
-      await expect(windows.first().locator('[data-metric="active"]')).toContainText(`Active ${closed.active_launches.length}/`);
+      await expect(windows.first().locator(`.knowledge-row[data-group="active"][data-issue-number="${number}"]`)).toHaveCount(0);
       await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.endsWith("light") ? "light" : "dark");
       // Restored presentation presets can arrive after the initial canvas.
       // Keep the isolated fixture's capture unobscured by another Issue view.

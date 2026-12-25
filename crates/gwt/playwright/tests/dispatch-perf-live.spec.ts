@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { expect, test, type Page } from '@playwright/test';
 import { clearLiveLaunchWizard, gotoLiveGwt, sendLiveGwtEvent } from './_helpers/live-gwt';
+import { chooseInNavigation } from './_helpers/navigation';
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || '';
 const HOME = process.env.GWT5538_HOME || '';
@@ -41,8 +42,8 @@ test.describe('Issue #5538 dispatch measurement (isolated live checkout)', () =>
       await clearLiveLaunchWizard(page);
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await page.locator('#app-tools').getByRole('button', { name: 'Settings', exact: true }).click();
-      await expect(page.locator('.split-pane[data-surface="settings"][data-active="true"] .workspace-window[data-preset="settings"]').first()).toBeVisible();
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
+      await expect(page.locator('.split-pane[data-surface="settings"] .workspace-window[data-preset="settings"]').first()).toBeVisible();
       await sendLiveGwtEvent(page, { kind: 'list_windows' });
       expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
       if (!measureFleet) {

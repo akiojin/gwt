@@ -58,7 +58,6 @@ async function installSpecsBackend(page: Page, options: { specs?: unknown[]; ref
   await page.addInitScript(({ list, details, refuse, appOrigin, theme }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-    try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
     (window as any).__gwtPlaywrightTestBridge = true;
     const sent: unknown[] = [];
     (window as any).__specsSent = sent;
@@ -132,8 +131,8 @@ test.describe("Specs", () => {
     await installEmbeddedRoutes(page);
     await installSpecsBackend(page, options);
     await page.goto(APP_URL);
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="specs"]');
-    await expect(page.locator('.op-rail__surface[data-surface="specs"]')).toHaveAttribute("aria-pressed", "true");
+    await chooseInNavigation(page, '.project-screens [data-surface="specs"]');
+    await expect(page.locator('.project-screens [data-surface="specs"]')).toHaveAttribute("aria-current", "page");
     return page.locator(".project-specs");
   }
 

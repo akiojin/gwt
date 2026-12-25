@@ -89,7 +89,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
     const board = page.locator(".workspace-window[data-id='board-1']");
     await expect(board).toBeVisible();
     const authored = board.locator("[data-board-entry-id='named-post']");
@@ -145,7 +145,7 @@ test.describe("Agent title role and worktree badges", () => {
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async ({ suspended, assignedName }) => {
-        const title = document.querySelector<HTMLElement>(".works-surface:not(.works-surface--preview) .work-row[data-window-id='agent-1'] .work-purpose")!;
+        const title = document.querySelector<HTMLElement>(".works-surface .work-row[data-window-id='agent-1'] .work-purpose")!;
         const before = title.textContent;
         const label = suspended ? "Fallback" : "Frame";
         const expected = `${label} 49`;

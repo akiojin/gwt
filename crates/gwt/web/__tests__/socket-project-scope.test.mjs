@@ -40,7 +40,7 @@ function fixture({ routeProjectKey = null } = {}) {
     open() { this.readyState = 1; this.handlers.open(); }
   }
   const context = vm.createContext({
-    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
+    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, projectChat: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
     startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
     performance: { now: () => 0 },
@@ -53,7 +53,7 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterHost: null,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
@@ -91,7 +91,7 @@ function fixture({ routeProjectKey = null } = {}) {
       open: (...args) => { opened.push(args); return null; },
     },
     document: { getElementById: () => null },
-    droppedInputs: 0, connectionOverlay: {
+    droppedInputs: 0, chatNotices: { setConnected() {} }, connectionOverlay: {
       setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },

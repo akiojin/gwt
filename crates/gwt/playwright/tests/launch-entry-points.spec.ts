@@ -20,9 +20,9 @@ test.describe("Launch entry points", () => {
     await page.goto(APP_URL);
 
     await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('.op-rail [data-cmd="intake-session"]')).toHaveCount(0);
+    await expect(page.locator('[data-cmd="intake-session"]')).toHaveCount(0);
     await expect(page.locator("#canvas-empty-intake")).toHaveCount(0);
-    await expect(page.locator("#op-workspace-overview-entry")).toBeVisible();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toBeVisible();
     await expect(page.locator("#split-surfaces")).toBeVisible();
     await expect(page.locator("#canvas, #canvas-empty-open-workspace, #canvas-empty-add-window")).toHaveCount(0);
     expect(pageErrors).toEqual([]);
@@ -55,13 +55,6 @@ test.describe("Launch entry points", () => {
 async function installOpenProjectBackend(page: any): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__sentKinds = [];
-    try {
-      // Suppress the first-run briefing overlay so it can't intercept clicks.
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

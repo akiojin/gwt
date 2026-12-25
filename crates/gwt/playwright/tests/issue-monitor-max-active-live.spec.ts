@@ -44,8 +44,8 @@ test("Project settings and normal project saves preserve machine capacity across
     await gotoLiveGwt(page, base, { enableTestBridge: true });
     // Opening Issues requests the Issues snapshot in a fresh workspace.
     await page.locator('button[data-surface="issues"]').click();
-    const issueHost = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    const issueHost = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     const issues = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="issues"]');
     await expect(issues).toBeVisible();
     await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -74,16 +74,15 @@ test("Project settings and normal project saves preserve machine capacity across
     // A normal project save causes a real status redraw without a capacity write.
     // Explicit Manual/Auto setter semantics belong to the machine-policy owner.
     const saveCursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-    operation("issue.monitor.config.set", { allowed_labels: ["t26-settings"] });
-    const waitForLabels = (cursor = 0) => page.waitForFunction(cursor =>
+    operation("issue.monitor.config.set", { auto_close_merged_issues: !before.auto_close_merged_issues });
+    const waitForStatus = (cursor = 0) => page.waitForFunction(cursor =>
       ((window as any).__gwtPlaywrightMessages ?? [])
         .some(({ sequence, payload }: any) => sequence > cursor
-          && payload.kind === "issue_monitor_status"
-          && payload.status.allowed_labels?.join(",") === "t26-settings"), cursor);
-    await waitForLabels(saveCursor);
-    await expect.poll(prefs).toMatchObject({ allowed_labels: ["t26-settings"] });
+          && payload.kind === "issue_monitor_status"), cursor);
+    await waitForStatus(saveCursor);
+    await expect.poll(prefs).toMatchObject({ auto_close_merged_issues: !before.auto_close_merged_issues });
     await page.locator('button[data-surface="issues"]').click();
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     await expect(issues).toBeVisible();
     expect(capacity(await prefs())).toEqual(capacity(before));
     expect(await readFile(machinePreferences, "utf8")).toBe(machineBefore);
@@ -91,9 +90,9 @@ test("Project settings and normal project saves preserve machine capacity across
 
     await gotoLiveGwt(page, base, { enableTestBridge: true });
     await page.locator('button[data-surface="issues"]').click();
-    await issueHost.getByRole("button", { name: "Issues settings", exact: true }).click();
+    await issueHost.locator('[data-action="monitor-settings"]').click();
     await expect(issues).toBeVisible();
-    await waitForLabels();
+    await waitForStatus();
     await expect(issues.getByLabel("Max active", { exact: true })).toHaveCount(0);
     expect(capacity(await prefs())).toEqual(capacity(before));
     expect(await readFile(machinePreferences, "utf8")).toBe(machineBefore);

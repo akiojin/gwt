@@ -24,7 +24,6 @@ fn global_broadcast_allows_host_settings_payloads() {
             codex_trust_managed_hooks: None,
             board_provider: None,
             agent_resource: None,
-            works_preview_lines: None,
         },
         BackendEvent::SystemSettingsUpdated {
             language: "ja".into(),
@@ -32,7 +31,6 @@ fn global_broadcast_allows_host_settings_payloads() {
             codex_trust_managed_hooks: None,
             board_provider: None,
             agent_resource: None,
-            works_preview_lines: None,
         },
         BackendEvent::SystemSettingsError {
             message: "settings".into(),
@@ -74,7 +72,10 @@ fn global_broadcast_host_update_notice_is_an_ownerless_exception() {
         host_notice: false,
     })
     .expect("serialize project toast");
-    assert!(project_toast.get("host_notice").is_none(), "project toasts omit the host marker");
+    assert!(
+        project_toast.get("host_notice").is_none(),
+        "project toasts omit the host marker"
+    );
     assert!(
         std::panic::catch_unwind(
             || OutboundEvent::broadcast(BackendEvent::IssueMonitorToast {
@@ -104,7 +105,6 @@ fn global_broadcast_settings_requests_remain_client_replies() {
             None,
             None,
             None,
-            Some(7),
         ),
     ] {
         assert_eq!(events.len(), 1);
@@ -113,8 +113,10 @@ fn global_broadcast_settings_requests_remain_client_replies() {
     assert_eq!(
         gwt_config::Settings::load_from_path(&temp.path().join(".gwt/config.toml"))
             .unwrap()
-            .works_preview_lines,
-        Some(7)
+            .ai
+            .language
+            .as_deref(),
+        Some("ja")
     );
 }
 

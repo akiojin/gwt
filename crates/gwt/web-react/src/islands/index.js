@@ -49,7 +49,7 @@ import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
-import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs } from "../surfaces/AppChrome.jsx";
+import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
@@ -65,8 +65,11 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { TasksScreen } from "../surfaces/TasksScreen.jsx";
+export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { TaskConversation } from "../surfaces/TaskConversation.jsx";
+import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
 const islands = Object.freeze({
@@ -114,6 +117,7 @@ const islands = Object.freeze({
   "app-header-nav": AppHeaderNav,
   "app-side": AppSide,
   "app-tabs": AppTabs,
+  "project-screens": ProjectScreens,
   "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
@@ -131,7 +135,12 @@ const islands = Object.freeze({
   "initial-setup": InitialSetup,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
+  "tasks-screen": TasksScreen,
   "phone-connection": PhoneConnection,
+  "github-app-dialogs": GithubAppDialogs,
+  "github-app-setup": GithubAppSetup,
+  "github-apps": GithubApps,
+  "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,
   "task-conversation": TaskConversation,
   "workspace-resume-picker": WorkspaceResumePicker,

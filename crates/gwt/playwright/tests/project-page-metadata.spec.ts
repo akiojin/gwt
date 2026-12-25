@@ -265,7 +265,7 @@ test("SPEC #5016 AC-HS2: live title, status strip and Works heading render one s
   // The seeded stopped PM pane is the only agent: the server aggregate is RUN 0 / BLOCK 1.
   await expect(page).toHaveTitle(/— 0 running · 1 blocked — gwt$/);
   await openWorks(page);
-  const heading = page.locator(".works-surface:not(.works-surface--preview) .works-counts");
+  const heading = page.locator(".works-surface .works-counts");
   for (const [strip, works, value] of [["running", "running", "0"], ["waiting", "block", "1"], ["idle", "idle", "0"], ["error", "error", "0"]]) {
     await expect(page.locator(`#op-strip-${strip}`)).toHaveText(value);
     await expect(heading.locator(`[data-count="${works}"]`)).toHaveText(value);

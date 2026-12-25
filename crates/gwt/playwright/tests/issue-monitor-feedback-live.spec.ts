@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -44,11 +45,10 @@ test.describe("External feedback intake (isolated live backend)", () => {
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
       await expect(page.locator("#close-project-button")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator('.op-rail [data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       const surface = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root:visible');
       await expect(surface).toBeVisible();
-      // This existing control requests a real scan even with launches disabled.
-      await sendLiveGwtEvent(page, { kind: "set_issue_monitor_allowed_labels", allowed_labels: [] });
+      await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
       const inbox = await page.waitForFunction(({ raw, external, trusted }) => {
         const rows = ((window as any).__gwtPlaywrightMessages ?? []).filter(({ payload }: any) => payload.kind === "issue_monitor_inbox").at(-1)?.payload.items ?? [];
         return [raw, external, trusted].every(number => rows.some((row: any) => row.issue.number === number))
@@ -62,12 +62,11 @@ test.describe("External feedback intake (isolated live backend)", () => {
         expect(entry.claim_id ?? null).toBeNull();
         expect(entry.delivery_id ?? null).toBeNull();
         expect(entry.launched_window_id ?? null).toBeNull();
-        const card = surface.locator(`.knowledge-row[data-issue-number="${number}"]:visible, .kanban-card[data-issue-number="${number}"]:visible`).first();
+        const card = surface.locator(`.knowledge-row[data-issue-number="${number}"]:visible`).first();
         await expect(card).toBeVisible();
         await expect(card).toContainText(entry.exclusion_reason);
         if (entry.state === "source_excluded") {
-          await expect(card.locator(".knowledge-row-badge")).toHaveText("Needs triage");
-          await expect(card.locator(".knowledge-row-badge")).toHaveAttribute("data-tone", "needs-input");
+          await expect(card.locator(".task-row__state")).toHaveText("Not queued");
         }
       }
       const status = cli();

@@ -64,7 +64,7 @@ async function openSheet(page: any, theme: string) {
   await page.goto(APP_URL);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.locator('[data-destination="bug"]').click();
-  const sheet = page.getByRole("dialog", { name: "Report a bug" });
+  const sheet = page.getByRole("dialog", { name: "Report a gwt bug" });
   await expect(sheet.getByLabel("What happened")).toBeFocused();
   return { errors, sheet, asked: (action: string) => requests.filter(message => message.action === action) };
 }

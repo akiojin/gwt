@@ -35,7 +35,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .some(({ payload }: any) => payload.kind === "workspace_state"));
       await page.locator('button[data-surface="issues"]').click();
-      const surface = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
+      const surface = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
       await expect(surface).toBeVisible();
       // Each theme exercises the same transition through the real save lane.
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 8 });
@@ -43,7 +43,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await expect.poll(() => latestStatus(page)).toMatchObject({ enabled: false, max_active_agents_override: 8 });
       const roster = JSON.parse(await readFile(preferences, "utf8")).agent_roster;
       expect(roster.members.length).toBeGreaterThan(0);
-      await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+      await surface.locator('[data-action="monitor-settings"]').click();
       await page.locator('[data-settings-tab="work"]:visible').click();
       const work = page.locator('[data-settings-panel="work"]:visible');
       await expect(work.getByLabel("Agent limit", {exact:true})).toHaveValue("8");
@@ -68,7 +68,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await expect.poll(() => latestStatus(page)).toMatchObject({ enabled: false, max_active_agents_override: null });
       if (!await work.isVisible()) {
         await page.locator('button[data-surface="issues"]').click();
-        await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+        await surface.locator('[data-action="monitor-settings"]').click();
         await page.locator('[data-settings-tab="work"]:visible').click();
       }
       await expect(auto).toBeDisabled();

@@ -17,24 +17,14 @@ import {
   attentionForWorkspace,
   formatLifecycleStateLabel,
 } from "../issue-other-surface.js";
+import { importKnowledgeSurface, openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const typographyCss = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8")
-    .replace(
-      'from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-    )
-    .replace(
-      'from "./launch-pending-controller.js"',
-      'from "data:text/javascript,export function createLaunchOperationId(){return%20%22row-test%22}"',
-    );
-  return import(`data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`);
-}
+const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "row-test" });
 
 test("pending SessionStart diagnosis uses the existing row reason without changing launch state", async () => {
   const { issueRowStateModel } = await importSurfaceModule();
@@ -155,7 +145,7 @@ test("AC34 recorded Work, launching and stale windows cannot prove a local live 
   assert.doesNotMatch(recorded.primary.label, /Active|Running/);
 });
 
-test("AC34 Active counts local agents once and separates recorded and foreign work", async t => {
+test("AC34 Running holds local agents once and separates recorded and foreign work", async t => {
   const agents = [agentWindow("one", 4777), agentWindow("two", 4777),
     agentWindow("three", 5016), agentWindow("four", 3431), { id: "pm", is_pm: true }];
   const fixture = await makeFixture({ workspaceWindows: agents, projection: { active_works: [
@@ -165,17 +155,16 @@ test("AC34 Active counts local agents once and separates recorded and foreign wo
   applyEntries(fixture.surface, fixture.load, [4777, 5016, 3431].map(number => knowledgeEntry(number))
     .concat(knowledgeEntry(99, { related_work_refs: [{ id: "old" }] }), knowledgeEntry(100)));
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 100 }, state: "blocked_by_claim", blocked_by_owner: "other-host" }]);
-  assert.equal(fixture.body.querySelector('[data-metric="active"]').textContent, "Active 5 · 3 issues · PM 1");
-  assert.equal(fixture.body.querySelectorAll('[data-queue-column="active"] .knowledge-row').length, 3);
+  assert.equal(fixture.body.querySelector('[data-count="running"]').textContent, "3");
+  assert.equal(fixture.body.querySelectorAll('.knowledge-row[data-group="active"]').length, 3);
   assert.match(fixture.body.querySelector('[data-issue-number="99"]').textContent, /Recorded work/);
   assert.match(fixture.body.querySelector('[data-issue-number="100"]').textContent, /Claimed elsewhere/);
   fixture.setLiveAgents([agents[4]]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
-  assert.equal(fixture.body.querySelector('[data-metric="active"]').textContent, "Active 1 · 0 issues · PM 1");
-  assert.equal(fixture.body.querySelectorAll('[data-queue-column="active"] .knowledge-row').length, 0);
+  assert.equal(fixture.body.querySelectorAll('.knowledge-row[data-group="active"]').length, 0);
 });
 
-test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail or split", async t => {
+test("AC34 stale Issue windows cannot offer Focus or an agent in row, detail or split", async t => {
   const stale = [agentWindow("old-4499", 4499, { status: "idle", linked_issue_number: 4499,
     placement: { kind: "canvas" } }), agentWindow("old-5016", 5016, { status: "idle" })];
   const live = agentWindow("live-4777", 4777);
@@ -190,9 +179,7 @@ test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail 
   ]);
   for (const number of [4499, 5016]) {
     const row = fixture.body.querySelector(`.knowledge-row[data-issue-number="${number}"]`);
-    assert.ok(!row.querySelector('[data-action="focus-surface-window"], [data-action="windowize-issue-preview"]'),
-      `Issue ${number} has no current local pane to focus or windowize`);
-    assert.equal(row.querySelector(".issue-agent-status"), null);
+    assert.equal(row.querySelector('[data-key="who"]'), null, `no current local agent works on Issue ${number}`);
     fixture.surface.requestKnowledgeDetail("win-1", "issue", number);
     fixture.body.querySelector('[data-issue-detail-view="output"]').click();
     const detail = fixture.body.querySelector(".knowledge-detail-pane");
@@ -204,34 +191,31 @@ test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail 
   fixture.surface.renderKnowledgeBridge("win-1");
   for (const number of [4499, 5016]) {
     const row = fixture.body.querySelector(`.knowledge-row[data-issue-number="${number}"]`);
-    assert.ok(!row.querySelector(".issue-agent-status, .issue-card-output"),
+    assert.ok(!row.querySelector('[data-key="who"]'),
       "census membership also requires the same actual window and Session");
   }
-  fixture.body.querySelector('[data-issue-view="split"]').click();
+  await openTasksMenu(fixture.body, '[data-issue-view="split"]');
   assert.deepEqual([...fixture.body.querySelectorAll(".issue-split-pair")]
     .map(pair => Number(pair.dataset.issueNumber)), [4777]);
 });
 
-test("Issue #6141 Active metric follows the displayed cards and errors explain their cause", async t => {
+test("Issue #6141 the Running count follows the displayed cards and errors explain their cause", async t => {
   const runtimeStates = {};
   const fixture = await makeFixture({ workspaceWindows: [agentWindow("live", 6141)], runtimeStates });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   fixture.surface.applyIssueMonitorStatus({ active_count: 7, max_active_agents: 8 });
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(6141, { state: "closed" })]);
-  assert.equal(fixture.body.querySelector('[data-queue-column="active"] h3').textContent, "Running · 1");
-  const metric = fixture.body.querySelector('[data-metric="active"]');
-  assert.equal(metric.textContent, "Active 1 · 1 issue · PM 0");
-  assert.match(metric.dataset.issueExplanation, /capacity.*7\/8/i);
+  assert.equal(fixture.body.querySelector('[data-count="running"]').textContent, "1");
   runtimeStates.live = "error";
   fixture.setLiveAgents([]);
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "closed" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
-  assert.equal(fixture.body.querySelector('[data-issue-list-filter="done"]').textContent, "Done 1");
-  fixture.body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.equal(fixture.body.querySelector('[data-queue-column="done"] h3').textContent, "Done · 1");
-  assert.equal(metric.textContent, "Active 0 · 0 issues · PM 0");
-  assert.match(fixture.body.querySelector('.knowledge-row .knowledge-row-badge').dataset.issueExplanation, /Agent exited with code 42/);
+  assert.equal(fixture.body.querySelector(".knowledge-row"), null, "a closed issue leaves the list with its last agent");
+  fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "open" },
+    state: "agent_failed", error_message: "Agent exited with code 42" }]);
+  fixture.surface.renderAllKnowledgeBridgeWindows();
+  assert.match(fixture.body.querySelector('.knowledge-row [data-key="reason"]').textContent, /Agent exited with code 42/);
 });
 
 test("Issue #5491 judgment holds outrank stale Work activity but preserve live agents", async () => {
@@ -420,26 +404,20 @@ function applyEntries(surface, load, entries, selectedNumber = null) {
   });
 }
 
-function visibleActions(row) {
-  return [...row.querySelectorAll("button[data-action]")]
-    .filter((button) => !button.closest(".knowledge-row-menu-list"))
-    .map((button) => button.dataset.action);
+function openTask(fixture, number) {
+  fixture.surface.requestKnowledgeDetail("win-1", "issue", number);
+  return fixture.body.querySelector(".knowledge-detail-pane");
 }
 
-test("Issue #4804 queue drops honor the current project's live window without Work", async t => {
+test("Issue #4804 queue moves honor the current project's live window without Work", async t => {
   const fixture = await makeFixture({ workspaceWindows: [agentWindow("live", 4804)] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(4804), knowledgeEntry(4805)]);
-  const queued = fixture.body.querySelector('[data-queue-column="queued"]');
-  const drop = number => {
-    const event = new fixture.window.Event("drop", { bubbles: true, cancelable: true });
-    event.dataTransfer = { getData: () => String(number) };
-    queued.dispatchEvent(event);
-  };
-  drop(4804);
-  assert.deepEqual(fixture.sent.filter(message => message.kind === "issue_monitor_queue_push"), [],
-    "an active Issue cannot be queued while its Work projection is absent");
-  drop(4805);
+  fixture.body.querySelector('[data-issue-list-filter="unqueued"]').click();
+  const select = number => fixture.body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`);
+  assert.ok(!select(4804), "an active Issue cannot be queued while its Work projection is absent");
+  select(4805).click();
+  fixture.body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.deepEqual(fixture.sent.filter(message => message.kind === "issue_monitor_queue_push")
     .map(message => message.issue_numbers), [[4805]], "an unrelated backlog Issue can still be queued");
 });
@@ -454,29 +432,28 @@ test("Issue #4804 a retained canvas preserves live inline output and Focus until
   const entries = [knowledgeEntry(4804)];
   applyEntries(fixture.surface, fixture.load, entries, 4804);
   const row = fixture.body.querySelector('.knowledge-row[data-issue-number="4804"]');
-  assert.equal(row.querySelector(".knowledge-row-badge").textContent, "Running");
+  assert.equal(row.querySelector(".task-row__state").textContent, "Running");
   assert.equal(fixture.body.querySelectorAll('[data-action="windowize-issue-preview"]').length, 0);
-  row.querySelector('[data-action="focus-surface-window"]').click();
-  assert.deepEqual(fixture.calls.focusedLocally, ["retained"]);
-  row.querySelector('[data-action="stop-agent"]').click();
+  fixture.surface.requestKnowledgeDetail("win-1", "issue", 4804);
+  fixture.body.querySelector('.knowledge-detail-pane [data-action="stop-agent"]').click();
   assert.deepEqual(fixture.sent.filter(message => message.kind === "stop_window")
     .map(message => message.id), ["live"]);
   fixture.surface.requestKnowledgeDetail("win-1", "issue", 4804);
   fixture.body.querySelector('[data-issue-detail-view="output"]').click();
   assert.equal(fixture.body.querySelector(".issue-preview").dataset.windowId, "live");
   assert.equal(fixture.body.querySelectorAll('[data-action="windowize-issue-preview"]').length, 0);
-  fixture.body.querySelector('[data-issue-view="split"]').click();
+  await openTasksMenu(fixture.body, '[data-issue-view="split"]');
   const pair = fixture.body.querySelector('.issue-split-pair[data-issue-number="4804"]');
   assert.equal(pair.dataset.windowId, "live");
   pair.querySelector('[data-action="focus-surface-window"]').click();
-  assert.deepEqual(fixture.calls.focusedLocally, ["retained", "retained"]);
+  assert.deepEqual(fixture.calls.focusedLocally, ["retained"]);
   fixture.setWindows([live]);
   fixture.surface.renderKnowledgeBridge("win-1");
   fixture.body.querySelector('[data-action="windowize-issue-preview"]').click();
   assert.deepEqual(fixture.calls.windowized, ["live"]);
 });
 
-test("Issue #5401 identical entries retain rows and one changed key replaces only that row", async t => {
+test("Issue #5401 identical and reordered entries keep each row's node", async t => {
   const fixture = await makeFixture();
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   const entries = [1, 2, 3].map(number => knowledgeEntry(number));
@@ -484,41 +461,25 @@ test("Issue #5401 identical entries retain rows and one changed key replaces onl
   applyEntries(fixture.surface, fixture.load, entries);
   const original = entries.map(entry => row(entry.number));
   applyEntries(fixture.surface, fixture.load, structuredClone(entries));
-  assert.ok(entries.every((entry, index) => row(entry.number) === original[index]), "identical replay retains every row");
   applyEntries(fixture.surface, fixture.load, [entries[2], { ...entries[1], title: "Updated" }, entries[0]]);
-  assert.equal(row(1), original[0]);
-  assert.notEqual(row(2), original[1]);
-  assert.equal(row(3), original[2]);
-  assert.deepEqual([...fixture.body.querySelectorAll('[data-queue-column="backlog"] .knowledge-row')]
+  assert.ok(entries.every((entry, index) => row(entry.number) === original[index]));
+  assert.equal(row(2).querySelector(".knowledge-row-title").textContent, "Updated");
+  assert.deepEqual([...fixture.body.querySelectorAll('.knowledge-row[data-group="backlog"]')]
     .map(node => Number(node.dataset.issueNumber)), [3, 2, 1]);
 });
 
-test("Issue #5401 mounts all 200 rows but virtualizes larger lists", async t => {
+test("Issue #5401 a long list draws a page at a time", async t => {
   const fixture = await makeFixture();
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  const entries = Array.from({ length: 1545 }, (_, index) => knowledgeEntry(index + 1));
-  applyEntries(fixture.surface, fixture.load, entries.slice(0, 200));
-  assert.equal(fixture.body.querySelectorAll(".knowledge-row").length, 5);
-  fixture.body.querySelector('[data-action="show-backlog"]').click();
-  assert.equal(fixture.body.querySelectorAll(".knowledge-row").length, 200);
-  applyEntries(fixture.surface, fixture.load, entries);
-  assert.ok(fixture.body.querySelectorAll(".knowledge-row").length < 200);
-  assert.match(fixture.body.querySelector('[data-queue-column="backlog"] h3').textContent, /1545/);
-  assert.ok(fixture.body.querySelector(".knowledge-virtual-spacer"));
+  const rows = () => fixture.body.querySelectorAll(".knowledge-row").length;
+  applyEntries(fixture.surface, fixture.load, Array.from({ length: 1545 }, (_, index) => knowledgeEntry(index + 1)));
+  assert.equal(rows(), 4);
+  assert.match(fixture.body.querySelector('[data-issue-list-filter="unqueued"]').textContent, /1545/);
+  fixture.body.querySelector('[data-issue-list-filter="unqueued"]').click();
+  assert.equal(rows(), 50);
+  fixture.body.querySelector('[data-action="show-more"]').click();
+  assert.equal(rows(), 100);
 });
-
-function overflowActions(row) {
-  return [...row.querySelectorAll(".knowledge-row-menu-list button[data-action]")].map(
-    (button) => button.dataset.action,
-  );
-}
-
-function secondaryItems(row) {
-  return [...row.querySelectorAll(".knowledge-row-secondary-item")].map((item) => ({
-    kind: item.dataset.kind,
-    text: item.textContent,
-  }));
-}
 
 // T-004: the pure state model. One primary badge, <= 2 secondary items, <= 2
 // visible actions; the rest is overflow.
@@ -794,7 +755,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
   assert.deepEqual(fixture.calls.focusedRemotely, [canvas.id, canvas.id]);
   assert.deepEqual(fixture.calls.windowized, []);
 
-  fixture.body.querySelector('[data-issue-view="split"]').click();
+  await openTasksMenu(fixture.body, '[data-issue-view="split"]');
   const split = fixture.body.querySelector('.issue-split-pair[data-issue-number="3671"]');
   assert.equal(split.dataset.windowId, canvas.id);
   assert.ok(!split.querySelector('[data-action="windowize-issue-preview"]'));
@@ -813,12 +774,11 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
   fixture.setWindows([{ ...inline, placement: { kind: "canvas" } }]);
   fixture.surface.renderKnowledgeBridge("win-1");
   assert.ok(!fixture.body.querySelector('[data-action="windowize-issue-preview"]'));
-  assert.ok(!fixture.body.querySelector('.issue-card-output[data-window-id="foreign-canvas"]'),
+  assert.ok(!fixture.body.querySelector('.issue-agent-status[data-window-id="foreign-canvas"]'),
     "another project does not appear in this Issue's output");
 });
 
-// AC-5 / T-006: the rendered row honours the model's limits in every state.
-test("every rendered Issue row has one primary badge, at most two secondary items, and at most two visible actions", async (t) => {
+test("a task's row says its state, what holds it and which pull request and spec it has", async (t) => {
   const fixture = await makeFixture({
     workspaceWindows: [agentWindow("agent-1", 3671)],
     projection: {
@@ -883,109 +843,23 @@ test("every rendered Issue row has one primary badge, at most two secondary item
     knowledgeEntry(51, { state: "closed" }),
   ]);
 
-  // #4499: all states are visible in the list; the finished ones behind their filter.
-  const rows = ["done", "open"].flatMap(filter => {
-    fixture.body.querySelector(`[data-issue-list-filter="${filter}"]`).click();
-    return [...fixture.body.querySelectorAll(".knowledge-row")];
-  });
-  assert.equal(rows.length, 8);
-  for (const row of rows) {
-    const number = row.dataset.issueNumber;
-    assert.equal(
-      row.querySelectorAll(".knowledge-row-badge").length,
-      1,
-      `Issue #${number}: exactly one primary badge`,
-    );
-    assert.ok(
-      row.querySelectorAll(".knowledge-row-secondary-item").length <= 2,
-      `Issue #${number}: at most two secondary items`,
-    );
-    assert.ok(
-      visibleActions(row).length <= 2,
-      `Issue #${number}: at most two visible actions (${visibleActions(row).join(",")})`,
-    );
-    assert.equal(row.querySelector("button button"), null, "no nested interactive controls");
-    assert.equal(row.querySelector(".knowledge-chip"), null, "raw label chips are gone");
-    assert.equal(row.querySelector(".knowledge-state-chip"), null, "the open/closed chip is gone");
-    assert.equal(row.querySelector(".knowledge-monitor-chip"), null, "the monitor chip is gone");
-    assert.equal(row.querySelector(".knowledge-row-work"), null, "the Work band is folded in");
-    assert.equal(row.querySelector(".knowledge-meta-copy"), null, "meta copy is gone");
-    const menu = row.querySelector(".knowledge-row-menu");
-    if (overflowActions(row).length > 0) {
-      assert.ok(menu, `Issue #${number}: overflow actions live in the row menu`);
-      assert.equal(menu.tagName, "DETAILS");
-      assert.match(menu.querySelector("summary").getAttribute("aria-label"), /More actions/);
-      assert.equal(menu.querySelector(".knowledge-row-menu-list").getAttribute("role"), "menu");
-    } else {
-      assert.equal(menu, null, `Issue #${number}: no menu without overflow actions`);
-    }
-  }
-
-  const row42 = fixture.body.querySelector('[data-issue-number="42"]');
-  const badge42 = row42.querySelector(".knowledge-row-badge");
-  assert.equal(badge42.textContent, "Queued");
-  assert.equal(badge42.dataset.tone, "idle");
-  assert.equal(badge42.dataset.stateKey, "monitor:queued");
-  assert.deepEqual(secondaryItems(row42), [
-    { kind: "chip", text: "Queue 1" },
-    { kind: "chip", text: "Spec" },
+  const rows = [...fixture.body.querySelectorAll(".knowledge-row")].map(row => [Number(row.dataset.issueNumber),
+    row.querySelector(".task-row__state").textContent, row.querySelector('[data-key="reason"]')?.textContent ?? "",
+    [...row.querySelectorAll(".task-pill")].map(node => node.textContent).join(" ")]);
+  // #4499: every state of an open issue is in the list; a closed one is not.
+  assert.deepEqual(rows, [
+    [47, "Needs you", "Resolve blocker", ""],
+    [3671, "Running", "Waiting on review", "PR #3699"],
+    [50, "Done", "", "PR #3699"],
+    [42, "Queued · 1", "", "Spec"],
+    [44, "Queued · 2", "", ""],
+    [49, "Not queued", "", ""],
+    [45, "Not queued", "untrusted feedback; PM triage required", "Spec"],
   ]);
-  assert.deepEqual(visibleActions(row42), ["launch-now", "configure-issue"]);
-  assert.deepEqual(overflowActions(row42), ["queue-remove", "move-up", "move-down"]);
-  assert.equal(row42.querySelector('[data-action="move-up"]').disabled, true);
-  assert.equal(row42.querySelector('[data-action="move-down"]').disabled, false);
-
-  const row3671 = fixture.body.querySelector('[data-issue-number="3671"]');
-  const badge3671 = row3671.querySelector(".knowledge-row-badge");
-  assert.equal(badge3671.textContent, "Running");
-  assert.equal(badge3671.dataset.tone, "active");
-  assert.deepEqual(secondaryItems(row3671), [
-    { kind: "reason", text: "Waiting on review" },
-    { kind: "chip", text: "PR #3699 · open" },
-  ]);
-  assert.deepEqual(visibleActions(row3671), ["windowize-issue-preview"]);
-  assert.deepEqual(overflowActions(row3671), [
-    "configure-issue",
-    "continue-work",
-    "resume-work",
-    "cleanup-work",
-    "stop-agent",
-  ]);
-  const cleanup3671 = row3671.querySelector('[data-action="cleanup-work"]');
-  assert.equal(cleanup3671.disabled, true);
-  assert.equal(cleanup3671.dataset.blockedReason, "live_agent");
-
-  const row47 = fixture.body.querySelector('[data-issue-number="47"]');
-  assert.equal(row47.querySelector(".knowledge-row-badge").textContent, "Needs your attention");
-  assert.deepEqual(secondaryItems(row47), [{ kind: "reason", text: "Resolve blocker" }, { kind: "chip", text: "Recorded work" }]);
-  assert.deepEqual(visibleActions(row47), ["continue-work", "resume-work"]);
-
-  const row50 = rows.find(row => row.dataset.issueNumber === "50");
-  assert.equal(row50.querySelector(".knowledge-row-badge").textContent, "Merged");
-  assert.deepEqual(secondaryItems(row50), [{ kind: "chip", text: "PR #3699 · merged" }]);
-  assert.deepEqual(visibleActions(row50), ["cleanup-work", "resume-work"]);
-
-  const row45 = fixture.body.querySelector('[data-issue-number="45"]');
-  assert.equal(row45.querySelector(".knowledge-row-badge").textContent, "Needs triage");
-  assert.deepEqual(secondaryItems(row45), [
-    { kind: "reason", text: "untrusted feedback; PM triage required" },
-    { kind: "chip", text: "Spec" },
-  ]);
-  assert.deepEqual(visibleActions(row45), ["configure-issue"]);
-
-  const row49 = fixture.body.querySelector('[data-issue-number="49"]');
-  assert.equal(row49.querySelector(".knowledge-row-badge").textContent, "Open");
-  assert.deepEqual(secondaryItems(row49), []);
-  assert.deepEqual(visibleActions(row49), ["queue-push", "launch-agent"]);
-
-  const row51 = rows.find(row => row.dataset.issueNumber === "51");
-  assert.equal(row51.querySelector(".knowledge-row-badge").textContent, "Closed");
-  assert.equal(row51.querySelector(".knowledge-row-badge").dataset.tone, "done");
-  assert.deepEqual(visibleActions(row51), []);
+  assert.ok(!fixture.body.querySelector(".tasks-screen button button"), "no nested interactive controls");
 });
 
-// The overflow menu and the visible actions dispatch the same operations as before.
-test("row actions dispatch from the visible buttons and from the overflow menu", async (t) => {
+test("a task's own page dispatches every operation on it", async (t) => {
   const fixture = await makeFixture({
     workspaceWindows: [agentWindow("agent-1", 3671)],
     projection: {
@@ -1007,133 +881,35 @@ test("row actions dispatch from the visible buttons and from the overflow menu",
     knowledgeEntry(49),
   ]);
 
-  const row42 = fixture.body.querySelector('[data-issue-number="42"]');
-  row42.querySelector('[data-action="launch-now"]').click();
-  assert.deepEqual(fixture.sent.at(-1), {
-    kind: "issue_monitor_launch_now",
-    issue_number: 42,
-    linked_issue_kind: "spec",
-  });
-  row42.querySelector('[data-action="configure-issue"]').click();
-  assert.deepEqual(fixture.sent.at(-1), {
-    kind: "issue_monitor_configure_issue",
-    issue_number: 42,
-    linked_issue_kind: "spec",
-  });
-  const remove42 = row42.querySelector('[data-action="queue-remove"]');
-  assert.equal(remove42.textContent, "Remove from queue");
-  assert.equal(remove42.getAttribute("aria-label"), "Remove from queue Issue #42");
-  const beforeRemove = fixture.sent.length;
-  remove42.click();
-  assert.deepEqual(fixture.sent.slice(beforeRemove), [{
-    kind: "issue_monitor_queue_remove",
-    issue_numbers: [42],
-  }]);
-  assert.equal(
-    fixture.sent.filter((message) => message.kind === "select_knowledge_bridge_entry").length,
-    0,
-    "row actions are not selection gestures",
-  );
+  const press = (number, action) => openTask(fixture, number).querySelector(`[data-action="${action}"]`).click();
+  const messages = kind => fixture.sent.filter(message => message.kind === kind);
+  press(42, "launch-now");
+  assert.deepEqual(messages("issue_monitor_launch_now"), [{ kind: "issue_monitor_launch_now", issue_number: 42, linked_issue_kind: "spec" }]);
+  press(42, "configure-issue");
+  assert.deepEqual(messages("issue_monitor_configure_issue"), [{ kind: "issue_monitor_configure_issue", issue_number: 42, linked_issue_kind: "spec" }]);
+  const remove = openTask(fixture, 42).querySelector('[data-action="queue-remove"]');
+  assert.equal(remove.textContent, "Remove from queue");
+  assert.equal(remove.getAttribute("aria-label"), "Remove from queue Issue #42");
+  remove.click();
+  assert.deepEqual(messages("issue_monitor_queue_remove"), [{ kind: "issue_monitor_queue_remove", issue_numbers: [42] }]);
+  press(44, "move-up");
+  assert.deepEqual(messages("issue_monitor_queue_move"), [{ kind: "issue_monitor_queue_move", issue_number: 44, position: 0 }]);
 
-  const row44 = fixture.body.querySelector('[data-issue-number="44"]');
-  const menu44 = row44.querySelector(".knowledge-row-menu");
-  menu44.open = true;
-  menu44.querySelector('[data-action="move-up"]').click();
-  assert.deepEqual(fixture.sent.at(-1), {
-    kind: "issue_monitor_queue_move",
-    issue_number: 44,
-    position: 0,
-  });
-  assert.equal(
-    fixture.body.querySelector('[data-issue-number="44"] .knowledge-row-menu').hasAttribute("open"),
-    false,
-    "choosing a menu item closes the menu",
-  );
-
-  const row3671 = fixture.body.querySelector('[data-issue-number="3671"]');
-  row3671.querySelector('[data-action="windowize-issue-preview"]').click();
-  assert.deepEqual(fixture.calls.windowized, ["agent-1"]);
-  const menu3671 = row3671.querySelector(".knowledge-row-menu");
-  menu3671.open = true;
-  menu3671.querySelector('[data-action="continue-work"]').click();
-  assert.deepEqual(fixture.calls.continued, [
-    { workId: "work-3671" },
-  ]);
-  const reopened = fixture.body.querySelector('[data-issue-number="3671"] .knowledge-row-menu');
-  reopened.open = true;
-  reopened.querySelector('[data-action="resume-work"]').click();
+  press(3671, "continue-work");
+  assert.deepEqual(fixture.calls.continued, [{ workId: "work-3671" }]);
+  press(3671, "resume-work");
   assert.deepEqual(fixture.calls.resumed, ["work-3671"]);
-  const reopenedAgain = fixture.body.querySelector(
-    '[data-issue-number="3671"] .knowledge-row-menu',
-  );
-  reopenedAgain.open = true;
-  reopenedAgain.querySelector('[data-action="cleanup-work"]').click();
+  press(3671, "cleanup-work");
   assert.equal(fixture.calls.cleaned.length, 1);
   assert.equal(fixture.calls.cleaned[0].candidate.branch, "work/issue-3671");
   assert.equal(fixture.calls.cleaned[0].windowId, "win-1");
 
   // SPEC #3165 TQ-9: the queue push is the requested feature's main direction.
   // Clicking it must reach the backend, not fall through to the default arm.
-  fixture.body.querySelector('[data-issue-number="49"] [data-action="queue-push"]').click();
-  assert.deepEqual(
-    fixture.sent.filter((message) => message.kind === "issue_monitor_queue_push"),
-    [{ kind: "issue_monitor_queue_push", issue_numbers: [49] }],
-  );
-
-  fixture.body.querySelector('[data-issue-number="49"] [data-action="launch-agent"]').click();
+  press(49, "queue-push");
+  assert.deepEqual(messages("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [49] }]);
+  press(49, "launch-agent");
   assert.deepEqual(fixture.calls.launchWizard, [{ windowId: "win-1", number: 49 }]);
-  assert.equal(
-    fixture.sent.filter((message) => message.kind === "select_knowledge_bridge_entry").length,
-    0,
-  );
-});
-
-// T-005 / FR-012: after Windowize the row keeps the Issue ↔ agent link as a
-// "Shown in Works" face with no second input face for the PTY.
-test("after Windowize the row shows the agent as on the canvas and offers focus", async (t) => {
-  const agent = agentWindow("agent-1", 3671);
-  const fixture = await makeFixture({ workspaceWindows: [agent] });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671, { monitor_state: "launched" })]);
-
-  const statusRow = fixture.body.querySelector('[data-issue-number="3671"] .issue-agent-status');
-  assert.ok(statusRow, "the row carries the read-only agent status row");
-  assert.equal(statusRow.querySelector(".terminal-root"), null, "the list row mounts no xterm");
-  assert.equal(statusRow.querySelector(".knowledge-monitor-chip"), null, "the state is the row badge");
-  assert.equal(fixture.calls.terminalMounts.length, 0);
-  fixture.body.querySelector('[data-action="windowize-issue-preview"]').click();
-  assert.deepEqual(fixture.calls.windowized, ["agent-1"]);
-
-  fixture.setWindows([{ ...agent, placement: { kind: "canvas" } }]);
-  fixture.surface.renderKnowledgeBridge("win-1");
-
-  const row = fixture.body.querySelector('[data-issue-number="3671"]');
-  const face = row.querySelector(".issue-agent-status");
-  assert.ok(face, "the row keeps an agent face for the Windowized agent");
-  assert.equal(face.classList.contains("is-in-agents"), true);
-  assert.equal(face.dataset.windowId, "agent-1");
-  assert.equal(face.querySelector(".terminal-root"), null, "no second input face for the PTY");
-  assert.equal(fixture.calls.terminalMounts.length, 0, "nothing is mounted");
-  assert.match(face.textContent, /Shown in Monitor/);
-  assert.equal(face.querySelector('[data-action="windowize-issue-preview"]'), null);
-  assert.equal(row.querySelector(".knowledge-row-badge").textContent, "Running");
-  assert.deepEqual(visibleActions(row), ["focus-surface-window"]);
-
-  row.querySelector('[data-action="focus-surface-window"]').click();
-  assert.deepEqual(fixture.calls.focusedLocally, ["agent-1"]);
-  assert.deepEqual(fixture.calls.focusedRemotely, ["agent-1"]);
-  assert.equal(
-    fixture.sent.some((message) => message.kind === "select_knowledge_bridge_entry"),
-    false,
-  );
-
-  // The agent window is closed: the row drops the face and falls back to the
-  // Issues state.
-  fixture.setWindows([]);
-  fixture.surface.renderKnowledgeBridge("win-1");
-  const gone = fixture.body.querySelector('[data-issue-number="3671"]');
-  assert.equal(gone.querySelector(".issue-agent-status"), null);
-  assert.equal(gone.querySelector(".knowledge-row-badge").textContent, "Launched");
 });
 
 // AC-10 / T-006: the new row and terminal CSS is Operator tokens only.
@@ -1141,19 +917,10 @@ test("Issue row state CSS uses Operator tokens only", () => {
   const selectors = [
     ".issue-other-group",
     ".issue-other-summary",
-    ".issue-lane-filter",
     ".knowledge-row-badge",
-    ".knowledge-row-secondary",
-    ".knowledge-row-secondary-item",
     ".knowledge-row-menu",
     ".knowledge-row-menu-list",
     ".knowledge-row-menu-item",
-    ".issue-agent-status.is-in-agents",
-    ".issue-agent-status-placeholder",
-    ".issue-card-output",
-    ".issue-card-output-text",
-    ".issue-card-output-screen",
-    ".issue-card-output-label",
   ];
   const defined = new Set();
   for (const source of [tokensCss, typographyCss]) {
@@ -1179,9 +946,9 @@ test("Issue row state CSS uses Operator tokens only", () => {
   );
 });
 
-test("Active cards show every launch tail without mounting terminals or replacing the card", async (t) => {
+test("a running task names its agents and leaves their output to the Monitor", async (t) => {
   const fixture = await makeFixture({ workspaceWindows: [
-    agentWindow("agent-1", 3671), agentWindow("agent-2", 3671),
+    agentWindow("agent-1", 3671), agentWindow("agent-2", 3671, { agent_id: "claude" }),
     agentWindow("agent-3", 3672),
     { id: "win-2", preset: "issue" },
     agentWindow("other-host", 3671, {
@@ -1189,27 +956,16 @@ test("Active cards show every launch tail without mounting terminals or replacin
     }),
   ] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "agent-1", text: "  first\n\n<third>" });
   applyEntries(fixture.surface, fixture.load, [
     knowledgeEntry(3671, { monitor_state: "launched" }),
     knowledgeEntry(3672, { monitor_state: "launched" }),
     knowledgeEntry(42),
   ]);
-  const previews = fixture.body.querySelectorAll(".issue-card-output");
-  assert.equal(previews.length, 4, "all launches are visible, including agents hosted by the other Issues pane");
-  const first = previews[0].querySelector("pre");
-  assert.equal(first.textContent, "  first\n\n<third>");
-  assert.equal(first.querySelector("third"), null, "terminal text is never HTML");
-  assert.match(previews[0].getAttribute("aria-label"), /read.only/i);
-  assert.equal(previews[1].querySelector("pre").textContent, "Waiting for output");
-  const mounts = fixture.calls.terminalMounts.length;
+  const who = number => [...fixture.body.querySelectorAll(`.knowledge-row[data-issue-number="${number}"] [data-key="who"]`)].map(node => node.textContent);
+  assert.deepEqual([who(3671), who(3672), who(42)], [["codex", "claude"], ["codex"], []]);
+  const before = fixture.body.querySelector(".tasks-screen").innerHTML;
   fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "agent-1", text: "new output" });
-  assert.equal(first.textContent, "new output");
-  fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "other-host", text: "other pane output" });
-  assert.equal(fixture.body.querySelector('.issue-card-output[data-window-id="other-host"] pre').textContent, "other pane output");
-  assert.ok(first.isConnected, "stream updates must preserve card focus and menus");
-  assert.equal(fixture.calls.terminalMounts.length, mounts);
-  assert.equal(fixture.body.querySelector('[data-queue-column="backlog"] .issue-card-output'), null);
+  assert.equal(fixture.body.querySelector(".tasks-screen").innerHTML, before, "output never redraws the list");
 });
 
 function blocksFor(css, selector) {
@@ -1242,21 +998,15 @@ test("Issue menu disclosure survives row replacement without retaining removed r
   const refresh = rows => applyEntries(fixture.surface, fixture.load, rows);
   const menu = number => fixture.body.querySelector(`.knowledge-list [data-issue-number="${number}"] .knowledge-row-menu`);
   refresh(entries);
-  const original = menu(41);
-  original.setAttribute("open", "");
-  refresh(entries);
-  assert.equal(menu(41), original, "unchanged rows retain the native disclosure");
-  assert.equal(menu(41).hasAttribute("open"), true);
-  assert.equal(menu(42).hasAttribute("open"), false);
-  fixture.body.querySelector('[data-issue-view="split"]').click();
-  assert.equal(menu(41).hasAttribute("open"), true, "split rows retain the same Issue disclosure");
-  refresh(entries);
+  await openTasksMenu(fixture.body, '[data-issue-view="split"]');
+  menu(41).setAttribute("open", "");
+  refresh(structuredClone(entries));
   assert.equal(menu(41).hasAttribute("open"), true);
   assert.equal(menu(42).hasAttribute("open"), false);
   refresh([entries[1]]);
   assert.equal(menu(41), null);
   refresh(entries);
-  assert.equal(menu(41).hasAttribute("open"), false, "a returning row has no stale disclosure state");
+  assert.equal(menu(41).hasAttribute("open"), false, "a returning pair has no stale disclosure state");
 });
 
 test("scheduler FR-072: a queued Issue says why it has not started", async () => {

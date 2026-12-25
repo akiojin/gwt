@@ -4699,6 +4699,26 @@ fn agent_roster_view(
     )
 }
 
+fn registered_member(member: gwt::agent_registry::SessionMember) -> Option<String> {
+    match member {
+        gwt::agent_registry::SessionMember::Registered(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// What one contributor's sessions have in common: the member, or the id an
+/// old record names although it is not registered any more.
+fn past_key(
+    session: &gwt_agent::Session,
+    member_ids: &std::collections::BTreeMap<String, Option<String>>,
+) -> Option<String> {
+    member_ids
+        .get(&session.id)
+        .cloned()
+        .flatten()
+        .or_else(|| session.agent_member_id.clone())
+}
+
 fn roster_project_name(root: Option<&Path>) -> String {
     root.and_then(Path::file_name)
         .and_then(|name| name.to_str())
@@ -4731,7 +4751,7 @@ fn agent_roster_assignment_view(
                 .clone()
                 .unwrap_or_else(|| gwt_core::paths::project_scope_hash(root).to_string());
             let member = match snapshot {
-                Some(snapshot) => snapshot.resolve_session(session)?,
+                Some(snapshot) => registered_member(snapshot.session_member(session)?),
                 None => session.agent_member_id.clone(),
             };
             (source == project_key && member.as_deref() == Some(member_id))
@@ -4989,7 +5009,9 @@ fn agent_roster_view_from_snapshot(
         .iter()
         .map(|session| {
             let resolved = match member_snapshot {
-                Some(snapshot) if strict => snapshot.resolve_session(session)?,
+                // An id that is not registered any more is an old record, not a
+                // reason to show no history at all (work-slots FR-020).
+                Some(snapshot) if strict => registered_member(snapshot.session_member(session)?),
                 Some(snapshot) => snapshot.resolve_session(session).ok().flatten(),
                 None => None,
             };
@@ -5002,7 +5024,10 @@ fn agent_roster_view_from_snapshot(
     let other_repository = |session: &gwt_agent::Session| {
         session.repo_hash.as_deref().is_some_and(|recorded| {
             recorded != project_key
-                && repo_hash.as_ref().map(gwt_core::repo_hash::RepoHash::as_str) != Some(recorded)
+                && repo_hash
+                    .as_ref()
+                    .map(gwt_core::repo_hash::RepoHash::as_str)
+                    != Some(recorded)
         })
     };
     let sessions_by_id: HashMap<_, _> = sessions
@@ -5180,7 +5205,7 @@ fn agent_roster_view_from_snapshot(
             continue;
         }
         let key = session
-            .and_then(|session| member_ids.get(&session.id).cloned().flatten())
+            .and_then(|session| past_key(session, &member_ids))
             .unwrap_or_else(|| session_id.clone());
         let kind = session
             .map(|session| {
@@ -5247,11 +5272,7 @@ fn agent_roster_view_from_snapshot(
         if is_pm(&session.id, Some(&session.worktree_path)) {
             continue;
         }
-        let key = member_ids
-            .get(&session.id)
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| session.id.clone());
+        let key = past_key(session, &member_ids).unwrap_or_else(|| session.id.clone());
         let contributor = past
             .entry(key)
             .or_insert_with(|| gwt::AgentPastContributorView {
@@ -5639,7 +5660,6 @@ impl AppRuntime {
         };
         let read = matches!(action, gwt::agent_names::AgentRosterAction::Read);
         let select_pm = matches!(action, gwt::agent_names::AgentRosterAction::SelectPm { .. });
-        let remove = matches!(action, gwt::agent_names::AgentRosterAction::Remove { .. });
         let pm_capture = (read || select_pm)
             .then(|| self.pm_status_read_capture(context))
             .flatten();
@@ -5686,9 +5706,6 @@ impl AppRuntime {
                     };
                     (prefs, error)
                 };
-            if remove && error.is_none() {
-                gwt::github_apps::follow_deleted_agents();
-            }
             let event = if let Some(prefs) = prefs {
                 match gwt_agent::session_ledger::load_sessions_shared(&sessions_dir) {
                     Ok(sessions) => {
@@ -8275,7 +8292,12 @@ mod bounded_cache_merge_tests {
 
         for args in [
             vec!["init", "-q"],
-            vec!["remote", "add", "origin", "https://github.com/acme/alpha.git"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/alpha.git",
+            ],
         ] {
             assert!(gwt_core::process::hidden_command("git")
                 .args(args)
@@ -8349,9 +8371,25 @@ mod bounded_cache_merge_tests {
         gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
         let mut unrelated = legacy.clone();
         unrelated.id = "unresolved".into();
+        // work-slots AC-011: two sessions of an agent that is not registered
+        // any more. The list still opens, and the old name stays on one row.
+        let gone = |id: &str, issue: u64| {
+            let mut session = legacy.clone();
+            session.id = id.into();
+            session.agent_member_id = Some("gone".into());
+            session.agent_name = Some("Old name".into());
+            session.linked_issue_number = Some(issue);
+            Arc::new(session)
+        };
+        let gone = [gone("gone-1", 11), gone("gone-2", 12)];
         let view = agent_roster_view(
             &context,
-            &[Arc::new(legacy), Arc::new(unrelated)],
+            &[
+                Arc::new(legacy),
+                Arc::new(unrelated),
+                gone[0].clone(),
+                gone[1].clone(),
+            ],
             &[],
             true,
             &sessions,
@@ -8360,6 +8398,13 @@ mod bounded_cache_merge_tests {
         let history = &view.members[0].history;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].role.as_deref(), Some("implementation"));
+        let old: Vec<_> = view
+            .past_contributors
+            .iter()
+            .filter(|past| past.name == "Old name")
+            .collect();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].issue_numbers, [11, 12]);
     }
 
     #[test]

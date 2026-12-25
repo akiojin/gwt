@@ -92,7 +92,7 @@ test.describe("Project Manager Settings", () => {
       const sharedMount = await mountSharedPmSettings(page);
 
       const agents = page.locator(
-        '.agents-surface:not(.agents-surface--preview)',
+        '.agents-surface',
       );
       const panel = agents.locator(
         '[data-role="pm-project-operations"]',
@@ -137,7 +137,7 @@ test.describe("Project Manager Settings", () => {
         await interval.focus();
         const burst = await page.evaluate(async () => {
           const panels = [
-            document.querySelector('.agents-surface:not(.agents-surface--preview) [data-role="pm-project-operations"]')!,
+            document.querySelector('.agents-surface [data-role="pm-project-operations"]')!,
             document.getElementById("pm-settings-shared-test-mount")!,
           ];
           const lines = panels.map(root => root.querySelector('[data-role="pm-running-as"]')!);
@@ -347,13 +347,13 @@ async function injectPmStatus(page: any, detail: unknown): Promise<void> {
 async function openProjectManagerSettings(page: any): Promise<void> {
   await page.locator("[data-destination=agents]").click();
   await expect(
-    page.locator('.agents-surface:not(.agents-surface--preview)'),
+    page.locator('.agents-surface'),
   ).toBeVisible({ timeout: 10_000 });
 }
 
 function pmInterval(page: any): any {
   return page.locator(
-    '.agents-surface:not(.agents-surface--preview) '
+    '.agents-surface '
       + '[data-role="pm-project-operations"] '
       + '[data-role="pm-loop-interval"]',
   );
@@ -362,7 +362,6 @@ function pmInterval(page: any): any {
 async function suppressStartupOverlays(page: any): Promise<void> {
   await page.addStyleTag({
     content: `
-      #op-briefing,
       #project-picker,
       #project-onboarding {
         display: none !important;

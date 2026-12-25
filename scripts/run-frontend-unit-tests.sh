@@ -12,6 +12,11 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-places.test.mjs \
+  crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/tasks-view.test.mjs \
+  crates/gwt/web/__tests__/needs-you.test.mjs \
+  crates/gwt/web/__tests__/chat-notices.test.mjs \
+  crates/gwt/web/__tests__/project-chat.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/initial-setup.test.mjs \
@@ -22,6 +27,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/repository-screen.test.mjs \
   crates/gwt/web/__tests__/project-specs.test.mjs \
   crates/gwt/web/__tests__/phone-connection.test.mjs \
+  crates/gwt/web/__tests__/github-apps.test.mjs \
   crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \

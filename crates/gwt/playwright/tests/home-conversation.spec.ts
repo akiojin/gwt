@@ -74,6 +74,11 @@ async function installHomeBackend(page: Page, backend: Backend) {
     (window as any).__homeSent = state.sent;
     const sockets: FixtureWebSocket[] = [];
     (window as any).__homeEvent = (event: object) => sockets.at(-1)?.reply(event);
+    let reachable = true;
+    (window as any).__homeReachable = (value: boolean) => {
+      reachable = value;
+      if (!value) sockets.at(-1)?.drop();
+    };
     (window as any).__homeProjects = (projects: Backend["conversation"]) => {
       backend.conversation = projects;
     };
@@ -91,9 +96,14 @@ async function installHomeBackend(page: Page, backend: Backend) {
         super();
         sockets.push(this);
         setTimeout(() => {
+          if (!reachable) return this.drop();
           this.readyState = 1;
           this.dispatchEvent(new Event("open"));
         }, 0);
+      }
+      drop() {
+        this.readyState = 3;
+        this.dispatchEvent(new CloseEvent("close"));
       }
       reply(event: unknown) {
         setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) })), 0);
@@ -416,6 +426,69 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator("[data-home-greeting]")).toBeVisible();
   });
 
+  // SPEC pm-conversation-home FR-035 (AC-033, AC-034).
+  for (const width of [1280, 390]) {
+    test(`what is wrong with gwt is one small line in the chat at ${width}px`, async ({ page }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      await page.setViewportSize({ width, height: 844 });
+      await openHome(page, themeOf(testInfo.project.name), twoProjects);
+      const log = page.locator("[data-home] [role=log]");
+      await expect(log).toBeVisible();
+      await page.evaluate(projects => (window as any).__homeEvent({ kind: "hub_state", hub: {
+        app_version: "9.9.9", projects, recent_projects: [], github_limit: { until: new Date(Date.now() + 3_600_000).toISOString(), resources: ["graphql"] },
+      } }), twoProjects.projects);
+      const limit = log.locator('[data-chat-notice="github-limit"]');
+      await expect(limit).toContainText("request limit is reached");
+      await page.evaluate(() => (window as any).__homeReachable(false));
+      const lost = log.locator('[data-chat-notice="connection"]');
+      await expect(lost).toContainText("does not reach gwt");
+      await expect(lost.locator("button")).toHaveCount(0);
+      expect(await log.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`chat-notices-${width}.png`) });
+      await page.evaluate(() => (window as any).__homeReachable(true));
+      await expect(log.locator('[data-chat-notice="past"]').filter({ hasText: "Connected again" })).toHaveCount(1, { timeout: 15_000 });
+      await expect(lost).toHaveCount(0);
+      await page.screenshot({ path: testInfo.outputPath(`chat-notices-after-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-032 (AC-030, AC-031).
+  for (const width of [1280, 390]) {
+    test(`Needs you answers every project's question in place at ${width}px`, async ({ page }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      await page.setViewportSize({ width, height: 844 });
+      const [first] = twoProjects.conversation[1].decisions as any[];
+      await openHome(page, themeOf(testInfo.project.name), { ...twoProjects, conversation: [twoProjects.conversation[0], {
+        ...twoProjects.conversation[1], decisions: [{ ...first, option_effects: ["The import goes on tonight.", "Nothing is imported until you say so."] }],
+      }] });
+      await page.goto(new URL("/?view=decisions", page.url()).href);
+      const home = page.locator("[data-home]");
+      const cards = home.locator("[data-home-topic]");
+      await expect(cards).toHaveCount(3);
+      await expect(home.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+      const card = cards.filter({ hasText: first.question });
+      await expect(card.locator(".need-head small")).toHaveText("Decision · Beta · #7742");
+      await expect(card.getByRole("button", { name: "Fix and continue", exact: true })).toContainText("Recommended");
+      await expect(card).toContainText("The import goes on tonight.");
+      await card.getByRole("button", { name: "Details", exact: true }).click();
+      await expect(card.locator(".need-facts")).toContainText("Only this project is affected.");
+      expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-all-${width}.png`) });
+      await card.getByRole("button", { name: "Answer in your own words", exact: true }).click();
+      const own = card.getByRole("textbox", { name: "Your answer" });
+      await expect(own).toBeFocused();
+      await own.fill("Fix it, then ask me before the import");
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-own-words-${width}.png`) });
+      await card.getByRole("button", { name: "Send answer", exact: true }).click();
+      await expect(cards).toHaveCount(2);
+      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
+      expect(await page.evaluate(() => (window as any).__homeSent.map((message: any) => [message.kind, message.project_key, message.answer])))
+        .toEqual([["home_answer_decision", beta.project_key, "Fix it, then ask me before the import"]]);
+      expect(errors).toEqual([]);
+    });
+  }
+
   test("AC-1: Home is the conversation and carries no project status or count", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await openHome(page, themeOf(testInfo.project.name), twoProjects);
@@ -436,7 +509,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__head")).toBeInViewport();
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("3");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("3");
     await expect(page.locator('[data-destination="pm"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
     await expect(page.locator("[data-hub-projects]")).toBeHidden();
@@ -492,7 +565,7 @@ test.describe("Home conversation with the Project Manager", () => {
     const resolved = home.locator("[data-home-resolved]");
     await expect(resolved.locator("summary")).toContainText("Fix the mapping and continue the import?");
     await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("2");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("2");
     expect(await resolved.evaluate(node => node.compareDocumentPosition(document.querySelector("[data-home-greeting]")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 
     // A free-form reply goes through the one composer, to the topic it names.
@@ -514,7 +587,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await topics.nth(0).getByRole("button", { name: "Decide later" }).click();
     await expect(topics.nth(0).getByRole("status")).toHaveText("Kept waiting. Nothing was decided.");
     await expect(home.locator("[data-home-waitjump]")).toHaveText("1 decision waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("1");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("1");
     const deferred = await page.evaluate(() => (window as any).__homeSent);
     expect(deferred).toHaveLength(3);
     expect(deferred[2]).toMatchObject({ kind: "home_defer_decision", project_key: alpha.project_key, decision_id: "d-new" });

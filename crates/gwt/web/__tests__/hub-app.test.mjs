@@ -74,7 +74,7 @@ test("the page at / never carries the Project workspace, and its Projects view i
   app.showView("projects");
   assert.equal(document.querySelector("[data-hub-projects]").hidden, false);
   assert.equal(document.querySelector("[data-hub] > .react-island").hidden, true);
-  for (const selector of ["#app", "#project-tabs", ".project-tab", "#workspace", "#op-rail", "#project-switcher-button"]) {
+  for (const selector of ["#app", "#project-tabs", ".project-tab", "#workspace", "#project-switcher-button"]) {
     assert.equal(document.querySelector(selector), null, `${selector} must not exist on the Hub`);
   }
   assert.ok(document.querySelector('[data-hub-action="open-folder"]'));
@@ -87,7 +87,7 @@ test("the page at / never carries the Project workspace, and its Projects view i
   assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }]);
 });
 
-test("open and recent Projects are path-free links that open a new tab", () => {
+test("open and recent Projects are path-free links that open in this tab", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   sockets[0].deliver(hubState([projectA], [
@@ -101,10 +101,8 @@ test("open and recent Projects are path-free links that open a new tab", () => {
     "/p/0123456789abcdef?view=settings",
     "/p/fedcba9876543210",
   ]);
-  for (const link of links) {
-    assert.equal(link.getAttribute("target"), "_blank");
-    assert.equal(link.getAttribute("rel"), "noopener");
-  }
+  // project-per-browser-tab FR-005: a project opens in this browser tab.
+  for (const link of links) assert.equal(link.getAttribute("target"), null);
   assert.doesNotMatch(document.body.innerHTML, /\/Users\/me/, "no filesystem path reaches the Hub DOM");
   const pending = document.querySelector('[data-hub-list="recent"] .is-pending');
   assert.equal(pending.textContent, "Gamma");
@@ -312,7 +310,7 @@ test("Open Folder asks the runtime and then offers the new Project as a link", (
   assert.equal(notice.hidden, false);
   const link = notice.querySelector("a");
   assert.equal(link.getAttribute("href"), "/p/fedcba9876543210");
-  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("target"), null);
 });
 
 test("a failed open is reported without a link", () => {
@@ -384,8 +382,7 @@ test("a registered clone closes its reserved tab and offers the existing Project
   const link = dialog.querySelector("a");
   assert.equal(link.textContent, "Open existing project");
   assert.equal(link.getAttribute("href"), "/p/0123456789abcdef");
-  assert.equal(link.getAttribute("target"), "_blank");
-  assert.equal(link.getAttribute("rel"), "noopener");
+  assert.equal(link.getAttribute("target"), null);
   [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Cancel").click();
   document.querySelector('[data-hub-action="clone"]').click();
   assert.equal(Boolean(dialog.querySelector("a")), false, "a reopened dialog clears the previous duplicate result");
@@ -582,19 +579,27 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   assert.ok(document.querySelector(`[data-close-project="${projectB.project_key}"]`));
 });
 
-test("the Hub says that nothing reaches gwt while the connection is down, and only after a moment", () => {
+test("a lost connection is told in Home's chat and marked on Home, only after a moment, with nothing to press", async () => {
   const { document, sockets, timers } = fixture();
-  const offline = () => document.querySelector(".gwt-hub__offline").hidden;
+  const notice = () => document.querySelector('[data-chat-notice="connection"]');
+  const home = () => document.querySelector('[data-destination="home"]');
   sockets[0].open();
-  assert.equal(offline(), true);
   const before = timers.length;
   sockets[0].handlers.close();
-  assert.equal(offline(), true, "a quick reconnect shows nothing");
-  timers.slice(before).forEach(run => run());
-  assert.equal(offline(), false);
-  assert.match(document.querySelector(".gwt-hub__offline").textContent, /does not reach gwt/);
+  await settled();
+  assert.ok(!notice(), "a quick reconnect shows nothing");
+  timers[before]();
+  await settled();
+  assert.match(notice().textContent, /does not reach gwt/);
+  assert.ok(!notice().querySelector("button"));
+  assert.equal(home().getAttribute("aria-label"), "Home: Connection to gwt was lost");
+  assert.equal(document.querySelector(".gwt-hub__offline").hidden, true, "only the first setup, which has no chat, says it itself");
+  timers.slice(before + 1).forEach(run => run());
   sockets.at(-1).open();
-  assert.equal(offline(), true);
+  await settled();
+  assert.ok(!notice());
+  assert.match(document.querySelector('[data-chat-notice="past"]').textContent, /Connected again/);
+  assert.equal(home().getAttribute("aria-label"), null);
 });
 
 test("Hub retries Close after its preview connection is lost", () => {
@@ -714,10 +719,10 @@ test("a project page opened with ?view=agents or settings shows that screen and 
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and
-// the header offers Settings and the theme on every page.
+// the navigation offers the theme and names the machine on every page.
 const settled = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-test("the Hub's header opens the decisions list, Settings and the theme, and names the machine", async () => {
+test("the Hub's navigation offers the theme, names the machine and marks Home", async () => {
   const { app, document, sockets, assigned } = fixture();
   const item = id => document.querySelector(`[data-destination="${id}"]`);
   sockets[0].open();
@@ -725,20 +730,17 @@ test("the Hub's header opens the decisions list, Settings and the theme, and nam
   await settled();
   assert.equal(document.querySelector(".app-head__device").textContent, "studio");
   assert.ok(document.querySelector(".workspace-tools #op-theme-toggle"), "the theme is chosen here too");
-  assert.equal(item("pm").getAttribute("aria-current"), "page");
-  item("decisions").click(); await settled();
-  assert.deepEqual(assigned, ["/?view=decisions"]);
+  assert.equal(item("home").getAttribute("aria-current"), "page");
   app.openSettings();
-  assert.deepEqual(assigned.slice(1), [`/p/${projectA.project_key}?view=settings`]);
+  assert.deepEqual(assigned, [`/p/${projectA.project_key}?view=settings`]);
 });
 
-test("the decisions list marks Needs you, and the PM entry leads back to Home", async () => {
+test("the decisions list is part of Home, and Home leads back", async () => {
   const { document, assigned } = fixture("?view=decisions");
   const item = id => document.querySelector(`[data-destination="${id}"]`);
   await settled();
-  assert.equal(item("decisions").getAttribute("aria-current"), "page");
-  assert.equal(item("pm").hasAttribute("aria-current"), false);
-  item("pm").click(); await settled();
+  assert.equal(item("home").getAttribute("aria-current"), "page");
+  item("home").click(); await settled();
   assert.deepEqual(assigned, ["/"]);
 });
 

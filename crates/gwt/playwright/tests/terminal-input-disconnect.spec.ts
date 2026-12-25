@@ -95,7 +95,7 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await page.goto(appUrl);
   await openWorks(page);
   await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-  const tile = page.locator(".works-surface:not(.works-surface--preview) .works-terminal[data-window-id='agent-1']");
+  const tile = page.locator(".works-surface .works-terminal[data-window-id='agent-1']");
   await expect(tile).toBeVisible();
   const terminal = tile.locator(".xterm-helper-textarea");
   await expect(terminal).toBeAttached();
@@ -122,7 +122,7 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
 
   // Now deliver close for exactly the captured sockets, revoking Works input.
   await page.evaluate(() => window.__disconnectFixture.notifyDisconnect());
-  const terminalStatus = page.locator(".works-surface:not(.works-surface--preview) .works-full-meta");
+  const terminalStatus = page.locator(".works-surface .works-full-meta");
   await page.clock.runFor(1600);
   await expect(terminalStatus).toContainText("Input unavailable");
   const overlay = page.locator(".react-island .connection-overlay");

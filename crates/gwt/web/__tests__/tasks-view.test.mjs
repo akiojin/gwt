@@ -1,0 +1,77 @@
+// What the Tasks screen shows (issue-window-sole-work-surface FR-057 to FR-062).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runNote, selectionView, tasksView } from "../tasks-view.js";
+
+const task = (number, group = "backlog", extra = {}) => ({ number, title: `Task ${number}`, group, position: null, idle: false,
+  movable: ["queued", "backlog"].includes(group), who: [], reason: "", notes: [], pills: [], ...extra });
+const theme = (number, issues, extra = {}) => ({ number, title: `Theme ${number}`, total: issues.length, completed: 0, percent: 0,
+  status: "in_progress", issues: issues.map(issue => ({ number: issue, inRepository: true })), ...extra });
+const numbers = rows => rows.map(row => row.number);
+
+test("tasks stand under their theme, and the theme with the most urgent task comes first", () => {
+  const { sections, filters } = tasksView({
+    themes: [theme(10, [1, 2]), theme(20, [3]), theme(30, [], { status: "almost_done", completed: 2, total: 2 })],
+    tasks: [task(1, "queued", { position: 1 }), task(2, "active"), task(3, "needs"), task(4), task(10), task(20), task(30)],
+  });
+  assert.deepEqual(sections.map(section => [section.title, numbers(section.rows), section.folded]),
+    [["Theme 20", [3], false], ["Theme 10", [2, 1], false], ["Theme 30", [], true], ["No theme", [4], false]],
+    "a theme's own issue is no task, a finished theme is folded, and tasks without a theme come last");
+  assert.deepEqual(filters.map(({ label, count }) => [label, count]), [["All", 4], ["Active", 2], ["Queued", 1], ["Not queued", 1]]);
+});
+
+test("a section shows everything that moves and four that wait", () => {
+  const tasks = [...Array.from({ length: 6 }, (_, index) => task(index + 1, "active")),
+    ...Array.from({ length: 60 }, (_, index) => task(index + 101, "queued", { position: index + 1 }))];
+  const [first] = tasksView({ tasks }).sections;
+  assert.equal(first.title, "Tasks");
+  assert.deepEqual(numbers(first.rows), [6, 5, 4, 3, 2, 1, 101, 102, 103, 104]);
+  assert.deepEqual(first.more, { rest: 56, next: 54 });
+  const [more] = tasksView({ tasks, shown: { none: 60 } }).sections;
+  assert.deepEqual([more.rows.length, more.more, more.less], [66, null, true]);
+  const [folded] = tasksView({ tasks, folds: { none: true } }).sections;
+  assert.deepEqual([folded.rows, folded.more, folded.count], [[], null, 66]);
+});
+
+test("a search and one state are one list with boxes to tick, fifty at a time", () => {
+  const tasks = Array.from({ length: 120 }, (_, index) => task(index + 1));
+  const { list, sections } = tasksView({ tasks, themes: [theme(500, [120])], filter: "unqueued", picked: new Set([119]) });
+  assert.deepEqual(sections, []);
+  assert.deepEqual([list.rows.length, list.more], [50, { rest: 70, next: 100 }]);
+  assert.deepEqual(list.rows[0].notes, [{ key: "theme", text: "Theme 500" }], "the list says each task's theme");
+  assert.deepEqual([list.rows[0].checked, list.rows[1].checked, list.rows[1].selectable], [false, true, true]);
+  const found = tasksView({ tasks: [task(1, "active")], query: "one" }).list;
+  assert.equal(found.rows[0].selectable, false, "a running task cannot be moved in the queue");
+});
+
+test("a task says its place in the queue, and an idle agent is not called running", () => {
+  const rows = tasksView({ tasks: [task(1, "queued", { position: 3 }), task(2, "active", { idle: true }), task(3, "stopped", { reason: "Claimed" })] }).sections[0].rows;
+  assert.deepEqual(rows.map(row => [row.number, row.state, row.mark, row.reason]),
+    [[2, "Idle", "idle", ""], [3, "Stuck", "stopped", "Claimed"], [1, "Queued · 3", "queued", ""]]);
+});
+
+test("an empty list says why and what to do, and nothing before the first read", () => {
+  const empty = input => tasksView({ tasks: [], ...input }).empty;
+  assert.equal(empty({ ready: false }), null);
+  assert.deepEqual([empty({}), empty({ closed: 2 }), empty({ query: "x" }), empty({ tasks: [task(1)], filter: "active" })].map(view => [view.kind, view.action]),
+    [["none", "Talk to the PM"], ["closed", "Go to Home"], ["search", "Clear search"], ["filter", "Show all tasks"]]);
+});
+
+test("the selection offers one message for each change", () => {
+  const tasks = [task(1, "queued"), task(2, "queued"), task(3), task(4, "active")];
+  const actions = picked => Object.fromEntries(selectionView({ tasks, picked: new Set(picked), queue: [1, 2] }).actions.map(item => [item.id, item]));
+  assert.equal(selectionView({ tasks, picked: new Set([4]), queue: [1, 2] }), null);
+  assert.deepEqual(actions([2, 3])["bulk-queue-push"].message, { kind: "issue_monitor_queue_push", issue_numbers: [3] });
+  assert.deepEqual(actions([2])["bulk-queue-front"].message, { kind: "reorder_issue_monitor_issues", issue_numbers: [2, 1] });
+  assert.equal(actions([1])["bulk-queue-front"].enabled, false, "it is in front already");
+  assert.deepEqual(actions([1, 3])["bulk-queue-remove"].message, { kind: "issue_monitor_queue_remove", issue_numbers: [1] });
+});
+
+test("the note under the switch says what the project does now", () => {
+  assert.match(runNote({ state: "stopped", queued: 2 }), /goes on from the top/);
+  assert.match(runNote({ state: "stopped" }), /Nothing starts by itself/);
+  assert.match(runNote({ state: "stop_pending", agents: 1 }), /1 agent finishes its work/);
+  assert.match(runNote({ state: "stop_pending", agents: 2 }), /2 agents finish their work/);
+  assert.equal(runNote({ state: "running", held: "All 2 places are in use." }), "All 2 places are in use.");
+  assert.match(runNote({ state: "running" }), /Nothing is queued now/);
+});

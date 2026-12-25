@@ -26,21 +26,33 @@ fn home_pm(
 }
 
 impl AppRuntime {
-    /// Read the decisions every open project's PM is waiting on.
+    /// Read the decisions every open project's PM is waiting on. A project's
+    /// page reads its own project alone (`only`).
     pub(super) fn load_home_conversation_events(
         &self,
         client_id: ClientId,
         request_id: u64,
+        only: Option<&str>,
         history: std::collections::BTreeMap<String, String>,
         all_before: Option<String>,
     ) -> Vec<OutboundEvent> {
-        let overall = self.overall_home_request(all_before);
-        let open_projects: Vec<_> = self
-            .listed_tabs()
+        let tabs = || {
+            self.listed_tabs().filter(|tab| {
+                only.is_none_or(|only| {
+                    self.project_key_for_tab(&tab.id)
+                        .is_some_and(|key| key.as_str() == only)
+                })
+            })
+        };
+        let overall = match only {
+            Some(_) => None,
+            None => self.overall_home_request(all_before),
+        };
+        let in_project = only.is_some();
+        let open_projects: Vec<_> = tabs()
             .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
             .collect();
-        let projects: Vec<_> = self
-            .listed_tabs()
+        let projects: Vec<_> = tabs()
             .filter_map(|tab| {
                 let pm_session = self.pm_session_for_root(&tab.project_root);
                 let pm_available = pm_session.is_some();
@@ -76,6 +88,11 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions(&root)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
+                        // Home reads every open project and draws neither list.
+                        if !in_project {
+                            project.withdrawn = Vec::new();
+                            project.answered = Vec::new();
+                        }
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
                         let conversation = reader.and_then(|reader| {
@@ -133,8 +150,7 @@ impl AppRuntime {
                 BackendEvent::HomeConversation {
                     request_id,
                     pm: None,
-                    projects: self
-                        .listed_tabs()
+                    projects: tabs()
                         .filter_map(|tab| {
                             Some(gwt::HomeProjectConversationView::from_queue(
                                 self.project_key_for_tab(&tab.id)?.to_string(),

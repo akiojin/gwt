@@ -31,8 +31,8 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
       .some(({ payload }: any) => payload.kind === "workspace_state"));
-    await page.locator(".op-rail").getByRole("button", { name: "Issues", exact: true }).click();
-    const surface = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
+    await page.locator('.project-screens [data-surface="issues"]').click();
+    const surface = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
     await expect(surface).toHaveCount(1);
     await expect(surface).toBeVisible();
     const latest = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -43,6 +43,8 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
       enabled: false, max_active_agents_override: null,
       agent_capacity: { measurement_complete: true },
     });
+    // A limit that needs no action is in the menu of the Tasks screen.
+    if (!await surface.locator(".knowledge-monitor-capacity-badge").isVisible()) await surface.locator('[data-action="task-views"]').click();
     await expect(surface.locator(".knowledge-monitor-capacity-badge")).toBeVisible();
     await surface.locator(".knowledge-monitor-capacity-badge").click();
     const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');

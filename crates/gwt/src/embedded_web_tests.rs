@@ -53,7 +53,6 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     }
     assert!(!app_js().contains("counts.done"));
     assert!(!app_js().contains("counts?.done"));
-    assert!(index_html().contains("id=\"op-briefing\""));
     assert!(index_html().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
@@ -382,39 +381,12 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings")
-            && surface_js.contains("Project Agent settings")
-            && surface_js.contains("issue_monitor_configure_profile"),
-        "Issue surface must retain row Agent settings and shortcut configuration"
+        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
+        "Issue surface must retain the Agent settings of one task"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
         "Issue rows must show exclusion reasons and preserve unknown monitor states"
-    );
-}
-
-#[test]
-fn embedded_web_issue_monitor_allowed_labels_reuses_operator_controls() {
-    let surface_js = root_js_module_source("/knowledge-kanban-surface.js");
-    let settings_js = settings_surface_js();
-    assert!(
-        settings_js.contains("set_issue_monitor_allowed_labels")
-            && settings_js.contains("allowed_labels")
-            && surface_js.contains("label_excluded_count")
-            && surface_js.contains("label_excluded_issues"),
-        "Settings must edit allowed labels while Issues retains server exclusion evidence"
-    );
-    assert!(
-        settings_js.contains(r#"labels.setAttribute("role", "group")"#)
-            && settings_js.contains(r#"checkbox.type = "checkbox""#)
-            && settings_js.contains("settings-label-options")
-            && settings_js.contains("createRepositoryLabelChip")
-            && settings_js.contains("get_repository_labels")
-            && settings_js.contains("settings-field")
-            && !settings_js.contains(r#"field(group("Target"), "Allowed labels", "text""#)
-            && !surface_js
-                .contains(r#"<details class="knowledge-monitor-labels knowledge-monitor-candidate">"#),
-        "allowed labels must use existing Operator Settings controls instead of inline Issue details"
     );
 }
 
@@ -2181,8 +2153,8 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("data-cmd=\"open-index\""),
-        "expected sidebar to expose the Index command",
+        html.contains("case \"open-index\":"),
+        "expected the page to answer the Index command",
     );
     assert!(
         html.contains("search_project_index"),
@@ -2759,8 +2731,8 @@ fn embedded_web_sidebar_replaces_retired_window_navigation() {
     }
     for command in ["open-logs", "open-index", "open-profile"] {
         assert!(
-            html.contains(&format!("data-cmd=\"{command}\"")),
-            "sidebar must expose {command}"
+            app_js().contains(&format!("case \"{command}\":")),
+            "the page must answer {command}"
         );
     }
 }
@@ -3361,8 +3333,8 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     // layered alongside (e.g. `.kanban-toolbar`).
     let toolbar_count = js.matches("class=\"workspace-toolbar").count();
     assert!(
-            toolbar_count >= 6,
-            "expected at least 6 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
+            toolbar_count >= 3,
+            "expected at least 3 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
         );
 
     // Stacked modifier replaces the old `.knowledge-toolbar` override.
@@ -4043,8 +4015,9 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 fn embedded_web_pm_windows_mount_only_the_terminal() {
     let js = app_js();
     assert!(!js.contains("PmChat"));
-    assert!(js.contains("function openHomeDecisions("));
-    assert!(js.contains("HUB_DECISIONS_URL_PATH"));
+    // The project's page has the chat and the decisions as tabs of its own.
+    assert!(js.contains("createProjectChat({"));
+    assert!(js.contains("openDecisions: () => openSurface(\"needs\")"));
 }
 
 #[test]

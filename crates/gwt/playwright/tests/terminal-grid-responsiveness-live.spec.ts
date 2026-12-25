@@ -142,7 +142,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
       try {
         const id = await createShell(page, created);
         const target = page.locator(`.workspace-window[data-id="${id}"]`);
-        const focusedControl = page.locator("#split-view-button");
+        const focusedControl = page.locator("#close-project-button");
         await focusedControl.focus();
         await expect(focusedControl).toBeFocused();
         await expect(target).toBeVisible();
@@ -295,8 +295,6 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         // Park auxiliary terminals on the empty Works host before removal so
         // Settings does not create replacement windows during fixture teardown.
         await openWorks(page);
-        if (await page.locator("#split-surfaces").getAttribute("data-split") === "true")
-          await page.locator("#split-view-button").click();
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           await expect(page.locator(`.workspace-window[data-id="${id}"]`)).toHaveCount(0);
@@ -306,7 +304,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
     });
   });
 
-  test("unfocused terminal renders real output while another window keeps focus", async ({ page }, info) => {
+  test("unfocused terminal renders real output while another control keeps focus", async ({ page }, info) => {
     await withLiveGwtBackendLock(base!, info, async () => {
       const errors: string[] = [];
       const created: string[] = [];
@@ -319,24 +317,17 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         .some((entry: any) => entry.payload.kind === "workspace_state"), undefined, { timeout: 30_000 });
       try {
         const id = await createShell(page, created);
-        const beforeSplit = new Set((await projectWindows(page)).map(window => window.id));
-        await page.locator("#split-view-button").click();
-        const right = page.getByRole("region", { name: "Right pane", exact: true });
-        const board = right.locator('.workspace-window[data-preset="board"]');
-        await expect(board).toBeVisible();
-        for (const window of await projectWindows(page)) if (!beforeSplit.has(window.id)) created.push(window.id);
-        const peerId = (await board.getAttribute("data-id"))!;
         const target = page.locator(`.workspace-window[data-id="${id}"]`);
-        const peer = board.locator(".board-textarea");
+        const peer = page.locator("#close-project-button");
         await expect(target.locator(".xterm-rows")).toBeVisible();
         await peer.focus();
         await expect(peer).toBeFocused();
         const suffix = `${Date.now()}`;
         const marker = `GWT_AC13_${suffix}`;
-        await page.evaluate(({ id, peerId, marker }) => {
+        await page.evaluate(({ id, marker }) => {
           const target = document.querySelector(`.workspace-window[data-id="${id}"]`)!;
           const rows = target.querySelector(".xterm-rows")!;
-          const peer = document.querySelector(`.workspace-window[data-id="${peerId}"] .board-textarea`)!;
+          const peer = document.getElementById("close-project-button")!;
           const socket = [...((window as any).__gwtPlaywrightSockets as WebSocket[])].reverse()
             .find(candidate => candidate.readyState === WebSocket.OPEN
               && new URL(candidate.url).searchParams.has("repo_hash"));
@@ -382,7 +373,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
             target.removeEventListener("focusin", onFocus);
           };
           (window as any).__gwtAc13PeerPaint = state;
-        }, { id, peerId, marker });
+        }, { id, marker });
         // Split the Node expression so echoed input cannot satisfy
         // the marker. This is real PTY output, with native animation scheduling.
         await sendLiveGwtEvent(page, { kind: "terminal_input", id,
@@ -391,7 +382,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
           undefined, { polling: 100, timeout: 15_000 });
         const observation = await page.evaluate(() => (window as any).__gwtAc13PeerPaint.result);
         await info.attach("Unfocused real PTY receive to rendered rows", {
-          body: JSON.stringify({ theme, id, peerId, marker, observation }), contentType: "application/json",
+          body: JSON.stringify({ theme, id, marker, observation }), contentType: "application/json",
         });
         expect(observation.bufferMatched, "actual output reached the canonical buffer").toBe(true);
         expect(observation.rendered, "renderer rows advance without focusing the target").toBe(true);
@@ -402,12 +393,10 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         expect(observation.focusEvents).toBe(0);
         await expect(target.locator(".xterm-rows")).toBeVisible();
         await expect(peer).toBeFocused();
-        await info.attach("Two visible windows with peer focus", { body: await page.screenshot(), contentType: "image/png" });
+        await info.attach("Visible terminal with peer focus", { body: await page.screenshot(), contentType: "image/png" });
       } finally {
         await page.evaluate(() => (window as any).__gwtAc13PeerPaint?.restore());
         await openWorks(page);
-        if (await page.locator("#split-surfaces").getAttribute("data-split") === "true")
-          await page.locator("#split-view-button").click();
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           await expect(page.locator(`.workspace-window[data-id="${id}"]`)).toHaveCount(0);
@@ -624,8 +613,6 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         // Park auxiliary terminals on the empty Works host before removal so
         // Settings does not create replacement windows during fixture teardown.
         await openWorks(page);
-        if (await page.locator("#split-surfaces").getAttribute("data-split") === "true")
-          await page.locator("#split-view-button").click();
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           // Finish a successful repetition before the next page can discover
@@ -694,21 +681,11 @@ async function createShell(page: Page, created: string[]): Promise<string> {
   const id = (await projectWindows(page)).find(window => window.preset === "shell" && !before.has(window.id))!.id;
   created.push(id);
   await showShell(page, id);
-  if (created.length === 2) {
-    // Shells are auxiliary Settings terminals. Keep both exact PTYs visible in
-    // separate panes so focus, viewport fitting and queue measurements remain real.
-    const beforeSplit = new Set((await projectWindows(page)).map(window => window.id));
-    await page.locator("#split-view-button").click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await expect(right.locator('.workspace-window[data-preset="board"]')).toBeVisible();
-    for (const window of await projectWindows(page)) if (!beforeSplit.has(window.id)) created.push(window.id);
-    await right.locator(".split-pane__header").click({ position: { x: 8, y: 8 } });
-    await showShell(page, created[0]);
-    await expect(page.locator('.split-pane[data-surface="settings"]:visible')).toHaveCount(2);
-    await expect(page.locator(`.split-pane .workspace-window[data-id="${id}"]`)).toBeVisible();
-  }
   await expect.poll(() => page.evaluate(id =>
     window.__gwtTerminalTestApi.bufferText(id).trim(), id), { timeout: 30_000 }).toMatch(/[^\n]+[>$#%]$/);
+  // One shell is on screen at a time: the first one is measured while the
+  // second keeps writing out of sight.
+  if (created.length === 2) await showShell(page, created[0]);
   return id;
 }
 

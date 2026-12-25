@@ -28,7 +28,6 @@ test.describe("Update failure visibility", () => {
     await installEmbeddedRoutes(page);
     await page.addInitScript(({ appOrigin, theme, lastApplyResult }) => {
       if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-      try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
       (window as any).__gwtPlaywrightTestBridge = true;
       const sent: any[] = [];
       (window as any).__updateSent = sent;

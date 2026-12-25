@@ -12,25 +12,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createAgentActivityModel } from "../agent-activity-model.js";
+import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(
-    resolve(here, "../knowledge-kanban-surface.js"),
-    "utf8",
-  ).replace(
-    'from "/focus-trap.js"',
-    'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-  ).replace(
-    'from "./launch-pending-controller.js"',
-    'from "data:text/javascript,export function createLaunchOperationId(){return%20%22preview-test%22}"',
-  );
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`
-  );
-}
+const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "preview-test" });
 
 function knowledgeEntry(number) {
   return {
@@ -234,7 +221,7 @@ test("Issue #5321: selection opens preview, close restores full width and select
   assert.ok(!fixture.body.querySelector(".issue-preview"));
   fixture.body.querySelector('[data-issue-detail-view="output"]').click();
   assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  fixture.body.querySelector('[data-action="toggle-issue-preview"]').click();
+  fixture.body.querySelector('[data-action="close-issue-preview"]').click();
   assert.ok(!fixture.body.querySelector(".issue-preview"));
   fixture.surface.renderKnowledgeBridge("win-1");
   assert.equal(fixture.body.querySelector(".issue-bridge-root").dataset.previewHidden, "true");
@@ -341,7 +328,7 @@ test("only one agent terminal is mirrored at a time", async (t) => {
   assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
   assert.equal(fixture.body.querySelector(".issue-preview").dataset.windowId, "agent-1");
 
-  fixture.body.querySelector('[data-issue-number="3672"]').click();
+  fixture.body.querySelector('[data-issue-number="3672"] .knowledge-row-select').click();
 
   assert.equal(
     fixture.body.querySelectorAll(".issue-preview").length,
@@ -487,102 +474,6 @@ function extractFunctionBody(source, name) {
   }
   assert.fail(`expected function ${name} body`);
 }
-
-// Issue #3884 AC-6 (PM ruling 2026-09-02): every launched Issue row carries a
-// read-only status row — agent name, state, last activity line, elapsed time —
-// whether or not the row is selected. It mounts no terminal; the interactive
-// terminal is SPEC #3885's concern.
-test("Issue #3884: every launched Issue row shows a read-only agent status row without selection", async (t) => {
-  const fixture = await makeFixture({
-    workspaceWindows: [
-      previewWindow("agent-1", 3671, { dynamic_title_detail: "Running cargo test" }),
-      previewWindow("agent-2", 3672, { status: "waiting" }),
-    ],
-  });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  fixture.stateSince.set("agent-1", Date.now() - 7 * 60 * 1000);
-  applyEntries(
-    fixture.surface,
-    fixture.load,
-    [knowledgeEntry(3671), knowledgeEntry(3672), knowledgeEntry(3673)],
-    null,
-  );
-
-  const rows = [...fixture.body.querySelectorAll(".issue-agent-status")];
-  assert.deepEqual(
-    rows.map((row) => row.dataset.windowId),
-    ["agent-2", "agent-1"],
-    "the agent that waits for input comes first; one status row per running agent, none for the Issue without an agent",
-  );
-  for (const row of rows) {
-    const issueRow = row.closest(".knowledge-row");
-    assert.ok(issueRow, "the status row lives inside its Issue row");
-    assert.equal(issueRow.dataset.issueNumber, row.dataset.agentIssue);
-    assert.equal(row.dataset.issueNumber, undefined, "the status row never aliases the row's id");
-    assert.equal(row.closest(".knowledge-row-select"), null, "outside the select button");
-    assert.equal(row.querySelector(".terminal-root"), null, "a status row mounts no terminal");
-  }
-  assert.equal(fixture.terminalMounts.length, 0, "no terminal is mounted while nothing is selected");
-
-  const first = rows[1];
-  assert.equal(first.querySelector(".issue-agent-status-title").textContent, "Agent agent-1");
-  assert.equal(first.querySelector(".issue-agent-status-meta").textContent, "Read-only · codex");
-  // SPEC #3885 AC-5: the agent state is the Issue row's single primary badge;
-  // the status row itself carries no second badge.
-  assert.equal(first.querySelector(".knowledge-monitor-chip"), null);
-  const badge = first.closest(".knowledge-row").querySelector(".knowledge-row-badge");
-  assert.equal(badge.textContent, "Running");
-  assert.equal(badge.dataset.tone, "active");
-  assert.equal(first.querySelector(".issue-card-output-text").textContent, "Waiting for output");
-  assert.equal(first.querySelector(".issue-agent-status-elapsed").textContent, "7m");
-
-  const second = rows[0];
-  assert.equal(
-    second.closest(".knowledge-row").querySelector(".knowledge-row-badge").textContent,
-    "Needs input",
-  );
-  assert.equal(
-    second.querySelector(".issue-card-output-text").textContent,
-    "Waiting for output",
-    "no output is invented when the backend has none",
-  );
-  assert.equal(
-    second.querySelector(".issue-agent-status-elapsed").textContent,
-    "",
-    "elapsed is blank until a state change has been observed",
-  );
-  assert.doesNotMatch(first.textContent, /preview/i, "UI copy never says preview");
-
-  const windowize = first.querySelector('[data-action="windowize-issue-preview"]');
-  assert.ok(windowize, "the status row offers Windowize as its hand-off");
-  windowize.click();
-  assert.deepEqual(fixture.windowized, ["agent-1"]);
-});
-
-test("Issue #3884: clicking the status row is not a selection gesture, selecting keeps it", async (t) => {
-  const fixture = await makeFixture({ workspaceWindows: [previewWindow("agent-1", 3671)] });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], null);
-
-  fixture.body
-    .querySelector(".issue-card-output-text")
-    .dispatchEvent(new fixture.window.Event("click", { bubbles: true }));
-  assert.equal(
-    fixture.sent.some((message) => message.kind === "select_knowledge_bridge_entry"),
-    false,
-  );
-
-  fixture.body.querySelector('[data-issue-number="3671"] .knowledge-row-select').click();
-  assert.equal(
-    fixture.sent.filter((message) => message.kind === "select_knowledge_bridge_entry").length,
-    1,
-  );
-  assert.equal(fixture.body.querySelectorAll(".issue-agent-status").length, 1);
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  // FR-007 still holds: the selected Issue's agent is mirrored read-only.
-  assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  assert.deepEqual(fixture.terminalMounts[0].options, { readOnly: true });
-});
 
 test("Issue #3884: formatAgentElapsed renders compact durations", async () => {
   const { formatAgentElapsed } = await importSurfaceModule();

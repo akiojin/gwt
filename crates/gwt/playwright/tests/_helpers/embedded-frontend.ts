@@ -36,6 +36,11 @@ const ROOT_MODULES = new Set([
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
+  "project-chat.js",
+  "side-list.js",
+  "tasks-view.js",
+  "needs-you.js",
+  "chat-notices.js",
   "home-quote.js",
   "home-tasks.js",
   "home-tasks-model.js",
@@ -81,6 +86,7 @@ const ROOT_MODULES = new Set([
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
   "phone-connection.js",
+  "github-apps.js",
   "project-autonomy.js",
   "qr-code.js",
   "project-execution-policy-model.js",
@@ -167,8 +173,9 @@ const ROOT_MODULES = new Set([
   "workspace-resume-picker-modal.js",
 ]);
 
-export async function installEmbeddedRoutes(page: any): Promise<void> {
-  await page.route(`${ORIGIN_URL}**`, async (route: any) => {
+/** `origin` stands for the address the person reached gwt at. */
+export async function installEmbeddedRoutes(page: any, origin = ORIGIN_URL): Promise<void> {
+  await page.route(`${origin}**`, async (route: any) => {
     const url = new URL(route.request().url());
     // Settings > System asks for the phone connection when it opens. This
     // stands in for a build that has none; a test of its own registers more.

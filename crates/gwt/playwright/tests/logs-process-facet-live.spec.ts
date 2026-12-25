@@ -19,10 +19,11 @@ import {
   gotoLiveGwt,
   openLiveGwtProject,
 } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
-const KIND_OPTIONS = ["", "gh", "git", "docker", "agent", "runner"];
+const KIND_OPTIONS = ["", "messages", "gh", "git", "docker", "agent", "runner"];
 
 test.describe.serial("Logs window Process facet (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set; live E2E skipped");
@@ -33,7 +34,6 @@ test.describe.serial("Logs window Process facet (live backend)", () => {
     });
     await openLiveGwtProject(page);
     await clearLiveLaunchWizard(page);
-    await expect(page.locator("#op-briefing")).toBeHidden();
     await expect(page.locator("#project-picker")).toBeHidden();
     await expect(page.locator("#wizard-modal")).toBeHidden();
   });
@@ -71,7 +71,7 @@ test.describe.serial("Logs window Process facet (live backend)", () => {
 
   async function openLogsWindow(page) {
     const beforeIds = await logsWindowIds(page);
-    await page.locator('.op-rail__item[data-cmd="open-logs"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     return await waitForNewLogsWindow(page, beforeIds);
   }
 

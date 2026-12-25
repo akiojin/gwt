@@ -9,8 +9,10 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { chooseInViewsMenu, chooseTaskAction } from "./_helpers/tasks-screen";
 
-test("Issue #6211: repository label choices preserve selections and bound colored cards", async ({ page }, info) => {
+test("Issue #6211: repository labels never widen a row, and settings offer none", async ({ page }, info) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => {
@@ -24,87 +26,15 @@ test("Issue #6211: repository label choices preserve selections and bound colore
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const surface = page.locator(".surface-knowledge");
   const row = surface.locator('.knowledge-row[data-issue-number="3096"]');
-  const chips = row.locator(".issue-card-label");
-  await expect(chips).toHaveCount(3);
-  await expect(chips.first()).toHaveText("bug");
-  await expect(chips.first()).toHaveCSS("border-color", "rgb(215, 58, 74)");
-  await expect(row.locator(".issue-card-label-overflow")).toHaveText("+2");
-  await expect(chips.nth(1)).toHaveAttribute("title", "a very long repository label that must not widen a card");
+  await expect(row).toBeVisible();
   expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+  await surface.locator('[data-action="monitor-settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const issues = settings.locator('[data-settings-panel="issues"]');
-  const choices = issues.getByRole("group", { name: "Allowed labels", exact: true });
-  await expect(choices).toBeVisible();
-  await expect(choices.locator('input[type="text"]')).toHaveCount(0);
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toBeChecked();
-  await expect(choices).toContainText("Unavailable on GitHub");
-  const bug = choices.getByRole("checkbox", { name: "bug", exact: true });
-  const enhancement = choices.getByRole("checkbox", { name: "enhancement", exact: true });
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = true; });
-  await bug.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug"]);
-  await expect(bug).toBeDisabled();
-  await expect(bug).not.toBeChecked();
-  // A stale status is not this write's acknowledgement. Drain two rendering
-  // frames after fixture dispatch, without wall-clock sleeps, before asserting.
-  await page.evaluate(async () => {
-    window.__replyRepositoryLabelSave("stale");
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(bug).toBeDisabled();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("ack"));
-  await expect(bug).toBeEnabled();
-  await expect(bug).toBeChecked();
-  await expect(bug).toBeFocused();
-
-  await enhancement.click();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("reject"));
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).not.toBeChecked();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeFocused();
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = false; });
-  await enhancement.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug", "enhancement"]);
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).toBeChecked();
-  const refresh = issues.getByRole("button", { name: "Refresh repository labels", exact: true });
-  await choices.getByRole("checkbox", { name: "removed", exact: true }).click();
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toHaveCount(0);
-  await expect(refresh).toBeFocused();
-  await refresh.click();
-  await expect(issues.getByRole("alert")).toHaveText("Label refresh unavailable");
-  await expect(refresh).toBeFocused();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeChecked();
-  expect(await page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "get_repository_labels" && message.refresh === true))).toHaveLength(1);
-  await page.mouse.move(5, 5);
-  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await expect(issues.getByRole("switch", { name: "Autonomous", exact: true })).toBeVisible();
+  // Labels describe an Issue; the Project Manager decides what starts.
+  await expect(issues).not.toContainText(/labels/i);
   await page.screenshot({ path: info.outputPath(`repository-labels-${theme}.png`) });
-  await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
-    kind: "repository_labels", project_root: "/fixture", loaded: true, error: null,
-    labels: Array.from({ length: 240 }, (_, index) => ({ name: `Label ${index}`, color: "0075ca" })),
-  }));
-  await expect(choices.getByRole("checkbox", { name: "Label 239", exact: true })).toHaveCount(1);
-  const firstLabel = choices.getByRole("checkbox", { name: "Label 0", exact: true });
-  await firstLabel.focus();
-  expect(await choices.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  await choices.evaluate(element => { element.scrollTop = 150; });
-  expect(await choices.evaluate(element => element.scrollTop)).toBe(150);
-  await page.evaluate(async () => {
-    window.__issueBridgeFixtureSocket.send(JSON.stringify({ kind: "list_issue_monitor" }));
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(firstLabel).toBeFocused();
-  expect(await choices.evaluate(element => element.scrollTop), "status updates preserve the catalog scroll position").toBe(150);
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
@@ -127,7 +57,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically.");
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
-    await page.locator('.op-rail__surface[data-surface="settings"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
     await settings.getByRole("tab", { name: "System", exact: true }).click();
     await expect(settings).toBeVisible();
     const auditCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
@@ -169,11 +99,11 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const surface = page.locator(".surface-knowledge");
-  const guidance = surface.locator('[data-role="monitor-setup-guidance"]');
-  const start = surface.getByRole("button", { name: "Start", exact: true });
+  const guidance = surface.locator(".task-run__setup");
+  const run = surface.getByRole("switch", { name: "Run automatically", exact: true });
   // Observe the bootstrap status before injecting scenario status, so a late
   // initial saved-profile reply cannot overwrite the missing-settings state.
-  await expect(surface.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
+  await expect(surface.locator('[data-action="monitor-settings"]')).toHaveAttribute("title", /Saved: codex \/ host/);
   await expect(guidance).toBeHidden();
   const status = { enabled: false, state: "disabled", active_count: 0, queue_len: 3, max_active_agents: 2 };
   for (const source of ["default", "last_settings"]) {
@@ -182,25 +112,25 @@ test("Issue #3165: missing settings are explained and Issues follows the project
     await expect(guidance).toBeVisible();
     await expect(guidance).toHaveAttribute("role", "status");
     await expect(guidance).toHaveText(
-      "Agent not started: no saved Agent settings. Save Agent settings, then select Start.");
+      "No agent settings are saved yet. Save them in Settings, then turn this on.");
   }
-  // Issue #7728 AC-2: Issues has no own Start; the project stop/start in
-  // Settings and the project list starts it. This surface only reports state.
-  await expect(start).toHaveCount(0);
-  const assignment = surface.locator('[data-role="monitor-state"]');
-  await expect(assignment).toHaveText("Not assigning");
+  // Issue #7728 AC-2: the switch is the one stop/start of the project, so it
+  // reads both the queue and the Project Manager.
+  const pm = (paused: boolean) => page.evaluate(paused => window.__issueBridgeFixtureSocket.emit({ kind: "pm_status",
+    project_key: location.pathname.split("/").filter(Boolean).at(-1), available: true, paused, auto_start: true,
+    configured_agent_id: "claude", loop_interval_secs: 60, is_running: true }), paused);
+  await pm(true);
+  await expect(run).toHaveAttribute("aria-checked", "false");
   await info.attach(`monitor-setup-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved" });
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Stopped");
+  await expect(run).toHaveAttribute("aria-checked", "false");
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved", enabled: true, state: "idle" });
-  await expect(assignment).toHaveText("Assigning");
-  await expect(surface.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await pm(false);
+  await expect(run).toHaveAttribute("aria-checked", "true");
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveAttribute("data-state", "idle");
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Running");
   await info.attach(`monitor-saved-start-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   expect(errors, "zero console/page errors").toEqual([]);
 });
@@ -221,22 +151,18 @@ test.describe("Legacy SPEC preset Work Item compatibility", () => {
 
     await page.goto(APP_URL);
 
-    await expect(page.locator(".surface-knowledge .knowledge-list")).toBeVisible();
-    await expect(page.locator(".surface-knowledge .knowledge-heading")).toHaveText(
-      "Cached work items",
-    );
+    await expect(page.locator(".surface-knowledge .task-run")).toBeVisible();
     await expect(page.locator(".surface-knowledge .knowledge-search")).toHaveAttribute(
       "placeholder",
-      "Search by number, title or meaning",
+      "Find by title or number",
     );
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
-    // SPEC #4499 AC-1 / AC-18: no open/closed filter; a closed item waits behind the Done filter.
+    // SPEC issue-window-sole-work-surface FR-035: a closed item is not in the list.
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
+    await page.getByRole("button", { name: "1 more waiting" }).click();
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
     await expect(page.getByText("SPEC Issue Kanban View")).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='2470']"),
-    ).toBeVisible();
+    await expect(page.locator(".surface-knowledge .knowledge-row[data-issue-number='2470']")).toHaveCount(0);
   });
 });
 
@@ -303,7 +229,7 @@ test.describe("Issue Bridge load recovery", () => {
       window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_error",
         error_domain: "non_semantic", message: "Cache search failed" });
     });
-    await expect(page.getByRole("button", { name: /^Issue load failed/ })).toBeVisible();
+    await expect(page.locator('[data-action="load-failure"]')).toBeVisible();
     expect(await page.evaluate(() => {
       const receipt = (window as any).__knowledgeErrorReceipt;
       return receipt && { frozen: Object.isFrozen(receipt), kind: receipt.kind,
@@ -326,7 +252,7 @@ test.describe("Issue Bridge load recovery", () => {
       } });
     });
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered after stale error");
-    await expect(page.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+    await expect(page.locator('[data-action="load-failure"]')).toHaveCount(0);
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(search).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
@@ -526,7 +452,7 @@ test.describe("Issue Bridge load recovery", () => {
     await page.screenshot({ path: info.outputPath("issue-search-unavailable-rows.png") });
 
     await answer("nothing at all", {});
-    await expect(empty).toContainText("No issues match “nothing at all” here.");
+    await expect(empty).toContainText("No open task matches “nothing at all”.");
     await expect(gap).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -564,7 +490,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator(".knowledge-related-work-title")).toHaveText("After snapshot");
     expect(await loads()).toBe(beforeStatus);
     {
-      await page.locator('.op-rail__surface[data-surface="settings"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       await expect(page.locator(".surface-knowledge")).toBeHidden();
       const observe = async ({ work, nativeHidden }) => {
         const surface = document.querySelector(".surface-knowledge");
@@ -653,10 +579,10 @@ test.describe("Issue Bridge load recovery", () => {
             }), work);
             await expect.poll(() => nativePage.evaluate(() => window.__knowledgeLoadMessages
               .filter(message => message.kind === "load_knowledge_bridge").length)).toBe(beforeNativeAssociation + 1);
-            await nativePage.evaluate(() => document.querySelector(".knowledge-row[data-issue-number='3096']").click());
+            await nativePage.evaluate(() => document.querySelector(".knowledge-row[data-issue-number='3096'] .knowledge-row-select").click());
             await expect.poll(() => nativePage.evaluate(() =>
               document.querySelector(".knowledge-related-work-title")?.getClientRects().length > 0)).toBe(true);
-            await nativePage.evaluate(() => document.querySelector('.op-rail__surface[data-surface="settings"]').click());
+            await nativePage.evaluate(() => document.querySelector('.project-screens [data-surface="settings"]').click());
             await expect.poll(() => nativePage.evaluate(() =>
               document.querySelector(".surface-knowledge").getClientRects().length)).toBe(0);
           }, observe, { work, nativeHidden })
@@ -693,7 +619,7 @@ test.describe("Issue Bridge load recovery", () => {
       });
       await page.waitForTimeout(2200); // observe the complete real two-second debounce
       expect(await loads()).toBe(beforeHidden);
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect.poll(loads).toBe(beforeHidden + 1);
     }
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
@@ -721,11 +647,10 @@ test.describe("Issue Bridge load recovery", () => {
         dependency: { blocked_by: [{ number: 44 }], cycle: false, bundle_with: [] },
       }] });
     });
-    const row = page.locator('.surface-knowledge [data-queue-column="queued"] [data-issue-number="3273"]');
-    const assertQueueOrder = () => expect.poll(() => page.locator('.surface-knowledge [data-queue-column="queued"] .knowledge-row')
+    const row = page.locator('.surface-knowledge [data-group="queued"][data-issue-number="3273"]');
+    const assertQueueOrder = () => expect.poll(() => page.locator('.surface-knowledge .knowledge-row[data-group="queued"]')
       .evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3273", "3095"]);
-    await expect(row.locator(".knowledge-row-badge")).toHaveText("Blocked by dependency");
-    await expect(row.locator(".knowledge-row-badge")).toHaveAttribute("data-tone", "needs-input");
+    await expect(row.locator(".task-row__state")).toHaveText("Queued · 1");
     await expect(row).toContainText("Blocked by #44");
     await expect(row).not.toContainText("(hold)");
     await assertQueueOrder();
@@ -736,7 +661,6 @@ test.describe("Issue Bridge load recovery", () => {
         dependency: { blocked_by: [{ number: 44 }], cycle: true, bundle_with: [] },
       }],
     }), warning);
-    await expect(row.locator(".knowledge-row-badge")).toHaveText("Blocked by dependency");
     await expect(row).toContainText(`Blocked by #44; ${warning}`);
     await assertQueueOrder();
     await page.screenshot({ path: testInfo.outputPath("dependency-cycle-blocked.png") });
@@ -745,7 +669,6 @@ test.describe("Issue Bridge load recovery", () => {
         exclusion_reason: warning, dependency: { blocked_by: [], cycle: true, bundle_with: [] },
       }],
     }), warning);
-    await expect(row.locator(".knowledge-row-badge")).toHaveText("Queued");
     await expect(row).toContainText(warning);
     await expect(row).not.toContainText("Blocked by #44");
     await assertQueueOrder();
@@ -793,26 +716,14 @@ test.describe("Issue Bridge load recovery", () => {
     await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
-    await expect(page.locator(".surface-knowledge .knowledge-list")).toBeVisible();
-    await expect(page.locator(".surface-knowledge .knowledge-list")).toHaveAttribute(
-      "aria-label",
-      "Cached work items",
-    );
+    await expect(page.locator(".surface-knowledge .task-run")).toBeVisible();
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .kanban-column")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
-    await expect(page.locator(".surface-knowledge .knowledge-heading")).toHaveText(
-      "Cached work items",
-    );
     await expect(page.locator(".surface-knowledge .knowledge-search")).toHaveAttribute(
       "placeholder",
-      "Search by number, title or meaning",
+      "Find by title or number",
     );
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='3094']"),
-    ).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="open"]').click();
     await expect(page.getByText("Design-required work item shares Issue list")).toBeVisible();
     await expect(page.getByText("(plain)")).toHaveCount(0);
     expect(await page.evaluate(() => {
@@ -833,7 +744,7 @@ test.describe("Issue Bridge load recovery", () => {
       window.__issueBridgeFixtureSocket.emit({ ...receipt, selected_number: 3273 });
     });
     await expect(row).toHaveAttribute("data-list-retained", "true");
-    await expect(row).toHaveClass(/selected/);
+    await expect(row).toHaveAttribute("data-selected", "true");
     await expect(pane).toContainText("Issue Bridge detail body");
     await expect(search).toBeFocused();
     await page.evaluate(() => {
@@ -847,15 +758,15 @@ test.describe("Issue Bridge load recovery", () => {
     });
     await expect(row.locator(".knowledge-row-title")).toHaveText("List survived stale response");
     await expect(surface.locator(".knowledge-row")).toHaveCount(4);
-    await expect(row).toHaveClass(/selected/);
+    await expect(row).toHaveAttribute("data-selected", "true");
     await expect(search).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-list-receipt.png") });
   });
 
-  // SPEC issue-window-sole-work-surface FR-047: the list opens on the open
-  // issues; the closed ones that are already cached show under Done.
-  test("closed issues wait behind the Done filter", async ({
+  // SPEC issue-window-sole-work-surface FR-035 / FR-047: closed issues are not
+  // in the list; they open from a theme, Search or a link.
+  test("closed issues are not in the list", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
@@ -864,12 +775,8 @@ test.describe("Issue Bridge load recovery", () => {
     await page.goto(APP_URL);
 
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
-    await expect(page.locator(".surface-knowledge [data-issue-filter]")).toHaveCount(0);
-    const done = page.locator(".surface-knowledge [data-queue-column='done']");
-    await expect(done).toBeHidden();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(done.locator(".knowledge-row")).toHaveCount(1);
-    await expect(done).toContainText("Closed issue hidden by default");
+    await expect(page.locator(".surface-knowledge [data-issue-list-filter]")).toHaveText(["All 4", "Active 1", "Queued 2", "Not queued 1"]);
+    await expect(page.locator(".surface-knowledge .tasks-screen")).not.toContainText("Closed issue hidden by default");
   });
 
   test("selecting an Issue row renders cached detail in the right pane", async ({
@@ -933,7 +840,7 @@ test.describe("Issue Bridge load recovery", () => {
     // Repeated hidden ticks perform neither probes nor list loads. A changed
     // revision is consumed once on restoration through the real receive path.
     for (const mode of ["hidden", "rail", "document"]) {
-      if (mode === "rail") await page.locator('.op-rail__surface[data-surface="settings"]').click();
+      if (mode === "rail") await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       else await page.evaluate(mode => window.__setKnowledgeVisibility(mode, false), mode);
       await settle();
       const before = await counts();
@@ -942,7 +849,7 @@ test.describe("Issue Bridge load recovery", () => {
         for (let tick = 0; tick < 3; tick++) window.__triggerKnowledgeAutoRefresh();
       });
       expect(await counts()).toEqual(before);
-      if (mode === "rail") await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      if (mode === "rail") await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       else await page.evaluate(mode => window.__setKnowledgeVisibility(mode, true), mode);
       await expect.poll(async () => (await counts()).loads).toBe(before.loads + 1);
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -951,9 +858,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     // SPEC #3885 T-032: the Issue window has no status row; nothing turns red.
     await expect(page.locator(".surface-knowledge .knowledge-status")).toHaveCount(0);
-    await expect(
-      page.locator(".surface-knowledge [data-action='refresh-knowledge']"),
-    ).not.toHaveAttribute("title", /error|failed/i);
+    await expect(page.locator('.surface-knowledge [data-action="load-failure"]')).toHaveCount(0);
     const refreshFlags = await page.evaluate(() =>
       window.__knowledgeLoadMessages
         .filter((message) => message.kind === "load_knowledge_bridge")
@@ -973,7 +878,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     await page.goto(APP_URL);
 
-    await expect(page.locator(".surface-knowledge .knowledge-list")).toBeVisible();
+    await expect(page.locator(".surface-knowledge .task-run")).toBeVisible();
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
   });
 
@@ -990,19 +895,16 @@ test.describe("Issue Bridge load recovery", () => {
 
     await page.goto(APP_URL);
 
-    const refresh = page.locator(
-      ".surface-knowledge [data-action='refresh-knowledge']",
-    );
-    await expect(refresh).toBeEnabled();
+    await expect(page.locator(".surface-knowledge .task-run")).toBeVisible();
     // Issue #5413: a pending read owns the load until the bounded deadline.
     // Manual retry is available after that deadline, without overlapping reads.
     await page.clock.runFor(5100);
     await page.clock.fastForward(55_000);
-    await expect(page.getByRole("button", { name: /^Issue load failed/ })).toBeVisible();
-    await refresh.click();
+    await expect(page.locator('[data-action="load-failure"]')).toBeVisible();
+    await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-action="refresh-knowledge"]');
 
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
-    await expect(page.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+    await expect(page.locator('[data-action="load-failure"]')).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -1028,7 +930,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(issueSurface).toBeVisible();
     // SPEC #3885 T-032: the settings and held-fallback lines are the two lines
     // of the ⚙ tooltip.
-    const gear = issueSurface.locator('.knowledge-monitor-bar [data-action="monitor-settings"]');
+    const gear = issueSurface.locator('.task-run [data-action="monitor-settings"]');
     const saved = {
       enabled: true,
       state: "active",
@@ -1109,39 +1011,19 @@ test.describe("Issue Bridge load recovery", () => {
     const issueSurface = page.locator(".surface-knowledge");
     await expect(issueSurface).toBeVisible();
     await expect(page.locator(".surface-issue-monitor")).toHaveCount(0);
-    await expect(
-      issueSurface.locator('[data-issue-number="3273"] .knowledge-row-badge'),
-    ).toHaveText("Queued");
-    await expect(issueSurface.locator('[data-issue-number="3273"]')).toContainText(
-      "Queue 1",
-    );
-    await expect(
-      issueSurface.locator('[data-issue-number="3096"] .knowledge-row-badge'),
-    ).toHaveText("Needs your attention");
-    await expect(
-      issueSurface.locator('[data-issue-number="3097"] .knowledge-row-badge'),
-    ).toHaveText("Needs triage");
+    for (const [number, state] of [[3273, "Queued · 1"], [3096, "Needs you"], [3097, "Not queued"]]) {
+      await expect(issueSurface.locator(`[data-issue-number="${number}"] .task-row__state`)).toHaveText(String(state));
+    }
     await expect(issueSurface.locator('[data-issue-number="3097"]')).toContainText(
       "untrusted external Issue; PM triage required; use a separate curated execution owner",
     );
     await expect(issueSurface.locator("button button")).toHaveCount(0);
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="queue"]')).toHaveText(
-      "Queue 3",
-    );
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="active"]')).toHaveText(
-      "Active —",
-    );
-    await expect(issueSurface.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/2/,
-    );
+    await expect(issueSurface.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
 
-    const launchNow = issueSurface.locator('[data-issue-number="3273"] [data-action="launch-now"]');
+    await issueSurface.locator('[data-issue-number="3273"] .knowledge-row-select').click();
+    const launchNow = issueSurface.locator('.issue-detail-actions [data-action="launch-now"]');
     await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");
-    const monitorStatus = issueSurface.locator(".knowledge-monitor-pill");
-    const capacity = issueSurface.locator('[data-metric="capacity"]');
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
+    const run = issueSurface.getByRole("switch", { name: "Run automatically", exact: true });
     const launchCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     await launchNow.click();
     const launchControls = await page.evaluate(cursor => window.__knowledgeLoadMessages.slice(cursor)
@@ -1149,72 +1031,22 @@ test.describe("Issue Bridge load recovery", () => {
     expect(launchControls, "Launch now targets one issue without opening or starting Issues").toEqual([
       { kind: "issue_monitor_launch_now", issue_number: 3273, linked_issue_kind: "spec" },
     ]);
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
-    // SPEC #3885 AC-5: queue reordering lives in the row's overflow menu.
-    const menu3095 = issueSurface.locator('[data-issue-number="3095"] .knowledge-row-menu');
-    await menu3095.locator("summary").click();
-    await menu3095.locator('[data-action="move-up"]').click();
-    await expect(
-      issueSurface.locator('[data-issue-number="3095"] .knowledge-row-menu'),
-    ).not.toHaveAttribute("open", "");
+    await expect(run).toHaveCount(1);
+    // Queue reordering lives on the task's own page.
+    await chooseTaskAction(issueSurface, 3095, "move-up");
     for (const selector of [
       ".knowledge-monitor-max-active", ".knowledge-monitor-labels", ".knowledge-monitor-pool",
       '[data-action="monitor-auto-apply"]',
       '[data-action="monitor-capacity-auto"]',
     ]) await expect(issueSurface.locator(selector)).toHaveCount(0);
-    await expect(issueSurface.getByRole("switch", { name: "Autonomous mode", exact: true })).toBeVisible();
-    // Issue #7728 AC-2: Issues has no own Start/Stop; it follows the project stop/start.
-    await expect(issueSurface.locator('[data-action="monitor-toggle"]')).toHaveCount(0);
-    // Issue #3561: the Autonomous control is a WAI-ARIA switch that shows the
-    // server state only. A click sends the request and nothing moves until an
-    // issue_monitor_status confirms it; the fixture stays silent on purpose.
-    const autonomous = issueSurface.locator('[data-action="monitor-autonomous"]');
-    const autonomousState = autonomous.locator(".knowledge-monitor-switch__state");
-    const autonomousTrack = autonomous.locator(".knowledge-monitor-switch__track");
-    await expect(autonomous).toHaveAttribute("role", "switch");
-    await expect(autonomous).toHaveAttribute("aria-label", "Autonomous mode");
-    await expect(autonomous).toHaveAttribute("aria-checked", "false");
-    await expect(autonomousState).toHaveText("Off");
-    const offTrackColor = await autonomousTrack.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    );
-    await autonomous.click();
-    await expect(autonomous).toHaveAttribute("aria-checked", "false");
-    await expect(autonomousState).toHaveText("Off");
-    await page.evaluate(() => {
-      window.__issueBridgeFixtureSocket.emit({
-        kind: "issue_monitor_status",
-        status: {
-          enabled: false,
-          state: "disabled",
-          queue_len: 3,
-          active_count: 1,
-          max_active_agents: 4,
-          total_candidates: 5,
-          autonomous_mode: true,
-          launch_profile_source: "saved",
-          launch_profile_summary: "codex / host",
-        },
-      });
-    });
-    await expect(autonomous).toHaveAttribute("aria-checked", "true");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveText("Active —");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/4/,
-    );
-    await expect(autonomousState).toHaveText("On");
-    // The track color animates (motion-fast transition), so poll until the
-    // computed value has left the Off color instead of sampling once.
-    await expect(autonomousTrack).not.toHaveCSS("background-color", offTrackColor);
-    const gear = issueSurface.getByRole("button", { name: "Issues settings", exact: true });
-    await expect(gear).toHaveText("⚙ Issues settings");
+    const gear = issueSurface.locator('.task-run [data-action="monitor-settings"]');
+    await expect(gear).toHaveText("Up to 2 at once");
     await gear.click();
     const executionSettings = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="issues"]');
     await expect(executionSettings).toBeVisible();
     await expect(executionSettings.locator(".issue-bridge-root")).toHaveCount(0);
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
-    // SPEC #3885 T-033: quick register lives in the "+ New" popover.
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    // SPEC #3885 T-033: quick register lives in the new-task dialog.
     await issueSurface.locator('[data-action="issue-new"]').click();
     const popover = page.locator(".modal-backdrop.issue-new-popover.open .modal-shell");
     await expect(popover).toBeVisible();
@@ -1237,10 +1069,6 @@ test.describe("Issue Bridge load recovery", () => {
       position: 0,
     });
     expect(messages.some(message => message.kind === "set_issue_monitor_enabled")).toBe(false);
-    expect(messages).toContainEqual({
-      kind: "set_issue_monitor_autonomous_mode",
-      enabled: true,
-    });
     // AC44–45: the gear reaches the independent configuration-only Settings host.
     await expect(page.locator('.workspace-window[data-preset="settings"]')).toHaveCount(1);
     await expect(page.locator('.workspace-window[data-preset="settings"] [data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
@@ -1258,7 +1086,7 @@ test.describe("Issue Bridge load recovery", () => {
   // no GUI recovery — only Launch Now, which opens the wizard — and the fleet
   // running nothing at all showed up nowhere, because `last_error` was already
   // occupied by one of the per-issue failures.
-  test("offers a requeue on a failed row and shows a fleet outage", async ({
+  test("offers a requeue on a failed task and shows a fleet outage", async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -1274,18 +1102,14 @@ test.describe("Issue Bridge load recovery", () => {
     await page.goto(APP_URL);
 
     const issueSurface = page.locator(".surface-knowledge");
-    await expect(
-      issueSurface.locator('[data-issue-number="3098"] .knowledge-row-badge'),
-    ).toHaveText("Agent failed");
+    await expect(issueSurface.locator('[data-issue-number="3098"] .task-row__state')).toHaveText("Error");
+    await expect(issueSurface.locator('[data-issue-number="3098"] [data-key="reason"]')).toHaveText("Agent failed");
 
-    // Issue #5284: the outage pill links to the center item and outranks
+    // Issue #5284: the outage button opens the center item and outranks
     // whichever per-issue launch first occupied `last_error`.
     await expect(issueSurface.locator(".knowledge-monitor-blackout")).toHaveCount(0);
-    const pill = issueSurface.locator(".knowledge-monitor-pill");
-    await expect(pill).toHaveText("⚠ Error");
-    await expect(pill).toHaveAttribute("title", "Details in notifications");
-    await expect(pill).toHaveAttribute("data-notification-key", "issue-monitor:agent_blackout");
-    await issueSurface.locator('[data-action="monitor-diagnostics"]').click();
+    const outageButton = issueSurface.locator('[data-action="monitor-diagnostics"]');
+    await outageButton.click();
     const outage = page.locator('.notification-center__item[data-error-key="issue-monitor:agent_blackout"]');
     await expect(outage).toBeFocused();
     await expect(outage).toContainText("the fleet has been down since");
@@ -1294,17 +1118,13 @@ test.describe("Issue Bridge load recovery", () => {
       0,
     );
 
-    // A queued row has no failure hold to release, so it must not offer the
-    // recovery — a button that cannot change anything is worse than none.
-    await expect(
-      issueSurface.locator(
-        '[data-issue-number="3273"] [data-action="requeue-issue"]',
-      ),
-    ).toHaveCount(0);
+    // A queued task has no failure hold to release, so it must not offer the
+    // recovery: a button that cannot change anything is worse than none.
+    await issueSurface.locator('[data-issue-number="3273"] .knowledge-row-select').click();
+    await expect(issueSurface.locator(".issue-detail-id")).toContainText("#3273");
+    await expect(issueSurface.locator('.knowledge-detail-pane [data-action="requeue-issue"]')).toHaveCount(0);
 
-    await issueSurface
-      .locator('[data-issue-number="3098"] [data-action="requeue-issue"]')
-      .click();
+    await chooseTaskAction(issueSurface, 3098, "requeue-issue");
 
     const messages = await page.evaluate(() => window.__knowledgeLoadMessages);
     expect(messages).toContainEqual({
@@ -1316,9 +1136,9 @@ test.describe("Issue Bridge load recovery", () => {
   });
 
   // SPEC #3885 Phase 5 (Issue #4559, T-032..T-035 / AC-23..AC-25): two
-  // toolbar bands, the "+ New" popover on the shared modal primitive, the ⚠
+  // toolbar bands, the new-task dialog on the shared modal primitive, the ⚠
   // monitor pill, and the detail pane order with its state action band.
-  test("lays the Issue window out as status/actions/filters, a + New popover and an AC-first detail pane", async ({
+  test("lays the Tasks screen out as the switch, the filters, a new-task dialog and an AC-first detail pane", async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -1336,9 +1156,9 @@ test.describe("Issue Bridge load recovery", () => {
     const root = issueSurface.locator(".issue-bridge-root");
     await expect(issueSurface.locator(".knowledge-row")).toHaveCount(4);
 
-    // AC-23: exactly two bands; the removed rows are not in the DOM.
-    await expect(root.locator(":scope > .workspace-toolbar")).toHaveCount(1);
-    await expect(root.locator(":scope > .knowledge-monitor-bar")).toHaveCount(1);
+    // AC-23: the switch and one bar; the removed rows are not in the DOM.
+    await expect(root.locator(".task-run")).toHaveCount(1);
+    await expect(root.locator(".task-bar")).toHaveCount(1);
     for (const gone of [
       ".knowledge-monitor-panel",
       ".knowledge-monitor-summary",
@@ -1348,10 +1168,12 @@ test.describe("Issue Bridge load recovery", () => {
     ]) {
       await expect(issueSurface.locator(gone)).toHaveCount(0);
     }
-    await expect(
-      issueSurface.locator("[data-action='refresh-knowledge']"),
-    ).toHaveAttribute("title", /\d+ cached · Refreshed \d{2}:\d{2}/);
-    const bar = issueSurface.locator(".knowledge-monitor-bar");
+    await issueSurface.locator('[data-action="task-views"]').click();
+    await expect(issueSurface.locator('[data-action="refresh-knowledge"]')).toHaveText(/Read from GitHub again\s*Last read \d{2}:\d{2}/);
+    await page.keyboard.press("Escape");
+    await expect(issueSurface.locator(".task-menu")).toHaveCount(0);
+    await expect(issueSurface.locator('[data-action="task-views"]')).toBeFocused();
+    const bar = issueSurface.locator(".task-run");
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({
         kind: "issue_monitor_status",
@@ -1366,25 +1188,22 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("Running");
+    await expect(bar.locator('[data-action="monitor-settings"]')).toHaveText("Up to 2 at once");
+    await expect(bar.locator('[data-action="monitor-diagnostics"]')).toBeHidden();
     await expect(bar.locator('[data-action="monitor-settings"]')).toHaveAttribute(
       "title",
       "Agent settings Saved: codex / host",
     );
-    await expect(bar.locator('[data-action="monitor-setup"]')).toBeHidden();
+    await expect(bar.locator(".task-run__setup")).toHaveCount(0);
     const barBox = await bar.boundingBox();
-    const toolbarBox = await root.locator(":scope > .workspace-toolbar").boundingBox();
+    const toolbarBox = await root.locator(".task-bar").boundingBox();
     expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(toolbarBox!.y);
 
     // AC-25: the detail pane order and the queue action band.
     await issueSurface.locator('.knowledge-row[data-issue-number="3095"]').click();
     const pane = issueSurface.locator(".knowledge-detail-pane");
     await expect(pane.locator(".issue-detail-id")).toContainText("#3095");
-    await expect(pane.locator(".issue-detail-status .knowledge-row-badge")).toHaveText(
-      await issueSurface
-        .locator('.knowledge-row[data-issue-number="3095"] .knowledge-row-badge')
-        .textContent() ?? "",
-    );
+    await expect(pane.locator(".issue-detail-status .knowledge-row-badge")).toHaveText("Queued");
     const band = pane.locator(".issue-detail-actions");
     await expect(band).toHaveAttribute("data-phase", "queue");
     await expect(band.locator(":scope > [data-action]")).toHaveText(["Launch now", "Move to top"]);
@@ -1436,7 +1255,7 @@ test.describe("Issue Bridge load recovery", () => {
     expect(order.every((position) => position >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((left, right) => left - right));
 
-    // AC-24: "+ New" is a .modal-* dialog; Register sends the title and closes.
+    // AC-24: the new-task dialog is a .modal-* dialog; Register sends the title and closes.
     await issueSurface.locator('[data-action="issue-new"]').click();
     const dialog = page.locator(".modal-backdrop.issue-new-popover.open .modal-shell");
     await expect(dialog).toBeVisible();
@@ -1453,7 +1272,7 @@ test.describe("Issue Bridge load recovery", () => {
     await dialog.locator('[data-action="issue-new-register"]').click();
     await expect(dialog).toHaveCount(0);
 
-    // AC-24: an error turns the pill ⚠ and adds no row to the toolbar.
+    // AC-24: an error shows "Issues details" and adds no row to the toolbar.
     const rootChildren = await root.evaluate((node) => node.childElementCount);
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({
@@ -1470,11 +1289,6 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("⚠ Error");
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveAttribute(
-      "title",
-      "Details in notifications",
-    );
     await bar.locator('[data-action="monitor-diagnostics"]').click();
     const errorNotice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: scan failed" });
     await expect(errorNotice).toBeFocused();
@@ -1523,9 +1337,6 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator('.workspace-window[data-preset="issue_monitor"]')).toHaveCount(0);
     await expect(page.locator(".surface-knowledge")).toBeVisible();
     await expect(page.locator(".surface-issue-monitor")).toHaveCount(0);
-    await expect(page.locator(".surface-knowledge .knowledge-heading")).toHaveText(
-      "Cached work items",
-    );
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await issues.locator('.knowledge-row[data-issue-number="3095"] .knowledge-row-select').click();
     await expect(issues.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
@@ -1915,14 +1726,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       });
 
       await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
-      await expect(page.locator(`.surface-knowledge .knowledge-row[data-issue-number="${SELECTION_FIRST_NUMBER}"]`)).toBeVisible();
-      const firstRow = page.locator(`.surface-knowledge .knowledge-row[data-issue-number="${SELECTION_FIRST_NUMBER}"]`);
-      await expect(firstRow.locator(".issue-card-label")).toHaveCount(3);
-      await expect(firstRow.locator(".issue-card-label-overflow")).toHaveText("+2");
-      // Reach the 500-entry virtual list through the same visible action as an
-      // operator before measuring selection, just as rowFor scrolls beforehand.
-      await page.locator('.surface-knowledge [data-action="show-backlog"]').click();
-      await expect(page.locator('.surface-knowledge .knowledge-virtual-spacer')).not.toHaveCount(0);
+      await expect(page.locator(".surface-knowledge .knowledge-row").first()).toBeVisible();
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
 
       // Distinct rows, striding across the list so consecutive clicks never
@@ -1993,11 +1797,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       });
 
       await page.goto(APP_URL);
-      await expect(page.locator(`.surface-knowledge .knowledge-row[data-issue-number="${SELECTION_FIRST_NUMBER}"]`)).toBeVisible();
-      // Reach the 500-entry virtual list through the same visible action as an
-      // operator before measuring selection, just as rowFor scrolls beforehand.
-      await page.locator('.surface-knowledge [data-action="show-backlog"]').click();
-      await expect(page.locator('.surface-knowledge .knowledge-virtual-spacer')).not.toHaveCount(0);
+      await expect(page.locator(".surface-knowledge .knowledge-row").first()).toBeVisible();
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
 
       const first = SELECTION_FIRST_NUMBER + 3;
@@ -2039,7 +1839,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       });
 
       await page.goto(APP_URL);
-      await expect(page.locator(`.surface-knowledge .knowledge-row[data-issue-number="${SELECTION_FIRST_NUMBER}"]`)).toBeVisible();
+      await expect(page.locator(".surface-knowledge .knowledge-row").first()).toBeVisible();
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
 
       await page
@@ -2055,9 +1855,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       // "Searching semantic index" spinner text on the Issue/SPEC surface.
       // SPEC #3885 T-032: the Issue window has no status row at all.
       await expect(page.locator(".surface-knowledge .knowledge-status")).toHaveCount(0);
-      await expect(
-        page.locator(".surface-knowledge [data-action='refresh-knowledge']"),
-      ).not.toHaveAttribute("title", /Searching semantic index/);
+      await expect(page.locator(".surface-knowledge")).not.toContainText("Searching semantic index");
       await expect(page.locator(".surface-knowledge .knowledge-row").first()).toBeVisible();
 
       // Row clicks inside the retry window must neither cancel the ladder nor
@@ -2079,9 +1877,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       expect(telemetry.searchQueries).toEqual(["latency ladder", "latency ladder"]);
       expect(telemetry.maxSearchOverlap).toBe(1);
       await expect(page.locator(".surface-knowledge .knowledge-status.error")).toHaveCount(0);
-      await expect(
-        page.locator(".surface-knowledge [data-action='refresh-knowledge']"),
-      ).not.toHaveAttribute("title", /Searching semantic index/);
+      await expect(page.locator(".surface-knowledge")).not.toContainText("Searching semantic index");
     });
 
     test(`${surface.label}: a retry hop on a non-OPEN socket queues nothing and restarts after reconnect`, async ({
@@ -2096,7 +1892,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       });
 
       await page.goto(APP_URL);
-      await expect(page.locator(`.surface-knowledge .knowledge-row[data-issue-number="${SELECTION_FIRST_NUMBER}"]`)).toBeVisible();
+      await expect(page.locator(".surface-knowledge .knowledge-row").first()).toBeVisible();
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
 
       await page
@@ -2470,19 +2266,15 @@ async function installKnowledgeSelectionBackend(
               `.knowledge-row[data-issue-number="${number}"] .knowledge-row-select`,
             );
             if (findRow()) return findRow();
-            // Scroll the 500-entry fixture before measuring the click itself.
-            // Virtual rows enter the DOM only near the viewport; measured row
-            // heights can shift the initial proportional scroll estimate.
-            const list = root.querySelector(".knowledge-list-pane");
-            list.scrollTop = (number - fixtureFirstNumber) / fixtureRowCount * list.scrollHeight;
-            for (let attempt = 0; attempt < 100; attempt += 1) {
+            // The 500-entry fixture is drawn a page at a time. Show the page of
+            // the row before measuring the click itself.
+            for (let page = 0; page < 20; page += 1) {
+              const more = root.querySelector('[data-action="show-more"], [data-action="show-waiting"]');
+              if (!more) break;
+              more.click();
               await new Promise(resolve => requestAnimationFrame(resolve));
               const row = findRow();
               if (row) return row;
-              const first = root.querySelector(".knowledge-row");
-              if (!first) break;
-              list.scrollTop += number < Number(first.dataset.issueNumber)
-                ? -list.clientHeight : list.clientHeight;
             }
             return null;
           },
@@ -2510,7 +2302,7 @@ async function installKnowledgeSelectionBackend(
           },
           selectedNumber: () => {
             const selected = root.querySelector(
-              ".knowledge-row.selected .knowledge-row-select[aria-current='true']",
+              ".knowledge-row-select[aria-current='true']",
             );
             return selected
               ? Number(selected.closest(".knowledge-row")?.dataset.issueNumber)
@@ -3052,7 +2844,6 @@ async function installIssueBridgeBackend(
         { name: "documentation", color: "0075ca" },
         { name: "help wanted", color: "008672" },
       ];
-      let allowedLabels = shouldUseRepositoryLabels ? ["removed"] : [];
       if (shouldUseRepositoryLabels) entries.find(entry => entry.number === 3096).labels = repositoryLabels.map(label => label.name);
       const workspaceState = {
         kind: "workspace_state",
@@ -3159,21 +2950,7 @@ async function installIssueBridgeBackend(
           }
           if (message.kind === "get_repository_labels" && shouldUseRepositoryLabels) {
             this.emit({ kind: "repository_labels", project_root: "/fixture", labels: repositoryLabels,
-              loaded: true, error: message.refresh ? "Label refresh unavailable" : null });
-            return;
-          }
-          if (message.kind === "set_issue_monitor_allowed_labels" && shouldUseRepositoryLabels) {
-            const pending = message;
-            window.__replyRepositoryLabelSave = outcome => {
-              if (outcome === "reject") {
-                this.emit({ kind: "issue_monitor_allowed_labels_write_failed", request_id: pending.request_id,
-                  outcome_unknown: false });
-                return;
-              }
-              if (outcome === "ack") allowedLabels = pending.allowed_labels;
-              this.send(JSON.stringify({ kind: "list_issue_monitor" }));
-            };
-            if (!window.__holdRepositoryLabelWrites) window.__replyRepositoryLabelSave("ack");
+              loaded: true, error: null });
             return;
           }
           if (message.kind === "list_issue_monitor") {
@@ -3190,7 +2967,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                     last_error:
                       "issue #3098: an execution generation already exists",
                     agent_blackout:
@@ -3206,7 +2982,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                   },
             });
             return;

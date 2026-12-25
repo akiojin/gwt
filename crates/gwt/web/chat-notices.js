@@ -1,0 +1,84 @@
+import { createUiStateStore } from "./ui-state-store.js";
+import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
+
+// What is wrong with gwt as a whole, told where the person already reads: one
+// small line in the chat, and a mark on Home everywhere else
+// (pm-conversation-home FR-035). It is one line per cause that changes in
+// place; when the cause is gone, a line of the past stays in the chat.
+const LONG_OUTAGE_MS = 60_000;
+const PAST_KEPT = 5;
+
+const COPY = {
+  lost: { title: "Connection to gwt was lost", text: "Reconnecting by itself. Until it is back, what you type or press here does not reach gwt. The running tasks go on.", steps: [] },
+  stillLost: since => ({ title: "gwt is still not connected", text: `Reconnecting by itself since ${since}. gwt may have stopped.`,
+    steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."] }),
+  back: "Connected again. This page shows the current state.",
+  limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
+  limitOver: "GitHub's request limit is over. New tasks can start.",
+};
+
+const clock = at => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Date.now() }) {
+  const store = createUiStateStore({ live: [], past: [] });
+  let lostAt = null;
+  let lostTimer = null;
+  let limitUntil = null;
+  let limitTimer = null;
+
+  const show = (id, tone, copy) => store.update(state => ({
+    ...state, live: [...state.live.filter(notice => notice.id !== id), { id, tone, ...copy }],
+  }));
+  const settle = (id, text) => store.update(state => {
+    if (!state.live.some(notice => notice.id === id)) return state;
+    return { live: state.live.filter(notice => notice.id !== id),
+      past: [...state.past, { id: `${id}-${now()}`, at: now(), text }].slice(-PAST_KEPT) };
+  });
+  const endLimit = () => {
+    if (limitTimer !== null) clearTimeoutFn(limitTimer);
+    limitTimer = null;
+    limitUntil = null;
+    settle("github-limit", COPY.limitOver);
+  };
+
+  return {
+    store,
+    // A quick reconnect shows nothing.
+    setConnected(connected) {
+      if (connected) {
+        if (lostTimer !== null) clearTimeoutFn(lostTimer);
+        lostTimer = null;
+        lostAt = null;
+        settle("connection", COPY.back);
+      } else if (lostAt === null) {
+        lostAt = now();
+        lostTimer = setTimeoutFn(() => {
+          show("connection", "wait", COPY.lost);
+          lostTimer = setTimeoutFn(() => {
+            lostTimer = null;
+            show("connection", "error", COPY.stillLost(clock(lostAt)));
+          }, LONG_OUTAGE_MS);
+        }, CONNECTION_OVERLAY_GRACE_MS);
+      }
+    },
+    // `github_limit` of every catalog; the same limit adds nothing.
+    setGithubLimit(limit) {
+      const until = Date.parse(limit?.until);
+      if (!(until > now())) {
+        if (limitUntil !== null) endLimit();
+        return;
+      }
+      if (until === limitUntil) return;
+      limitUntil = until;
+      if (limitTimer !== null) clearTimeoutFn(limitTimer);
+      limitTimer = setTimeoutFn(endLimit, until - now());
+      show("github-limit", "wait", COPY.limit(clock(until)));
+    },
+  };
+}
+
+// The mark on Home: the most pressing notice in a few words.
+export function noticeMark(live) {
+  const notice = live.find(({ tone }) => tone === "error") ?? live[0];
+  return notice ? { tone: notice.tone, label: notice.title } : null;
+}

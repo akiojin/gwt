@@ -92,8 +92,8 @@ async function revealTerminal(page: Page, id: string) {
   if (await page.locator(`.workspace-window[data-id="${id}"]`).isVisible()
     || await page.locator(`.works-full .works-terminal[data-window-id="${id}"]`).isVisible()) return;
   await openWorks(page);
-  if (await page.locator('.works-surface:not(.works-surface--preview) .works-full:not([hidden])').isVisible()) {
-    await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+  if (await page.locator('.works-surface .works-full:not([hidden])').isVisible()) {
+    await page.locator('.works-surface [data-action="back"]').click();
   }
   const preset = await page.waitForFunction(id => {
     const state = (window as any).__gwtPlaywrightMessages?.findLast((entry: any) => entry.payload.kind === 'workspace_state');
@@ -224,7 +224,7 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       await reopened.setViewportSize({ width: 1440, height: 900 });
       // Issue #8511: the project execution line sits with the project
       // stop/start in Settings > Issues, not on Agents.
-      await chooseInNavigation(reopened, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(reopened, '.project-screens [data-surface="agents"]');
       await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toHaveCount(0);
       await reopened.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
       await expect(reopened.locator('[data-settings-panel="issues"] [data-settings-launch-action="project-autonomy"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');

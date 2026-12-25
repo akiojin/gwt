@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const controlUrl = process.env.GWT_AC11_CONTROL_URL;
 
@@ -109,7 +110,6 @@ test.describe("AC-11 real backend surface ownership", () => {
       await expect(terminal).toBeVisible();
       await expect(terminal.locator(".xterm")).toBeVisible();
       await expect(main.locator(".work-row")).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Split view", exact: true })).toBeDisabled();
       return terminal;
     };
     const assertRegistration = async () => {
@@ -152,8 +152,8 @@ test.describe("AC-11 real backend surface ownership", () => {
     await openPmSettings();
 
     await openWorks(page);
-    if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+      await page.locator('.works-surface [data-action="back"]').click();
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator(".work-row")).toHaveCount(3);
     const pmId = (await catalog(page)).find(data => data.is_pm)!.id;
@@ -184,8 +184,8 @@ test.describe("AC-11 real backend surface ownership", () => {
     await typeInto(shell, "printf 'AC11_SHELL_%s\\n' INPUT_OK");
     await expect(shell.locator(".xterm-rows")).toContainText("AC11_SHELL_INPUT_OK");
     await openWorks(page);
-    if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+      await page.locator('.works-surface [data-action="back"]').click();
     await expect(main.locator(`.work-row[data-window-id='${shellWindow.id}']`)).toHaveCount(0);
     await expect(main.locator(".work-row:visible")).toHaveCount(3);
     await expect(main.locator(".work-row").first()).toHaveAttribute("data-window-id", pmId);
@@ -223,13 +223,12 @@ test.describe("AC-11 real backend surface ownership", () => {
     }
     expect((await catalog(page)).some(data => data.preset === "shell")).toBe(false);
     await openPmSettings();
-    await page.locator(".op-rail__surface[data-surface='settings']").click();
+    await chooseInNavigation(page, ".project-screens [data-surface='settings']");
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", "ownership-live::settings-normal");
-    await expect(page.getByRole("button", { name: "Split view", exact: true })).toBeEnabled();
     await openWorks(page);
-    if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+      await page.locator('.works-surface [data-action="back"]').click();
     await expect(main.locator(".work-row")).toHaveCount(3);
     await expect(main.locator(".work-row").first()).toHaveAttribute("data-window-id", (await catalog(page)).find(data => data.is_pm)!.id);
     const worker = (await catalog(page)).find(data => data.agent_name === "AC11 WORKER_A")!;

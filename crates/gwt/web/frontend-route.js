@@ -40,9 +40,10 @@ export const HUB_URL_PATH = "/";
 // Issue #7639: `/` opens on Home; this link opens its Projects view.
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
+export const HUB_OPEN_URL_PATH = "/?view=open";
 
 // The screens of a project that a link to its page can open (`?view=`).
-export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "specs", "notifications", "index"]);
+export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "works", "board", "specs", "notifications", "index", "updates", "bug"]);
 
 // The project last looked at in this browser. It only decides where a
 // project's screen opens from Home, so a browser without storage loses nothing.

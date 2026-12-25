@@ -113,7 +113,7 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   assert.equal(first.querySelector("dl, table, h2, h3"), null, "no card structure inside a message");
   // The header's Needs you entry counts the same decisions Home shows.
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "3 decisions waiting");
-  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "3");
+  assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "3");
   // No project list, link, execution status or owner health is part of Home.
   for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {
     assert.equal(home().querySelector(selector), null, `${selector} must not appear on Home`);
@@ -138,8 +138,11 @@ test("Issue #8702 Home groups decisions across projects without marking ordinary
   grouped.load([alpha, beta], projects);
   assert.equal(grouped.home().querySelectorAll("[data-home-all-decisions]").length, 0);
   assert.doesNotMatch(grouped.home().textContent, /Hello/);
-  assert.deepEqual(grouped.topics().map(node => node.dataset.homeTopic),
-    [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  const cards = [...grouped.home().querySelectorAll("[data-home-topic]")];
+  assert.deepEqual(cards.map(node => node.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  assert.deepEqual(cards.map(node => node.querySelector(".need-head small").textContent),
+    ["Decision · Alpha · #7742", "Decision · Beta · #7742"], "each question names its project");
+  assert.equal(grouped.home().querySelector("[data-need-ask]"), null, "a project's PM is asked on its own page");
 });
 
 test("AC-2: an option in the PM's message answers the decision of its own project", async () => {
@@ -167,7 +170,7 @@ test("AC-2: an option in the PM's message answers the decision of its own projec
   assert.equal(resolved.nextElementSibling.hasAttribute("data-home-greeting"), true);
   assert.match(resolved.querySelector("summary").textContent, /Resolved.*Fix the mapping and continue the import\?.*Fix and continue/);
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
-  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "2");
+  assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
 
 test("AC-2: a refused answer keeps the decision open and says why", async () => {
@@ -248,7 +251,7 @@ test("AC-4: Decide later moves the decision to the queue's tail and keeps it cou
   assert.equal(topics().length, 2);
   assert.equal(topics()[0].querySelector('[role="status"]').textContent, "Kept waiting. Nothing was decided.");
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
-  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "2");
+  assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
 
 test("AC-4: the count is the queues' own waiting count, never a recount of the topics", () => {
@@ -260,7 +263,7 @@ test("AC-4: the count is the queues' own waiting count, never a recount of the t
   assert.equal(topics()[0].querySelector("[data-home-option]"), null);
   assert.ok(topics()[0].querySelector("[data-home-reply]"));
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision waiting");
-  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "1");
+  assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "1");
 });
 
 test("a reply goes through the one composer, to the topic it names", async () => {
@@ -489,10 +492,10 @@ test("Issue #8704 Tasks puts the existing Home action before the heading", async
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
 });
 
-test("Issue #8704 Decisions starts with the Home link", () => {
+test("Issue #8704 Needs you starts with the Home link", () => {
   const { home, load } = fixture("?view=decisions");
   load([alpha, beta], twoProjects);
-  const back = home().querySelector(".gwt-home__head").firstElementChild;
+  const back = home().querySelector(".needs-you__head").firstElementChild;
   assert.equal(back.getAttribute("href"), "/");
   assert.equal(back.textContent, "Back to Home");
 });

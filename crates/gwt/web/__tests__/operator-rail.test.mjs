@@ -70,7 +70,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     model.update(state => ({ ...state, unrelated: true }));
     flush();
     assert.equal(renders, 1);
-    model.update(state => ({ ...state, status: { ...state.status, total_candidates: 73, allowed_labels: ["ready"] },
+    model.update(state => ({ ...state, status: { ...state.status, total_candidates: 73 },
       counts: { ...state.counts } }));
     assert.equal(frames.size, 0, "status fields outside the strip and equal counts must not reserve a frame");
     flush();
@@ -120,38 +120,6 @@ test("rail: 起動時に reveal 系 dataset 属性を一切設定しない", asy
       null,
       "peek 帯 must not exist in the rail era",
     );
-    assert.ok(fixture.document.getElementById("op-rail"), "expected #op-rail");
-  } finally {
-    fixture.dispose();
-  }
-});
-
-test("rail commands: Intake is absent and an existing [data-cmd] item still dispatches op:command", async () => {
-  const fixture = await mountFixture();
-  try {
-    assert.equal(
-      fixture.document.querySelector('.op-rail__item[data-cmd="intake-session"]'),
-      null,
-      "deprecated Intake session rail item must be removed",
-    );
-    assert.equal(
-      fixture.document.querySelector('.op-rail__item[data-cmd="start-work"]'),
-      null,
-      "Start Work rail item must be removed",
-    );
-    fixture.init();
-    const received = [];
-    fixture.document.addEventListener("op:command", (event) => {
-      received.push(event.detail?.id);
-    });
-    const stopAll = fixture.document.querySelector(
-      '.op-rail__item[data-cmd="stop-all-windows"]',
-    );
-    assert.equal(Boolean(stopAll), false, "Stop all agents must be absent from the rail");
-    const logs = fixture.document.querySelector('.op-rail__item[data-cmd="open-logs"]');
-    assert.ok(logs, "Logs stays directly reachable from the rail");
-    logs.dispatchEvent(new fixture.window.Event("click", { bubbles: true }));
-    assert.deepEqual(received, ["open-logs"]);
   } finally {
     fixture.dispose();
   }

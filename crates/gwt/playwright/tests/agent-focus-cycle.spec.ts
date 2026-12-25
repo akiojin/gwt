@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 // browser-check supplies a fresh checkout server. Keep the deterministic
 // protocol fixture in both modes, but never replace that server's UI assets.
@@ -37,7 +38,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     expect(new URL(page.url()).search).toBe("");
     // A window ID is not a Session ID: nothing similar may open instead.
     await openFixture(page, "?issue=4777&session=agent-waiting");
-    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(agentTile(page, "agent-waiting")).toBeHidden();
     expect(new URL(page.url()).search).toBe("");
   });
@@ -50,7 +51,7 @@ test.describe("Agent-prioritized focus cycling", () => {
       await expect(agentTile(page, "agent-waiting")).toBeVisible();
     }
     await openFixture(page, "?issue=4777&session=ended-session");
-    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(agentTile(page, "agent-waiting")).toBeHidden();
   });
 
@@ -97,7 +98,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     await page.screenshot({ path: testInfo.outputPath("agent-cycle-selected.png") });
   });
 
-  test("legacy grouped focus opens Works immediately and later state keeps split selection", async ({ page }) => {
+  test("legacy grouped focus opens Works immediately and later state keeps the selection", async ({ page }) => {
     const problems = recordErrors(page);
     await openFixture(page);
     await expect(windowById(page, "shell-topmost")).toHaveClass(/focused/);
@@ -115,28 +116,19 @@ test.describe("Agent-prioritized focus cycling", () => {
     await expect(agentTile(page, "agent-starting-hidden")).toBeVisible();
     await expect(windowById(page, "agent-starting-hidden")).toHaveClass(/focused/);
 
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await left.getByRole("combobox", { name: "Left pane surface" }).selectOption("issues");
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(left).toHaveAttribute("data-surface", "issues");
-    await expect(right).toHaveAttribute("data-surface", "works");
-    // Start in the sibling pane: cycling must activate the existing Agents
-    // pane rather than replace Issues with a second Agents surface.
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await expect(left).toHaveAttribute("data-active", "true");
+    // Start on another surface: cycling must bring Monitor back with the agent.
+    const main = page.getByRole("region", { name: "Main pane", exact: true });
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await expect(main).toHaveAttribute("data-surface", "issues");
     await settleAndClearMessages(page);
     await pressFocusCycle(page, "ArrowRight", "Control");
     await expectAgentWorkFocus(page, "agent-waiting");
 
-    const catalogVersion = await right.locator(".works-surface").getAttribute("data-catalog-version");
+    const catalogVersion = await main.locator(".works-surface").getAttribute("data-catalog-version");
     await page.evaluate(() => (window as any).__emitAgentFocusCycleFutureState("running"));
-    await expect(right.locator(".works-surface")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
+    await expect(main.locator(".works-surface")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
     await expect(page.locator("#split-surfaces")).toBeVisible();
-    await expect(left).toHaveAttribute("data-surface", "issues");
-    await expect(right).toHaveAttribute("data-surface", "works");
-    await expect(right).toHaveAttribute("data-active", "true");
+    await expect(main).toHaveAttribute("data-surface", "works");
     await expectAgentWorkFocus(page, "agent-waiting");
     await expect.poll(() => focusTargets(page)).toEqual(["agent-waiting"]);
     expectNavigationOnly(await sentMessages(page));
@@ -163,7 +155,7 @@ function windowById(page: Page, id: string) {
 }
 
 function agentTile(page: Page, id: string) {
-  return page.locator(`.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${id}']`);
+  return page.locator(`.works-surface .works-terminal[data-window-id='${id}']`);
 }
 
 async function expectAgentWorkFocus(page: Page, id: string): Promise<void> {

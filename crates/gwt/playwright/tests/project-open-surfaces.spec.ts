@@ -91,7 +91,7 @@ test.describe("Project open entry surfaces", () => {
     }
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const trigger = page.locator('.op-rail__item[data-cmd="open-logs"]');
+    const trigger = page.locator('.project-screens [data-surface="issues"]');
     await expect(trigger).toBeEnabled();
     await trigger.focus();
     await expect(trigger).toBeFocused();

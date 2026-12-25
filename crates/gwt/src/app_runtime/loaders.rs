@@ -11,11 +11,11 @@
 //! Behavior-preserving move: the Board window loaders live in `board.rs`,
 //! Knowledge loaders in `knowledge.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{
     spawn_branch_load_async, spawn_remote_start_work_branches_async, AppRuntime, BackendEvent,
-    OutboundEvent, WindowPreset,
+    OutboundEvent, UserEvent, WindowPreset,
 };
 
 /// Entries a Logs window retains (`maxLogEntries` in `board-logs-surface.js`).
@@ -162,6 +162,29 @@ impl AppRuntime {
         self.load_logs_scoped_events(client_id, id, gwt::LogScopeSelection::default())
     }
 
+    /// The messages are read off the event loop: a Board of thousands of posts
+    /// once blocked it for seconds (Issue #4406).
+    fn load_log_messages(&self, client_id: &str, id: &str, project_root: PathBuf) {
+        let (client_id, id, proxy) = (client_id.to_string(), id.to_string(), self.proxy.clone());
+        let read = move || {
+            let (messages, error) = match gwt::board_provider::load_snapshot(&project_root) {
+                Ok(snapshot) => (super::board::log_messages(&snapshot.board.entries), None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                &client_id,
+                BackendEvent::LogMessages {
+                    id,
+                    messages,
+                    error,
+                },
+            )]));
+        };
+        if let Err(error) = self.blocking_tasks.try_spawn(read) {
+            tracing::warn!(%error, "the agents' messages could not be read for Logs");
+        }
+    }
+
     pub(crate) fn load_logs_scoped_events(
         &self,
         client_id: &str,
@@ -210,6 +233,9 @@ impl AppRuntime {
         } else {
             self.project_log_scope_for_tab(&address.tab_id)
         };
+        if !matches!(selection, gwt::LogScopeSelection::Global) {
+            self.load_log_messages(client_id, id, tab.project_root.clone());
+        }
         let log_dir = scope.map(|scope| scope.log_dir()).unwrap_or(&self.log_dir);
         match load_log_entries_from_dir(log_dir) {
             Ok(mut outcome) => {

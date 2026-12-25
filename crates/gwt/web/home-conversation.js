@@ -2,6 +2,7 @@ import { uploadAttachmentFile } from "./attachment-upload.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { needsYouView } from "./needs-you.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
@@ -114,6 +115,7 @@ function withDecisions(state, event, olderPage = false) {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
       decisions: project.decisions || [], waitingCount: project.waiting_count,
+      answered: project.answered || [], withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
     };
@@ -206,7 +208,8 @@ function withDecisionResult(state, event) {
   if (!pending?.decisionId || pending.requestId !== event.request_id) return state;
   const queue = event.decisions;
   const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
-    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count })) : state;
+    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count,
+      answered: queue.answered || [], withdrawn: queue.withdrawn || [] })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
@@ -296,7 +299,7 @@ function withUnconfirmed(state, requestId) {
 function decisionsOf(state) {
   return state.projects.flatMap(project => project.decisions.map(queued => {
     const item = decisionItemFromQueue(queued);
-    return { id: topicId(project.key, item.id), project, item };
+    return { id: topicId(project.key, item.id), project, item, queued };
   }));
 }
 
@@ -309,10 +312,10 @@ function homeConversationView(state, route) {
   const pending = state.pending;
   const waiting = decisionsOf(state)
     .filter(({ id }) => !settled.has(id) && !state.hidden.includes(id))
-    .map(({ id, project, item }) => {
+    .map(({ id, project, item, queued }) => {
       const deferred = item.deferred;
       return {
-        id, kind: "decision", projectKey: project.key, project: project.title,
+        id, item, issue: queued.issue ?? null, kind: "decision", projectKey: project.key, project: project.title,
         subject: item.question, createdAt: item.createdAt, lines: decisionMessageLines(item),
         options: item.options || [], recommended: item.options ? item.options.indexOf(item.recommendation) : -1,
         deferred,
@@ -389,7 +392,9 @@ function homeConversationView(state, route) {
       .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
+    loaded: state.loaded,
     decisionsOnly: route.decisions,
+    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects) : null,
     decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
@@ -403,6 +408,20 @@ function homeConversationView(state, route) {
       sentCount: state.sentCount,
     },
   };
+}
+
+const NO_NOTICES = Object.freeze({ live: [], past: [] });
+
+// What was wrong stays in the chat where it happened; what is wrong now stands
+// at its end (FR-035).
+function withNotices(view, { live, past }) {
+  if (view.decisionsOnly || !past.length) return { ...view, notes: live };
+  const topics = [...view.topics];
+  for (const { id, at, text } of past) {
+    const before = topics.findLastIndex(topic => (Date.parse(topic.sortAt ?? topic.createdAt) || 0) <= at);
+    topics.splice(before + 1, 0, { id, kind: "notice", text, createdAt: isoTime(at) });
+  }
+  return { ...view, topics, notes: live };
 }
 
 const overallTopicId = id => `${OVERALL_PM}:${id}`;
@@ -527,8 +546,17 @@ function placesView(state) {
   };
 }
 
+// A project's own page shows its channel, or the decisions waiting in it.
+function projectPageView(state, route) {
+  const view = channelView(state) ?? homeConversationView(state, { decisions: false });
+  const shown = !route.decisions ? { ...view, quote: route.quote }
+    : homeConversationView({ ...state, projects: state.projects.filter(project => project.key === route.only) }, { decisions: true, only: route.only });
+  return { ...shown, channel: null, decisionsUrl: null, inProject: true };
+}
+
 // What Home shows: the one conversation, or the place the user is in.
 function homeView(state, route) {
+  if (route.only) return projectPageView(state, route);
   const base = { ...homeConversationView(state, route), quote: route.quote };
   if (!state.all || route.decisions) return base;
   const places = placesView(state);
@@ -540,14 +568,25 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null,
+  onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
-  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
-    quote: takeHomeQuote(win) };
+  // `projectKey` is the project whose own page this is: it shows that project
+  // alone, and `showDecisions` switches between the chat and its decisions.
+  const route = projectKey ? { only: projectKey, project: projectKey, decisions: false, message: null, quote: null }
+    : { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
+      quote: takeHomeQuote(win) };
   // A link to a project's message opens that project's channel.
   const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
-  const model = createUiStateStore(homeView(EMPTY_STATE, route), { scheduleFrame });
+  // A project's own chat tells of its connection alone; the rest is Home's.
+  const shownNotices = () => {
+    const { live, past } = notices?.store.read() ?? NO_NOTICES;
+    const own = ({ id }) => !projectKey || id.startsWith("connection");
+    return { live: live.filter(own), past: past.filter(own) };
+  };
+  const shownView = current => withNotices(homeView(current, route), shownNotices());
+  const model = createUiStateStore(shownView(EMPTY_STATE), { scheduleFrame });
   let requestSequence = 0;
   let sendTimer = null;
   let refreshTimer = null;
@@ -557,9 +596,11 @@ export function createHomeConversation({
   let olderPageRequest = null;
   let sessionsTurn = false;
 
+  const ownProject = projectKey ? { project_key: projectKey } : {};
+
   // The one read of the decisions Home shows.
   function requestDecisions() {
-    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence });
+    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence, ...ownProject });
   }
 
   function requestSessions() {
@@ -632,7 +673,7 @@ export function createHomeConversation({
       const older = overall ? all.before != null && { all_before: all.before } : Object.keys(history).length && { history };
       if (!older) return false;
       const requestId = ++requestSequence;
-      if (send({ kind: "load_home_conversation", request_id: requestId, ...older }) !== "sent") return false;
+      if (send({ kind: "load_home_conversation", request_id: requestId, ...older, ...ownProject }) !== "sent") return false;
       historyRequest = requestId;
       olderPageRequest = overall ? requestId : null;
       win.setTimeout(() => { if (historyRequest === requestId) historyRequest = null; }, SEND_TIMEOUT_MS);
@@ -660,6 +701,18 @@ export function createHomeConversation({
     answer(id, optionIndex) {
       const option = decision(id)?.item.options?.[optionIndex];
       if (option != null) answer(id, option, optionIndex, false);
+    },
+    answerText(id, text) {
+      const body = String(text ?? "").trim();
+      return Boolean(body) && answer(id, body, null, false);
+    },
+    openTask: onOpenTask,
+    // The PM tab opens with the question named in the draft; nothing is sent.
+    askAbout(id) {
+      const found = decision(id);
+      if (!found) return;
+      route.quote = { project: found.project.key, text: `About “${found.item.question}”${found.queued.issue ? ` (#${found.queued.issue})` : ""}: ` };
+      onAskPm();
     },
     // Deferring is not an answer: the queue moves the decision to its tail,
     // where it keeps waiting and keeps counting.
@@ -738,7 +791,7 @@ export function createHomeConversation({
   }
 
   state.subscribe(current => current, current => {
-    const view = homeView(current, route);
+    const view = shownView(current);
     const total = view.total ?? { waiting: view.waiting, atLeast: view.waitingAtLeast };
     const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
@@ -796,6 +849,7 @@ export function createHomeConversation({
     });
   }
 
+  notices?.store.subscribe(current => current, () => model.update(() => shownView(state.read())));
   const container = createDetachedIslandContainer(document);
   const island = mountIsland("home-conversation", container, { store: model, actions });
 
@@ -804,5 +858,10 @@ export function createHomeConversation({
     island.unmount();
   }
 
-  return { element: container, receive, receiveCatalog, connected, connectionLost, dispose, actions };
+  function showDecisions(decisions) {
+    route.decisions = decisions;
+    model.update(() => shownView(state.read()));
+  }
+
+  return { element: container, receive, receiveCatalog, showDecisions, connected, connectionLost, dispose, actions };
 }

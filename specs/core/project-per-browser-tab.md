@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 7
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -93,7 +93,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-002**: システムは root `/` をハブ（`Open Folder…` / `Clone from GitHub…` / `Recent projects` / open 中プロジェクト一覧のピッカー）として配信しなければならない。（廃止済み：設計正本 #7007 項目 2・46 の決定「ホームはプロジェクトのランチャーではなく PM との会話の場所とし、プロジェクトのタブ行も一覧も置かない」により、この行のうち「ホームのランチャー／プロジェクト一覧」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-003**: システムは root ハブを全プロジェクトの Agent 状態集約ダッシュボードにしてはならない。v1 ではハブをピッカーに限定しなければならない。（廃止済み：設計正本 #7007 項目 2・46 の決定「ホームはプロジェクトのランチャーではなく PM との会話の場所とし、プロジェクトのタブ行も一覧も置かない」により、この行のうち「ホームのランチャー／プロジェクト一覧」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-004**: システムは `/p/<repo-hash>` アクセスに対しサーバーをクラッシュさせず決定的に応答しなければならない。repo-hash から該当プロジェクトを解決できる場合は（未 open であっても）サーバー側で open して表示し、解決できない場合はハブへ誘導するか明示的な「プロジェクトが見つからない」表示を返さなければならない。
-- **FR-005**（2026-10-15 改訂）: システムはハブ内のプロジェクトリンクを、新規ブラウザタブ（`target=_blank` 相当）で対象 URL を開くよう実装しなければならない。プロジェクトタブのヘッダーに Hub への遷移ボタンを置いてはならない（FR-038）。
+- **FR-005**（2026-12-25 改訂）: システムは、プロジェクトのリンクを同じブラウザのタブで開くよう実装しなければならない。リンクは per-project URL を持つ普通のリンクとし、新しいタブで開くかは利用者がブラウザの操作で選ぶ。左の案内（gui-full-refresh FR-009）からプロジェクトを選ぶ時も、対象の URL へ移る。1 つのページは、いつも URL の示す 1 つのプロジェクトだけに結ばれる（FR-006〜FR-010）。
 - **FR-006**: システムはサーバーグローバル単一値 `active_tab_id`（`app_runtime/mod.rs:476`）を廃止し、active project を WebSocket 接続（`client_id`）単位の per-client 状態として管理しなければならない。
 - **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()`（`mod.rs:2649`）の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
 - **FR-008**: client が per-project URL で接続し `frontend_ready` を送ったとき、システムは既存の reply-scoped 配信（`OutboundEvent::reply` / `DispatchTarget::Client`）を用いて、その client にのみ該当プロジェクトの full sync を配信しなければならない。
@@ -104,7 +104,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-013**（2026-11-03 PW1 改訂）: ハブ/プロジェクト内メニューの既 Close 導線を project-wide 又は view-close intent と明示し、残る view・対象 project・稼働 Work を表示する。最後の view では Continue/Stop を保存してから対応する。
 - **FR-014**（2026-11-03 PW1 改訂）: 正規 Close の Cancel は設定/Work を変えず、Continue は同 project の承認済仕事を維持、Stop は graceful drain と実停止確認へ進む。preview 後の client 集合/世代変更は stale として再評価する。
 - **FR-015**（2026-11-03 PW1 改訂）: 複数 client では単一 view close を project 停止と混同しない。明示 project-wide Stop は全対象へ Draining/結果を通知し、実停止後にだけ閉鎖状態へ遷移する。Continue では同じ Work を保ち choice/状態を再同期する。
-- **FR-016**: システムはページ内の Project Tabs バー、`Projects ▾` ドロップダウン、およびプロジェクト切替ショートカット `Shift+Cmd+↑/↓` と `Shift+Cmd+P` を撤去し、SPEC-2013 の in-page 切替系 UI（US-6, US-9）を supersede しなければならない。
+- **FR-016**: システムはページ内の Project Tabs バー、`Projects ▾` ドロップダウン、およびプロジェクト切替ショートカット `Shift+Cmd+↑/↓` と `Shift+Cmd+P` を撤去し、SPEC-2013 の in-page 切替系 UI（US-6, US-9）を supersede しなければならない。（2026-12-25 注記：左の案内のプロジェクトの行は、URL を移るリンクであり、ここで撤去した「ページの中の切替」ではない。ショートカットとドロップダウンは戻さない。）
 - **FR-017**: システムはプロジェクト内 window focus cycle ショートカット `Shift+Cmd+←/→` を維持しなければならず、FR-016 の撤去で回帰させてはならない。
 - **FR-018**: システムは各プロジェクトタブの `document.title` に、そのタブが開いているプロジェクトの名称と Agent 集約状態（RUN/BLOCK 数・未読）を反映し、状態変化時に動的更新しなければならない。固定文字列 `gwt — Operator`（`web/index.html:6`）を維持してはならない。
 - **FR-019**: システムは各プロジェクトタブに favicon を設定し、そのプロジェクトの Agent 集約状態（RUN/BLOCK・未読）を反映し、状態変化時に動的更新しなければならない（favicon は新設）。
@@ -126,7 +126,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id`（`persistence.rs:184` `PersistedSessionState.active_tab_id`）を廃し、`tabs`（`PersistedSessionTabState`, `persistence.rs:176`）を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
 - **FR-036**: システムはハブ（root `/`）タブの `document.title` と favicon を、プロジェクトタブ（FR-018/FR-019）とは別に規定しなければならない。ハブタブは固定 title（例: `gwt — Hub`）と既定 favicon を用い、特定プロジェクトの Agent 集約状態を反映してはならない。
 - **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。
-- **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。
+- **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。（2026-12-25 注記：ホームへは、全ページの左の案内から行く。）
 
 通知の許可と、タブがある時の配送（v6、2026-10-26 の Issue #3287 の裁定。署名済み v9.145.0 の macOS で通知が届かなかった確認の結果による。FR-022、EC-010、EC-011、AC-013 と食い違う所は、この 4 項が優先する）：
 
@@ -134,6 +134,10 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-040**（配送の順）: 通知は 1 つの transition につき高々 1 件とし、次の順で配送先を 1 つだけ選ぶ。(1) 見えていて焦点のある client があれば OS 通知を出さない。(2) 接続中で許可済みの client があれば、その 1 つがブラウザの通知を出す。(3) どちらでもなければ、該当 Project のタブが接続中かどうかに依らず、gwt アプリの通知を出す。ただし、まだ焦点の状態を知らせていない client が接続中の間は出さない。
 - **FR-041**（gwt アプリの通知の条件）: gwt アプリの通知は、macOS では OS の許可がある時に出す。この許可は FR-039 の操作でしか得られないため、それ自体を利用者の同意とみなし、process の再起動後も有効とする。Windows では、インストールしただけで OS の設定が有効になるため、同じ process の中で該当 Project の client が許可済みを報告し、その後に取り消していない時だけ出す。配送の途中で焦点のある client が現れたら出さない。
 - **FR-042**（クリックと、出ない理由）: ブラウザの通知のクリックは既存のタブを前面化する。gwt アプリの通知のクリックは per-project URL を既定ブラウザで開く。ブラウザの外から既存のタブを前面化する手段は無いため、許可済みの client がある時は (2) を先に選ぶ。許可が無くて通知を出さなかった時は、理由をログに残し、ページにも今の状態を示す（notification-toast-center FR-029）。ページの中の知らせ（右下の alerts）は、焦点の無いページでは見られていないとみなし、OS 通知との二重表示として扱わない。
+- **FR-043**（全ページへ渡す一覧）: システムは、開いているプロジェクトの一覧と、進んでいるタスクの一覧を、どのページ（ホームと全プロジェクトのページ）にも、そのページが持つ Hub の接続で渡さなければならない。左の案内が、どのページでも同じ中身を出すためである。プロジェクトの接続には、ほかのプロジェクトの値を流さない（FR-007）。渡す値は次の最小の値に限り、フォルダーの場所、端末の出力、担当の名前は渡さない。
+  - プロジェクト：プロジェクトの番号（FR-001）、名前、動いているタスクの数、エラーがあるか、今つながらないか。
+  - タスク：Issue 番号（あれば）と題名、プロジェクトの番号、状態（人を待っている、エラーで止まっている、動いている、止まっている、手が空いている）、始めた時刻、開く window（あれば）。同じプロジェクトの同じ Issue の window は 1 つのタスクにまとめ、状態は、いま挙げた順で先のものにする。動いている window の無い Issue は、起動の失敗と異常終了（エラー）、人の確認待ち（人を待っている）の時だけ並べる。PM とシェルは並べない。
+- **FR-044**（一覧を送る時）: FR-043 の一覧は、つないだ時に全体を 1 回送り、その後は変わった分だけを送る。変わっていない時は何も送らない。このための定期の問い合わせも、専用の周期も足さない。プロジェクトが増えた、減った、並びが変わった時は、全体を送り直す。
 裁定83（2026-12-23、#8115、#8153 O-3）は FR-011 と以下の PW1 の新規起動制限に対する限定例外とする。Monitor が有効かつ自律運転オンで、その端末に予約済みの Issue に限り、実ビューがなくても担当権の取得とその起動依頼の実行を許可する。担当権取得と起動時に対象と予約の一致を再確認する。明示 Stop を優先し、状態を確認できなければ例外を適用しない。表示済みの証明や Continue は生成しない。手動起動、PM、シェル、CI 再実行、自動マージ、Issue 精算は現行の許可条件を維持する。GUI 切断中の使用量取得は増やさない（provider-usage-and-rate-limits FR-007）。
 
 - **FR-PW-001**: cold/new start の入力は、正規 ProjectKey/generation に bind した実 Project view の render 完了・初回 visible-ready を Host が受理した open receipt とする。保存 tab、backend ProjectContext、WebSocket 接続だけを open に代用しない。一度 open した画面の minimize/非表示は close ではない。単なる bool/任意 project 入力で権限を生成しない。
@@ -180,7 +184,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-014**（原典シナリオ 14）: gwt が起動し A（Running 2・error 0）と B（Running 0・error 1）が open 中のとき、システムトレイの `Projects ▸` submenu を展開すると、A と B が running/error 数付きで表示され Recent も併記され、B に error があるためトレイアイコンが error 状態へ変化しており、A の項目クリックで `/p/aaa` が既定ブラウザで開く。その後 B の error が解消されると、トレイアイコンは通常状態へ戻る。
 - **AC-015**（原典シナリオ 15）: トレイ submenu に A のみ表示されているとき、新たにプロジェクト B を open する、または A を close すると、submenu が rebuild されて項目集合が更新され、menu-id→project-path マップが古い項目を指さず、更新後の項目クリックで誤ったプロジェクトを開かない。
 - **AC-016**（原典シナリオ 16）: `/p/aaa` を開いており A に複数の window があるとき、旧プロジェクト切替ショートカット（`Shift+Cmd+↑/↓`・`Shift+Cmd+P`）を押し、続けて `Shift+Cmd+←/→` を押すと、プロジェクト切替も `Projects ▾` ドロップダウンも発生せず（撤去済み）、一方 `Shift+Cmd+←/→` は A 内の window focus cycle として従来どおり機能する。
-- **AC-017**（原典シナリオ 17）: `/p/aaa` を開いているとき、トレイの Open in browser または引数なしの `gwt open` でハブを開き、ハブ内でプロジェクト B のリンクをクリックすると、ハブおよび B は新規ブラウザタブ（`target=_blank` 相当）で開かれ、元の `/p/aaa` タブはそのまま残る（2026-10-15 改訂によりヘッダーのホーム/Hub ボタンは撤去済み）。
+- **AC-017**（原典シナリオ 17、2026-12-25 改訂）: `/p/aaa` を開いているとき、左の案内またはハブでプロジェクト B のリンクを普通に押すと、同じタブが B の URL へ移る。戻ると `/p/aaa` に戻る。新しいタブで開く操作（修飾キー、中ボタン）では、元のタブはそのまま残る。
 - **AC-018**（原典シナリオ 18）: gwt を初回起動して embedded server が port X を確保・保存し `/p/aaa` をブックマークしたとき、gwt を再起動すると、embedded server は再び port X で bind し、ブックマークした `/p/aaa` はそのまま有効である。
 - **AC-019**（原典シナリオ 19）: `~/.gwt` 設定に保存された port X が別プロセスに占有されているとき、gwt を起動すると、embedded server は別の空き port Y にフォールバックして bind し、保存を Y に更新し、フォールバックした旨の警告ログを出力する。
 - **AC-020**（原典シナリオ 20）: `~/.gwt` 設定に port X が保存されているとき、`--port Z`（Z ≠ X）を明示指定して gwt を起動すると、embedded server は port Z で bind し、保存された X は bind 決定に用いられず、`--port` による保存値の上書きも行われない。
@@ -198,7 +202,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-032**（原典 SC-008）: Playwright embedded-frontend E2E（実 Chromium・backend スタブ・実エージェント不要、linkedom 不使用）が、2 ブラウザタブでの per-project URL 分離（一方の操作が他方に波及しない）を検証し PASS する（FR-001, FR-006, FR-007）。
 - **AC-033**（原典 SC-009）: Playwright E2E が、同一 per-project URL を開く 2 タブで同一状態がミラー反映されることを検証し PASS する（FR-009）。
 - **AC-034**（原典 SC-010）: Playwright E2E が、プロジェクトを開いたタブの `document.title` が固定 `gwt — Operator` から RUN/BLOCK 数・未読を反映する文字列へ変化し、favicon link 要素が存在して集約状態を反映すること、およびハブタブが固定 title・既定 favicon を用いることを検証し PASS する（FR-018, FR-019, FR-036）。
-- **AC-035**（原典 SC-011、2026-10-15 改訂へ整合）: Playwright E2E が、ハブ内プロジェクトリンクが `target=_blank` 相当で per-project URL を新規タブへ開き、元のタブを保持することを検証し PASS する（FR-005）。ヘッダーのホーム/Hub ボタンは撤去済みであり、再導入を要求しない（FR-038 / SC-019）。
+- **AC-035**（原典 SC-011、2026-12-25 改訂）: Playwright E2E が、左の案内のプロジェクトのリンクが同じタブで per-project URL を開き、そのプロジェクトだけの画面になることを検証し PASS する（FR-005）。
 - **AC-036**（原典 SC-012、2026-11-03 PW1 改訂）: 実隔離 backend/複数 client の E2E で、last-view Continue/Stop/Cancel、rawX/reload/WS 断の選択未確認、既 Work 保全と state/reason 一覧、ACK UNKNOWN 再照合を PW1 として検証する。旧無条件 detach PASS を新仕様の PASS へ流用しない。
 - **AC-037**（原典 SC-013）: Playwright E2E が、root `/` でハブが表示され Project Tabs バー・`Projects ▾` ドロップダウンが DOM に存在しないこと、`Shift+Cmd+↑/↓`・`Shift+Cmd+P` が切替を発火しないこと、`Shift+Cmd+←/→` の window focus cycle が機能することを検証し PASS する（FR-002, FR-016, FR-017）。
 - **AC-038**（原典 SC-014）: Playwright E2E が、通知 permission を未許可に設定した状態でも title/favicon 反映とページ機能が継続し未捕捉例外が発生しないことを検証し PASS する（FR-022）。
@@ -231,6 +235,9 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-062**: 接続中のタブがどれも焦点に無く、ブラウザの許可も無いとき、gwt アプリの通知が 1 件だけ選ばれる。許可済みの client があればブラウザの通知が選ばれ、gwt アプリの通知は選ばれない（FR-040。検証方法：Rust の単体テスト）。
 - **AC-063**: macOS の許可がある時は、process 内のブラウザの許可の報告が無くても通知を送る。Windows の設定が有効なだけでは送らず、許可の報告があった時だけ送る（FR-041。検証方法：Rust の単体テスト）。
 - **AC-064**: ページを開いただけ、通知が届いただけでは、ブラウザにも OS にも許可を求めない。ボタンを押すと 1 回だけ求める。OS の許可が拒否済みの時は求めない（FR-039。検証方法：Rust と JS の単体テスト）。実機の確認は AC-NV-1 に含める。
+- **AC-065**: プロジェクト B のタスクの状態が変わると、Hub の接続に、B の数と、そのタスクの行だけが届く。変わらない間は何も届かない（FR-043、FR-044。検証方法：Rust の単体テスト）。
+- **AC-066**: 渡した一覧に、フォルダーの場所が含まれない。PM の window とシェルが、タスクの行に含まれない（FR-043。検証方法：Rust の単体テスト）。
+- **AC-067**: 後からつないだ client には、その時点の全体が届き、以後は、先につないでいた client と同じ差分で同じ一覧になる（FR-044。検証方法：Rust の単体テスト）。
 
 ### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
 
@@ -281,3 +288,5 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v5 r1（2026-12-22、#8126）FR-010 と AC-006 に連続切断時の再試行と復旧表示の条件を追記。
 - v7 r1（2026-12-25）：Issue #3287 の 2026-10-26 の裁定を反映し、通知の許可を求める経路と、タブがある時の配送を FR-039〜FR-042、AC-062〜AC-064 として加えた。
 - v6 r1（2026-12-24、#3287）：意味変更。EC-007 に、OS が保存済みの port を予約している場合も別の port へ移ることを加えた。
+- v8 r1（2026-12-25、#7007、全体のモックの反映）：全ページの左の案内に出す、プロジェクトとタスクの一覧の渡し方を FR-043・FR-044、AC-065〜AC-067 として加えた。
+- v9 r1（2026-12-25、#7007、左でプロジェクトを選ぶ形）：意味変更。プロジェクトのリンクを同じタブで開くよう、FR-005・AC-017・AC-035 を改め、FR-016・FR-038 に注記を付けた。

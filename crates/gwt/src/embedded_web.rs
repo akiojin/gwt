@@ -185,6 +185,8 @@ root_js_modules! {
     "attachment-upload.js" => "uploadAttachmentFile",
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
+    // gwt's GitHub App. app.js imports it.
+    "github-apps.js" => "createGithubApps",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.
@@ -218,6 +220,11 @@ root_js_modules! {
     "home-conversation.js" => "createHomeConversation",
     "task-conversation.js" => "createTaskConversation",
     "task-sessions.js" => "taskOf",
+    "project-chat.js" => "createProjectChat",
+    "side-list.js" => "createSideList",
+    "needs-you.js" => "needsYou",
+    "chat-notices.js" => "createChatNotices",
+    "tasks-view.js" => "tasksView",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
     "home-tasks.js" => "createHomeTasks",
@@ -279,7 +286,7 @@ root_js_modules! {
     // Issue #4777 T-1 — the rail picks Issues / Agents / Board / Settings and
     // presses the surface of the focused window. app.js imports it at module
     // top level, so a missing entry would hang the splash.
-    "surface-rail.js" => "installSurfaceRail",
+    "surface-rail.js" => "surfaceForPreset",
     "split-surfaces.js" => "createSplitSurfaces",
     // Issue #7635 — the avatar part every Agent display shares. app-chrome.js
     // and agents-surface.js import it at module top level, so the asset MUST
