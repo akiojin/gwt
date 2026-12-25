@@ -5639,13 +5639,13 @@ button.workspace-board-ref:focus-visible {
 
 /* Keep persistence diagnostics in the shell layout, above every workspace surface. */
 #app:has(> .react-island > .workspace-state-notice) {
-  grid-template-rows: 52px auto 1fr auto;
-  grid-template-areas: "rail projectbar" "rail notice" "rail surface" "rail appfoot";
+  grid-template-rows: 52px auto auto 1fr auto;
+  grid-template-areas: "rail projectbar" "rail notice" "rail projectscreens" "rail surface" "rail appfoot";
 }
 @media (max-width: 860px) {
   #app:has(> .react-island > .workspace-state-notice) {
-    grid-template-rows: 52px auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "projectbar" "notice" "surface" "appfoot" "tabs";
+    grid-template-rows: 52px auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "projectbar" "notice" "projectscreens" "surface" "appfoot" "tabs";
   }
 }
 .react-island { display: contents; }

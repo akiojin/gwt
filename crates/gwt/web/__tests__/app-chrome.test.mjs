@@ -171,8 +171,12 @@ test("a project's tabs mark its screen, and More names the screen it leads to", 
   assert.equal(menu.hidden, true);
   await click(more);
   assert.equal(menu.hidden, false);
+  // The chosen item disappears with the menu, so the focus must not stay on it.
+  const focused = [];
+  more.focus = () => focused.push("more");
   await click(item("index"));
   assert.equal(menu.hidden, true);
+  assert.deepEqual(focused, ["more"]);
   await click(more);
   await settle();
   document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
