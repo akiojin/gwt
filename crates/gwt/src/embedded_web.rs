@@ -217,6 +217,7 @@ root_js_modules! {
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
     "task-conversation.js" => "createTaskConversation",
+    "task-sessions.js" => "taskOf",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
     "home-tasks.js" => "createHomeTasks",
