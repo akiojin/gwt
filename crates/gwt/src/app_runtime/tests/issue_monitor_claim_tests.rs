@@ -6917,13 +6917,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     let repo = fixture.project_root.clone();
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let delivery_id = fixture.delivery_id.clone().unwrap();
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
-    prefs.launch_auto = true;
-    prefs.launch_tiers = vec![vec![codex_issue_monitor_launch_profile()]; 3];
-    // Higher history is not the selected tier for this fresh launch.
-    prefs.record_tier_launch(3165, 2);
-    prefs.issue_tiers.get_mut(&3165).unwrap().floor = 0;
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed delivery tiers");
     let owner = start_monitor_relaunch_owner(&mut fixture, false);
     gwt::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
         let base = prefs.launch_profile_pool()[0].clone();
@@ -7102,11 +7095,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         .launch_bindings
         .values()
         .any(|issue| *issue == 3165));
-    assert_eq!(
-        serde_json::to_value(&pending_before_ack).unwrap()["pending_launch_deliveries"][0]
-            ["selected_tier"],
-        1
-    );
     let _ = runtime.issue_monitor_launch_completed_delivery_events(
         &repo,
         3165,

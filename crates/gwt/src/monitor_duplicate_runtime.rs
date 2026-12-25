@@ -2206,7 +2206,6 @@ mod stop_tests {
                     crate::issue_monitor::IssueMonitorLaunchConfirmation {
                         window_id: window.into(),
                         claim_id: Some("claim".into()),
-                        tier: None,
                         delivery_id: Some("delivery".into()),
                         confirmed_at: "2026-12-25T00:00:00Z".into(),
                     },
@@ -2292,7 +2291,6 @@ mod stop_tests {
                         crate::issue_monitor::IssueMonitorLaunchConfirmation {
                             window_id: window.into(),
                             claim_id: None,
-                            tier: None,
                             delivery_id: None,
                             confirmed_at: "2026-12-24T00:00:00Z".into(),
                         },
