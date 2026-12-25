@@ -24,6 +24,12 @@ struct DiscussionDocument {
     source: DiscussionSource,
 }
 
+/// Every session of the project shares the log, so a crash while writing must
+/// leave either the old one or the new one.
+pub(crate) fn write_discussions(path: &Path, content: &str) -> io::Result<()> {
+    gwt_core::atomic_file::write_atomic(path, content.as_bytes())
+}
+
 pub fn load_pending_resume(worktree: &Path) -> io::Result<Option<PendingDiscussionResume>> {
     for document in read_discussion_documents(worktree, None)? {
         let proposals = parse_document_proposals(&document, None);
@@ -59,7 +65,7 @@ pub fn park_pending_resume(worktree: &Path, pending: &PendingDiscussionResume) -
         } else {
             rewritten
         };
-        std::fs::write(document.path, final_content)?;
+        write_discussions(&document.path, &final_content)?;
         Ok(true)
     })
 }
@@ -181,7 +187,7 @@ pub fn set_proposal_status_by_label(
         if let Some(parent) = document.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(document.path, final_content)?;
+        write_discussions(&document.path, &final_content)?;
         Ok(Some(ProposalStatusUpdate {
             label: target.label,
             title: target.title,
@@ -337,7 +343,7 @@ pub fn clear_proposal_next_question(
         } else {
             rewritten
         };
-        std::fs::write(document.path, final_content)?;
+        write_discussions(&document.path, &final_content)?;
         Ok(true)
     })
 }
@@ -475,7 +481,7 @@ fn read_mutable_discussion_document(worktree: &Path) -> io::Result<Option<Discus
         if canonical_allows_legacy_fallback(&content, None) && legacy_path.exists() {
             let legacy_content = std::fs::read_to_string(&legacy_path)?;
             content = append_legacy_discussion_to_canonical(&content, &legacy_content);
-            std::fs::write(&canonical_path, &content)?;
+            write_discussions(&canonical_path, &content)?;
         }
         return Ok(Some(DiscussionDocument {
             content,
@@ -494,7 +500,7 @@ fn read_mutable_discussion_document(worktree: &Path) -> io::Result<Option<Discus
     if let Some(parent) = canonical_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&canonical_path, &content)?;
+    write_discussions(&canonical_path, &content)?;
     Ok(Some(DiscussionDocument {
         path: canonical_path,
         content,
@@ -575,6 +581,36 @@ fn parse_active_canonical_proposals(
             })
         })
         .collect()
+}
+
+/// The date of the entry that an update without a date continues: the newest
+/// one of the same title and session that is neither completed nor promoted.
+pub(crate) fn open_entry_date(
+    content: &str,
+    title: &str,
+    origin_session: Option<&str>,
+) -> Option<String> {
+    let lines = content.lines().collect::<Vec<_>>();
+    let headings = discussion_entry_heading_indices(&lines);
+    headings
+        .iter()
+        .enumerate()
+        .filter_map(|(position, start)| {
+            let (date, heading_title) = lines[*start]
+                .trim()
+                .strip_prefix("## ")?
+                .split_once(" — ")?;
+            let end = headings.get(position + 1).copied().unwrap_or(lines.len());
+            let entry = &lines[*start..end];
+            let status = entry_field(entry, "Status")?;
+            (heading_title == title
+                && gwt_core::timestamp::parse_utc_date(date).is_some()
+                && !matches!(status.as_str(), "completed" | "promoted")
+                && entry_field(entry, ORIGIN_SESSION_FIELD).as_deref() == origin_session)
+                .then_some(date)
+        })
+        .max()
+        .map(str::to_string)
 }
 
 fn active_discussion_entry_ranges_from_headings(
@@ -1057,7 +1093,7 @@ fn write_discussion_content(
     } else {
         rewritten
     };
-    std::fs::write(discussion_path, final_content)
+    write_discussions(discussion_path, &final_content)
 }
 
 fn normalize_goal_condition(value: &str) -> String {
