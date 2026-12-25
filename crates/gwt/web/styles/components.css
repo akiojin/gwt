@@ -655,6 +655,19 @@ body {
   margin: var(--space-1) var(--space-2);
 }
 
+/* The three choices share the width of the narrower navigation. */
+@media (min-width: 861px) and (max-width: 1023px) {
+  .app-side__pm .op-theme-toggle {
+    align-self: stretch;
+  }
+
+  .app-side__pm .op-theme-toggle__option {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding-inline: var(--space-1);
+  }
+}
+
 .side-list {
   margin: 0;
   padding: 0;
@@ -1605,6 +1618,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .app-tabs .app-head__error {
     top: auto;
     bottom: 22px;
+  }
+
+  .app-tabs .task-mark {
+    position: absolute;
+    top: var(--space-1);
+    left: calc(50% + 8px);
   }
 
   .app-tabs [data-unread]:not([data-unread="0"]):has(.app-head__count[hidden] + .app-head__error[hidden])::after {

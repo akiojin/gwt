@@ -118,6 +118,10 @@ test.describe("mobile project chrome", () => {
     await page.setViewportSize({ width: 1360, height: 900 });
     await expect(page.locator(".project-bar")).toHaveCSS("height", "52px");
     await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "22px");
+    // The three themes fit the narrower navigation as well.
+    await page.setViewportSize({ width: 900, height: 900 });
+    const side = (await page.locator(".workspace-tools").boundingBox())!, light = (await page.locator('[data-theme-value="light"]').boundingBox())!;
+    expect(light.x + light.width).toBeLessThanOrEqual(side.x + side.width - 8);
     expect(pageErrors.get(page)).toEqual([]);
   });
 });

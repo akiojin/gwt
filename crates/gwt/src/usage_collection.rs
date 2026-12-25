@@ -439,6 +439,17 @@ impl Poller {
             .as_ref()
             .map(|read| codex_owners(read.sessions()))
             .unwrap_or_default();
+        self.transcripts.note_open_conversations(
+            ledger
+                .iter()
+                .flat_map(|read| read.sessions())
+                .filter(|session| is_active_status(session.status))
+                .filter_map(|session| session.agent_session_id.clone())
+                .collect(),
+        );
+        if force {
+            self.transcripts.look_at_every_transcript();
+        }
         // The registry borrows the poller for this poll only.
         let (providers, mut accounts) = {
             let mut registry = sources::default_account_sources();
