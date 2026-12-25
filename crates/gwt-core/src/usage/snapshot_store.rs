@@ -52,6 +52,10 @@ pub struct ProviderUsageReading {
     /// The agent command the account backs (`codex` / `claude`), matching how
     /// provider quota holds are keyed.
     pub provider: String,
+    /// The pool account these numbers belong to. The provider's own command
+    /// names its default account. Absent when no account was observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// `ok`, `stale` (numbers present but old), `disabled`, `no_data`,
     /// `unavailable`, or `not_observed` (the poller has published nothing).
     pub state: String,
@@ -105,7 +109,8 @@ pub fn write_provider_usage_snapshot(
     crate::atomic_file::write_atomic(path, &serde_json::to_vec(&stored)?)
 }
 
-/// The readings in the snapshot at `path`, one row per provider, as of `now`.
+/// The readings in the snapshot at `path`, one row per account and at least
+/// one per provider, as of `now`.
 pub fn read_provider_usage_readings(path: &Path, now: UtcTimestamp) -> Vec<ProviderUsageReading> {
     let stored = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<StoredProviderUsage>(&bytes)
@@ -129,32 +134,37 @@ pub fn read_provider_usage_readings(path: &Path, now: UtcTimestamp) -> Vec<Provi
     }
 }
 
-/// Project a published tick (or its absence) into one row per provider.
+/// Project a published tick (or its absence) into one row per pool account.
+/// A provider without any account still gets one row that says so.
 pub fn provider_usage_readings(
     stored: Option<&StoredProviderUsage>,
     now: UtcTimestamp,
 ) -> Vec<ProviderUsageReading> {
     PROVIDERS
         .iter()
-        .map(|provider| {
-            let account = stored.and_then(|stored| {
-                stored
-                    .accounts
-                    .iter()
-                    .find(|account| account.provider == *provider)
-                    .map(|account| (account, stored.observed_at))
-            });
-            match account {
-                Some((account, observed_at)) => {
-                    ProviderUsageReading::from_account(account, observed_at, now)
-                }
-                None => ProviderUsageReading::without_numbers(
+        .flat_map(|provider| {
+            let readings: Vec<_> = stored
+                .into_iter()
+                .flat_map(|stored| {
+                    stored
+                        .accounts
+                        .iter()
+                        .filter(|account| account.provider == *provider)
+                        .map(|account| {
+                            ProviderUsageReading::from_account(account, stored.observed_at, now)
+                        })
+                })
+                .collect();
+            if readings.is_empty() {
+                vec![ProviderUsageReading::without_numbers(
                     *provider,
                     "not_observed",
                     "the usage poller has published no reading for this provider; \
                      it runs only while a gwt window is open"
                         .to_string(),
-                ),
+                )]
+            } else {
+                readings
             }
         })
         .collect()
@@ -172,6 +182,7 @@ impl ProviderUsageReading {
     fn without_numbers(provider: UsageProvider, state: &str, detail: String) -> Self {
         Self {
             provider: provider_name(provider).to_string(),
+            account: None,
             state: state.to_string(),
             detail: Some(detail),
             fetched_at: None,
@@ -223,6 +234,7 @@ impl ProviderUsageReading {
         };
         Self {
             provider: provider_name(account.provider).to_string(),
+            account: Some(account.pool_account().to_string()),
             state: state.to_string(),
             detail,
             fetched_at: account.fetched_at.map(rfc3339),
@@ -329,6 +341,37 @@ mod tests {
             Some(t(0).to_rfc3339_seconds().as_str())
         );
         assert_eq!(codex.age_secs, Some(90));
+    }
+
+    /// With two accounts, the PM sees the room left on both.
+    #[test]
+    fn every_pool_account_of_a_provider_has_its_own_reading() {
+        let second = ProviderUsage {
+            pool_account_id: Some("codex-2".to_string()),
+            limit_reached: false,
+            windows: vec![UsageWindow::new(WindowKind::Weekly, 12.0, None)],
+            ..codex_at_limit(t(0))
+        };
+        let stored = StoredProviderUsage {
+            observed_at: t(0),
+            accounts: vec![codex_at_limit(t(0)), second],
+        };
+        let readings = provider_usage_readings(Some(&stored), t(1));
+        let rows: Vec<_> = readings
+            .iter()
+            .map(|row| {
+                let used = row.windows.first().map(|window| window.used_percent);
+                (row.provider.as_str(), row.account.as_deref(), used)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("codex", Some("codex"), Some(100.0)),
+                ("codex", Some("codex-2"), Some(12.0)),
+                ("claude", None, None),
+            ]
+        );
     }
 
     /// AC-6: with nothing published, every provider says so — no empty list,

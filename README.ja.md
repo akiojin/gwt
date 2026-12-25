@@ -1316,8 +1316,8 @@ runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼�
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
-`issue.monitor.status` は provider ごとの最新の使用率の読み値を `provider_usage` に
-返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
+`issue.monitor.status` は provider ごとの最新の使用率の読み値を、アカウントごとに 1 行ずつ
+`provider_usage` に返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
 `launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
