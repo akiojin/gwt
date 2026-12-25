@@ -125,7 +125,6 @@ root_js_modules! {
     "socket-receive-dispatcher.js" => "createSocketReceiveDispatcher",
     // SPEC-5016 — shared immutable model and selector subscriptions.
     "ui-state-store.js" => "createUiStateStore",
-    "ui-content.js" => "renderUiContent",
     // Issue #3365 — render-key lifecycle with per-window exception isolation
     // (a failed sync retries on the next workspace_state instead of freezing
     // the window list / telemetry behind a committed key).
@@ -175,8 +174,9 @@ root_js_modules! {
     "protocol-enums.js" => "WINDOW_RUNTIME_STATES",
     // SPEC-3015 — window runtime state normalization extracted from app.js.
     "window-runtime-state.js" => "normalizeWindowRuntimeState",
-    // SPEC-3245 — semantic worktree form presentation shared by window
-    // titlebar, window list, and fleet minimap.
+    // SPEC-6943 — the name, state and controls above a workspace window.
+    "window-header.js" => "createWindowHeader",
+    // SPEC-3245 — semantic worktree form presentation of the window header.
     "window-worktree-form.js" => "windowWorktreeForm",
     // SPEC-3064 Phase 3 (E1) — provider usage & rate limits surface
     // (SPEC-2970) extracted from app.js.

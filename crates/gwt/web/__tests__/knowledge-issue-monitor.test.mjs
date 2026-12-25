@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { mountStrip, operatorPage, renderIssueMonitorStatus } from "./operator-page.mjs";
 import { monitorDiagnostic } from "../agent-completion-notifications.js";
 import { createAgentActivityModel } from "../agent-activity-model.js";
 
@@ -113,16 +114,18 @@ const reasonOf = row => row.querySelector('[data-key="reason"]')?.textContent;
 const running = () => ({ autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } });
 
 // SPEC #5016 AC-HS1: the strip reads only the derived operator summary, which the
-// app feeds from the Issues model. Return one cleanup for both.
-async function stripFromDerivedSummary(subscribeIssueMonitorStatus, document, monitorModel) {
+// app feeds from the Issues model. Return its Auto-run cell.
+async function stripFromDerivedSummary(t, document, monitorModel) {
   const { createProjectPageMetadata } = await import("../project-page-metadata.js");
   const operator = createProjectPageMetadata({ project: false, send() {},
     scheduleFrame: run => { run(); return () => {}; },
     document: { title: "", addEventListener() {}, querySelector: () => null },
     window: { addEventListener() {}, navigator: {} } });
   const bridge = monitorModel.subscribe(state => state, state => operator.applyMonitor(state));
-  const strip = subscribeIssueMonitorStatus(document, operator.summary);
-  return () => { strip(); bridge(); };
+  const strip = mountStrip(document);
+  strip.watchSummary(operator.summary);
+  t.after(() => { bridge(); strip.dispose(); });
+  return document.getElementById("op-strip-issue-monitor");
 }
 
 test("Issue #3165: missing saved settings explain why nothing has started", async (t) => {
@@ -388,19 +391,9 @@ const runNote = body => body.querySelector('[data-role="run-note"]').textContent
 test("Monitor Queue and slots read one immutable model projection", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
-    .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
-    .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
-  const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  const strip = document.createElement("div");
-  strip.id = "op-strip-issue-monitor";
-  strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
-  document.body.appendChild(strip);
-  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
+  const strip = await stripFromDerivedSummary(t, document, surface.issueMonitorModel);
   const assertCounts = (queue, active, maxActive) => {
-    assert.equal(strip.textContent, `Running · ${queue} queued · ${active} of ${maxActive} active`);
+    assert.equal(strip.querySelector("#op-strip-issue-monitor-value").textContent, `Running · ${queue} queued · ${active} of ${maxActive} active`);
   };
   surface.applyIssueMonitorStatus({ enabled: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
     counts: { queue: 99, active: 99, maxActive: 99 } });
@@ -422,17 +415,7 @@ test("Monitor Queue and slots read one immutable model projection", async (t) =>
 test("awaiting attention derives one union count that the strip reads", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
-    .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
-    .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
-  const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  const strip = document.createElement("div");
-  strip.id = "op-strip-issue-monitor";
-  strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
-  document.body.appendChild(strip);
-  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
+  const strip = await stripFromDerivedSummary(t, document, surface.issueMonitorModel);
   assert.equal(surface.issueMonitorModel.read().decisionAttention?.count, null,
     "no inbox snapshot is unknown, not zero");
   const steering = { reason: "Retry budget needs PM steering", requested_at: "2026-11-13T00:00:00Z", count: 2 };
@@ -469,17 +452,7 @@ test("awaiting attention derives one union count that the strip reads", async (t
 test("awaiting attention adds each PM window's unanswered decisions once", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
-    .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
-    .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
-  const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  const strip = document.createElement("div");
-  strip.id = "op-strip-issue-monitor";
-  strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
-  document.body.appendChild(strip);
-  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
+  const strip = await stripFromDerivedSummary(t, document, surface.issueMonitorModel);
   surface.applyPmDecisions("pm-1", { waiting: 2, ids: ["d-1", "d-2"] });
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | PM decisions 2", "decisions count before any inbox snapshot");
@@ -507,17 +480,7 @@ test("awaiting attention adds each PM window's unanswered decisions once", async
 test("awaiting attention counts an Issue with an unresolved review once", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
-    .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
-    .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
-  const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  const strip = document.createElement("div");
-  strip.id = "op-strip-issue-monitor";
-  strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
-  document.body.appendChild(strip);
-  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
+  const strip = await stripFromDerivedSummary(t, document, surface.issueMonitorModel);
   surface.applyIssueMonitorInbox([71, 72].map(number => ({
     issue: { number, title: `Issue ${number}`, state: "open" },
     state: number === 71 ? "needs_human" : "queued",
@@ -915,16 +878,9 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.match(notices.at(-1).message, /Wait or set Max active manually/);
 });
 
-test("Issue #3620: the Operator strip preserves a zero effective worker cap", async () => {
-  const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
-    .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
-    .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
-  const { renderIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  const { document } = parseHTML('<div id="op-strip-issue-monitor"><span id="op-strip-issue-monitor-value"></span></div>');
-  renderIssueMonitorStatus(document, { status: { enabled: true, state: "idle" },
-    counts: { queue: 2, active: 0, maxActive: 0 } });
+test("Issue #3620: the Operator strip preserves a zero effective worker cap", () => {
+  const { document } = operatorPage();
+  renderIssueMonitorStatus(document, { enabled: true, state: "idle", queue_len: 2, active_count: 0, max_active_agents: 0 });
   assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Idle · 2 queued · 0 of 0 active");
 });
 

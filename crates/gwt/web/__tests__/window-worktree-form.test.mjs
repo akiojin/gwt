@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseHTML } from "linkedom";
+import { createWindowHeader } from "../window-header.js";
 
 import {
-  applyWindowWorktreeData,
-  renderWindowWorktreeBadge,
   shouldShowWindowWorktreeBadge,
   windowWorktreeBadgeView,
+  windowWorktreeData,
   windowWorktreeForm,
 } from "../window-worktree-form.js";
 
@@ -102,51 +102,55 @@ test("unknown worktree form is visible for restored agents but not ordinary pane
   });
 });
 
-test("DOM helpers attach semantic worktree data and accessible badge labels", () => {
-  const { document } = parseHTML("<div><span></span></div>");
-  const root = document.querySelector("div");
-  const badge = document.querySelector("span");
-  const windowData = {
-    preset: "agent",
-    agent_id: "codex",
-    lane_kind: "intake",
-  };
+function header(handlers = {}) {
+  const { document, window } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
+  globalThis.window ??= window;
+  globalThis.document ??= document;
+  const element = document.querySelector(".workspace-window");
+  return { element, window, model: createWindowHeader({ element, ...handlers }), find: selector => element.querySelector(`.titlebar ${selector}`) };
+}
 
-  applyWindowWorktreeData(root, windowData);
-  renderWindowWorktreeBadge(badge, windowData);
-
-  assert.equal(root.dataset.worktreeForm, "ephemeral");
-  assert.equal(root.dataset.worktreeLabel, "Ephemeral");
-  assert.equal(root.dataset.worktreeSymbol, "Ø");
+test("a window carries its worktree form, and its badge says it in words", () => {
+  const windowData = { preset: "agent", agent_id: "codex", lane_kind: "intake" };
+  assert.deepEqual(windowWorktreeData(windowData), { worktreeForm: "ephemeral", worktreeLabel: "Ephemeral", worktreeSymbol: "Ø" });
+  const { model, find } = header();
+  model.set({ worktree: windowWorktreeBadgeView(windowData) });
+  const badge = find(".window-worktree-badge");
   assert.equal(badge.hidden, false);
-  assert.equal(badge.dataset.worktreeForm, "ephemeral");
-  assert.equal(badge.dataset.worktreeLabel, "Ephemeral");
-  assert.equal(badge.dataset.worktreeSymbol, "Ø");
+  assert.equal(badge.getAttribute("data-worktree-form"), "ephemeral");
   assert.equal(badge.textContent, "codex");
   assert.equal(badge.getAttribute("role"), "img");
   assert.equal(badge.getAttribute("aria-label"), "codex — Ephemeral branchless worktree");
   assert.equal(badge.title, "codex — Ephemeral branchless worktree");
+  model.set({ worktree: null });
+  const none = find(".window-worktree-badge");
+  assert.equal(none.outerHTML, '<span hidden class="window-worktree-badge"></span>', "a panel without one keeps nothing of it");
 });
 
-test("hidden ordinary-panel badges clear semantic attributes", () => {
-  const { document } = parseHTML("<span></span>");
-  const badge = document.querySelector("span");
-
-  renderWindowWorktreeBadge(badge, {
-    preset: "agent",
-    lane_kind: "execution",
-  });
-  renderWindowWorktreeBadge(badge, {
-    preset: "file_tree",
-    lane_kind: "unknown",
-  });
-
-  assert.equal(badge.hidden, true);
-  assert.equal(badge.textContent, "");
-  assert.equal(badge.dataset.worktreeForm, undefined);
-  assert.equal(badge.dataset.worktreeLabel, undefined);
-  assert.equal(badge.dataset.worktreeSymbol, undefined);
-  assert.equal(badge.getAttribute("role"), null);
-  assert.equal(badge.getAttribute("aria-label"), null);
-  assert.equal(badge.getAttribute("title"), null);
+test("the header sits above the body, shows the state in words, and offers only what the window can do", () => {
+  const calls = [];
+  const { element, window, model, find } = header(Object.fromEntries(["Home", "Agents", "Restart", "OpenIssue", "Press"]
+    .map(name => [`on${name}`, () => calls.push(name)])));
+  assert.equal(element.lastElementChild.className, "window-body");
+  const press = selector => {
+    find(selector).dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    find(selector).dispatchEvent(new window.Event("click", { bubbles: true }));
+  };
+  for (const action of ["pm-home", "pm-agents", "restart", "open-issue"]) assert.equal(find(`[data-action="${action}"]`).hidden, true, action);
+  model.set({ title: "<b>Fix</b> login", tooltip: "Fix login · the whole purpose", role: "Codex", restart: true, openIssue: true,
+    status: { state: "error", label: "Error", title: "Stopped by an error: disk full", name: "Error: Stopped by an error: disk full", shown: true } });
+  assert.deepEqual([find(".title-text").textContent, find(".title-text").title, find(".title-text b")], ["<b>Fix</b> login", "Fix login · the whole purpose", null]);
+  const chip = find(".status-chip");
+  assert.equal(chip.className, "status-chip error");
+  assert.deepEqual([chip.title, chip.getAttribute("aria-label"), find(".status-label").textContent], ["Stopped by an error: disk full", "Error: Stopped by an error: disk full", "Error"]);
+  assert.equal(find(".window-role-badge").textContent, "Codex");
+  press('[data-action="restart"]');
+  press('[data-action="open-issue"]');
+  assert.deepEqual(calls, ["Restart", "OpenIssue"], "a control does not also choose the window");
+  press(".title-text");
+  assert.equal(calls.at(-1), "Press");
+  model.set({ role: "", home: true, status: { ...{ state: "running", label: "Running" }, shown: false } });
+  assert.deepEqual([find(".window-role-badge").hidden, find(".status-chip").hidden, find('[data-action="pm-home"]').hidden], [true, true, false]);
+  model.dispose();
+  assert.equal(element.querySelector(".titlebar"), null);
 });

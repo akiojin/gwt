@@ -40,10 +40,14 @@ fn window_runtime_state_js() -> &'static str {
     root_js_module_source("/window-runtime-state.js")
 }
 
+fn status_strip_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/StatusStrip.jsx")
+}
+
 #[test]
 fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     for source in [
-        index_html(),
+        status_strip_jsx(),
         styles_components_css(),
         root_js_module_source("/operator-shell.js"),
     ] {
@@ -53,7 +57,7 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     }
     assert!(!app_js().contains("counts.done"));
     assert!(!app_js().contains("counts?.done"));
-    assert!(index_html().contains("id=\"op-strip-branches\""));
+    assert!(status_strip_jsx().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
 
@@ -62,19 +66,14 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
 /// abbreviations and the encoded `Q9 A3/6` monitor value must not come back.
 #[test]
 fn embedded_web_status_strip_and_tab_title_use_plain_words() {
-    let html = index_html();
-    let strip_start = html
-        .find("id=\"op-status-strip\"")
-        .expect("status strip markup");
-    let strip_end = strip_start + html[strip_start..].find("</footer>").expect("strip end");
-    let strip = &html[strip_start..strip_end];
-    assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
+    let strip = status_strip_jsx();
+    assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
         "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
     ] {
         assert!(
             strip.contains(&format!(
-                "<span class=\"op-status-strip__label\">{label}</span>"
+                "<span className=\"op-status-strip__label\">{label}</span>"
             )),
             "status strip must label `{label}` in plain words"
         );
@@ -1637,8 +1636,8 @@ fn embedded_web_window_worktree_form_module_is_registered_and_wired() {
         "worktree form adapter must translate the legacy wire fixture to semantic values"
     );
     assert!(
-        js.contains("applyWindowWorktreeData(element, windowData)")
-            && js.contains("renderWindowWorktreeBadge"),
+        js.contains("Object.assign(element.dataset, windowWorktreeData(windowData))")
+            && js.contains("windowWorktreeBadgeView(windowData)"),
         "app.js must put data-worktree-form and the titlebar worktree badge on workspace windows"
     );
     assert!(

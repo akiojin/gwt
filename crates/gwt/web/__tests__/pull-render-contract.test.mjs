@@ -737,11 +737,10 @@ test("migrated Issues and Usage receiver roots contain no DOM sinks", () => {
   assert.deepEqual(committed, [status]);
 });
 
-test("Issues renderer remains a DOM sink when reached from a receiver", () => {
-  const file = 'operator-shell.js';
-  const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-  const bypass = source + '\nfunction receive(event) { renderIssueMonitorStatus(document, event); }';
-  assert.ok(scanModule(bypass, file).some(finding =>
+test("a renderer remains a DOM sink when reached from a receiver", () => {
+  const source = `export function renderStatus(doc, { value }) { doc.getElementById("status").textContent = value; }
+    function receive(event) { renderStatus(document, event); }`;
+  assert.ok(scanModule(source, 'status.js').some(finding =>
     finding.root === 'receive' && finding.kind.startsWith('dom-')));
 });
 

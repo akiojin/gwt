@@ -6472,8 +6472,6 @@ a.gwt-hub__project:hover,
 /* Issue #5321: selection preview. */
 .issue-bridge-root { container-type: inline-size; }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
-.issue-card-label { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
 .issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
@@ -7873,9 +7871,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 /* GitHub label color is validated external metadata; layout uses Operator tokens. */
-.issue-card-labels { min-width: 0; flex-wrap: nowrap; overflow: hidden; align-items: center; }
-.issue-card-label { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; border-color: var(--github-label-color, var(--color-border)); background: color-mix(in srgb, var(--github-label-color, var(--color-surface)) 18%, var(--color-surface)); color: var(--color-text); }
-.issue-card-label-overflow { flex: none; font-size: var(--type-xs); color: var(--color-text-muted); }
 
 /* Issue #6476: Settings > Phone connection. */
 .phone-connection {

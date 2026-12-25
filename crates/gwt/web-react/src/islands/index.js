@@ -23,6 +23,7 @@ import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
 import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
+export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -33,6 +34,7 @@ export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageMod
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
+import { WindowHeader } from "../surfaces/WindowHeader.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
@@ -53,11 +55,13 @@ import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
@@ -98,6 +102,9 @@ const islands = Object.freeze({
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-detail": IssueDetail,
+  "hotkey-reference": HotkeyReference,
+  "window-header": WindowHeader,
+  "status-strip": StatusStrip,
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,
   "issue-other": IssueOther,

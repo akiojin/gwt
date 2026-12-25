@@ -4,7 +4,6 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { focusElement, mountIsland, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
 import { TASK_GROUPS, runNote, selectionView, tasksView } from "./tasks-view.js";
-import { createRepositoryLabelChip } from "./ui-content.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and the views of the list and the detail. The detail is

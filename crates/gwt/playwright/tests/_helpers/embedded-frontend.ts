@@ -142,6 +142,7 @@ const ROOT_MODULES = new Set([
   // state helpers.
   "protocol-enums.js",
   // SPEC-3245 — shared semantic worktree form presentation helpers.
+  "window-header.js",
   "window-worktree-form.js",
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.
@@ -155,7 +156,6 @@ const ROOT_MODULES = new Set([
   "hook-center-panel.js",
   "socket-receive-dispatcher.js",
   "ui-state-store.js",
-  "ui-content.js",
   // Issue #3365 — render-key exception safety + degradation banner.
   "issue-render-sync.js",
   "render-degradation-banner.js",

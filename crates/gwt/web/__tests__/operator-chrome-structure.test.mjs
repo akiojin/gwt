@@ -7,12 +7,14 @@ import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
+import { shownPage } from "./operator-page.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
 const html = readFileSync(indexPath, "utf8");
-const { document } = parseHTML(html);
+const { document } = shownPage();
 const operatorShellSource = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
+const statusStripSource = readFileSync(resolve(here, "../../web-react/src/surfaces/StatusStrip.jsx"), "utf8");
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
@@ -536,17 +538,12 @@ test("workspace windows expose role badges and hide panel runtime chips", () => 
   );
   assert.match(
     appSource,
-    /class="window-role-badge"/,
-    "expected titlebar template to include a role badge surface",
-  );
-  assert.match(
-    appSource,
     /function\s+shouldShowRuntimeStatus\(windowData\)/,
     "expected runtime chip visibility to be centralized",
   );
   assert.match(
     appSource,
-    /runtimeChip\.hidden\s*=\s*!shouldShowRuntimeStatus\(windowData\)/,
+    /shown: shouldShowRuntimeStatus\(windowData\)/,
     "expected non-terminal panels to hide the runtime status chip",
   );
   assert.match(
@@ -568,28 +565,13 @@ test("workspace windows expose semantic worktree badges separately from agent co
   );
   assert.match(
     appSource,
-    /class="window-worktree-badge"/,
-    "titlebar template must include a worktree badge separate from the role badge",
-  );
-  assert.match(
-    appSource,
-    /applyWindowWorktreeData\(element,\s*windowData\)/,
+    /Object\.assign\(element\.dataset, windowWorktreeData\(windowData\)\)/,
     "window root must carry data-worktree-form",
   );
   assert.match(
     appSource,
     /appendRenderKeyPart\(parts,\s*windowWorktreeForm\(windowData\)\)/,
     "workspace window render keys must use the same worktree-form adapter as the badge",
-  );
-  assert.match(
-    windowWorktreeFormSource,
-    /badgeElement\.setAttribute\("role",\s*"img"\)/,
-    "visible titlebar worktree badges must expose an image role",
-  );
-  assert.match(
-    windowWorktreeFormSource,
-    /badgeElement\.removeAttribute\("role"\)/,
-    "hidden titlebar worktree badges must remove their image role",
   );
   assert.match(
     inlineStyle,
@@ -664,11 +646,6 @@ test("Non-Agent duplicate title role badges are omitted", () => {
     "expected duplicate role badges such as Branches / Branches to be suppressed",
   );
   assert.match(
-    appSource,
-    /function\s+setWindowRoleBadge\(badgeElement,\s*windowData\)[\s\S]+badgeElement\.hidden\s*=\s*!label/,
-    "expected titlebar role badge updates to hide empty labels",
-  );
-  assert.match(
     inlineStyle,
     /\.window-role-badge\[hidden\]\s*\{[\s\S]*display:\s*none/,
     "hidden role badges must stay hidden even though .window-role-badge uses inline-flex",
@@ -719,7 +696,7 @@ test("Agent window titles are truncated with long focus detail kept as tooltip",
   );
   assert.match(
     appSource,
-    /titleText\.title\s*=\s*windowTitleTooltip\(windowData\)/,
+    /tooltip: windowTitleTooltip\(windowData\)/,
     "expected titlebar to keep long focus detail in a tooltip",
   );
   assert.match(
@@ -931,7 +908,7 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
   );
   assert.match(
     appSource,
-    /title-text"\)\.textContent\s*=\s*windowDisplayTitle\(windowData\)/,
+    /title: windowDisplayTitle\(windowData\)/,
     "expected window titlebars to use the shared display-title helper",
   );
 });
@@ -1073,36 +1050,10 @@ test("Status Strip exposes a compact PERF cell for runtime health", () => {
   assert.match(cell.getAttribute("aria-label") ?? "", /Runtime performance/);
   assert.match(cell.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
   assert.match(cell.getAttribute("title") ?? "", runtimeCpuUnitsPattern);
-  assert.match(operatorShellSource, /applyRuntimeHealth/);
 });
 
 test("Runtime health PERF detail uses structured diagnostic classes", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  for (const token of [
-    "formatRuntimeAggregateCpu",
-    "runtimeHealthStateLabel",
-    "op-runtime-health-detail__summary",
-    "op-runtime-health-detail__units",
-    "op-runtime-health-detail__chip",
-    "op-runtime-health-detail__queue",
-    "op-runtime-health-detail__process-list",
-    "op-runtime-health-detail__process--focusable",
-    "op-runtime-health-detail__process-role",
-    "op-runtime-health-detail__process-name",
-    "op-runtime-health-detail__process-metric",
-  ]) {
-    assert.match(operatorShellSource, new RegExp(token), `expected renderer token: ${token}`);
-  }
-  assert.match(
-    operatorShellSource,
-    /const cpuLabel\s*=\s*formatRuntimeAggregateCpu\(snapshot\.cpu_percent\)/,
-    "compact PERF value must derive its CPU label from the aggregate-only formatter",
-  );
-  assert.match(
-    operatorShellSource,
-    /const readings = \[runtimeHealthStateLabel\(state, true\)\][\s\S]*readings\.push\(`CPU \$\{cpuLabel\}`\)[\s\S]*value\.textContent = readings\.join\(" · "\)/,
-    "compact PERF value must remain severity-first and render the aggregate CPU label",
-  );
   assert.match(
     css,
     /\.op-status-strip__cell--runtime-health\s+\.op-status-strip__value\s*\{[\s\S]*min-width:/,
@@ -1113,14 +1064,9 @@ test("Runtime health PERF detail uses structured diagnostic classes", () => {
     /\.op-runtime-health-detail__process\s*\{[\s\S]*display:\s*grid;[\s\S]*grid-template-columns:/,
     "process rows must use columns instead of a raw text line",
   );
-  assert.match(
-    operatorShellSource,
-    /focusWindow/,
-    "focusable runtime rows must call the injected focus callback",
-  );
   assert.doesNotMatch(
-    operatorShellSource,
-    /op-runtime-health-detail[\s\S]{0,8000}(kill|terminate|stop_process|close_window)/i,
+    statusStripSource.slice(statusStripSource.indexOf("function Process("), statusStripSource.indexOf("function RestartDialog(")),
+    /kill|terminate|stop_process|close_window/i,
     "runtime health detail must not expose destructive process controls",
   );
 });
@@ -1139,7 +1085,12 @@ test("Status Strip labels the WebSocket connection state as Connected/Disconnect
   assert.ok(connectionLabel, "expected a connection label in the status strip");
   assert.equal(connectionLabel.textContent?.trim(), "Connected");
   assert.doesNotMatch(html, />\s*LIVE\s*</);
-  assert.match(appSource, /connectionStatusLabel\.textContent\s*=\s*connected\s*\?\s*"Connected"\s*:\s*"Disconnected"/);
+  const page = shownPage();
+  page.strip.setConnected(false);
+  const offline = page.document.getElementById("op-status-strip");
+  assert.equal(offline.querySelector("[data-role='connection-label']").textContent, "Disconnected");
+  assert.ok(offline.classList.contains("op-status-strip--offline"));
+  assert.match(appSource, /statusStrip\.setConnected\(connected\)/);
 });
 
 test("Issues, Board and Logs keep their shortcuts (#4777)", () => {
@@ -1823,18 +1774,25 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
 });
 
 test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
-  // The dialog must be focusable so we can move focus inside on open and
-  // return it to the trigger on close — without this, screen readers don't
-  // announce the dialog and keyboard users get stranded after Esc.
-  const card = document.querySelector("#op-hotkey-overlay .op-hotkey-card");
-  assert.ok(card, "expected hotkey overlay card");
+  // The focus moves inside on open and back to the trigger on close; without
+  // this, screen readers don't announce the dialog and Esc strands the keyboard.
+  const { document, window, toggleHotkeys } = shownPage();
+  const overlay = document.getElementById("op-hotkey-overlay"), card = overlay.querySelector(".op-hotkey-card");
   assert.equal(card.getAttribute("tabindex"), "-1");
   assert.equal(card.getAttribute("role"), "dialog");
   assert.equal(card.getAttribute("aria-modal"), "true");
-  // operator-shell.js wires the dynamic focus pieces.
-  assert.match(operatorShellSource, /returnFocusTo\s*=\s*doc\.activeElement/);
-  assert.match(operatorShellSource, /card\.focus\(\{\s*preventScroll:\s*true\s*\}\)/);
-  assert.match(operatorShellSource, /returnFocusTo\.focus/);
+  const trigger = document.body.appendChild(document.createElement("button")), focused = [];
+  trigger.focus = () => focused.push("trigger");
+  card.focus = () => focused.push("card");
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => trigger });
+  toggleHotkeys();
+  assert.deepEqual([overlay.getAttribute("data-open"), overlay.hasAttribute("aria-hidden"), focused.at(-1)], ["true", false, "card"]);
+  const escape = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+  card.dispatchEvent(escape);
+  assert.deepEqual([overlay.hasAttribute("data-open"), overlay.getAttribute("aria-hidden"), focused.at(-1)], [false, "true", "trigger"]);
+  toggleHotkeys();
+  overlay.dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(overlay.hasAttribute("data-open"), false, "a press beside the card closes it");
 });
 
 test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-drawer modal)", () => {
@@ -1899,7 +1857,7 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.match(css, /\.op-status-strip__cell--waiting\s+\.op-status-strip__value\s*\{[^}]*--color-state-needs-input/);
   assert.match(css, /\.op-status-strip__cell--error\s+\.op-status-strip__value\s*\{[^}]*--color-state-blocked/);
   // Markup also needs the modifiers wired so the CSS selectors actually match.
-  const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
+  const indexHtml = document.getElementById("op-status-strip").outerHTML;
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--running/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--idle/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--waiting/);
@@ -1908,7 +1866,8 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--blocked/);
   assert.match(indexHtml, /<span class="op-status-strip__label">Running<\/span>/);
   // Issue #8516: the strip counts agent runtime errors, not error notifications.
-  assert.match(indexHtml, /<span class="op-status-strip__label" title="Agents with runtime errors\. Error notifications are counted on the notification bell\.">Agent errors<\/span>/);
+  const errors = document.querySelector(".op-status-strip__cell--error .op-status-strip__label");
+  assert.deepEqual([errors.textContent, errors.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });
@@ -1925,8 +1884,9 @@ test("FR-039 (安心): WAITING cell drives a LOUD waiting alert pulse like ERROR
   // The window rim must render the waiting telemetry state.
   assert.match(css, /\[data-agent-state="waiting"\]\s*\{/);
   // applyTelemetryCounts must route the waiting count into the WAITING cell.
-  assert.match(operatorShellSource, /op-strip-waiting/);
-  assert.match(operatorShellSource, /counts\.waiting/);
+  const page = shownPage();
+  page.strip.applyTelemetryCounts({ waiting: 2 });
+  assert.ok(page.document.getElementById("op-strip-waiting").closest(".op-status-strip__cell--waiting.op-status-strip__cell--alert"));
 });
 
 test("active work projection cannot upgrade absent agents to RUNNING telemetry", () => {
@@ -1957,11 +1917,9 @@ test("active work projection cannot upgrade absent agents to RUNNING telemetry",
 
 test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent RESTART and Issue navigation without canvas minimize", () => {
   assert.doesNotMatch(appSource, /data-action="(?:stop|minimize-to-issue)"/);
-  assert.match(appSource, /data-action="open-issue"[^>]*aria-label="Open Issue"[^>]*hidden/);
-  assert.match(appSource, /data-action="restart"[^>]*aria-label="Restart agent"/);
   assert.match(
     appSource,
-    /openIssueButton\.addEventListener\("click"[\s\S]{0,320}runIssueWindowHeaderAction\(\s*"open-issue"/,
+    /onOpenIssue: \(\) => runIssueWindowHeaderAction\(\s*"open-issue"/,
   );
   // The titlebar never sends stop_window itself; RESTART still sends
   // restart_window (relaunch in place).
@@ -1971,7 +1929,7 @@ test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent R
   );
   assert.match(appSource, /kind:\s*"restart_window",\s*id:\s*windowData\.id/);
   // The render path toggles the controls based on runtime state.
-  assert.match(appSource, /updateWindowKillSwitchControls/);
+  assert.match(appSource, /\.\.\.windowKillSwitchControls\(windowData, runtimeState\)/);
 });
 
 test("#7882: retired palette-only operations leave no internal route behind", () => {
@@ -2730,8 +2688,8 @@ test("Per-window renderer guards unchanged DOM writes after mount and preset syn
   const renderKeyCalls = [
     ...ensureWindowBody.matchAll(/windowElementRenderKey\(windowData\)/g),
   ];
-  const titleIndex = ensureWindowBody.indexOf(".title-text");
-  const roleBadgeIndex = ensureWindowBody.indexOf("setWindowRoleBadge");
+  const titleIndex = ensureWindowBody.indexOf("title: windowDisplayTitle(windowData)");
+  const roleBadgeIndex = ensureWindowBody.indexOf("role: windowRoleBadgeLabel(windowData)");
   const agentColorIndex = ensureWindowBody.indexOf("agentColor");
   const statusIndex = ensureWindowBody.indexOf("applyStatus");
   const fitIndex = ensureWindowBody.indexOf("scheduleTerminalFit");
@@ -3422,14 +3380,12 @@ test("Issue #7646: the navigation opens the agent ledger, and a project its own 
 // ellipsis (full text in title) and low-priority cells give way on narrow widths.
 test("Status strip stays on one line, ellipsizes long values and hides secondary cells when narrow", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
   const rule = selector => css.match(new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[2] || "";
   assert.match(rule(".op-status-strip"), /overflow:\s*hidden/);
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
   assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
-  const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }
