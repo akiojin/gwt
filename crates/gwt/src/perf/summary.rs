@@ -64,6 +64,10 @@ pub struct PerfLogRecord {
     /// Startup correlation and phase boundaries, absent on older samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<super::startup::StartupSample>,
+    /// Developer Mode was recording details. Such a value shows where time
+    /// goes; it is no evidence for or against a budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_mode: Option<super::developer::Stage>,
 }
 
 impl PerfLogRecord {
@@ -185,6 +189,9 @@ pub struct PerfTargetSummary {
     pub budget_source: Option<&'static str>,
     /// Whether `p95` exceeds `budget`.
     pub over_budget: bool,
+    /// Samples taken under Developer Mode. Only a target with zero of them can
+    /// be judged against its budget (SPEC developer-mode FR-003).
+    pub developer_mode_count: usize,
     /// Sustained violations recorded for this target in the same period.
     pub violations: usize,
 }
@@ -383,6 +390,7 @@ pub fn summarize(
             buckets.len() - 1
         });
         buckets[slot].values.push(record.value);
+        buckets[slot].developer_mode_count += usize::from(record.developer_mode.is_some());
     }
 
     for record in records.iter().filter(|record| record.is_violation()) {
@@ -455,6 +463,7 @@ struct Bucket {
     unit: String,
     role: Option<String>,
     values: Vec<f64>,
+    developer_mode_count: usize,
     violations: usize,
 }
 
@@ -466,6 +475,7 @@ impl Bucket {
             unit: record.unit.clone(),
             role: record.role.clone(),
             values: Vec::new(),
+            developer_mode_count: 0,
             violations: 0,
         }
     }
@@ -491,6 +501,7 @@ impl Bucket {
             over_budget: budget.is_some_and(|budget| p95 > budget) && !self.values.is_empty(),
             budget,
             budget_source,
+            developer_mode_count: self.developer_mode_count,
             violations: self.violations,
         }
     }
@@ -638,6 +649,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             })
             .collect();
         records.push(PerfLogRecord {
@@ -654,6 +666,7 @@ mod tests {
             duration_seconds: Some(1.5),
             detector_version: None,
             startup: None,
+            developer_mode: None,
         });
 
         let summary = summarize(&records, &budgets, Some(at(9, 0)));
@@ -689,6 +702,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             })
             .collect();
 
@@ -713,6 +727,7 @@ mod tests {
             duration_seconds: None,
             detector_version: None,
             startup: None,
+            developer_mode: None,
         }];
 
         let summary = summarize(&records, &PerfBudgets::default(), None);
@@ -834,6 +849,7 @@ mod tests {
                 duration_seconds: None,
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             },
             PerfLogRecord {
                 schema_version: 1,
@@ -849,6 +865,7 @@ mod tests {
                 duration_seconds: Some(4.0),
                 detector_version: None,
                 startup: None,
+                developer_mode: None,
             },
         ];
 
