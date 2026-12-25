@@ -1066,14 +1066,14 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
 /// session (item 78 (3): a change takes effect from the next session).
 ///
 /// A value set on the environment wins. An unset one keeps the candidate's
-/// own value, so an environment nobody edited changes no launch. An automatic
-/// tier chooses its own model, which the environment does not replace.
+/// own value, so an environment nobody edited changes no launch. A model
+/// that the Issue's level chose is not replaced.
 pub fn apply_runtime(
     profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
     runtime: &RuntimeOptions,
-    model_chosen_by_tier: bool,
+    model_is_chosen: bool,
 ) {
-    if !model_chosen_by_tier {
+    if !model_is_chosen {
         if let Some(model) = &runtime.model {
             profile.model = Some(model.clone());
         }
@@ -1137,7 +1137,6 @@ pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
     issue_number: Option<u64>,
-    mut model_is_chosen: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     let store = load();
     let work = prefs.work_to_start(
@@ -1146,8 +1145,8 @@ pub fn candidate_as_started(
         Some(&profile.agent_id),
     );
     let is_agent = profile.agent_member_id.is_some();
-    if is_agent || work.level_decided {
-        model_is_chosen = true;
+    let model_is_chosen = is_agent || work.level_decided;
+    if model_is_chosen {
         profile.model = match model_for(&profile.agent_id, work.level) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
@@ -1204,7 +1203,7 @@ pub fn candidate_as_started(
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
     }
-    if is_agent || work.level_decided {
+    if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);
     }
     profile
@@ -1996,10 +1995,10 @@ mod tests {
         assert_eq!(profile.model.as_deref(), Some("sonnet"));
         assert!(profile.skip_permissions && profile.fast_mode);
 
-        let mut tiered = untouched.clone();
-        apply_runtime(&mut tiered, &runtime, true);
-        assert_eq!(tiered.model.as_deref(), Some("opus"), "the tier chose it");
-        assert!(tiered.skip_permissions && tiered.fast_mode);
+        let mut chosen = untouched.clone();
+        apply_runtime(&mut chosen, &runtime, true);
+        assert_eq!(chosen.model.as_deref(), Some("opus"), "the level chose it");
+        assert!(chosen.skip_permissions && chosen.fast_mode);
     }
 
     /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
@@ -2016,7 +2015,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let start = |tool: &str, member: Option<&str>, work: serde_json::Value, in_auto: bool| {
+        let start = |tool: &str, member: Option<&str>, work: serde_json::Value| {
             let mut prefs = crate::IssueMonitorPrefs::default();
             if work != serde_json::json!({}) {
                 prefs
@@ -2031,10 +2030,10 @@ mod tests {
                 "agent_id": tool, "agent_member_id": member, "model": "saved",
             }))
             .unwrap();
-            let profile = candidate_as_started(&prefs, candidate, Some(42), in_auto);
+            let profile = candidate_as_started(&prefs, candidate, Some(42));
             (profile.model, profile.reasoning)
         };
-        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work, false);
+        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work);
         let of =
             |model: &str, reasoning: &str| (Some(model.to_string()), Some(reasoning.to_string()));
 
@@ -2044,18 +2043,16 @@ mod tests {
             ("level_3", "fable", "gpt-6.3-astra"),
         ] {
             for (kind, reasoning) in [("implementation", "medium"), ("design", "high")] {
-                for in_auto in [false, true] {
-                    let work = serde_json::json!({"level": level, "kind": kind});
-                    assert_eq!(
-                        start("claude", Some("m"), work.clone(), in_auto),
-                        of(claude, reasoning)
-                    );
-                    assert_eq!(
-                        start("codex", None, work, in_auto),
-                        of(codex, reasoning),
-                        "a decided level holds for any candidate"
-                    );
-                }
+                let work = serde_json::json!({"level": level, "kind": kind});
+                assert_eq!(
+                    start("claude", Some("m"), work.clone()),
+                    of(claude, reasoning)
+                );
+                assert_eq!(
+                    start("codex", None, work),
+                    of(codex, reasoning),
+                    "a decided level holds for any candidate"
+                );
             }
         }
         let max = |level: &str| serde_json::json!({"level": level, "reasoning": "max"});
@@ -2076,7 +2073,7 @@ mod tests {
         let nobody = || serde_json::json!({});
         assert_eq!(started("claude", nobody()), of("opus", "medium"));
         assert_eq!(
-            start("claude", None, nobody(), true),
+            start("claude", None, nobody()),
             (Some("saved".to_string()), None)
         );
 
@@ -2151,7 +2148,7 @@ mod tests {
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
             )
             .unwrap();
-            let started = candidate_as_started(&prefs, profile, None, false);
+            let started = candidate_as_started(&prefs, profile, None);
             (started.skip_permissions, started.fast_mode)
         };
 
@@ -2163,13 +2160,13 @@ mod tests {
         );
 
         // What the launch really carries, not the profile on the way to it.
-        let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+        let launch = |member: &str, issue: Option<u64>, row_skips: bool| {
             let row = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member,
-                "skip_permissions": tier_row.unwrap_or_default(),
+                "skip_permissions": row_skips,
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, row, issue, tier_row.is_some());
+            let started = candidate_as_started(&prefs, row, issue);
             let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
                 crate::LaunchWizardContext {
                     selected_branch: crate::BranchListEntry {
@@ -2211,31 +2208,29 @@ mod tests {
             assert_eq!(config.linked_issue_number, issue);
             config
         };
-        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
-            launch(member, issue, tier_row)
+        let skips = |member: &str, issue: Option<u64>, row_skips: bool| {
+            launch(member, issue, row_skips)
                 .args
                 .contains(&"--dangerously-skip-permissions".to_string())
         };
-        // `None` is the agent's own profile, `Some` an Auto tier row, which
-        // carries its own permissions.
         for environment_skips in [true, false] {
             mutate(|store| {
                 store.environments[0].runtime.skip_permissions = environment_skips;
                 Ok(())
             })
             .unwrap();
-            for tier_row in [None, Some(true), Some(false)] {
+            for row_skips in [true, false] {
                 for member in ["own", "skips", "unset"] {
                     assert_eq!(
-                        skips(member, None, tier_row),
-                        environment_skips || tier_row == Some(true),
-                        "{member}: {tier_row:?}"
+                        skips(member, None, row_skips),
+                        environment_skips || row_skips,
+                        "{member}: {row_skips:?}"
                     );
                     // issue-auto-improve-monitor FR-029: work on an Issue never
                     // waits at a permission prompt.
                     assert!(
-                        skips(member, Some(4777), tier_row),
-                        "{member}: {tier_row:?}"
+                        skips(member, Some(4777), row_skips),
+                        "{member}: {row_skips:?}"
                     );
                 }
             }
@@ -2244,7 +2239,7 @@ mod tests {
         // Speed holds with and without a linked Issue. What the environment
         // saved earlier reaches only the agent that chose no speed.
         let is_fast = |member: &str, issue: Option<u64>| {
-            let config = launch(member, issue, None);
+            let config = launch(member, issue, false);
             assert_eq!(
                 config.fast_mode,
                 config.args.iter().any(|arg| arg == "--settings"),
@@ -2352,36 +2347,34 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let started = |member: &str, saved: &str, in_auto: bool| {
+        let started = |member: &str, saved: &str| {
             let candidate = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member, "runtime_target": saved,
                 "docker_service": "app", "windows_shell": "command_prompt",
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, candidate, None, in_auto);
+            let started = candidate_as_started(&prefs, candidate, None);
             assert_eq!(started.docker_service.as_deref(), Some("app"));
             (started.runtime_target, started.windows_shell)
         };
 
-        for in_auto in [false, true] {
-            save(serde_json::json!({}));
-            assert_eq!(
-                started("unset", "Docker", in_auto),
-                (Docker, Some(CommandPrompt)),
-                "nothing set on the environment"
-            );
-            save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
-            assert_eq!(
-                started("unset", "Host", in_auto),
-                (Docker, Some(PowerShell7)),
-                "the environment decides"
-            );
-            assert_eq!(
-                started("own", "Host", in_auto).0,
-                Host,
-                "the agent's own Runtime wins"
-            );
-        }
+        save(serde_json::json!({}));
+        assert_eq!(
+            started("unset", "Docker"),
+            (Docker, Some(CommandPrompt)),
+            "nothing set on the environment"
+        );
+        save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
+        assert_eq!(
+            started("unset", "Host"),
+            (Docker, Some(PowerShell7)),
+            "the environment decides"
+        );
+        assert_eq!(
+            started("own", "Host").0,
+            Host,
+            "the agent's own Runtime wins"
+        );
     }
 
     /// Issue #4777: a tool that reads its own settings still runs where gwt

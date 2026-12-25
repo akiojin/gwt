@@ -23,8 +23,6 @@ pub struct OwnerLaunchMetadata {
     pub launch_feedback_context: Option<LaunchFeedbackContext>,
     pub manual_successor: Option<ManualSuccessorChoice>,
     #[serde(default)]
-    pub monitor_requested_tier: Option<u8>,
-    #[serde(default)]
     pub deliver_pending_autonomous_answer: bool,
 }
 
@@ -102,6 +100,10 @@ fn private_launch_env_key(key: &str) -> bool {
             | crate::account_homes::COPILOT_TOKEN_ENV
             | "GH_TOKEN"
             | "GITHUB_TOKEN"
+            | gwt_agent::model_connection::CODEX_KEY_ENV
+            | "ANTHROPIC_API_KEY"
+            | "ANTHROPIC_AUTH_TOKEN"
+            | "OPENAI_API_KEY"
     )
 }
 

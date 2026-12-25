@@ -1549,21 +1549,6 @@ body cannot hold `plan` / `tasks` sections.
   without admitting work to the exhausted account. Never pair the switch
   with `issue.monitor.quota_hold.clear` for a genuine outage — the clear is
   for a false hold only.
-- For `issue.monitor.tiers.set`, read fresh saved configuration from status.
-  `issue.monitor.tiers` also returns `saved_config` and `config_token`.
-  Pass that observation's `config_token` as `expected_config_token`; the saved
-  `launch_auto` and `launch_tiers` are already included. On conflict, preferences
-  and the authority epoch remain unchanged. Re-read status and reconsider the
-  change, then read back success. Omitting the guard retains legacy behavior;
-  null, blank and non-string guards are invalid. This value comparison does not
-  detect ABA history.
-- For `issue.monitor.tier.set`, use the same fresh configuration token as
-  `expected_config_token` to avoid applying a tier index to changed saved settings.
-  A conflict leaves all preferences and the authority epoch unchanged; re-read
-  status and reconsider, then read back success. Omitting the guard preserves
-  existing behavior; null, blank and non-string guards are invalid.
-  Configuration CAS does not version individual overrides or detect ABA history.
-  The existing non-decreasing minimum-tier merge remains in effect.
 - For `issue.monitor.profiles.set`, read fresh `issue.monitor.profiles` and pass
   its `profiles_token` as `expected_profiles_token`. A token mismatch refuses before
   publication without changing preferences: re-read profiles and reconsider,
@@ -5779,10 +5764,6 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "For `issue.monitor.profiles.set`, read fresh `issue.monitor.profiles`",
             "`profiles_token` as `expected_profiles_token`",
             "The profile token covers the saved pool and inheritance head only",
-            "For `issue.monitor.tiers.set`, read fresh saved configuration",
-            "For `issue.monitor.tier.set`, use the same fresh configuration token",
-            "Configuration CAS does not version individual overrides",
-            "`issue.monitor.tiers` also returns `saved_config` and `config_token`",
             "For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list`",
             "`urgent_queue_token` as `expected_urgent_queue_token`",
             "saved grants and demotions",
