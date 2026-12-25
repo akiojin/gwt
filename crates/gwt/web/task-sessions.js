@@ -1,4 +1,3 @@
-import { agentAvatar } from "./agent-avatar.js";
 import { clockTime } from "./monitor-issues.js";
 
 // One task as its screen needs it, from what the page already holds: the
@@ -11,6 +10,12 @@ const RUNNING = new Set(["starting", "running", "waiting", "idle", "ready"]);
 const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 // The states an issue stays in until someone puts it back into the queue.
 const FAILED = new Set(["launch_failed", "agent_failed"]);
+
+// Agents are told apart by the tool they run on, and a reviewer says so.
+const toolOf = (id, review) => {
+  const tool = TOOLS[id] ?? text(id);
+  return { tool: tool || "This tool", name: `${tool || "Agent"}${review ? " · Review" : ""}` };
+};
 
 const text = value => typeof value === "string" ? value.trim() : "";
 const starting = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
@@ -41,11 +46,9 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     if (window.is_pm || window.preset === "shell" || (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
-    const name = text(member?.name) || text(window.agent_name) || text(agent?.agent_name) || "Agent";
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review";
     return [{ launch, running, session: sessionId && {
-      id: sessionId, windowId: window.id, name, role: review ? "Review" : "Work", tool: TOOLS[window.agent_id] ?? (text(window.agent_id) || "This tool"),
-      avatar: agentAvatar(member ?? { name }), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : STATES[status] ?? "Unknown",
+      id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : STATES[status] ?? "Unknown",
       reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
@@ -58,9 +61,8 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     const past = members.flatMap(member => (member.history || []).filter(record => record.issue_number === number).map(record => ({ member, record })))
       .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))[0];
     if (past) {
-      const { member, record } = past, name = text(record.name) || member.name;
-      sessions = [{ id: record.session_id, windowId: null, name, role: record.role === "review" ? "Review" : "Work", tool: TOOLS[record.provider] ?? (text(record.provider) || "This tool"),
-        avatar: agentAvatar(member), running: false, state: "stopped", stateLabel: "Stopped", reason: "", launch: null,
+      const { member, record } = past;
+      sessions = [{ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped", reason: "", launch: null,
         facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }];
     }
   }

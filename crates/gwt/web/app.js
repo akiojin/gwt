@@ -378,6 +378,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let projectSpecs = null;
       let taskScreen = null;
       let taskTerminalId = null;
+      // What an ended agent left, while the task's screen shows it.
+      let lastOutput = null;
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -6170,6 +6172,29 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           closeBranchCleanupModal();
         }
       });
+      // What a terminal's own buttons do, wherever it is shown.
+      const terminalActions = {
+        async copyOutput(id) {
+          const copied = await copyTerminalOutput(id, lastOutput?.id === id ? lastOutput.terminal : undefined);
+          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
+            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+        },
+        attachFiles(id) {
+          const input = document.createElement("input");
+          input.type = "file"; input.multiple = true;
+          input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length) void sendDroppedFileAttachments(id, files);
+          }, { once: true });
+          input.click();
+        },
+        sendKey(id, data) {
+          const runtime = terminalMap.get(id);
+          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
+          runtime.terminal.focus();
+          send({ kind: "terminal_input", id, data });
+        },
+      };
       function setWorksHost(host) {
         if (worksHost === host) return;
         worksHost = host;
@@ -6224,26 +6249,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
         onOpenAgents: () => openAgents("project"),
         onOpenShell: openShell,
-        onCopyOutput: async id => {
-          const copied = await copyTerminalOutput(id);
-          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
-            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
-        },
-        onAttachFiles: id => {
-          const input = document.createElement("input");
-          input.type = "file"; input.multiple = true;
-          input.addEventListener("change", () => {
-            const files = Array.from(input.files || []);
-            if (files.length) void sendDroppedFileAttachments(id, files);
-          }, { once: true });
-          input.click();
-        },
-        onTerminalKey: (id, data) => {
-          const runtime = terminalMap.get(id);
-          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
-          runtime.terminal.focus();
-          send({ kind: "terminal_input", id, data });
-        },
+        onCopyOutput: terminalActions.copyOutput,
+        onAttachFiles: terminalActions.attachFiles,
+        onTerminalKey: terminalActions.sendKey,
         onStop: stopAgentWindow,
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
@@ -6634,6 +6642,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel],
         openTerminal: openTaskTerminal,
+        terminalActions,
         onStop: stopAgentWindow,
         onOpen: () => requestAgentRoster(),
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
@@ -6650,7 +6659,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           terminal.open(root);
           fitAddon.fit();
           terminal.write(decodeBase64(output));
-          return () => terminal.dispose();
+          lastOutput = { id, terminal };
+          return () => { lastOutput = null; terminal.dispose(); };
         }
         const own = () => windowMap.get(id)?.querySelector(".window-body .terminal-root");
         if (!workspaceWindowById(id) || !own()) return undefined;

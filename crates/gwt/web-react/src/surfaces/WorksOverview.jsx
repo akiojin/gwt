@@ -1,3 +1,4 @@
+import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import React, { Fragment, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -75,11 +76,6 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   );
 }
 
-// Keys a phone's keyboard does not have. They keep the terminal focused, so
-// the keyboard stays up.
-const TOUCH_KEYS = [["Esc", "\u001b"], ["Tab", "\t"], ["↑", "\u001b[A"], ["↓", "\u001b[B"], ["Ctrl+C", "\u0003"]];
-const KEY_NAMES = { "↑": "Up", "↓": "Down" };
-
 export function WorkTerminalHeader({ detailsHost, keysHost, questionHost, ...props }) {
   const { details, question, onAnswer, onKey, available } = props;
   return (
@@ -106,11 +102,7 @@ export function WorkTerminalHeader({ detailsHost, keysHost, questionHost, ...pro
           <p className="monitor-note">Copy takes the selected text. Paste, or drop files on the terminal, to send them to the agent. Ctrl+click (⌘+click on a Mac) opens an address.</p>
         </>
       ) : null, detailsHost)}
-      {keysHost && createPortal(available && onKey ? TOUCH_KEYS.map(([label, data]) => (
-        <button key={label} type="button" aria-label={KEY_NAMES[label] || label}
-          onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}
-          onClick={() => onKey(data)}>{label}</button>
-      )) : null, keysHost)}
+      {keysHost && createPortal(available && onKey ? <TerminalKeys onKey={onKey} /> : null, keysHost)}
     </>
   );
 }

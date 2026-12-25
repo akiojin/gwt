@@ -493,10 +493,9 @@ export function createTerminalAttachments({
       }
 
       // The session header's Copy: the selection, or the lines on screen.
-      async function copyTerminalOutput(windowId) {
-        const terminal = terminalMap.get(windowId)?.terminal;
+      async function copyTerminalOutput(windowId, terminal = terminalMap.get(windowId)?.terminal) {
         if (!terminal) return false;
-        if (terminal.hasSelection()) return copyTerminalSelection(windowId);
+        if (terminal.hasSelection()) return writeClipboardText(terminal.getSelection(), () => focusTerminal(terminal));
         const buffer = terminal.buffer.active;
         let text = "";
         for (let row = 0; row < terminal.rows; row += 1) {

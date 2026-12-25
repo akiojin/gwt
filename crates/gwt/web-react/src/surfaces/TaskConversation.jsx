@@ -1,10 +1,11 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
+import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
-import { AgentAvatar, SessionFacts } from "./MonitorParts.jsx";
+import { SessionFacts } from "./MonitorParts.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // One task's screen: the conversation with its agents opens first, what they
@@ -89,7 +90,7 @@ function Step({ step }) {
 function Work({ item, several, actions }) {
   const { row, details, live, agent, sessionId } = item;
   const label = <>
-    {live ? <TaskMark state="running" /> : null}<b>{several && agent?.role ? `${agent.role}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
+    {live ? <TaskMark state="running" /> : null}<b>{several && agent ? `${agent.name}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
     {row.latest ? <code className="task-talk__title" title={row.latest.title || row.latest.tool}>{row.latest.title || row.latest.tool}</code> : null}
     {row.failed ? <span className="task-talk__state">{row.failed} failed</span> : null}
     {!live && lasted(row.started_at, row.ended_at) ? <span>{lasted(row.started_at, row.ended_at)}</span> : null}
@@ -107,16 +108,20 @@ function Work({ item, several, actions }) {
   );
 }
 
+// Who speaks is the tool, so the mark only says that it is not a person.
+const ToolMark = () => <span className="task-talk__mark" aria-hidden="true">
+  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 7 5 5-5 5M13 17h6" /></svg></span>;
+
 function Message({ item, several }) {
   const { message, agent, kind, continued } = item;
   const mine = kind === "person";
   return (
     <article className={`task-talk__message task-talk__message--${mine ? "me" : "agent"}`} data-message={message.id} data-continued={continued || undefined}>
-      {mine ? null : <AgentAvatar {...agent.avatar} />}
+      {mine ? null : <ToolMark />}
       <div className="task-talk__said">
         <p className="task-talk__who">
           <b>{mine ? "You" : agent.name}</b>
-          {several && agent.role ? <span>{mine ? `to ${agent.role}` : agent.role}</span> : null}
+          {several && mine ? <span>to {agent.name}</span> : null}
           <Time iso={message.timestamp} />
         </p>
         <div className="task-talk__words"><Words message={message} /></div>
@@ -147,7 +152,7 @@ const Item = memo(function Item({ item, several, actions }) {
   if (item.kind === "note") return <Note note={item.note} />;
   if (item.kind === "brief") {
     return <OwnFold className="task-talk__note" data-message={item.message.id}
-      label={<><b>gwt started this agent</b>{several && item.agent?.role ? <span>{item.agent.role}</span> : null}<Time iso={item.message.timestamp} /></>}>
+      label={<><b>gwt started this agent</b>{several && item.agent ? <span>{item.agent.name}</span> : null}<Time iso={item.message.timestamp} /></>}>
       <Words message={item.message} /></OwnFold>;
   }
   if (item.kind === "sent") {
@@ -266,18 +271,23 @@ function Conversation({ view, actions }) {
 }
 
 // A running agent's own terminal, or what an ended one showed last.
-function Terminal({ view, openTerminal }) {
+function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
-  const live = output.state === "live";
+  const live = output.state === "live", id = selected.windowId ?? selected.id;
   return (
     <div className="task-talk__terminal">
       {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
       {view.question ? <p className="task-talk__quiet">{selected.name} waits for your answer. {view.tabs.length > 0 ? "It is in the conversation." : ""}</p> : null}
+      {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
+        <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => actions.copyOutput(id)}>Copy</button>
+        {live ? <button type="button" className="text-button" data-action="attach-files" title="Attach files to this agent" onClick={() => actions.attachFiles(id)}>Attach</button> : null}
+      </div> : null}
       {live || output.state === "ready"
-        ? <TerminalHost key={live ? "live" : "output"} id={selected.windowId ?? selected.id} sessionId={selected.id}
+        ? <TerminalHost key={live ? "live" : "output"} id={id} sessionId={selected.id}
           open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
         : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
           : output.state === "error" ? output.message : "This agent left no output."}</p>}
+      {live && actions.sendKey ? <div className="task-talk__keys" role="group" aria-label="Keys"><TerminalKeys onKey={data => actions.sendKey(id, data)} /></div> : null}
     </div>
   );
 }
@@ -304,11 +314,11 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
       {view.several ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
-          <AgentAvatar {...session.avatar} /><b>{session.role || session.name}</b><span>{session.tool}</span>
+          <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
-        {view.tab === "terminal" ? <Terminal view={view} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
+        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} /></aside> : null}
       </div>
       {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}
