@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach ${{ matrix.ref }}
           python3 "$RUNNER_TEMP/pane_close_trial.py" .
       - name: Install tray + GTK dependencies (Linux)
-        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
+        run: mkdir -p "$HOME/.cache/gwt-apt-archives" && sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
