@@ -84,7 +84,7 @@ async function openSettings(page: any, info: any) {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   };
-  return { actions, answer, errors, host, row, shoot, tab, sheet: page.getByRole("dialog") };
+  return { actions, answer, errors, host, row, shoot, tab, sheet: page.locator('.gwt-ghapp [role="dialog"]') };
 }
 
 test("the App is made on GitHub, and is ready once GitHub says so", async ({ page }, info) => {
