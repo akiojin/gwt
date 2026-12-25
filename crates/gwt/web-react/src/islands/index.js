@@ -17,6 +17,7 @@ import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
+import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -72,6 +73,7 @@ const islands = Object.freeze({
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
+  "profile-window": ProfileWindow,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,

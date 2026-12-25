@@ -9,14 +9,13 @@ import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
+import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const boardSource = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
 const { createBoardLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(boardSource).toString("base64")}`);
-const profileSource = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8")
-  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`);
-const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(profileSource).toString("base64")}`);
+const { createProfileWindowSurface } = await loadProfileWindowSurface();
 const indexSource = readFileSync(new URL("../project-index-search-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
 const { createProjectIndexSearchSurface } = await import(`data:text/javascript;base64,${Buffer.from(indexSource).toString("base64")}`);
@@ -384,9 +383,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
     context.resyncCalls.push(["board-logs", ...ids]);
     surface.resyncBoardLogs(ids);
   };
-  const profile = createProfileWindowSurface({
-    send: event => context.send(event), windowMap: new Map([["profile", {}]]),
-  });
+  const profile = createProfileWindowSurface({ send: event => context.send(event) });
   context.resyncProfile = ids => {
     context.resyncCalls.push(["profile", ...ids]);
     profile.resyncProfile(ids);
@@ -426,9 +423,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   foreign.loading = true;
   surface.requestBoard("board");
   surface.requestLogs("logs");
-  const draft = profile.ensureProfileState("profile");
-  draft.draft = { name: "Unsent Profile draft" };
-  draft.saveTimer = 17;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
   context.releaseNotesWindow.openAbout("9.38.0");
@@ -469,8 +463,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
     ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
-  assert.equal(draft.draft.name, "Unsent Profile draft");
-  assert.equal(draft.saveTimer, 17);
   const count = sockets.at(-1).sent.length;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");

@@ -8,6 +8,7 @@ import test from "node:test";
 import { parseHTML } from "linkedom";
 import { scanModule, assertBaseline, checkRepository, scanReactSource, isReactBoundary, isRenderingModule, assertMigrationAllowlist, assertMigrationContract } from "../../../../scripts/check-pull-render.mjs";
 import { createUiStateStore } from "../ui-state-store.js";
+import { loadProfileWindowSurface, typeInto } from "./profile-window-fixture.mjs";
 const keys = findings => findings.map(finding => finding.key);
 const receiverKeys = findings => [...new Set(findings.map(finding => JSON.stringify([finding.file, finding.root, finding.context])))];
 
@@ -889,7 +890,7 @@ test("Profile receivers resolve only shared model updates", () => {
   assert.deepEqual(profileReceivers(scanModule(app, appFile, { modules })), []);
 
   const directRender = profile.replace('function applyProfileReceiveEvent(event) {',
-    'function applyProfileReceiveEvent(event) { renderProfile(event.id);');
+    'function applyProfileReceiveEvent(event) { islands.get(event.id).container.textContent = event.kind;');
   assert.notEqual(directRender, profile, 'the direct-render mutation must target the real receiver');
   assert.ok(scanModule(directRender, profileFile, { rootName: 'applyProfileReceiveEvent' })
     .some(finding => finding.kind.startsWith('dom-')));
@@ -902,21 +903,14 @@ test("Profile receivers resolve only shared model updates", () => {
 });
 
 test("Profile reconnect preserves newer edits while a sent rename is unconfirmed", async t => {
-  const source = readFileSync(new URL('../profile-window-surface.js', import.meta.url), 'utf8')
-    .replace('"/ui-state-store.js"', JSON.stringify(new URL('../ui-state-store.js', import.meta.url).href));
-  const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const { createProfileWindowSurface } = await loadProfileWindowSurface();
   const { document, window } = parseHTML('<html><body><div class="pane"><div class="window-body"></div></div></body></html>');
-  const previousDocument = globalThis.document;
-  globalThis.document = document;
-  t.after(() => { globalThis.document = previousDocument; });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  Object.assign(globalThis, { document, window });
+  t.after(() => { Object.assign(globalThis, previous); });
   const pane = document.querySelector('.pane'), sends = [];
   const surface = createProfileWindowSurface({
-    send: event => sends.push(event), windowMap: new Map([['profile', pane]]),
-    createNode(tag, className, text = '') {
-      const node = document.createElement(tag);
-      node.className = className; node.textContent = text; return node;
-    },
-    focusWindowLocally() {}, sendWindowFocus() {},
+    send: event => sends.push(event), focusWindowLocally() {}, sendWindowFocus() {},
   });
   t.after(() => surface.disposeProfileWindow('profile'));
   const snapshot = name => ({ active_profile: name, selected_profile: name, os_env: [],
@@ -924,14 +918,14 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   surface.mountProfileWindow({ id: 'profile' }, pane.firstChild);
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: snapshot('review') });
   const name = pane.querySelector('.profile-field input');
-  name.value = 'renamed'; name.dispatchEvent(new window.Event('input'));
+  typeInto(name, 'renamed');
   surface.flushProfileSave('profile');
   assert.equal(sends.at(-1).name, 'renamed');
   // The backend commits this rename, but its reply is lost. Undoing the name
   // locally does not restore the server identity used by the next save.
-  name.value = 'review'; name.dispatchEvent(new window.Event('input'));
+  typeInto(name, 'review');
   const description = pane.querySelector('.profile-textarea');
-  description.value = 'newer unsaved draft'; description.dispatchEvent(new window.Event('input'));
+  typeInto(description, 'newer unsaved draft');
   surface.flushProfileSave('profile');
   assert.equal(sends.at(-1).current_name, 'review');
   surface.applyProfileReceiveEvent({ kind: 'profile_error', id: 'profile', message: 'profile not found: review' });
@@ -961,7 +955,7 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   assert.deepEqual(sends.at(-1), { kind: 'load_profile', id: 'profile' });
   assert.equal(sends.length, before + 2);
   const nextName = pane.querySelector('.profile-field input');
-  nextName.value = 'next-rename'; nextName.dispatchEvent(new window.Event('input'));
+  typeInto(nextName, 'next-rename');
   surface.flushProfileSave('profile');
   const pending = sends.length;
   surface.resyncProfile(['profile']);
@@ -972,31 +966,21 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
 });
 
 test("Profile disposal cancels pending saves and remounts without closed-window data", async t => {
-  const source = readFileSync(new URL('../profile-window-surface.js', import.meta.url), 'utf8')
-    .replace('"/ui-state-store.js"', JSON.stringify(new URL('../ui-state-store.js', import.meta.url).href));
-  const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const { createProfileWindowSurface } = await loadProfileWindowSurface();
   const { document, window } = parseHTML('<html><body></body></html>');
-  const previousDocument = globalThis.document;
-  globalThis.document = document;
-  t.after(() => { globalThis.document = previousDocument; });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  Object.assign(globalThis, { document, window });
+  t.after(() => { Object.assign(globalThis, previous); });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const sends = [], windowMap = new Map();
+  const sends = [];
   const surface = createProfileWindowSurface({
     send: message => sends.push(message),
-    createNode: (tag, className, text = '') => {
-      const node = document.createElement(tag);
-      node.className = className;
-      node.textContent = text;
-      return node;
-    },
-    windowMap,
     focusWindowLocally() {},
     sendWindowFocus() {},
   });
   const mount = () => {
     const pane = document.createElement('div');
     pane.innerHTML = '<div class="window-body"></div>';
-    windowMap.set('profile', pane);
     surface.mountProfileWindow({ id: 'profile' }, pane.firstChild);
     return pane;
   };
@@ -1007,16 +991,14 @@ test("Profile disposal cancels pending saves and remounts without closed-window 
   const pane = mount();
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot });
   const input = pane.querySelector('.profile-field input');
-  input.value = 'pending';
-  input.dispatchEvent(new window.Event('input'));
+  typeInto(input, 'pending');
   surface.disposeProfileWindow('profile');
-  windowMap.delete('profile');
   t.mock.timers.tick(1000);
   assert.equal(sends.filter(message => message.kind === 'save_profile').length, 0);
-  assert.equal(surface.profileStateMap.has('profile'), false);
+  assert.equal(surface.readProfileState('profile'), null);
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot });
   surface.applyProfileReceiveEvent({ kind: 'profile_error', id: 'profile', message: 'late error' });
-  assert.equal(surface.profileStateMap.has('profile'), false);
+  assert.equal(surface.readProfileState('profile'), null);
   const remounted = mount();
   assert.equal(sends.filter(message => message.kind === 'load_profile').length, 2);
   assert.equal(remounted.querySelector('.profile-field input'), null);

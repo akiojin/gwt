@@ -2696,10 +2696,11 @@ fn embedded_web_does_not_expose_removed_memo_surface() {
 #[test]
 fn embedded_web_profile_surface_uses_config_backed_contract() {
     let html = frontend_bundle_source();
+    let view = include_str!("../web-react/src/surfaces/ProfileWindow.jsx");
 
     assert!(
-        html.contains("profile-root"),
-        "expected Profile root scaffold in embedded html",
+        view.contains("profile-root") && html.contains("mountIsland(\"profile-window\""),
+        "expected the Profile root to be drawn by its React island",
     );
     assert!(
         html.contains("load_profile"),
@@ -2714,31 +2715,22 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected Profile surface to expose selection, CRUD, active-switch, and save events",
     );
     assert!(
-        html.contains("aria-level=\"3\">Environment variables")
-            && html.contains("Variables in ")
-            && html.contains("Not passed")
-            && html.contains("From this computer")
-            && html.contains("+ Add variable"),
+        view.contains("aria-level={3}>Environment variables")
+            && view.contains("Variables in ")
+            && view.contains("Not passed")
+            && view.contains("From this computer")
+            && view.contains("+ Add variable"),
         "expected Profile surface to group variables by what the set does with them",
     );
     assert!(
-        !html.contains("Save now")
-            && !html.contains("Profile variables")
-            && !html.contains("Disabled OS variables")
-            && !html.contains("Merged preview"),
+        !view.contains("Save now")
+            && !view.contains("Profile variables")
+            && !view.contains("Disabled OS variables")
+            && !view.contains("Merged preview"),
         "expected the retired Profile sections to stay gone",
     );
     assert!(
-        html.contains("const hasNewerDraft =")
-            && html.contains("state.draft && profileDraftIsDirty(state)")
-            && html.contains("profileDraftIsDirty(state)")
-            && html.contains("(hasNewerDraft || profileEditingIsCurrent(windowId, state))",),
-        "expected delayed Profile save snapshots to preserve newer draft edits before re-rendering",
-    );
-    assert!(
-        html.contains("node.dataset.envKey = row.key")
-            && html.contains("node.dataset.envKind = row.kind")
-            && html.contains("node.dataset.envKey = currentName();"),
+        view.contains("data-env-kind=") && view.contains("data-env-key="),
         "expected Profile env rows to expose stable row identity for browser automation",
     );
 }
@@ -3074,11 +3066,10 @@ fn embedded_web_frontend_units_group_stateful_surfaces() {
                 && html.contains("workspaceWindowManager,")
                 && html.contains("terminalHost,")
                 && html.contains("launchWizardSurface,")
-                && html.contains("profileSurface,")
                 && html.contains("boardSurface,")
                 && html.contains("logsSurface,")
                 && html.contains("knowledgeSettingsSurface,"),
-            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, Profile, Board, Logs, and knowledge/settings surfaces",
+            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, Board, Logs, and knowledge/settings surfaces",
         );
     assert!(
         !html.contains("window.__POC__"),
@@ -3167,9 +3158,9 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
     assert!(
         profile_model.is_match(html)
             && html.contains("profileModel.update(")
-            && html.contains("profileModel.subscribe(")
+            && html.contains("store: profileModel")
             && profile_event_delegate.is_match(html),
-        "expected profile snapshot events to flow through shared model subscriptions in the dedicated surface",
+        "expected profile snapshot events to flow through the shared model of the dedicated surface",
     );
     assert!(
         wizard_event.is_match(html)

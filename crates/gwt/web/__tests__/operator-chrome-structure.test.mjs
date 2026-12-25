@@ -8,28 +8,6 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
 
-test("Issue #5531: Profile resync reloads a lost read while preserving the draft and its pending save", () => {
-  const source = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8");
-  const createProfileWindowSurface = Function("createUiStateStore",
-    '"use strict"; ' + source.slice(source.indexOf("export function"))
-      .replace("export function", "function") + "; return createProfileWindowSurface;",
-  )(createUiStateStore);
-  const sent = [];
-  const surface = createProfileWindowSurface({ send: message => sent.push(message), windowMap: new Map() });
-  const state = surface.ensureProfileState("profile");
-  surface.requestProfile("profile");
-  state.draft = { name: "unsaved profile" };
-  state.saveTimer = 17;
-  surface.requestProfile("other-project");
-  sent.length = 0;
-
-  surface.resyncProfile(["profile"]);
-
-  assert.deepEqual(sent, [{ kind: "load_profile", id: "profile" }]);
-  assert.equal(state.draft.name, "unsaved profile");
-  assert.equal(state.saveTimer, 17);
-});
-
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
 const html = readFileSync(indexPath, "utf8");
@@ -72,10 +50,8 @@ const knowledgeKanbanSurfaceSource = readFileSync(
   resolve(here, "../knowledge-kanban-surface.js"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E6e): the Profile window surface moved from app.js
-// to profile-window-surface.js.
-const profileWindowSurfaceSource = readFileSync(
-  resolve(here, "../profile-window-surface.js"),
+const profileWindowSource = readFileSync(
+  resolve(here, "../../web-react/src/surfaces/ProfileWindow.jsx"),
   "utf8",
 );
 // SPEC-3064 Phase 3 (E7): the project & workspace shell chrome (project
@@ -2333,7 +2309,7 @@ test("Selected list rows mark active item with aria-current", () => {
     appAndProjectTabsSource,
     boardLogsSurfaceSource,
     knowledgeKanbanSurfaceSource,
-    profileWindowSurfaceSource,
+    profileWindowSource,
   ].join("\n");
   const setMatches =
     rowSurfacesSource.match(/setAttribute\("aria-current",\s*"(true|page)"\)/g) || [];
@@ -2399,9 +2375,9 @@ test("Dynamically-created form fields without surrounding <label> have aria-labe
   // profile window surface.
   const expected = [
     { source: launchWizardSource, selector: 'input\\.setAttribute\\("aria-label", "Branch name"\\)', desc: "wizard branch name" },
-    { source: profileWindowSurfaceSource, selector: 'keyInput\\.setAttribute\\("aria-label", "Environment variable key"\\)', desc: "env var key" },
-    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label",\\s*`Set value for ', desc: "profile env value" },
-    { source: profileWindowSurfaceSource, selector: 'input\\.setAttribute\\("aria-label", "Name of a variable not to pass"\\)', desc: "variable not to pass" },
+    { source: profileWindowSource, selector: 'aria-label="Environment variable key"', desc: "env var key" },
+    { source: profileWindowSource, selector: 'aria-label=\{`Set value for ', desc: "profile env value" },
+    { source: profileWindowSource, selector: 'aria-label="Name of a variable not to pass"', desc: "variable not to pass" },
     { source: launchWizardSource, selector: 'select\\.setAttribute\\("aria-label", label\\)', desc: "launch-field select reuses label" },
   ];
   for (const { source, selector, desc } of expected) {

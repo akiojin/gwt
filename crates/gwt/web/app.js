@@ -395,17 +395,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             "renderWorkspace",
           ]),
         }),
-        profileStateMap: Object.freeze({
-          owner: "profile-surface",
-          mutatedBy: Object.freeze([
-            "ensureProfileState",
-            "requestProfile",
-            "renderProfile",
-            "createProfile",
-            "flushProfileSave",
-            "deleteProfile",
-          ]),
-        }),
         boardStateMap: Object.freeze({
           owner: "board-surface",
           mutatedBy: Object.freeze([
@@ -3890,31 +3879,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         while (el.firstChild) el.removeChild(el.firstChild);
       }
 
-      // SPEC-3064 Phase 3 (E6e): the Profile window surface (profile state
-      // map, draft editing + debounced save, Profile window mount, and the
-      // profile_* receive bodies) moved to /profile-window-surface.js.
-      // app.js keeps the receive() case arms, the frontendUnits registry
-      // entries, and the window-cleanup call sites, wired through this
-      // factory.
+      // SPEC-3064 Phase 3 (E6e): environment variable sets (their model, the
+      // autosave and the profile_* receive bodies) live in
+      // /profile-window-surface.js; React draws them. app.js keeps the
+      // receive() case arms and the window-cleanup call sites.
       const {
-        ensureProfileState,
-        requestProfile,
         resyncProfile,
-        renderProfile,
-        createProfile,
-        setActiveProfile,
-        flushProfileSave,
-        deleteProfile,
-        updateProfileStatus,
-        profileHasEditableFocus,
-        syncProfileDraftFromSelection,
         disposeProfileWindow,
         mountProfileWindow,
         applyProfileReceiveEvent,
       } = createProfileWindowSurface({
         send,
-        createNode,
-        windowMap,
         focusWindowLocally,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
       });
@@ -5487,19 +5462,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         render: renderLaunchWizard,
       });
 
-      const profileSurface = Object.freeze({
-        ensureProfileState,
-        requestProfile,
-        renderProfile,
-        createProfile,
-        setActiveProfile,
-        flushProfileSave,
-        deleteProfile,
-        updateProfileStatus,
-        hasEditableFocus: profileHasEditableFocus,
-        syncDraftFromSelection: syncProfileDraftFromSelection,
-      });
-
       const boardSurface = Object.freeze({
         ensureBoardState,
         requestBoard,
@@ -5539,7 +5501,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         workspaceWindowManager,
         terminalHost,
         launchWizardSurface,
-        profileSurface,
         boardSurface,
         logsSurface,
         agentKanbanSurface,

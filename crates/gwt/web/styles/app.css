@@ -3118,7 +3118,7 @@ body {
   font-family: var(--font-body);
 }
 
-.window-body > .profile-root {
+.window-body > .react-island > .profile-root {
   flex: 1;
   /* The cards keep their full height and this scrolls; their clipped corners
      would otherwise let the grid squeeze them into the window. */
@@ -3463,7 +3463,7 @@ summary.profile-group-title:focus-visible {
     height: 18px;
   }
 
-  .window-body > .profile-root {
+  .window-body > .react-island > .profile-root {
     padding: var(--space-3);
   }
 
