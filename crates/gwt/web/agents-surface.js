@@ -697,7 +697,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, actionsHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
       },
-      past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete, date, number },
+      past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete,
+        projectName: roster.project_name, repository: roster.repository, date, number },
       capacity: {
         summaryHost, scaleHost, memberCount, available: roster.capacity, recommended: roster.recommended_capacity,
         registered: rosterReady(roster) ? memberCount : null,
@@ -709,7 +710,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         target: { ...review, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key },
         glyph: agentAvatar({ name: review.agent_name || "Reviewer" }).glyph,
         implementers: members.filter(member => review.issue_number && member.history?.some(item =>
-          item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name),
+          item.role === "implementation" && !item.other_repository && item.issue_number === review.issue_number)).map(member => member.name),
       })),
     });
     if (removalId !== null) renderRemoval();
@@ -725,8 +726,9 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     for (const node of element.querySelectorAll("[data-project-only]")) node.hidden = ledger;
     const assignBlockedReason = schedule.pending || submittedSnapshot ? "Updating plans. Wait before assigning." : undefined;
     historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision
-      && state.assignBlockedReason === assignBlockedReason ? state
-      : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason });
+      && state.assignBlockedReason === assignBlockedReason && state.projectName === roster.project_name && state.repository === roster.repository ? state
+      : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason,
+        projectName: roster.project_name, repository: roster.repository });
     for (const button of element.querySelectorAll("[data-tab]")) { const active = button.dataset.tab === tab; button.setAttribute("aria-selected", String(active)); button.tabIndex = active ? 0 : -1; }
     element.querySelector(".roster-team").hidden = tab !== "team"; pastHost.hidden = tab !== "past";
     element.dataset.catalogVersion = String(catalog.version);
