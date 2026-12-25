@@ -498,20 +498,26 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await emit(page, "terminal_output", "\r\nLive after catalog recovery");
   await expect.poll(() => text(page)).toContain("Live after catalog recovery");
   expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(catalogConnections + 1);
+  // A terminal nobody looks at gives up its backlog; the connection stays, and
+  // the first look asks the same socket for the current screen.
   const coldConnections = await page.evaluate(() => {
     const fixture = (window as any).__pmTerminalFixture;
-    fixture.addColdWindow(); // The browser has not received this catalog yet.
-    fixture.recoveryTail = "\r\nCOLD RECOVERY";
     const before = fixture.connections();
+    fixture.addColdWindow();
+    fixture.emitWorkspace();
+    fixture.emitColdActivity();
+    fixture.sent.length = 0;
     fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("X".repeat(512 * 1024 + 1)) });
+    fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("DISCARDED COLD SUFFIX") });
     return before;
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
-  await expect.poll(async () => (await text(page)).trim()).toBe("Reconnected status\nCOLD RECOVERY");
   await openWorks(page);
   await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
   await expect(page.locator('.works-surface .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.sent
+    .some((entry: any) => entry.kind === "frontend_ready"))).toBe(true);
+  await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot");
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("\r\nCOLD LIVE") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot\nCOLD LIVE");
@@ -521,9 +527,9 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await warning.getByRole("button", { name: "Dismiss" }).click();
   await expect(warning).toBeHidden();
   await openPmTerminal(page);
-  await emit(page, "terminal_output", "\r\nLive after cold recovery");
-  await expect.poll(() => text(page)).toContain("Live after cold recovery");
-  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
+  await emit(page, "terminal_output", "\r\nLive after cold output");
+  await expect.poll(() => text(page)).toContain("Live after cold output");
+  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections);
 
   const input = pm.locator(".xterm-helper-textarea");
   await input.focus();
@@ -602,6 +608,15 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
       emit: (packet: unknown) => socket.emit(packet),
       emitWorkspace: () => socket.emit(workspace()),
       addColdWindow: () => windows.push({ ...windows[0], id: "cold-retention", title: "Cold agent", preset: "agent", is_pm: false, session_id: "cold-retention-session" }),
+      emitColdActivity: () => socket.emit({ kind: "active_work_projection", projection: {
+        id: "cold-retention-live", active_works: [], local_agent_activity: {
+          project_key: location.pathname.split("/").at(-1), host_id: "raw-cap-fixture", observed_at: new Date().toISOString(),
+          agents: [
+            { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
+            { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
+          ],
+        },
+      } }),
       reconnect: () => socket.close(),
     };
     class FixtureWebSocket extends EventTarget {
@@ -630,15 +645,7 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
             this.emit({ kind: "terminal_snapshot", id: "pm-terminal", data_base64: btoa("\x1b[H\x1b[2JReconnected status") });
             if (fixture.recoveryTail) this.emit({ kind: "terminal_output", id: "pm-terminal", data_base64: btoa(fixture.recoveryTail) });
             if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") });
-            if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "active_work_projection", projection: {
-              id: "cold-retention-live", active_works: [], local_agent_activity: {
-                project_key: location.pathname.split("/").at(-1), host_id: "raw-cap-fixture", observed_at: new Date().toISOString(),
-                agents: [
-                  { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
-                  { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
-                ],
-              },
-            } });
+            if (windows.some(entry => entry.id === "cold-retention")) fixture.emitColdActivity();
           }
         }, 0);
       }
