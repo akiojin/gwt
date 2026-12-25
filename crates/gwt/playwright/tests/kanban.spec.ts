@@ -1944,9 +1944,9 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       await installKnowledgeSelectionBackend(page, {
         ...surface,
         theme: testInfo.project.name.includes("light") ? "light" : "dark",
-        // The first request (row A) is answered last; row B's reply overtakes
-        // it by 350 ms.
-        detailDelayPlan: [400, 50],
+        // The warm-up is answered at once. Then the first request (row A) is
+        // answered last; row B's reply overtakes it by 350 ms.
+        detailDelayPlan: [0, 400, 50],
       });
 
       await page.goto(APP_URL);
@@ -1956,6 +1956,11 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       await page.locator('.surface-knowledge [data-action="show-backlog"]').click();
       await expect(page.locator('.surface-knowledge .knowledge-virtual-spacer')).not.toHaveCount(0);
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
+
+      // The budget is for a selection on a page in use, as in the measurement
+      // above: the first selection of a page also pays for starting up.
+      await clickKnowledgeRow(page, SELECTION_FIRST_NUMBER + 12);
+      await page.waitForFunction(() => window.__kbFixture.deliveredDetails === 1);
 
       const first = SELECTION_FIRST_NUMBER + 3;
       const second = SELECTION_FIRST_NUMBER + 21;
@@ -1975,7 +1980,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       expect(result.mismatchedFrames).toBe(0);
       // Both replies must have been delivered for the assertion above to mean
       // anything: B at ~50 ms and A's stale answer at ~400 ms.
-      expect(result.deliveredDetails).toBe(2);
+      expect(result.deliveredDetails).toBe(3);
     });
 
     test(`${surface.label}: silent semantic retry keeps one search in flight and survives row clicks`, async ({

@@ -2,7 +2,7 @@
 id: board-window
 title: Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
 area: gui
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -117,9 +117,9 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - **FR-002**: chat timeline を時系列で表示し、リアルタイム更新を反映する。
 - **FR-003**: 通常表示は投稿者名・タイムスタンプ・本文を主役にし、`kind` / `state` / topics / owners は detail/advanced 表示へ退避する。（v6：投稿の種類 3 つだけは通常表示に出す。FR-039）
 - **FR-004**: 本文優先の bottom-fixed composer を提供し、通常投稿では本文だけで投稿できる。
-- **FR-005**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。
-- **FR-006**: Board 上の plain wheel / trackpad scroll は Board が所有し、scroll 端でも canvas pan へフォールバックしない。
-- **FR-007**: `Ctrl` / `Cmd` + wheel の canvas zoom は Board 上でも維持する。
+- **FR-005**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。掲示板は固定の画面で、窓の移動、並べ替え、重ねる操作の約束を持たない。削除せず明記して残す）
+- **FR-006**: Board 上の plain wheel / trackpad scroll は Board が所有し、scroll 端でも canvas pan へフォールバックしない。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。「canvas pan へフォールバックしない」は当てはまらない。掲示板のスクロールを掲示板が受け持つことは有効）
+- **FR-007**: `Ctrl` / `Cmd` + wheel の canvas zoom は Board 上でも維持する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。拡大と縮小の対象になるキャンバスが無い。削除せず明記して残す）
 - **FR-008**: 投稿成功による draft clear は対象投稿 response に相関させ、無関係な `board_entries` refresh では入力を破棄しない。
 - **FR-009**: GUI Board の side-split layout は user message を右側、agent message を左側、system message を中央寄りに表示する。（v6 で置き換え：FR-038）
 - **FR-010**: GUI Board composer は `Shift+Enter` で投稿し、通常 `Enter` は改行として扱う。
@@ -140,7 +140,7 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - **FR-025**: 自分宛 mention / reply の新着時はアプリ内 notification を表示し、クリックで該当 Board entry にジャンプする。OS notification は v1 scope 外とする（2026-05-07 更新）。
 - **FR-026**: Board GUI の `For you` 判定は domain/application 側で定義された self audience semantics と矛盾してはならない。GUI 固有の view helper は `mentions.target_kind=user` の存在だけでなく、受信者を表す typed key と self keys の一致を扱えるようにする（2026-05-07 arch review follow-up）。
 - **FR-027**: Reply / audience UI の tests は class 名の存在確認だけに依存せず、少なくとも reply selection、submit mentions、For you filtering、mention notification click の state transition を検証する（2026-05-07 arch review follow-up）。
-- **FR-028**: Board window は Add Window / Command Palette / hotkey / Window List などの programmatic open/focus 導線で選択された場合、SPEC-2008 の non-agent default maximize contract に従わなければならない（2026-05-09 更新。Board は独自の geometry policy を持たず、Shell / Claude / Codex / Agent 以外の non-agent surface と同じく、開く/選択時に viewport padding 24px で最大化される）。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-028**: Board window は Add Window / Command Palette / hotkey / Window List などの programmatic open/focus 導線で選択された場合、SPEC-2008 の non-agent default maximize contract に従わなければならない（2026-05-09 更新。Board は独自の geometry policy を持たず、Shell / Claude / Codex / Agent 以外の non-agent surface と同じく、開く/選択時に viewport padding 24px で最大化される）。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。Add Window、Window List、窓の最大化が無い。削除せず明記して残す）
 - **FR-029**: Board は Agent 投稿に source badge を表示し、`origin_agent_id` / `origin_branch` / `origin_session_id` から投稿元を短く識別できるようにする（2026-05-11 更新）。（v6：見出しには書いた人の名前と作業を出し、branch と session は名前の説明に入れる。FR-038）
 - **FR-030**: `origin_session_id` が現 runtime の active Agent session と一致する場合、Board entry action は `Focus Agent` として同じ Agent window を restore/focus する（2026-05-11 更新）。（v6：ボタンの文言は `Open work` とする）
 - **FR-031**: live session が存在しない場合、Board entry action は `Resume Agent` として `~/.gwt/sessions/<origin_session_id>.toml` を読み込み、保存済み `agent_session_id` を使って exact resume する。該当 session file または `agent_session_id` が存在しない場合、latest session などへの fallback は行わず Board error を返す（2026-05-11 更新）。（v6：ボタンの文言は `Resume agent` とする）
@@ -173,8 +173,8 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 
 - **AC-001**: Board ウィンドウで chat timeline の閲覧ができる（原典 SC-001）。
 - **AC-002**: 本文だけで timeline へ投稿でき、投稿後の draft / submitting / error state が正しく戻る（原典 SC-002）。
-- **AC-003**: Board 上で trackpad / wheel scroll しても canvas pan に奪われない（原典 SC-003）。
-- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-003**: Board 上で trackpad / wheel scroll しても canvas pan に奪われない（原典 SC-003）。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-006 の注記のとおりに読む）
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-005 の注記と同じ。削除せず明記して残す）
 - **AC-005**: user message は右側、agent message は左側に表示される（原典 SC-005）。（v6 で置き換え：AC-021）
 - **AC-006**: GUI composer で `Shift+Enter` は投稿、通常 `Enter` は改行として動作する（原典 SC-006）。
 - **AC-007**: CLI / hook / 他 GUI セッションからの同一 project Board 投稿が、開いている Board window にリアルタイム反映される（原典 SC-007）。
@@ -185,7 +185,7 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - **AC-012**: 外部投稿は底付近にいる場合のみ自動追従し、過去閲覧中は現在位置を維持する（原典 SC-012）。
 - **AC-013**: Board timeline で audience badge / For you filter / Reply button / quote preview / in-app notification が表示・動作する（原典 SC-013、2026-05-07 更新）。（v6：quote preview は、親を読み込んでいない返信に限る。AC-021・AC-024）
 - **AC-014**: Board UI unit tests は reply button 相当の操作で `replyParentId` が入り、submit payload に parent に応じた mention が入り、For you filter が対象 entry のみを表示し、notification click が対象 entry focus state に遷移することを確認する（原典 SC-014、2026-05-07 arch review follow-up）。（v6：返信の入力は AC-024）
-- **AC-015**: Board を開いたとき、または保存済み通常サイズの Board を open/focus 導線で選択したとき、Board は最大化される。起動直後の restore と手動 restore の保存済み geometry は破壊しない（原典 SC-015、2026-05-09 更新）。
+- **AC-015**: Board を開いたとき、または保存済み通常サイズの Board を open/focus 導線で選択したとき、Board は最大化される。起動直後の restore と手動 restore の保存済み geometry は破壊しない（原典 SC-015、2026-05-09 更新）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-028 の注記と同じ。削除せず明記して残す）
 - **AC-016**: Agent 投稿の Board card に source badge と `Focus Agent` / `Resume Agent` action が表示され、click で live Agent window focus または exact saved session resume が行われる。欠損した origin session では別 session を開かず error として扱う（原典 SC-016、2026-05-11 更新）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B13）
@@ -233,3 +233,4 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-028。文面は変えていない。
 - v5 r1（2026-12-23、#8144）：FR-033 に、開かれた議論の参加者どうしの直接の投稿を例外として加え、AC-017 を合わせ、AC-020 を追加した。FR-035（詰まりの索引を掲示板に出さない）は変えていない。根拠：追補案（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980410038>、同日承認）。
 - v6 r1（2026-12-25、#7007、全体のモックの反映）：掲示板の見た目と操作を、決まった全体のモックに合わせた（FR-038〜FR-047、AC-021〜AC-027 を追加。FR-009・FR-023 を置き換え、FR-003・FR-019・FR-021・FR-024・FR-029〜FR-031 を合わせた）。レーンごとの折りたたみと未読の印は、作業ごとの一覧（FR-041）が引き継ぐ。モックにあって裏側が無いものは FR-046 に挙げ、作っていない。保存の形は変えていない。通信には、写している先と失敗の理由（FR-047）を足した。
+- v7 r1（2026-12-25、#7007）：意味変更。キャンバスの窓としての約束（FR-005〜FR-007・FR-028・AC-003・AC-004・AC-015）が廃止されたことを明記した。元の文面は変えていない。

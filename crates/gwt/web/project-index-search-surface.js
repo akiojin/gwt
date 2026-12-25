@@ -34,7 +34,7 @@ const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
 const FILE_SCOPES = Object.freeze(["files", "files-docs"]);
 const RECENT_LIMIT = 6;
 const EMPTY_RESPONSE = Object.freeze({
-  searching: false, answered: "", results: [], suggestions: [], unavailable: [], error: "",
+  searching: false, answered: "", worktree: "", results: [], suggestions: [], unavailable: [], error: "",
 });
 
 const rebuildKey = (scope, hash) => hash ? `${scope}:${hash}` : scope;
@@ -47,6 +47,8 @@ const isFileScope = scope => FILE_SCOPES.includes(scope);
 // - focusOrSpawnPreset / knowledgeKindForPreset / requestKnowledgeDetail:
 //   opening an Issue, owned by app.js.
 // - focusBoardEntry(id): open the Board at one post.
+// - openSpec(id): open the Specs screen at one specification.
+// - showFile({ worktree, branch, path }): show a file of one worktree.
 // - renderIndexPanelInAllSettingsWindows: status fan-out hook of Settings.
 // - requestFullIndexStatusRefresh(): read the status of every worktree.
 // - notify({ id, level, title, message }): one short notice.
@@ -58,6 +60,8 @@ export function createProjectIndexSearchSurface({
   activeProjectTab,
   focusOrSpawnPreset,
   focusBoardEntry,
+  openSpec,
+  showFile,
   knowledgeKindForPreset,
   requestKnowledgeDetail,
   renderIndexPanelInAllSettingsWindows,
@@ -190,6 +194,7 @@ export function createProjectIndexSearchSurface({
         move: null,
         statusRefreshProjectRoot: "",
         shown: [],
+        shownWorktree: "",
         body: null,
         island: null,
       });
@@ -271,6 +276,7 @@ export function createProjectIndexSearchSurface({
       .map(([hash, meta]) => ({
         hash,
         path: meta?.path || "",
+        branch: meta?.branch || "",
         label: meta?.branch || meta?.path || hash,
       }))
       .sort((left, right) => left.label.localeCompare(right.label));
@@ -384,7 +390,7 @@ export function createProjectIndexSearchSurface({
     if (!state || event.request_id !== state.inFlightRequestId) {
       return;
     }
-    const answered = JSON.parse(state.inFlightSignature).query;
+    const { query: answered, worktreeHash: worktree } = JSON.parse(state.inFlightSignature);
     state.inFlightRequestId = 0;
     state.answeredSignature = state.inFlightSignature;
     state.inFlightSignature = "";
@@ -393,7 +399,7 @@ export function createProjectIndexSearchSurface({
     state.selectedResultIndex = results.length + suggestions.length > 0 ? 0 : -1;
     state.expandedResultIndex = -1;
     updateIndexSearchResponse(state, {
-      searching: false, answered, error: "", results, suggestions,
+      searching: false, answered, worktree, error: "", results, suggestions,
       unavailable: event.unavailable_scopes || [],
     });
   }
@@ -417,7 +423,6 @@ export function createProjectIndexSearchSurface({
   // --- View
 
   function resultView(result, query, matchMode) {
-    const kind = result.target?.kind;
     const matched = result.matched_terms || [];
     const score = Number.isFinite(result.distance)
       ? `${Math.round(Math.max(0, Math.min(1, 1 - result.distance)) * 100)}% match` : "";
@@ -431,7 +436,6 @@ export function createProjectIndexSearchSurface({
       matched,
       missing: result.missing_terms || [],
       openable: resultOpens(result.target),
-      opensLater: ["file", "spec_file"].includes(kind) && !resultOpens(result.target),
     };
   }
 
@@ -501,6 +505,7 @@ export function createProjectIndexSearchSurface({
     // A person acts on the results on screen, so a response that still waits
     // for its frame never swaps the target under a press.
     state.shown = visibleResults(windowId);
+    state.shownWorktree = indexSearchModel.read()[windowId].worktree;
     const props = {
       view: searchWindowView(state),
       actions: state.actions,
@@ -526,7 +531,9 @@ export function createProjectIndexSearchSurface({
       case "spec":
         return indexResultTargetNumber(target) !== null;
       case "spec_file":
-        return Boolean(target.issue_numbers?.length);
+        return Boolean(target.id);
+      case "file":
+        return Boolean(target.path);
       case "work":
         return Number(target.issue_number) > 0;
       case "board":
@@ -538,7 +545,16 @@ export function createProjectIndexSearchSurface({
     }
   }
 
-  function openIndexResultTarget(result) {
+  // A file opens in the worktree it was searched in.
+  function showFileOfWorktree(path, hash) {
+    const projectRoot = activeProjectTab()?.project_root || "";
+    const found = indexWorktreeEntries(activeIndexStatus())
+      .find(entry => hash ? entry.hash === hash : entry.path === projectRoot);
+    // A searched worktree that is gone is reported there, not replaced.
+    showFile({ worktree: found?.path || (hash ? "" : projectRoot), branch: found?.branch || "", path });
+  }
+
+  function openIndexResultTarget(result, worktreeHash) {
     const target = result?.target || {};
     if (!resultOpens(target)) return false;
     switch (target.kind) {
@@ -548,9 +564,11 @@ export function createProjectIndexSearchSurface({
       case "spec":
         openKnowledgeIndexResultTarget("spec", target);
         break;
-      // The Issue it was written from, until specifications have a screen.
       case "spec_file":
-        openKnowledgeIndexResultTarget("issue", { number: target.issue_numbers[0] });
+        openSpec(target.id);
+        break;
+      case "file":
+        showFileOfWorktree(target.path, worktreeHash);
         break;
       case "work":
         openKnowledgeIndexResultTarget("issue", { number: target.issue_number });
@@ -602,7 +620,7 @@ export function createProjectIndexSearchSurface({
       }
     }
     function open(index) {
-      if (!openIndexResultTarget(state.shown[index])) return false;
+      if (!openIndexResultTarget(state.shown[index], state.shownWorktree)) return false;
       rememberSearch(state.query);
       return true;
     }

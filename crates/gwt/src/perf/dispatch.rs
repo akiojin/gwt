@@ -67,7 +67,7 @@ pub struct DispatchCollector {
 
 impl DispatchCollector {
     pub fn start() -> Self {
-        Self::with_enabled(super::global::is_enabled())
+        Self::with_enabled(super::global::is_installed())
     }
 
     fn with_enabled(enabled: bool) -> Self {
@@ -84,12 +84,23 @@ impl DispatchCollector {
                         .map(gwt_core::test_support::ScopedGwtHome::set);
                     // A separate sink keeps slow file I/O from holding GLOBAL:
                     // existing GUI route timers also acquire that mutex.
-                    let config = gwt_config::Settings::load().unwrap_or_default().perf;
-                    let Ok(mut sink) = super::PerfSink::appending_to_established_log(&config)
-                    else {
-                        return;
-                    };
+                    let mut current: Option<(gwt_config::PerfConfig, super::PerfSink)> = None;
                     while let Ok(batch) = rx.recv() {
+                        // Once a minute, so a change saved in Settings applies
+                        // to the next window without a restart.
+                        let config = gwt_config::Settings::load().unwrap_or_default().perf;
+                        if !current.as_ref().is_some_and(|(saved, sink)| {
+                            *saved == config && sink.is_enabled() == config.enabled
+                        }) {
+                            current = super::PerfSink::appending_to_established_log(&config)
+                                .ok()
+                                .map(|sink| (config, sink));
+                        }
+                        let Some((_, sink)) =
+                            current.as_mut().filter(|(_, sink)| sink.is_enabled())
+                        else {
+                            continue;
+                        };
                         if batch.handlers.is_empty() {
                             // Prove the collector is alive even in a minute with no stalls.
                             let _ =

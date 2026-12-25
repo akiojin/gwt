@@ -4891,14 +4891,6 @@ button.workspace-board-ref:focus-visible {
   border-color: var(--color-accent);
 }
 
-/* SPEC-2963: remote Board provider config form (client id / channel / secret). */
-:root[data-theme] .board-config-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-}
-
 :root[data-theme] .settings-field {
   display: grid;
   grid-template-columns: minmax(130px, 1fr) auto minmax(0, 2fr);
@@ -5015,13 +5007,6 @@ button.workspace-board-ref:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
   border-color: var(--color-accent);
-}
-
-:root[data-theme] .board-auth-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
 }
 
 :root[data-theme] .settings-checkbox-label {

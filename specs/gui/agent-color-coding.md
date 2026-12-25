@@ -2,7 +2,7 @@
 id: agent-color-coding
 title: エージェント色分け — AgentId 既定色による 4 サーフェスの色分け表示
 area: gui
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -104,8 +104,8 @@ supersedes_issues:
 
 - **FR-001**: 色パレットの正本は `crates/gwt-agent/src/types.rs` の `AgentId` / `AgentColor` / `AgentId::default_color()` を再利用する。フロント側で別名パレットや色値マップを宣言しない
 - **FR-002**: `crates/gwt/web/index.html` の `:root` に CSS 変数 `--agent-claude` / `--agent-codex` / `--agent-gemini` / `--agent-opencode` / `--agent-copilot` / `--agent-custom` を定義し、すべての色適用箇所はこの変数を参照する (色値のハードコード禁止)
-- **FR-003**: Workspace window titlebar は `::before` 疑似要素または等価の手段で、左端に縦長 3–4px のアクセントバーを表示する。色は当該 window の `AgentId` の既定色
-- **FR-004**: Window List Panel の各行も同様にアクセントバーを行左端に表示する
+- **FR-003**: Workspace window titlebar は `::before` 疑似要素または等価の手段で、左端に縦長 3–4px のアクセントバーを表示する。色は当該 window の `AgentId` の既定色（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。色を付ける窓の titlebar が無い。削除せず明記して残す）
+- **FR-004**: Window List Panel の各行も同様にアクセントバーを行左端に表示する（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。Window List が無い。削除せず明記して残す）
 - **FR-005**: Launch Wizard の候補行は、ラベル左に丸形ドット (約 8px) で候補 AgentId の色を表示する
 - **FR-006**: Board サーフェスは本 SPEC の範囲で最小レンダリング (`BoardEntry` のリスト表示) を配線し、各エントリ行の先頭に丸形ドットで `origin_agent_id` の色を表示する
 - **FR-007**: `PersistedWindowState` (`crates/gwt/src/persistence.rs`) に `agent_id: Option<String>` を追加し、serde `#[serde(default, skip_serializing_if = "Option::is_none")]` によって後方互換を保つ
@@ -117,12 +117,12 @@ supersedes_issues:
 
 ## 受け入れ基準
 
-- **AC-001**: シナリオ 1（複数エージェントの window 並列運用）の期待結果を満たす。
+- **AC-001**: シナリオ 1（複数エージェントの window 並列運用）の期待結果を満たす。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。「window」は、エージェントのセッションの表示と読む）
 - **AC-002**: シナリオ 2（Launch Wizard の候補選択）の期待結果を満たす。
 - **AC-003**: シナリオ 3（Board への post 色分け）の期待結果を満たす。
 - **AC-004**: シナリオ 4（既存セッションの復元互換）の期待結果を満たす。
 - **AC-005**: シナリオ 5（Custom agent の色）の期待結果を満たす。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **AC-006**: Claude / Codex / Gemini / OpenCode / Copilot / Custom の 6 AgentId × 4 サーフェスの組み合わせで、各色が正しく表示される（原典 成功基準）。
+- **AC-006**: Claude / Codex / Gemini / OpenCode / Copilot / Custom の 6 AgentId × 4 サーフェスの組み合わせで、各色が正しく表示される（原典 成功基準）。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓の titlebar と Window List は確かめる面に数えない）
 - **AC-007**: 既存 `PersistedWindowState` (agent_id 欠落形式) の永続化ファイルから起動しても panic せず、シナリオ 4 の期待結果を満たす（原典 成功基準）。
 - **AC-008**: `cargo test -p gwt-agent -p gwt` 全パス（原典 成功基準）。
 - **AC-009**: `cargo clippy --all-targets --all-features -- -D warnings` 全パス（原典 成功基準）。
@@ -149,3 +149,4 @@ supersedes_issues:
 - v2 r1（2026-12-09、#8149）：FR-009 の参照位置を、原典（Issue #2133 の本文）どおり `crates/gwt/src/launch_wizard.rs:81-100` へ戻した（行範囲 `:81-100` が落ちていた。1 件）。ほかの FR（FR-001〜FR-008、FR-011、FR-012 は原典と同文。FR-010 は原典の文に除去済みの注記が付くだけ）は変えていない。
 - v2 r2（2026-12-09、#8149）：AC-005 が参照するシナリオ 5 の本文を、原典（Issue #2133 の本文）どおりに戻した（1 文に縮約され、期待結果の「AGENTS.md の範囲は agent 名での識別で担保」が「識別は agent 名で担保」に言い換えられていた。1 件）。意味の変更はない。FR-001〜FR-012、AC-001〜AC-011 は変えていない。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：シナリオ 5、FR-010、AC-005。文面は変えていない。
+- v4 r1（2026-12-25、#7007）：意味変更。窓の titlebar と Window List の色（FR-003・FR-004）が窓とともに廃止されたことを明記し、AC-001・AC-006 に読み替えを足した。元の文面は変えていない。
