@@ -1,5 +1,7 @@
+import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
+import { BoardFrame } from "../surfaces/BoardFrame.jsx";
 import { BoardToolbar, BoardWorks } from "../surfaces/BoardToolbar.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { BoardComposer } from "../surfaces/BoardComposer.jsx";
@@ -18,9 +20,16 @@ import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
+import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
+import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
+import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
-export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
+export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
+export { copyThroughSelection } from "../hosts/clipboard.js";
+export { focusPage, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -57,6 +66,7 @@ import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
 const islands = Object.freeze({
@@ -75,6 +85,12 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
+  "attachment-progress": AttachmentProgress,
+  "terminal-context-menu": TerminalContextMenu,
+  "terminal-text-preview": TerminalTextPreview,
+  "terminal-host": TerminalHost,
+  "project-execution-status": ProjectExecutionStatus,
+  "route-not-found": RouteNotFound,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
@@ -83,6 +99,7 @@ const islands = Object.freeze({
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
   "monitor-view": MonitorView,
+  "board-frame": BoardFrame,
   "board-toolbar": BoardToolbar,
   "board-works": BoardWorks,
   "board-composer": BoardComposer,
@@ -115,6 +132,10 @@ const islands = Object.freeze({
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
+  "github-app-dialogs": GithubAppDialogs,
+  "github-app-setup": GithubAppSetup,
+  "github-apps": GithubApps,
+  "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,

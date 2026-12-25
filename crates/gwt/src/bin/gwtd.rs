@@ -183,6 +183,10 @@ fn format_global_help() -> String {
 /// family this table has not described yet (Issue #7522).
 const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ("issue", "Manage GitHub Issues and SPEC sections"),
+    (
+        "scheduler",
+        "Run the queued Issues in the order the PM decides",
+    ),
     ("pr", "Manage pull requests, reviews, checks, threads"),
     (
         "actions",
@@ -310,6 +314,7 @@ fn format_undescribed_family_help(family: &str) -> String {
 fn described_family_help(family: &str) -> Option<String> {
     match family {
         "issue" => Some(format_issue_help()),
+        "scheduler" => Some(format_scheduler_help()),
         "pr" => Some(format_pr_help()),
         "actions" => Some(format_actions_help()),
         "board" => Some(format_board_help()),
@@ -485,15 +490,6 @@ fn format_issue_help() -> String {
         "  issue.spec.repair | issue.spec.rename | issue.spec.audit",
         "  issue.spec.lint | issue.spec.inspection.complete",
         "  issue.cache.repair",
-        "  issue.monitor.status | issue.monitor.priority.move",
-        "  issue.monitor.priority.set | issue.monitor.config.set",
-        "  issue.monitor.profiles | issue.monitor.profiles.set",
-        "  issue.monitor.launch_now | issue.monitor.stop",
-        "  issue.monitor.failover | issue.monitor.requeue",
-        "  issue.monitor.questions | issue.monitor.question.answer",
-        "  issue.monitor.wait | issue.monitor.wait.invalidate",
-        "  issue.monitor.quota_hold.list | issue.monitor.quota_hold.clear",
-        "  issue.monitor.reconcile | issue.monitor.release_idle",
         "",
         "Key params:",
         "  number, title, section, body, labels, refresh",
@@ -516,22 +512,48 @@ fn format_issue_help() -> String {
         "                                        finding. issue.spec.inspection.complete then",
         "                                        checks the GitHub-entity readback per section",
         "                                        and refuses undisposed critical findings",
+        "",
+    ]
+    .join("\n")
+}
+
+fn format_scheduler_help() -> String {
+    [
+        "scheduler.* — Run the queued Issues in the order the PM decides.",
+        "",
+        "Usage:",
+        "  gwtd <<'JSON'",
+        "  {\"schema_version\":1,\"operation\":\"scheduler.status\",\"params\":{}}",
+        "  JSON",
+        "",
+        "Operations:",
+        "  scheduler.status | scheduler.priority.move",
+        "  scheduler.priority.set | scheduler.config.set",
+        "  scheduler.profiles | scheduler.profiles.set",
+        "  scheduler.launch_now | scheduler.stop",
+        "  scheduler.failover | scheduler.requeue",
+        "  scheduler.questions | scheduler.question.answer",
+        "  scheduler.wait | scheduler.wait.invalidate",
+        "  scheduler.quota_hold.list | scheduler.quota_hold.clear",
+        "  scheduler.reconcile | scheduler.release_idle",
+        "",
+        "Key params:",
         "  project_root                          Optional Issues project scope",
         "  number, position                      Move one priority (head or numeric index)",
-        "  reason, claim_id, delivery_id, window_id  issue.monitor.stop identity + audit",
-        "  number, reason                        issue.monitor.requeue releases a dead",
+        "  reason, claim_id, delivery_id, window_id  scheduler.stop identity + audit",
+        "  number, reason                        scheduler.requeue releases a dead",
         "                                        agent_failed / launch_failed hold, or a",
         "                                        daemon-reported blocked_by_claim hold",
-        "  reason, resume_condition, clear       issue.monitor.wait declares that the",
+        "  reason, resume_condition, clear       scheduler.wait declares that the",
         "                                        current launch is waiting (stuck detection",
         "                                        pauses, max 3h); clear=true when resumed",
-        "  number, reason, by?                   issue.monitor.wait.invalidate: the PM",
+        "  number, reason, by?                   scheduler.wait.invalidate: the PM",
         "                                        voids a wait whose condition no longer",
         "                                        holds; stuck detection resumes next scan",
-        "  provider, reason                      issue.monitor.quota_hold.clear releases a",
+        "  provider, reason                      scheduler.quota_hold.clear releases a",
         "                                        provider-wide quota hold (e.g. codex / claude;",
         "                                        any agent id the hold is keyed by)",
-        "  number?, dry_run                      issue.monitor.release_idle frees the slots",
+        "  number?, dry_run                      scheduler.release_idle frees the slots",
         "                                        of idle windows (review verdict published /",
         "                                        settled execution / dead binding) and closes",
         "                                        their panes; dry_run reports only",
@@ -660,7 +682,7 @@ fn format_board_help() -> String {
         "",
         "A `blocked` post is an unblock request to the PM and must state 事象 / 原因 /",
         "依頼 / 再開条件 (or Symptom / Cause / Request / Resume), one per line. It is",
-        "mirrored onto the owning Issue and lands that Issue in issue.monitor.status",
+        "mirrored onto the owning Issue and lands that Issue in scheduler.status",
         "needs_human until a later post names its entry id in params.resolves.",
         "",
     ]
@@ -986,7 +1008,7 @@ fn format_pm_help() -> String {
         "  pm.agent.add Register one member in the shared Agent roster.",
         "               Required: name (unique display name), agent_id (coding tool).",
         "               The current project's registered PM receives the new member and its ID.",
-        "               Use issue.monitor.profiles.set to select the member for Issues launches.",
+        "               Use scheduler.profiles.set to select the member for Issues launches.",
         "  pm.plan.status Read the stored typed planning snapshot (read-only, ownerless-safe).",
         "                 Params must be empty; no derived health or WIP projections.",
         "                 Returns the 5 newest change receipts; older_audit_receipts says whether more exist.",
@@ -1824,38 +1846,38 @@ mod tests {
     }
 
     #[test]
-    fn format_issue_help_documents_issue_monitor_queue_operations() {
-        let help = format_issue_help();
+    fn scheduler_help_documents_its_queue_operations() {
+        let help = format_scheduler_help();
         for expected in [
-            "issue.monitor.status",
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
+            "scheduler.status",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
             // SPEC #3914 FR-011: the launch candidate pool.
-            "issue.monitor.profiles",
-            "issue.monitor.profiles.set",
-            "issue.monitor.launch_now",
-            "issue.monitor.stop",
-            "issue.monitor.failover",
+            "scheduler.profiles",
+            "scheduler.profiles.set",
+            "scheduler.launch_now",
+            "scheduler.stop",
+            "scheduler.failover",
             // Issue #3645 / #3628: the only recovery for a row with no live
             // launch. If it is not discoverable here, the operator falls back
             // to hand-editing the state file, which is the bug.
-            "issue.monitor.requeue",
+            "scheduler.requeue",
             // Issue #4084: the manual half of idle-window release.
-            "issue.monitor.release_idle",
+            "scheduler.release_idle",
             // Issue #3844: the only way a waiting agent can tell the monitor it
             // is waiting rather than stuck.
-            "issue.monitor.wait",
+            "scheduler.wait",
             // Issue #4286: the only way the PM can void a wait whose condition
             // its ruling removed, short of waiting out the 3h cap.
-            "issue.monitor.wait.invalidate",
+            "scheduler.wait.invalidate",
             // Issue #3923: the only release for a provider-wide quota hold.
-            "issue.monitor.quota_hold.list",
-            "issue.monitor.quota_hold.clear",
+            "scheduler.quota_hold.list",
+            "scheduler.quota_hold.clear",
             // Issue #3883 AC-6: the only recovery for launches that are still
             // running but no longer tracked. Undiscoverable here means the
             // operator hand-edits the state file, which is the bug.
-            "issue.monitor.reconcile",
+            "scheduler.reconcile",
             // Issue #3923 AC-5: the PM's CLI route off a held provider.
             "launch_agent",
             "project_root",
@@ -1867,7 +1889,7 @@ mod tests {
         ] {
             assert!(
                 help.contains(expected),
-                "issue help must document {expected}. help:\n{help}"
+                "scheduler help must document {expected}. help:\n{help}"
             );
         }
     }

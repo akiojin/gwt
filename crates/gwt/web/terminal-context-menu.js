@@ -1,3 +1,5 @@
+import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+
 const DEFAULT_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export function createTerminalContextMenuController({
@@ -18,39 +20,30 @@ export function createTerminalContextMenuController({
     throw new Error("terminal context menu requires document, window, and terminalRoot");
   }
 
-  const menu = document.createElement("div");
-  menu.className = "terminal-context-menu";
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", "Terminal");
-  menu.hidden = true;
-
-  const copyButton = document.createElement("button");
-  copyButton.type = "button";
-  copyButton.className = "terminal-context-menu__item";
-  copyButton.setAttribute("role", "menuitem");
-  copyButton.textContent = "Copy";
-  menu.appendChild(copyButton);
-
-  const pasteButton = document.createElement("button");
-  pasteButton.type = "button";
-  pasteButton.className = "terminal-context-menu__item";
-  pasteButton.setAttribute("role", "menuitem");
-  pasteButton.textContent = "Paste";
-  menu.appendChild(pasteButton);
-  document.body.appendChild(menu);
+  // The open menu. A closed one leaves nothing in the page.
+  let menu = null;
 
   function show(event) {
     event.preventDefault();
     event.stopPropagation();
-    menu.hidden = false;
-    menu.style.left = `${event.clientX || 0}px`;
-    menu.style.top = `${event.clientY || 0}px`;
-    copyButton.disabled = !hasSelection();
-    (copyButton.disabled ? pasteButton : copyButton).focus?.();
+    hide();
+    const container = createIslandContainer(document.body);
+    const island = mountIsland("terminal-context-menu", container, {
+      x: event.clientX || 0,
+      y: event.clientY || 0,
+      canCopy: hasSelection(),
+      onCopy: copyFromTerminal,
+      onPaste: () => { void pasteFromClipboard(); },
+    });
+    menu = { container, island };
   }
 
   function hide() {
-    menu.hidden = true;
+    if (!menu) return;
+    const { container, island } = menu;
+    menu = null;
+    island.unmount();
+    removeIslandContainer(container);
   }
 
   async function pasteFromClipboard() {
@@ -81,29 +74,17 @@ export function createTerminalContextMenuController({
     }
   }
 
-  const handleContextMenu = (event) => {
-    show(event);
-  };
-
-  const handlePasteClick = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    void pasteFromClipboard();
-  };
-
-  const handleCopyClick = async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+  async function copyFromTerminal() {
     hide();
     try {
       if (hasSelection()) await copySelection();
     } finally {
       focusTerminal();
     }
-  };
+  }
 
   const handlePointerDown = (event) => {
-    if (menu.hidden || menu.contains(event.target)) {
+    if (menu?.container.contains(event.target)) {
       return;
     }
     hide();
@@ -119,9 +100,7 @@ export function createTerminalContextMenuController({
     hide();
   };
 
-  terminalRoot.addEventListener("contextmenu", handleContextMenu);
-  copyButton.addEventListener("click", handleCopyClick);
-  pasteButton.addEventListener("click", handlePasteClick);
+  terminalRoot.addEventListener("contextmenu", show);
   document.addEventListener("pointerdown", handlePointerDown, true);
   document.addEventListener("keydown", handleKeyDown, true);
   document.addEventListener("wheel", handleDismiss, true);
@@ -131,14 +110,12 @@ export function createTerminalContextMenuController({
     hide,
     pasteFromClipboard,
     dispose() {
-      terminalRoot.removeEventListener("contextmenu", handleContextMenu);
-      copyButton.removeEventListener("click", handleCopyClick);
-      pasteButton.removeEventListener("click", handlePasteClick);
+      terminalRoot.removeEventListener("contextmenu", show);
       document.removeEventListener("pointerdown", handlePointerDown, true);
       document.removeEventListener("keydown", handleKeyDown, true);
       document.removeEventListener("wheel", handleDismiss, true);
       window.removeEventListener("blur", handleDismiss);
-      menu.remove();
+      hide();
     },
   };
 }

@@ -319,7 +319,7 @@ let clipboardFixtureId = 0;
 async function clipboardFixture(windowId, run) {
   let source = await readFile(new URL('../terminal-attachments.js', import.meta.url), 'utf8');
   source = source.replace('"./attachment-upload.js"', JSON.stringify(new URL(`../attachment-upload.js?fixture=${++clipboardFixtureId}`, import.meta.url).href));
-  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store']) {
+  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store', 'react/islands']) {
     source = source.replace(`"/${name}.js"`, JSON.stringify(new URL(`../${name}.js`, import.meta.url).href));
   }
   const { createTerminalAttachments } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -394,7 +394,7 @@ test('clipboard failure shows and reports the concrete upload cause', async () =
 test('Works full terminals own browser and native file drops and their progress', async () => {
   let source = await readFile(new URL('../terminal-attachments.js', import.meta.url), 'utf8');
   source = source.replace('"./attachment-upload.js"', JSON.stringify(new URL('../attachment-upload.js', import.meta.url).href));
-  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store']) {
+  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store', 'react/islands']) {
     source = source.replace(`"/${name}.js"`, JSON.stringify(new URL(`../${name}.js`, import.meta.url).href));
   }
   const { createTerminalAttachments } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -440,7 +440,7 @@ test('Works full terminals own browser and native file drops and their progress'
 async function attachmentLifecycleFixture(run) {
   let source = await readFile(new URL('../terminal-attachments.js', import.meta.url), 'utf8');
   source = source.replace('"./attachment-upload.js"', JSON.stringify(new URL('../attachment-upload.js', import.meta.url).href));
-  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store']) {
+  for (const name of ['terminal-copy-shortcut', 'terminal-context-menu', 'ui-state-store', 'react/islands']) {
     source = source.replace(`"/${name}.js"`, JSON.stringify(new URL(`../${name}.js`, import.meta.url).href));
   }
   const { createTerminalAttachments } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -494,6 +494,7 @@ async function attachmentLifecycleFixture(run) {
     } } });
     const cleanup = bridge.installTerminalContextMenuHandlers('agent', root, { hasSelection: () => false, focus() {}, paste() {} });
     clipboardCleanups.push(cleanup);
+    root.dispatchEvent(new window.Event('contextmenu', { bubbles: true, cancelable: true }));
     [...document.querySelectorAll('.terminal-context-menu button')].find(button => button.textContent === 'Paste')
       .dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
     await flush();
