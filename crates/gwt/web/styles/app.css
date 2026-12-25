@@ -8780,6 +8780,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   justify-content: space-between;
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--color-border);
+  box-shadow: none;
 }
 
 .phone-connection .settings-row-text {
@@ -8807,12 +8808,12 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   gap: var(--space-2);
 }
 
-.settings-card > .phone-connection {
+.settings-card .phone-connection {
   max-width: none;
   padding: var(--space-2) var(--space-4);
 }
 
-.settings-card > .phone-connection > .settings-row:last-child {
+.settings-card .phone-connection > .settings-row:last-child {
   border-bottom: 0;
 }
 
