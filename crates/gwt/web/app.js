@@ -107,6 +107,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
+      import { createProjectsFolder } from "/projects-folder.js";
       import { createProjectAgents } from "/project-agents.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
@@ -1234,10 +1235,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
           executionEnvironments.connectionLost();
+          projectsFolder.connectionLost();
         } else if (rosterHost) {
           send({ kind: "get_execution_environments" });
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
+        if (connected) projectsFolder.connected();
         if (connected) requestDecisionCounts();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
         // retry owner; reconnect restarts degraded open windows at 5s.
@@ -4541,6 +4544,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderProjectOnboarding,
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
+        chooseFolder,
+        proposeCloneParent,
         applyProjectOpenReceiveEvent,
         hubConnectionLost,
         applyMigrationReceiveEvent,
@@ -4867,6 +4872,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderUsagePanel,
         getIndexStatus,
         onOpenAgents: () => pmSettingsPanel.openAgents(),
+        mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
@@ -5932,7 +5938,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applySystemSettingsEvent(event);
             break;
           case "machine_settings":
-            applyMachineSettings(event);
+            // The folder's own row says what became of it.
+            applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
+            proposeCloneParent(event.projects_folder);
             break;
           case "setup_checks":
           case "first_run_setup_error":
@@ -6421,6 +6429,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       document.querySelector(".surface-area").appendChild(agentsSurface.element);
       // Issue #7646: the header and Application settings both lead to the ledger.
       document.addEventListener("agents:open", () => openAgents("ledger"));
+      const projectsFolder = createProjectsFolder({ send,
+        chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({

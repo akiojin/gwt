@@ -1,9 +1,8 @@
 import { useEffect, useRef } from "react";
-import { AgentEditor, Avatar } from "../components/AgentEditor.jsx";
-import { focusElement } from "../hosts/focus.js";
+import { ProjectsFolder } from "./ProjectsFolder.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
-// The first setup in two steps. The host (crates/gwt/web/initial-setup.js)
+// The first setup, on one screen. The host (crates/gwt/web/initial-setup.js)
 // derives everything shown here; this surface only draws it.
 const selectModel = state => state;
 
@@ -42,23 +41,42 @@ function ApiKey({ tool, form, onSave }) {
   );
 }
 
+// Signing in or an API key: which one, and what each costs, before either starts.
+function Ways({ id, ways, onPick }) {
+  return (
+    <div className="gwt-initial__ways" role="group" aria-label={ways.question}>
+      {ways.choices.map(choice => (
+        <button key={choice.kind} type="button" data-setup-action={choice.kind} onClick={() => onPick(choice.kind, id)}>
+          <b>{choice.label}</b><span>{choice.note}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function CheckRow({ row, identity, copyLabel, actions }) {
+  const ready = row.state === "ready" && !row.busy;
+  const accounts = `gwt-initial-accounts-${row.id}`;
   return (
     <li className="gwt-initial__check" data-setup-check={row.id} data-state={row.busy ? "busy" : row.state}>
       <div className="gwt-initial__row">
-        <span className="gwt-initial__mark" aria-hidden="true">{row.state === "ready" && !row.busy ? "✓" : ""}</span>
-        <span className="gwt-initial__text"><b>{row.name}</b><span>{row.detail}</span></span>
+        {row.order ? <span className="gwt-initial__mark" aria-hidden="true">{ready ? "✓" : row.order}</span> : null}
+        <span className="gwt-initial__text"><b>{row.name}</b>{row.detail ? <span>{row.detail}</span> : null}</span>
         <span className="gwt-initial__controls">
           {row.busy ? <span className="gwt-initial__busy" role="status">{row.busy}</span> : null}
+          {row.accounts ? (
+            <button type="button" className="gwt-initial__count" data-setup-action="accounts" aria-expanded={row.accounts.open} aria-controls={row.accounts.open ? accounts : undefined} aria-label={`${row.accounts.label}: ${row.name}`} onClick={() => actions.row("accounts", row.id)}>{row.accounts.label}</button>
+          ) : null}
           {row.actions.map(action => (
-            <button key={action.kind} type="button" className={`wizard-button${action.primary ? " primary" : ""}`} data-setup-action={action.kind} aria-label={`${action.label}: ${row.name}`} onClick={() => actions.row(action.kind, row.id)}>
+            <button key={action.kind} type="button" className={`wizard-button${action.primary && !row.waits ? " primary" : ""}`} data-setup-action={action.kind} aria-label={`${action.label}: ${row.name}`} disabled={row.waits} onClick={() => actions.row(action.kind, row.id)}>
               {action.label}
             </button>
           ))}
         </span>
       </div>
-      {row.error || row.help || row.identity || row.login || row.key ? (
+      {row.accounts?.open || row.ways || row.error || row.help || row.identity || row.login || row.key ? (
         <div className="gwt-initial__more">
+          {row.accounts?.open ? <ul className="gwt-initial__accounts" id={accounts}>{row.accounts.names.map(name => <li key={name}>{name}</li>)}</ul> : null}
           {row.error ? <p className="gwt-initial__error" role="alert">{row.error}</p> : null}
           {row.help ? <p>{row.help}</p> : null}
           {row.command ? (
@@ -67,7 +85,7 @@ function CheckRow({ row, identity, copyLabel, actions }) {
               <button type="button" className="wizard-button" onClick={() => actions.copy(row.command)}>{copyLabel}</button>
             </div>
           ) : null}
-          {row.key ? <p>{row.key.note}</p> : null}
+          {row.ways ? <Ways id={row.id} ways={row.ways} onPick={actions.row} /> : null}
           {row.key ? <ApiKey tool={row.id} form={row.key} onSave={actions.saveKey} /> : null}
           {row.identity ? <Identity identity={identity} actions={actions} /> : null}
           {row.login ? <Terminal id={row.login} onMount={actions.mountTerminal} /> : null}
@@ -77,104 +95,65 @@ function CheckRow({ row, identity, copyLabel, actions }) {
   );
 }
 
-function GroupTitle({ title, hint }) {
-  return <h3 className="gwt-initial__group">{title}{hint ? <span>{hint}</span> : null}</h3>;
-}
-
-function Connect({ view, actions, titleRef }) {
+// gwt's GitHub App draws its own words and dialogs (crates/gwt/web/github-apps.js).
+function AppRow({ app, onMount }) {
+  const element = useRef(null);
+  useEffect(() => onMount(element.current), [onMount]);
   return (
-    <>
-      <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
-      {view.lead ? <p className="gwt-initial__lead">{view.lead}</p> : null}
-      {view.groups.map(group => (
-        <section key={group.title}>
-          <GroupTitle title={group.title} hint={group.hint} />
-          <ul className="gwt-initial__list">
-            {group.rows.map(row => <CheckRow key={row.id} row={row} identity={view.identity} copyLabel={view.copyLabel} actions={actions} />)}
-          </ul>
-        </section>
-      ))}
-      <div className="gwt-initial__nav">
-        {view.reason ? <p id="gwt-initial-reason" data-setup-reason>{view.reason}</p> : null}
-        {view.showAgain ? (
-          <button type="button" className="wizard-button" data-setup-check-again disabled={view.checking} onClick={actions.check}>{view.checking ? "Checking…" : view.again}</button>
-        ) : null}
-        <button type="button" className="wizard-button primary" data-setup-next disabled={!view.canNext} aria-describedby={view.reason ? "gwt-initial-reason" : undefined} onClick={actions.next}>{view.next}</button>
+    <li className="gwt-initial__check" data-setup-check="github-app" data-state={app.ready ? "ready" : "missing"}>
+      <div className="gwt-initial__row">
+        <span className="gwt-initial__mark" aria-hidden="true">{app.ready ? "✓" : app.order}</span>
+        <div className="gwt-initial__app" ref={element} />
       </div>
-    </>
-  );
-}
-
-function Person({ row, tag, label, onEdit }) {
-  return (
-    <li className="gwt-initial__row" data-setup-person={tag}>
-      <Avatar avatar={row.avatar} />
-      <span className="gwt-initial__text"><b>{row.name}</b><span data-empty={row.empty || undefined}>{row.detail}</span></span>
-      {onEdit ? <button type="button" className="wizard-button" aria-label={`${label}: ${row.name}`} onClick={onEdit}>{label}</button> : null}
     </li>
   );
 }
 
-function Crew({ view, actions, titleRef }) {
+function GroupTitle({ title, hint }) {
+  return <h3 className="gwt-initial__group">{title}{hint ? <span>{hint}</span> : null}</h3>;
+}
+
+function Checks({ part, group, view, actions }) {
   return (
-    <>
-      <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
-      <p className="gwt-initial__lead">{view.readOnly ? view.created : view.lead}</p>
-      <p className="gwt-initial__notice">{view.notice}</p>
-      <GroupTitle title={view.pm} />
-      <ul className="gwt-initial__list"><Person row={view.pmRow} tag="pm" label={view.edit} onEdit={view.readOnly ? null : () => actions.edit("pm")} /></ul>
-      <p className="gwt-initial__note">{view.pmNote}</p>
-      <GroupTitle title={view.agents} hint={view.count} />
+    <section data-setup-part={part}>
+      <GroupTitle title={group.title} hint={group.hint} />
       <ul className="gwt-initial__list">
-        {view.rows.map((row, index) => <Person key={row.name} row={row} tag="agent" label={view.edit} onEdit={view.readOnly ? null : () => actions.edit(index)} />)}
-        {view.readOnly ? null : <li className="gwt-initial__row"><button type="button" className="wizard-button" data-setup-add-agent onClick={actions.add}>{view.add}</button></li>}
+        {group.rows.map(row => <CheckRow key={row.id} row={row} identity={view.identity} copyLabel={view.copyLabel} actions={actions} />)}
+        {group.app ? <AppRow app={group.app} onMount={actions.mountApp} /> : null}
       </ul>
-      <p className="gwt-initial__note">{view.agentsNote}</p>
-      <GroupTitle title={view.environments} hint={view.environmentsHint} />
-      <ol className="gwt-initial__list">
-        {view.environmentRows.map(row => (
-          <li className="gwt-initial__row" key={row.name} data-setup-environment>
-            <span className="gwt-initial__order">{row.order}</span>
-            <span className="gwt-initial__text"><b>{row.name}</b><span>{row.detail}</span></span>
-          </li>
-        ))}
-      </ol>
-      <p className="gwt-initial__note">{view.environmentsNote}</p>
-      <div className="gwt-initial__nav">
-        <button type="button" className="wizard-button" data-setup-back onClick={actions.back}>{view.back}</button>
-        <button type="button" className="wizard-button primary" data-setup-start disabled={!view.canStart} onClick={actions.start}>{view.start}</button>
-      </div>
-    </>
+    </section>
   );
 }
 
 export function InitialSetup({ store, actions }) {
   const view = useStoreSelector(store, selectModel);
-  const titleRef = useRef(null);
-  const mounted = useRef(false);
-  // Moving to the other step moves the reader to its title.
-  useEffect(() => {
-    if (mounted.current) focusElement(titleRef.current);
-    mounted.current = true;
-  }, [view.step]);
   return (
-    <section className="gwt-initial" data-initial-setup data-setup-step={view.step} aria-labelledby="gwt-initial-brand">
+    <section className="gwt-initial" data-initial-setup aria-labelledby="gwt-initial-brand">
       <header className="gwt-initial__brand"><span aria-hidden="true">g</span><h1 id="gwt-initial-brand">{view.brand}</h1></header>
-      <ol className="gwt-initial__steps">
-        {view.steps.map((step, index) => (
-          <li key={step.label} data-state={step.state} aria-current={step.state === "current" ? "step" : undefined}>
-            <span aria-hidden="true">{step.state === "done" ? "✓" : index + 1}</span>{step.label}
-          </li>
-        ))}
-      </ol>
       <div className="gwt-initial__card">
         <p className="gwt-initial__status" role="status">{view.status}</p>
         {view.error ? <p className="gwt-initial__error" role="alert" data-setup-error>{view.error}</p> : null}
-        {view.step === 2 && view.crew
-          ? <Crew view={view.crew} actions={actions} titleRef={titleRef} />
-          : <Connect view={view.connect} actions={actions} titleRef={titleRef} />}
+        <h2>{view.title}</h2>
+        {view.lead ? <p className="gwt-initial__lead">{view.lead}</p> : null}
+        {view.required ? <Checks part="required" group={view.required} view={view} actions={actions} /> : null}
+        {view.folder ? (
+          <section data-setup-part="folder">
+            <GroupTitle title={view.folder.title} hint={view.folder.hint} />
+            <div className="gwt-initial__list"><ProjectsFolder {...actions.folder} place="setup" /></div>
+          </section>
+        ) : null}
+        {view.tools ? <Checks part="tools" group={view.tools} view={view} actions={actions} /> : null}
+        <div className="gwt-initial__go">
+          <p data-setup-about>{view.about}</p>
+          <div className="gwt-initial__nav">
+            {view.reason ? <p id="gwt-initial-reason" data-setup-reason>{view.reason}</p> : null}
+            {view.showAgain ? (
+              <button type="button" className="wizard-button" data-setup-check-again disabled={view.checking} onClick={actions.check}>{view.checking ? view.checkingLabel : view.again}</button>
+            ) : null}
+            <button type="button" className="wizard-button primary" data-setup-start disabled={!view.canStart} aria-describedby={view.reason ? "gwt-initial-reason" : undefined} onClick={actions.start}>{view.start}</button>
+          </div>
+        </div>
       </div>
-      {view.editor ? <AgentEditor view={view.editor} actions={actions} /> : null}
     </section>
   );
 }

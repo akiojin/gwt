@@ -3016,8 +3016,8 @@ They work only from the registered PM session. Read `status` in the reply:
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
-  `settings.machine.set {terminal_shell?, measurement_enabled?,
-  measurement_retention_days?}`, `settings.notifications.set {settings}`,
+  `settings.machine.set {terminal_shell?, projects_folder?,
+  measurement_enabled?, measurement_retention_days?}`, `settings.notifications.set {settings}`,
   `update.download {version}`, `update.apply_when_idle {version}`.
   - The first call changes nothing, puts a card in Decide and returns
     `confirmation_required`. Tell the user what waits there and continue
