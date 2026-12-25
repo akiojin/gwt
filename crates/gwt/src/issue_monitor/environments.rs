@@ -124,10 +124,11 @@ impl IssueMonitorLaunchProfile {
     }
 }
 
-fn is_fast(traits: &crate::agent_names::AgentTraits) -> bool {
+fn is_fast(store: &Store, traits: &crate::agent_names::AgentTraits) -> bool {
     use crate::agent_names::TraitSpeed;
-    traits
+    store
         .speed
+        .or(traits.speed)
         .is_some_and(|speed| speed != TraitSpeed::Normal)
 }
 
@@ -579,7 +580,7 @@ impl IssueMonitorPrefs {
             self.agent_roster.iter().any(|roster| {
                 roster.members.iter().any(|member| {
                     Some(&member.agent_member_id) == candidate.agent_member_id.as_ref()
-                        && is_fast(&self.project_crew.traits(member))
+                        && is_fast(&store, &self.project_crew.traits(member))
                 })
             })
         };
@@ -640,7 +641,7 @@ impl IssueMonitorPrefs {
         work: Option<IssueWorkSettings>,
         usable: impl FnMut(&str) -> bool,
     ) -> Option<IssueMonitorLaunchProfile> {
-        let fast = is_fast(&self.project_crew.traits(member));
+        let fast = is_fast(store, &self.project_crew.traits(member));
         if let Some(tool) = self.agent_environment_tool(store, work.clone(), fast, usable) {
             return Some(self.member_candidate_on_environment(
                 pool,

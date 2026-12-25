@@ -608,7 +608,7 @@ test.describe("Project Hub and routes", () => {
 test.describe("shared header and footer", () => {
   // The header's own entries, and those every page's navigation shares.
   const destinations = ["notifications"];
-  const shared = ["home", "projects", "open", "environments", "agents", "settings", "updates", "pm", "bug"];
+  const shared = ["home", "projects", "open", "environments", "settings", "updates", "pm", "bug"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -688,14 +688,10 @@ test.describe("shared header and footer", () => {
     await expect(page.locator(".app-foot #app-version")).toHaveText("ve2e");
     await expect(page.locator(".app-foot .app-foot__pm")).toHaveText("PM: —");
 
-    // AC-1: agents and environments open their screens and mark the entry.
-    await entry(page, "agents").click();
-    await expect(page.locator(".agents-surface")).toBeVisible();
-    await expect(entry(page, "agents")).toHaveAttribute("aria-current", "page");
+    // AC-1: environments open their screen and mark the entry.
     await entry(page, "environments").click();
     await expect(page.locator(".exec-env")).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
-    await expect(entry(page, "agents")).not.toHaveAttribute("aria-current", "page");
 
     // AC-1: Settings is an entry of the navigation.
     await entry(page, "settings").click();
@@ -739,7 +735,7 @@ test.describe("shared header and footer", () => {
       await page.screenshot({ path: testInfo.outputPath(`shared-frame-${width}.png`) });
       await more.click();
       await expect(more).toHaveAttribute("aria-expanded", "true");
-      for (const id of ["home", "projects", "agents", "environments", "pm"]) {
+      for (const id of ["home", "projects", "environments", "pm"]) {
         await entry(page, id).scrollIntoViewIfNeeded();
         await expect(entry(page, id)).toBeInViewport({ ratio: 1 });
       }
@@ -754,18 +750,6 @@ test.describe("shared header and footer", () => {
     await expect(page.locator("[data-hub-projects]")).toBeVisible();
     await expect(page.locator(".workspace-tools")).toBeHidden();
     await expect(entry(page, "projects")).toHaveAttribute("aria-current", "page");
-    expect(errors).toEqual([]);
-  });
-
-  // Issue #7646 AC-7: the Hub's header leads to the agent ledger, served by
-  // the first open project's page.
-  test("the Hub's Agents opens the agent ledger on an open project", async ({ page }, testInfo) => {
-    const errors = await openRoute(page, testInfo, "/");
-    await expect(entry(page, "agents")).not.toHaveAttribute("aria-disabled", "true");
-    await entry(page, "agents").click();
-    await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}$`));
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
-    await page.screenshot({ path: testInfo.outputPath("hub-agents-ledger.png") });
     expect(errors).toEqual([]);
   });
 
@@ -816,6 +800,31 @@ test.describe("shared header and footer", () => {
     expect(errors).toEqual([]);
   });
 
+  // core/work-slots AC-015: a computer that knew registered agents is told once.
+  test("the first page after the update says once that agents are no longer registered", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const settings = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true,
+      measurement_retention_days: 30, worker_count: 4, lower_when_busy: true, earlier_personalities: [{ name: "Ren", text: "Tests first." }] };
+    const say = (registration_notice: boolean) => page.evaluate(event => (window as any).__gwtHubReply(event), { ...settings, registration_notice });
+    await say(true);
+    const notice = page.getByRole("region", { name: "You no longer register agents" });
+    await expect(notice).toContainText("Up to 4 tasks run at once on this computer.");
+    await expect(notice).toContainText("The names your agents had stay in the history");
+    for (const [width, height] of [[1024, 768], [360, 800]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      const path = testInfo.outputPath(`registration-notice-${width}.png`);
+      await page.screenshot({ path });
+      await testInfo.attach(`registration-notice-${width}`, { path, contentType: "image/png" });
+    }
+    await notice.getByRole("button", { name: "Got it", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
+      sent.message.kind === "update_machine_settings").map((sent: any) => sent.message.registration_notice_read))).toEqual([true]);
+    await say(false);
+    await expect(notice).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("the Hub and the not-found page carry the same header and footer (AC-1, AC-2)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, "/");
     for (const path of ["/", "/p/aaaaaaaaaaaaaaaa"]) {
@@ -828,8 +837,8 @@ test.describe("shared header and footer", () => {
       // with the reason. Home and Projects need none (Issue #7639); the Hub
       // opens Environments itself (Issue #7648 AC-7) and leads to the agent
       // ledger (Issue #7646 AC-7), to Settings and to a project's notifications.
-      const hubScreens = path === "/" ? ["pm", "projects", "environments", "agents", "settings", "notifications"] : ["pm", "projects"];
-      for (const id of ["notifications", "agents", "environments", "settings"].filter(id => !hubScreens.includes(id))) {
+      const hubScreens = path === "/" ? ["pm", "projects", "environments", "settings", "notifications"] : ["pm", "projects"];
+      for (const id of ["notifications", "environments", "settings"].filter(id => !hubScreens.includes(id))) {
         await expect(entry(page, id)).toHaveAttribute("aria-disabled", "true");
       }
       for (const id of hubScreens) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");

@@ -23,7 +23,7 @@ test.describe("Machine settings", () => {
       (window as any).__settingsSent = sent;
       const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30,
-        worker_count: 3, lower_when_busy: true };
+        worker_count: 3, lower_when_busy: true, earlier_personalities: [{ name: "Ren", text: "Writes tests first." }] };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
       const profiles = [
@@ -91,7 +91,9 @@ test.describe("Machine settings", () => {
           if (action === "document") document = '{"kind":"gwt_developer_capture","count":1}\n{"source":"sent","name":"status","bytes":42}\n';
           return { kind: "developer_mode", request_id, status: structuredClone(developer), document };
         },
-        frontend_ready: () => workspace,
+        frontend_ready: () => [workspace, { kind: "pm_status", project_key: location.pathname.split("/").filter(Boolean).at(-1),
+          available: true, paused: false, auto_start: true, loop_interval_secs: 60, configured_agent_id: "claude", configured_model: "next-model",
+          running_agent_id: "claude", running_model: "current-model", is_running: true, agent_options: [{ id: "claude", name: "Claude Code" }] }],
         get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
           agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } }),
         update_system_settings: () => ({ kind: "system_settings_error", message: "The settings file is read-only." }),
@@ -146,7 +148,9 @@ test.describe("Machine settings", () => {
           const message = JSON.parse(raw);
           sent.push(message);
           const answer = answers[message.kind]?.(message);
-          if (answer) setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(answer) })), 0);
+          for (const part of answer ? [answer].flat() : []) {
+            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(part) })), 0);
+          }
         }
         close() { this.readyState = FixtureWebSocket.CLOSED; this.dispatchEvent(new CloseEvent("close")); }
       }
@@ -165,11 +169,12 @@ test.describe("Machine settings", () => {
     const settings = page.locator(".settings-root");
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      for (const tab of ["general", "work", "environment", "board", "metrics", "system", "issues", "team"]) {
+      for (const tab of ["general", "pm", "work", "environment", "board", "metrics", "system", "issues", "team"]) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
@@ -311,7 +316,7 @@ test.describe("Machine settings", () => {
     await expect(panel.getByText("Posts are kept on this computer.", { exact: true })).toBeVisible();
   });
 
-  test("this project chooses its environments and shows the agents it shares", async ({ page }) => {
+  test("this project chooses its environments", async ({ page }) => {
     await page.locator('[data-settings-tab="issues"]').click();
     const panel = page.locator('[data-settings-panel="issues"]');
     await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
@@ -319,11 +324,6 @@ test.describe("Machine settings", () => {
     await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeEnabled();
     expect(await sent(page, "set_project_execution_environments")).toEqual([
       { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] }]);
-    const agents = panel.locator(".project-agents");
-    await expect(agents.locator("[data-project-agent]")).toHaveCount(2);
-    await expect(agents).toContainText("a change on the Agents page applies to every project");
-    await expect(agents.getByRole("button")).toHaveText(["Open Agents"]);
-    expect(await sent(page, "change_project_crew")).toEqual([]);
   });
 
   test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {

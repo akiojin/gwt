@@ -40,13 +40,10 @@ test.describe("Accounts", () => {
     const nav = page.getByRole("navigation", { name: "Tool sections" });
     const current = async (label: string) => {
       await expect(nav).toHaveCount(1);
-      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools", "Agents", "Hooks"]);
+      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools", "Hooks"]);
       await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
     };
     await current("Accounts");
-    await nav.getByText("Agents").click();
-    await current("Agents");
-    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await nav.getByText("Tools", { exact: true }).click();
     await current("Tools");
     await expect(surface(page).getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();

@@ -639,7 +639,7 @@ impl AppRuntime {
         match pm_registry::pending_pm_review(&prefs_path) {
             Ok(None) => {}
             Ok(Some(review)) => {
-                tracing::warn!(path = %prefs_path.display(), reason = %review.reason, "PM registration needs review in Agents");
+                tracing::warn!(path = %prefs_path.display(), reason = %review.reason, "PM registration needs review in Settings, under PM");
                 Self::record_pm_start_block(
                     &project_root,
                     pm_registry::PmStartBlockKind::RegistrationReview,
@@ -685,12 +685,12 @@ impl AppRuntime {
             match ownership {
                 Ok(saved) => saved,
                 Err(error) => {
-                    tracing::warn!(%error, "PM registration needs repair in Agents");
+                    tracing::warn!(%error, "PM registration needs repair in Settings, under PM");
                     self.sync_pm_session_cache(&project_root, None);
                     Self::record_pm_start_block(
                         &project_root,
                         pm_registry::PmStartBlockKind::RegistrationReview,
-                        format!("{error} Use Repair PM registration in Agents."),
+                        format!("{error} Use Repair PM registration in Settings, under PM."),
                     );
                     return Vec::new();
                 }
@@ -1598,7 +1598,7 @@ impl AppRuntime {
         }
         if let Err(reason) = self.project_execution_admission(context, &["pm".into()]) {
             return refuse(&format!(
-                "{reason} Check project execution in Agents before retrying."
+                "{reason} Check that the project is started before retrying."
             ));
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
@@ -1619,7 +1619,9 @@ impl AppRuntime {
                 }
             }
             Ok(Some(_)) => {
-                return refuse("Use Repair PM registration in Agents before restarting.")
+                return refuse(
+                    "Use Repair PM registration in Settings, under PM, before restarting.",
+                )
             }
             Err(error) => {
                 return refuse(&format!(
@@ -1639,7 +1641,7 @@ impl AppRuntime {
                     )
                 })
             {
-                return refuse(&format!("Cannot clear PM registration: {error} Check Repair PM registration in Agents before retrying."));
+                return refuse(&format!("Cannot clear PM registration: {error} Use Repair PM registration in Settings, under PM, before retrying."));
             }
             self.sync_pm_session_cache(&project_root, None);
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {

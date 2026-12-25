@@ -503,8 +503,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     knowledgeBridgeStateMap: knowledge.knowledgeBridgeStateMap,
     resyncKnowledge: knowledge.resyncKnowledge,
     landedMetric: { clear() {}, request() {} }, worksHost: null,
-    clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
-    tuningController: { disconnectTuning() {} },
+    clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
     handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     finishedWork: { disconnected() {} },
@@ -519,13 +518,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   });
   context.connectionOverlay.setConnected = () => {};
   context.document.getElementById = () => null;
-  vm.runInContext(functionSource("failAgentEnvironmentPriority"), context);
-  vm.runInContext(functionSource("setAgentEnvironmentPriority"), context);
   vm.runInContext(functionSource("setConnectionState"), context);
   context.connectSocket();
   sockets[1].open();
-  context.setAgentEnvironmentPriority("m-1", ["codex"]);
-  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, "m-1");
   knowledge.requestKnowledgeBridge("knowledge", "issue");
   const oldRead = sockets[1].sent.find(message => message.kind === "load_knowledge_bridge");
   const foreign = knowledge.ensureKnowledgeBridgeState("foreign", "issue");
@@ -535,8 +530,6 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   knowledge.requestKnowledgeBridge("closing", "issue");
   const closingRead = context.pendingMessages.find(entry => entry.message.id === "closing").message;
   sockets[1].close();
-  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, null);
-  assert.equal(executionEnvironmentsModel.read().agentPriorityError.memberId, "m-1");
   knowledge.requestKnowledgeBridge("offline", "issue");
   const queuedRead = context.pendingMessages.find(entry => entry.message.id === "offline").message;
   t.mock.timers.tick(5000);

@@ -346,13 +346,9 @@ export async function openLiveDedicatedPm(page: Page, name: string): Promise<str
   }
   expect(errors).toEqual([]);
   await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
-  const surface = page.locator(".agents-surface");
-  const pm = surface.locator(".roster-fixed-pm .roster-row");
+  await page.locator('.project-screens [data-surface="agents"]').click();
+  const pm = page.locator(".agents-surface .roster-fixed-pm .roster-row");
   await expect(pm).toHaveCount(1);
-  await pm.click();
-  await expect(surface.locator('[data-action="select-pm"]')).toHaveCount(0);
-  await expect(surface.locator('[data-member-tuning-field="reasoning"]')).toHaveCount(0);
-  await expect(surface.locator("[data-pm-badge]")).toBeVisible();
   return (await pm.getAttribute("data-member-id"))!;
 }
 

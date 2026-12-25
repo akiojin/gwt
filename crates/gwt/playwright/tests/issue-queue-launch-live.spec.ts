@@ -2201,7 +2201,7 @@ request.catch(() => {});
       const restoredPlans = await openMemberPlans(target.agent_member_id);
       await expect(restoredPlans.locator(`.roster-plan[data-issue-number="${fixture.issueNumber}"] .roster-plan-reason`))
         .toHaveText("Assigned by you");
-      await expect(current.getByRole("region", { name: "Main pane", exact: true }).locator(".roster-detail h3"))
+      await expect(current.getByRole("region", { name: "Main pane", exact: true }).locator('.roster-row[aria-selected="true"] h3'))
         .toHaveText(target.name);
       expect(await fixture.launches(), "disabled Issues stays idle across restart").toEqual([]);
       await info.attach(`agent-schedule-ui-restored-${theme}`, { body: await current.screenshot(), contentType: "image/png" });
@@ -2239,7 +2239,6 @@ request.catch(() => {});
           .toMatchObject({ session_id: sessionId, issue_number: fixture.issueNumber });
         await openMemberPlans(memberId);
         const main = current.getByRole("region", { name: "Main pane", exact: true });
-        await expect(main.locator(".roster-capacity-note")).toContainText("Busy 1 / Team");
         await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("Working");
         await openWorks(current);
         await expect(main).toHaveAttribute("data-surface", "works");

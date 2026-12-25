@@ -451,21 +451,19 @@ pub(crate) fn apply_reasoning(
 /// candidate's value.
 pub(crate) fn apply_agent_speed(
     profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
-    traits: &crate::agent_names::AgentTraits,
+    speed: crate::agent_names::TraitSpeed,
 ) {
     use crate::agent_names::TraitSpeed;
     let tool = gwt_agent::resolve_agent_id(&profile.agent_id);
     let tool = tool
         .as_ref()
         .map_or(profile.agent_id.as_str(), gwt_agent::AgentId::command);
-    if let Some(speed) = traits.speed {
-        profile.codex_speed = match (tool, speed) {
-            ("codex", TraitSpeed::Fast) => gwt_agent::CodexSpeed::Fast,
-            ("codex", TraitSpeed::Fastest) => gwt_agent::CodexSpeed::Ultrafast,
-            _ => gwt_agent::CodexSpeed::Off,
-        };
-        profile.fast_mode = tool == "claude" && speed != TraitSpeed::Normal;
-    }
+    profile.codex_speed = match (tool, speed) {
+        ("codex", TraitSpeed::Fast) => gwt_agent::CodexSpeed::Fast,
+        ("codex", TraitSpeed::Fastest) => gwt_agent::CodexSpeed::Ultrafast,
+        _ => gwt_agent::CodexSpeed::Off,
+    };
+    profile.fast_mode = tool == "claude" && speed != TraitSpeed::Normal;
 }
 
 pub(super) const EXECUTION_MODE_OPTIONS: [ExecutionModeOption; 3] = [
@@ -1412,7 +1410,7 @@ mod tests {
     // the tool's own, rounded down when the tool has no such step.
     #[test]
     fn agent_traits_map_to_the_tool_level_rounding_down() {
-        use crate::agent_names::{AgentTraits, TraitReasoningLevel as Level, TraitSpeed as Speed};
+        use crate::agent_names::{TraitReasoningLevel as Level, TraitSpeed as Speed};
         let reasoning = |agent: &str, model: Option<&str>, level: Level| {
             let mut profile = traits_candidate(agent, model);
             apply_reasoning(&mut profile, level);
@@ -1463,13 +1461,7 @@ mod tests {
             let mut profile = traits_candidate(agent, None);
             profile.fast_mode = true;
             profile.codex_speed = gwt_agent::CodexSpeed::Fast;
-            apply_agent_speed(
-                &mut profile,
-                &AgentTraits {
-                    speed: Some(speed),
-                    ..AgentTraits::default()
-                },
-            );
+            apply_agent_speed(&mut profile, speed);
             (profile.fast_mode, profile.codex_speed)
         };
         use gwt_agent::CodexSpeed::{Fast, Off, Ultrafast};
@@ -1484,18 +1476,6 @@ mod tests {
             "Claude Code has one fast step, so the fastest rounds down to it"
         );
         assert_eq!(speed("grok", Speed::Fastest), (false, Off));
-
-        let mut untouched = traits_candidate("codex", Some("unlisted-model"));
-        untouched.codex_speed = Fast;
-        let before = untouched.clone();
-        apply_agent_speed(
-            &mut untouched,
-            &AgentTraits {
-                personality: Some("Verify first.".into()),
-                ..AgentTraits::default()
-            },
-        );
-        assert_eq!(untouched, before, "an unset speed changes nothing");
     }
 
     #[test]

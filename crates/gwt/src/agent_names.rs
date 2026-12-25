@@ -174,7 +174,7 @@ pub enum TraitReasoningLevel {
 }
 
 /// Tool-independent speed of an agent (item 48).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraitSpeed {
     Normal,
@@ -245,26 +245,27 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed speed. The
+/// Start a candidate with the speed of this computer (work-slots FR-016), or,
+/// where none was chosen, with the one saved for its registered agent. The
 /// reasoning belongs to the Issue (Issue #9052).
 ///
 /// Call it before the execution environment's runtime options and before any
-/// value chosen for one launch, which wins over the traits (item 189). A
-/// candidate that names no registered agent is left as it is.
-pub(crate) fn apply_member_speed(
+/// value chosen for one launch, which wins (item 189).
+pub(crate) fn apply_speed(
     prefs: &crate::IssueMonitorPrefs,
+    store: Option<&crate::execution_environments::Store>,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
-    let traits = profile
-        .agent_member_id
-        .as_deref()
-        .and_then(|member_id| member_traits(prefs, member_id));
-    if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_speed(profile, &traits);
+    let speed = store.and_then(|store| store.speed).or_else(|| {
+        let member_id = profile.agent_member_id.as_deref()?;
+        member_traits(prefs, member_id)?.speed
+    });
+    if let Some(speed) = speed {
+        crate::launch_wizard::apply_agent_speed(profile, speed);
     }
 }
 
-/// What to say when an agent that is set to work fast starts at the standard
+/// What to say when work that is set to be fast starts at the standard
 /// speed (Issue #9052, launch-resolver FR-023).
 pub fn standard_speed_reason(
     project_root: &Path,
@@ -274,17 +275,19 @@ pub fn standard_speed_reason(
     if config.fast_mode || config.codex_speed != gwt_agent::CodexSpeed::Off {
         return None;
     }
-    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
-    let speed = member_traits(&prefs, member_id)?.speed?;
+    let store = crate::execution_environments::load().unwrap_or_default();
+    let speed = store.speed.or_else(|| {
+        let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+        let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+        member_traits(&prefs, member_id)?.speed
+    })?;
     if speed == TraitSpeed::Normal {
         return None;
     }
-    let allowed = crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
     let reason = crate::execution_environments::paid_speed(
         config.agent_id.command(),
         config.model.as_deref(),
-        allowed,
+        store.paid_speed_allowed,
     )
     .map_or_else(
         || format!("{} has no faster speed", config.agent_id.display_name()),

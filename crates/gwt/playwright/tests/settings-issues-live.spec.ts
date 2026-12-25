@@ -1,5 +1,5 @@
 /** Issue #5322 / SPEC #3200: persisted Settings scopes against two real projects. */
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -398,20 +398,6 @@ test.describe("Issue #5322 Settings", () => {
         expect(finalB.enabled).toBe(false);
         expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
         for (const section of ["issues", "general"]) await screenshot(page, section, info);
-        // The retained roster operation remains available outside Project settings.
-        await chooseInNavigation(page, '[data-destination=agents]');
-        const roster = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
-          .findLast(({ payload }: any) => payload.kind === "agent_roster")?.payload.roster);
-        await expect.poll(async () => (await roster())?.revision).not.toBeUndefined();
-        const beforeRegistration = await roster();
-        const memberName = `T26 ${themeFor(info)}`;
-        await page.getByLabel("Name for new member", { exact: true }).fill(memberName);
-        await page.locator('.roster-capacity [data-action="add"]').click();
-        await expect.poll(async () => (await roster()).members.find((member: any) => member.name === memberName)?.agent_member_id).toBeTruthy();
-        expect((await roster()).members).toHaveLength(beforeRegistration.members.length + 1);
-        expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
-        expect(workspaceFrames.filter(({ direction, frame }: any) => direction === "sent"
-          && frame.kind === "set_issue_monitor_max_active_agents")).toEqual([]);
         expect(errors).toEqual([]);
       } finally {
         await info.attach(`settings-focus-${themeFor(info)}`, { body: JSON.stringify(await page.evaluate(() => ({

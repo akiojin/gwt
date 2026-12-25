@@ -1,6 +1,6 @@
 // Issue #5321: checkout assets, fresh HOME, real Chromium.
 // Fixtures: [--suites queue,preview,kanban,rail] [--before] [Playwright arguments]
-// Backend: --live --suites <candidates|tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
+// Backend: --live --suites <tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
 // Both modes accept --skip-build after the checkout binaries are freshly built.
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
@@ -15,7 +15,6 @@ const args = process.argv.slice(2);
 const before = args.includes("--before");
 const live = args.includes("--live");
 const suiteFiles = live ? {
-  candidates: "issue-monitor-candidate-pool-live.spec.ts",
   tiers: "issue-monitor-auto-tiers-live.spec.ts", capacity: "issue-monitor-capacity-live.spec.ts",
 } : { queue: "issue-queue-kanban.spec.ts", preview: "issue-preview.spec.ts", kanban: "kanban.spec.ts", rail: "surface-rail.spec.ts" };
 const playwrightArgs = [];
@@ -170,7 +169,7 @@ if (process.argv[2] === "--gh") {
 
 try {
   if (live && !playwrightArgs.some(value => value === "--project" || value.startsWith("--project="))) throw new Error("Live themes use separate fresh projects: add --project=chromium-dark or --project=chromium-light");
-  if (live && suites.length !== 1) throw new Error("Run each live suite in its own fresh project: --live --suites candidates|labels|tiers|capacity");
+  if (live && suites.length !== 1) throw new Error("Run each live suite in its own fresh project: --live --suites tiers|capacity");
   if (live && before) throw new Error("--before captures the queue fixture; it cannot be combined with --live");
   if (!suites.length || suites.some(suite => !suiteFiles[suite])) throw new Error(`Use --suites ${Object.keys(suiteFiles).join(",")}`);
   if (process.platform === "win32") throw new Error("This browser-check runner requires POSIX executables");

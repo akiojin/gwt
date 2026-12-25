@@ -3142,9 +3142,7 @@ fn reserve_new_pm_member_inner(
             .or_default()
             .member_id = Some(member.agent_member_id.clone());
         if !member.pm_eligible {
-            return Err(invalid(
-                "Configured PM must be PM-eligible; choose another PM in Agents",
-            ));
+            return Err(invalid("Configured PM must be PM-eligible"));
         }
         // A pre-cutover conversation may still own this project's PM slot.
         // Apply the same live-owner fence and cleanup to its original ID
@@ -8819,13 +8817,13 @@ mod tests {
                 .unwrap();
         let mut candidate = member_profile(&prefs, &birch).unwrap();
         assert_eq!(candidate.agent_id, "codex");
-        crate::agent_names::apply_member_speed(&prefs, &mut candidate);
+        crate::agent_names::apply_speed(&prefs, None, &mut candidate);
         assert_eq!(candidate.codex_speed, gwt_agent::CodexSpeed::Fast);
         let mut unregistered = candidate.clone();
         unregistered.agent_member_id = None;
         unregistered.codex_speed = Default::default();
         let before = unregistered.clone();
-        crate::agent_names::apply_member_speed(&prefs, &mut unregistered);
+        crate::agent_names::apply_speed(&prefs, None, &mut unregistered);
         assert_eq!(unregistered, before, "only a registered agent has traits");
 
         let stale = crate::agent_names::mutate_project_roster(
