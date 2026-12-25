@@ -1676,6 +1676,9 @@ test("T-7b.2b.2: Running tier uses exact live window and clears stale explanatio
   await expect(detail.getByText("Description for #5", {exact:true})).toBeVisible();
   await detail.locator('[data-action="close-issue-preview"]').click();
   await page.mouse.move(1590, 1090);
+  await expect(select, "closing the detail returns to its row").toBeFocused();
+  await expect(popup, "the returned focus opens no explanation over the list").toBeHidden();
+  await select.blur();
   await select.focus();
   await expect(popup).toContainText("Acknowledged launch tier 0 (zero-based tiers)");
   await expect(select).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
