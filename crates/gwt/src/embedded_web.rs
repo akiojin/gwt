@@ -112,7 +112,7 @@ root_js_modules! {
     "operator-shell.js" => "initOperatorShell",
     "focus-trap.js" => "createFocusTrap",
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
-    "index-settings-panel.js" => "renderIndexSettingsPanel",
+    "index-settings-panel.js" => "indexSettingsProps",
     "project-hooks.js" => "createProjectHooks",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
@@ -138,10 +138,6 @@ root_js_modules! {
     // SPEC-1939 Phase 24 — per-window terminal output batching before xterm
     // write.
     "terminal-output-buffer.js" => "createTerminalOutputBatcher",
-    // Issue #2698 PR 1 (B7) — interaction-guard primitive that defers
-    // destructive settings re-renders while the user has a native <select>
-    // dropdown open.
-    "interaction-guard.js" => "createInteractionGuard",
     // Issue #2704 — terminal-focus guard that lets
     // `scheduleTerminalFocusActivation` skip its xterm `terminal.focus()`
     // step while a modal is open or a text input owns focus.
@@ -149,8 +145,6 @@ root_js_modules! {
     // Issue #2698 follow-up — browser-side metadata trace profiler.
     "ui-trace-profiler.js" => "createUiTraceProfiler",
     "ui-trace-wiring.js" => "createUiTraceWiring",
-    // SPEC-1921 T231 — Settings.Custom Agents env editor.
-    "custom-agent-env-editor.js" => "renderCustomAgentEnvEditor",
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
     "bug-report.js" => "createBugReport",

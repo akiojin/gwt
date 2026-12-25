@@ -1,418 +1,597 @@
-import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
-// SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
-// Owns the Settings window body (the tabs of SPEC settings-and-profiles
-// FR-024), the customAgentsModel /
-// agentBackendsModel / systemSettingsModel stores, the
-// add-from-preset flow, the autostart appliers, and the
-// systemSettingsInteractionGuard that defers destructive System panel
-// re-renders while a native <select> dropdown is open. Pure movement from
-// app.js: behavior, DOM output, and WS protocol are unchanged; the moved
-// code keeps its original app.js indentation.
+// The Settings window: what it knows, what it asks the backend and which
+// section is open. The window itself is React (web-react SettingsWindow.jsx).
 //
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
-// - createNode(tag, className, textContent): shared DOM helper owned by
-//   app.js (also used by Board / wizard surfaces).
 // - focusWindowLocally(windowId): local z-order focus bookkeeping.
 // - activeProjectTab(): active project tab accessor.
-// - focusOrSpawnPreset(preset): focus-or-spawn a preset window (used by the
-//   document-level "settings:open" dispatch).
-// - renderUsagePanel(panel): Usage & Limits panel renderer. Instance
-//   function created by createProviderUsageSurface in app.js (its usage
-//   snapshot state lives there), so it must be injected rather than
-//   imported as a sibling module.
+// - focusOrSpawnPreset(preset): focus or open a preset window.
+// - renderUsagePanel(host): the Usage & Limits section.
 // - mountEnvironmentSets(windowData, host): the environment variable sets of
-//   the Profile surface, mounted when their tab opens for the first time.
+//   the Profile surface, mounted when their section opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
-//   when their tab opens for the first time. Returns the mounted island.
+//   when their section opens for the first time. Returns the mounted island.
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
-// - getIndexStatus: per-project shared index status snapshot owned by the
-//   Project Index surface instance created in app.js (E3).
-import { createInteractionGuard } from "./interaction-guard.js";
-import { renderIndexSettingsPanel } from "./index-settings-panel.js";
-import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
+import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
+import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
-function renderUpdateSettingsStatus(panel, status, send) {
-  const document = panel.ownerDocument;
-  panel.replaceChildren();
-  const values = document.createElement("p");
-  values.className = "settings-help";
-  const configured = status.auto_apply_updates;
-  values.textContent = `Saved: ${configured == null ? "Default (Off)" : configured ? "On" : "Off"} · Effective: ${status.auto_apply_updates_effective ? "On" : "Off"}`;
-  panel.appendChild(values);
-  // Issue #7248 AC-2: the last settled apply (outcome, target, expected /
-  // observed version, time) and this session's last apply error, whatever the
-  // update CTA status was when it arrived.
-  renderApplyOutcome();
-  const drain = status.update_drain;
-  const pending = document.createElement("p");
-  pending.className = "settings-help";
-  pending.textContent = drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}` : "No update pending";
-  panel.appendChild(pending);
-  if (!drain) return;
-  const list = document.createElement("ul");
-  list.className = "settings-help";
-  list.setAttribute("aria-label", "Update blockers");
-  for (const blocker of drain.blocking || []) {
-    const item = document.createElement("li");
-    switch (blocker.kind) {
-      case "active_pane": item.textContent = `Agent: ${blocker.label} (${blocker.state})`; break;
-      case "pending_acquire_claim": item.textContent = `Pending claim: #${blocker.issue_number}`; break;
-      case "active_execution": item.textContent = `Active execution: ${blocker.worktree}`; break;
-      case "held_verification_lease": item.textContent = `Verification: ${blocker.lease_id}`; break;
-      default: item.textContent = blocker.kind || "Waiting for work to finish";
-    }
-    list.appendChild(item);
+const SETUP_STEPS = SETUP_REVIEW_STEPS.map(({ step, label }) => ({ step, label, href: firstRunSetupUrlPath(step) }));
+// Links of earlier versions to a section that is part of another one now.
+const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
+
+// Empty input = automatic (null). A non-integer or value below 1 is
+// invalid (undefined) and is rejected before anything is sent.
+function parseOptionalPositiveInteger(raw) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return null;
+  const value = Number(text);
+  return Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+// SPEC #1921 Phase 86 (#3813): the backend echoes the complete agent resource
+// policy on every system_settings / system_settings_updated event; it is
+// authoritative over any optimistic local edit.
+function normalizeAgentResource(snapshot, previous) {
+  if (!snapshot || typeof snapshot !== "object") return previous;
+  return {
+    enabled: snapshot.enabled !== false,
+    preset: typeof snapshot.preset === "string" && snapshot.preset ? snapshot.preset : "automatic",
+    priority: typeof snapshot.priority === "string" && snapshot.priority ? snapshot.priority : "below-normal",
+    cpuLimitPercent: Number.isInteger(snapshot.cpu_limit_percent) ? snapshot.cpu_limit_percent : null,
+    buildJobs: Number.isInteger(snapshot.build_jobs) ? snapshot.build_jobs : null,
+  };
+}
+
+const agentResourceWire = resource => ({
+  enabled: resource.enabled !== false,
+  preset: resource.preset || "automatic",
+  priority: resource.priority || "below-normal",
+  cpu_limit_percent: Number.isInteger(resource.cpuLimitPercent) ? resource.cpuLimitPercent : null,
+  build_jobs: Number.isInteger(resource.buildJobs) ? resource.buildJobs : null,
+});
+
+const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
+
+export function createSettingsSurface({
+  onOpenTools = () => {},
+  send,
+  focusWindowLocally,
+  activeProjectTab,
+  focusOrSpawnPreset,
+  renderUsagePanel,
+  mountPmSettings,
+  mountProjectsFolder,
+  projectHooks = null,
+  renderProjectEnvironments,
+  mountEnvironmentSets,
+  mountNotificationSettings,
+  mountMessageStorage,
+  getThemeManager = null,
+  projectEnvironmentSetsModel = createUiStateStore({}),
+  // Issue #7728: the PM half of the project stop/start state.
+  projectAutonomyPmModel = createUiStateStore({ paused: null }),
+  createProjectAutonomyControl = null,
+  phoneConnection = null,
+  mountGithubApps,
+  mountGithubIdentity,
+  // SPEC developer-mode: the detailed records, under Measurement.
+  developerMode = null,
+  teamSettings = null,
+  ownComputers = null,
+  scheduleFrame,
+}) {
+  // Secrets in the environment of an agent are taken out by the backend before
+  // they reach this page (see redact_secrets_in_agent).
+  const customAgentsModel = createUiStateStore({
+    catalog: { agents: [], loading: false, loaded: false },
+    statusMessage: "",
+    statusKind: "",
+  }, { scheduleFrame });
+  const customAgentEditorModel = createUiStateStore({ id: null });
+  // SPEC-1921 FR-099: the saved backends of each built-in agent. What came of
+  // a change is said in the status of Custom Agents.
+  const agentBackendsModel = createUiStateStore({ backends: { claudeCode: [], codex: [] }, loadingAgent: null }, { scheduleFrame });
+  // SPEC-1933 US-4. `language` is the raw stored value (auto/en/ja).
+  const systemSettingsModel = createUiStateStore({
+    language: "auto",
+    codexTrustManagedHooks: true,
+    // SPEC #1921 Phase 86 (#3813). A number that is null is automatic (derived
+    // from max active agents / cores).
+    agentResource: { enabled: true, preset: "automatic", priority: "below-normal", cpuLimitPercent: null, buildJobs: null },
+    // Where the Board is saved to be kept: "local", or a retired "slack" / "teams".
+    boardProvider: "local",
+    loaded: false,
+    statusMessage: "",
+    statusKind: "",
+    autostartEnabled: false,
+    autostartPreviousEnabled: false,
+    autostartMechanism: "",
+    autostartInstallPath: "",
+    autostartLoaded: false,
+    autostartPending: false,
+    autostartChecking: false,
+    autostartStatusMessage: "",
+    autostartStatusKind: "",
+  }, { scheduleFrame });
+  // SPEC settings-and-profiles FR-027, FR-028 and FR-030. `draft` is what was
+  // chosen and not answered yet.
+  const machineSettingsModel = createUiStateStore({
+    loaded: false,
+    settingsDirectory: "",
+    terminalShell: null,
+    terminalShells: [],
+    measurementEnabled: true,
+    measurementRetentionDays: 30,
+    workerCount: null,
+    lowerWhenBusy: true,
+    speed: "",
+    paidSpeedAllowed: false,
+    earlierPersonalities: [],
+    draft: {},
+  }, { scheduleFrame });
+  // FR-032: the state of what gwt uses. Checking runs commands and asks
+  // GitHub, so it happens when General is first shown and on request.
+  const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
+  const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
+  const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
+  const updateCheckModel = createUiStateStore({ label: "" });
+  const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
+  const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
+  const stores = {
+    system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
+    update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
+    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
+  };
+  // The open windows, by the element that holds them.
+  const windows = new Map();
+  // What `settings:open` asked for before its window was there.
+  const pendingSections = new Map();
+
+  const inOpenProject = root => Boolean(root) && activeProjectTab()?.project_root === root;
+  // Project WebSockets own mutation authority. A window's edit is never sent
+  // through the connection of another project.
+  const projectSend = root => message => (inOpenProject(root) ? send(message) : "unavailable");
+
+  function openWindows() {
+    for (const body of [...windows.keys()]) if (!body.isConnected) disposeSettingsBody(body);
+    return windows;
   }
-  if (!list.children.length) pending.textContent += " · waiting for quiet observations";
-  panel.appendChild(list);
 
-  function renderApplyOutcome() {
-    const result = status.last_apply_result;
-    const line = document.createElement("p");
-    line.className = "settings-help";
-    line.dataset.updateLastApplyResult = "true";
-    if (!result) {
-      line.textContent = "Last update: none recorded";
-    } else if (result.outcome === "failure") {
-      line.setAttribute("role", "alert");
-      line.textContent = `Last update: Failed · v${result.from_version} → v${result.to_version} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
-        + (result.message ? ` · ${result.message}` : "");
-    } else {
-      line.textContent = `Last update: Succeeded · v${result.from_version} → v${result.to_version} · observed v${result.observed_version} · ${result.recorded_at}`;
-    }
-    panel.appendChild(line);
-    const error = status.last_apply_error;
-    if (error) {
-      const errorLine = document.createElement("p");
-      errorLine.className = "settings-help";
-      errorLine.dataset.updateLastApplyError = "true";
-      errorLine.setAttribute("role", "alert");
-      errorLine.textContent = `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`;
-      panel.appendChild(errorLine);
-    }
-    if (!error && result?.outcome !== "failure") return;
-    const openLog = document.createElement("button");
-    openLog.type = "button";
-    openLog.className = "wizard-button is-compact";
-    openLog.dataset.updateOpenLog = "true";
-    openLog.textContent = "Open update log";
-    openLog.addEventListener("click", () => {
-      const message = { kind: "open_update_log" };
-      if (error?.log_path) message.log_path = error.log_path;
-      send?.(message);
-    });
-    panel.appendChild(openLog);
+  // --- the settings of this computer ---
+
+  const patchSystem = patch => systemSettingsModel.update(state => ({ ...state, ...patch }));
+  const setSystemStatus = (statusMessage, statusKind) => patchSystem({ statusMessage, statusKind });
+  function saveSystem(patch, message) {
+    patchSystem({ ...patch, statusMessage: "Saving…", statusKind: "info" });
+    send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", ...message });
   }
-}
+  function setAgentResource(patch) {
+    const agentResource = { ...systemSettingsModel.read().agentResource, ...patch };
+    saveSystem({ agentResource }, { agent_resource: agentResourceWire(agentResource) });
+  }
+  function setAgentNumber(name, text, most, problem) {
+    const value = parseOptionalPositiveInteger(text);
+    if (value === undefined || value > most) setSystemStatus(problem, "error");
+    else setAgentResource({ [name]: value });
+  }
 
-// SPEC settings-and-profiles FR-024: the tabs of Settings, in this order. The
-// first group is the redesigned machine settings; the others stay reachable
-// here until their own screens replace them.
-const MACHINE_SETTINGS_TABS = [
-  ["general", "General"],
-  ["pm", "PM"],
-  ["work", "Work"],
-  ["environment", "Environment variables"],
-  ["board", "Notifications & messages"],
-  ["metrics", "Measurement"],
-  ["system", "System"],
-];
-const TOOL_SETTINGS_TABS = [
-  // Built-in backend profiles stay apart from External CLI agents (FR-099).
-  ["custom-agents", "Custom Agents"],
-  ["agent-backends", "Agent Backends"],
-  ["usage", "Usage & Limits"],
-];
-const PROJECT_SETTINGS_TABS = [
-  ["issues", "This project"],
-  ["team", "Team"],
-];
-
-// What limits this project now: its agents, or the limit of this computer.
-function projectCapacityNote(status) {
-  const limit = status?.max_active_agents, agents = status?.agent_roster_capacity;
-  if (!Number.isInteger(limit)) return "Not known yet.";
-  const things = count => `${count} thing${count === 1 ? "" : "s"}`;
-  if (!Number.isInteger(agents)) return `Up to ${things(limit)}, the limit of this computer.`;
-  return `Up to ${things(Math.min(limit, agents))}: the lower of ${agents} agent${agents === 1 ? "" : "s"} and this computer's limit of ${limit}.`;
-}
-
-// How long measurements can be kept, in days. Any other saved value stays
-// offered until another one is chosen.
-const RETENTION_CHOICES = [
-  [7, "7 days"],
-  [30, "30 days"],
-  [90, "90 days"],
-  [365, "1 year"],
-];
-
-function retentionLabel(days) {
-  if (days === 0) return "Keep everything";
-  return RETENTION_CHOICES.find(([value]) => value === days)?.[1] || `${days} day${days === 1 ? "" : "s"}`;
-}
-
-// While a busy computer gets fewer tasks than the setting allows, how many and
-// why (core/work-slots FR-005).
-function tasksAtOnceNote({ workerCount, lowerWhenBusy }, capacity) {
-  if (!lowerWhenBusy || !capacity?.measurement_complete || !Number.isInteger(workerCount)) return "";
-  const elsewhere = Math.max(0, (capacity.other_live_agents || 0) - (capacity.other_pm_agents || 0));
-  const now = (capacity.recommended_worker_limit || 0) + elsewhere + (capacity.own_untracked_workers || 0);
-  if (now >= workerCount) return "";
-  const short = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
-    .map(name => ({ cpu: "CPU", ram: "memory", disk: "disk space" })[name] || name);
-  return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
-}
-
-const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
-
-// What one check of first-run-setup FR-015 found, and the command that fixes a
-// GitHub sign-in. A check that could not run never reads as something missing.
-function setupCheckText(check) {
-  if (!check) return { text: "Not checked yet." };
-  const unknown = {
-    offline: "Could not check: this computer is offline.",
-    timed_out: "Could not check: it took too long.",
-  }[check.reason] || "Could not check.";
-  const signIn = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
-  if (check.id === "github") {
-    if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
-    if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "not_signed_in") return { text: "Not signed in. Run this in a terminal, then check again.", command: signIn, attention: true };
-    if (check.reason === "permission_needed") {
+  // What the backend last said is saved. A refused save goes back to it, so
+  // the screen never keeps showing a choice that is not in effect.
+  let savedSystemSettings = {};
+  function applySystemSettingsEvent(event) {
+    systemSettingsModel.update(state => {
+      if (event.kind === "system_settings_error") {
+        return { ...state, ...savedSystemSettings,
+          statusMessage: event.message || "Failed to update system settings.", statusKind: "error" };
+      }
+      const updated = event.kind === "system_settings_updated";
+      const clearStatus = !state.statusMessage || state.statusKind === "info";
       return {
-        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}. Run this in a terminal, then check again.`,
-        command: "gh auth refresh --hostname github.com --scopes workflow", attention: true,
+        ...state,
+        language: event.language || (updated ? state.language : "auto"),
+        codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
+        boardProvider: event.board_provider || state.boardProvider || "local",
+        agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
+        loaded: state.loaded || !updated,
+        statusMessage: updated ? "Saved system settings." : clearStatus ? "" : state.statusMessage,
+        statusKind: updated ? "success" : clearStatus ? "" : state.statusKind,
       };
-    }
-    return { text: unknown };
-  }
-  if (check.id === "git") {
-    if (check.state === "ready") return { text: `Changes are recorded as ${check.account} <${check.email}>.` };
-    if (check.reason === "not_installed") return { text: "Git is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
-    return { text: unknown };
-  }
-  const name = SETUP_TOOL_NAMES[check.id] || check.id;
-  if (check.state === "ready") return { text: `${name}: signed in` };
-  return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
-}
-
-function shellName(path) {
-  return path.split(/[\\/]/).pop() || path;
-}
-
-// FR-025: one setting per row, with its name and a short explanation on the
-// left and its control on the right.
-function settingsRow(document, { title, help = "", labelFor = "", controls = [], details = [] }) {
-  const row = document.createElement("div");
-  row.className = "settings-row";
-  const text = document.createElement("div");
-  text.className = "settings-row-text";
-  const name = document.createElement(labelFor ? "label" : "span");
-  name.className = "settings-row-title";
-  name.textContent = title;
-  if (labelFor) name.setAttribute("for", labelFor);
-  text.append(name);
-  if (help) {
-    const copy = document.createElement("p");
-    copy.className = "settings-help";
-    copy.textContent = help;
-    text.append(copy);
-  }
-  text.append(...details);
-  const control = document.createElement("div");
-  control.className = "settings-row-control";
-  control.append(...controls);
-  row.append(text, control);
-  return row;
-}
-
-function settingsSwitch(document, { id = "", label = "", checked = false, disabled = false }) {
-  const control = document.createElement("input");
-  control.type = "checkbox";
-  control.className = "settings-checkbox settings-switch";
-  control.setAttribute("role", "switch");
-  if (id) control.id = id;
-  if (label) control.setAttribute("aria-label", label);
-  control.checked = checked;
-  control.disabled = disabled;
-  return control;
-}
-
-// A choice of a few, all of them visible. `paint(value)` marks the chosen one.
-function settingsSegment(document, label, choices, onChoose) {
-  const group = document.createElement("div");
-  group.className = "settings-segment";
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", label);
-  const buttons = choices.map(([value, text]) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.choice = value;
-    button.textContent = text;
-    button.addEventListener("click", () => onChoose(value));
-    return button;
-  });
-  group.append(...buttons);
-  return { group, buttons, paint: chosen => {
-    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.choice === chosen));
-  } };
-}
-
-// Settings > General: the same preference as the navigation's toggle, which
-// owns the page-wide ids, so this one carries none.
-function mountThemeChoice(container, themeManager) {
-  const { group, buttons, paint } = settingsSegment(container.ownerDocument, "Theme",
-    [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]], value => themeManager.setTheme(value));
-  for (const button of buttons) button.dataset.themeChoice = button.dataset.choice;
-  const show = () => paint(themeManager.getPreference());
-  show();
-  container.append(group);
-  return themeManager.subscribe(show);
-}
-
-// What the chosen speed means (core/work-slots FR-016).
-const SPEEDS = [["normal", "Standard"], ["fast", "Fast"], ["fastest", "Ultra Fast"]];
-const SPEED_HELP = {
-  normal: "For the Project Managers and every task. Fast and Ultra Fast are used only if you choose them.",
-  fast: "For the Project Managers and every task. In Codex it uses your plan up faster. Where a model has no Fast, it works at the standard speed.",
-  fastest: "For the Project Managers and every task. Only some Codex models have Ultra Fast. The others work at Fast or at the standard speed.",
-};
-
-function settingsTabId(windowId, tabId) {
-  return `settings-${windowId}-tab-${tabId}`;
-}
-
-function settingsPanelId(windowId, tabId) {
-  return `settings-${windowId}-panel-${tabId}`;
-}
-
-function linkSettingsPanel(panel, windowId, tabId) {
-  panel.id = settingsPanelId(windowId, tabId);
-  panel.setAttribute("aria-labelledby", settingsTabId(windowId, tabId));
-}
-
-function scopeSettingsControlIds(panel) {
-  for (const control of panel.querySelectorAll("input[id], select[id]")) {
-    const id = control.id;
-    control.id = `${panel.id}-${id}`;
-    for (const label of panel.querySelectorAll("label[for]")) {
-      if (label.getAttribute("for") === id) label.setAttribute("for", control.id);
-    }
-  }
-}
-
-
-
-function renderIssuesSettingsPanel(panel, options) {
-  const { project, status, send, launchControls = [], autonomyControl = null } = options;
-  const document = panel.ownerDocument;
-  panel.replaceChildren();
-  const heading = document.createElement("h3");
-  heading.className = "settings-section-heading";
-  heading.textContent = `Project settings · ${project?.name || project?.project_root || "No project"}`;
-  panel.appendChild(heading);
-  const description = document.createElement("p");
-  description.className = "settings-help settings-issues-description";
-  description.textContent = project?.project_root || "Open a project to configure Issues.";
-  description.title = description.textContent;
-  panel.appendChild(description);
-  panel.appendChild(Object.assign(document.createElement("h3"), { className: "settings-card-title", textContent: "How work runs" }));
-  const card = document.createElement("fieldset");
-  card.className = "settings-card settings-project-work";
-  card.setAttribute("aria-label", "How work runs");
-  card.disabled = !status;
-  panel.appendChild(card);
-  const row = options => card.appendChild(settingsRow(document, options));
-  // Issue #7728: monitoring has no switch of its own. It follows the one
-  // project stop/start, shared with the Hub project list.
-  if (autonomyControl) {
-    setControlExplanation(autonomyControl.element, "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first.", "settings-project-autonomy");
-    const project = row({
-      title: "Project", help: "Stopping starts nothing new. Agents already working finish first.", controls: [autonomyControl.element],
     });
-    project.classList.add("settings-row-stacked");
-    project.dataset.settingsLaunchAction = "project-autonomy";
+    if (event.kind !== "system_settings_error") {
+      const saved = systemSettingsModel.read();
+      savedSystemSettings = Object.fromEntries(SAVED_SYSTEM_SETTINGS.map(name => [name, saved[name]]));
+    }
   }
-  for (const [action, name, key, kind] of [
-    ["monitor-autonomous", "Autonomous", "autonomous_mode", "set_issue_monitor_autonomous_mode"],
-  ]) {
-    let control = launchControls.find(control => control.dataset.action === action);
-    if (!control) {
-      control = settingsSwitch(document, { label: name });
-      control.dataset.action = action;
-      control.addEventListener("change", () => {
-        const enabled = control.checked;
-        control.checked = control.dataset.confirmed === "true";
-        send({ kind, enabled });
+
+  function applyAutostartStatus(event, statusMessage = systemSettingsModel.read().autostartPending
+    ? "Saved login launch setting." : "") {
+    systemSettingsModel.update(state => ({
+      ...state,
+      autostartEnabled: event.enabled === true,
+      autostartPreviousEnabled: event.enabled === true,
+      autostartMechanism: event.mechanism || "",
+      autostartInstallPath: event.install_path || "",
+      autostartLoaded: true,
+      autostartPending: false,
+      autostartChecking: false,
+      autostartStatusMessage: statusMessage,
+      autostartStatusKind: statusMessage ? "success" : "",
+    }));
+  }
+
+  function applyAutostartError(event) {
+    systemSettingsModel.update(state => ({
+      ...state,
+      autostartEnabled: state.autostartPending
+        ? state.autostartPreviousEnabled === true : state.autostartEnabled,
+      autostartPending: false,
+      autostartChecking: false,
+      autostartStatusMessage: event.message || (state.autostartLoaded
+        ? "Failed to update login launch setting."
+        : "Failed to check login launch status."),
+      autostartStatusKind: "error",
+    }));
+  }
+
+  function setAutostart(enabled) {
+    systemSettingsModel.update(state => ({ ...state,
+      autostartPreviousEnabled: state.autostartEnabled === true,
+      autostartEnabled: enabled, autostartPending: true,
+      autostartStatusMessage: "Saving…", autostartStatusKind: "info",
+    }));
+    send({ kind: "update_autostart", enabled });
+  }
+
+  // Set by a save, so the answer to a plain read claims nothing was saved.
+  let machineSettingsSaving = false;
+  function saveMachine(change) {
+    machineSettingsSaving = true;
+    machineSettingsModel.update(state => ({ ...state, draft: { ...state.draft, ...change } }));
+    setSystemStatus("Saving…", "info");
+    send({ kind: "update_machine_settings", ...change });
+  }
+  function applyMachineSettings(event) {
+    const saving = machineSettingsSaving;
+    machineSettingsSaving = false;
+    machineSettingsModel.update(() => ({
+      loaded: true,
+      settingsDirectory: event.settings_directory || "",
+      terminalShell: event.terminal_shell || null,
+      terminalShells: event.terminal_shells || [],
+      measurementEnabled: event.measurement_enabled !== false,
+      measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
+      workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
+      lowerWhenBusy: event.lower_when_busy !== false,
+      speed: event.speed || "normal",
+      paidSpeedAllowed: event.paid_speed_allowed === true,
+      earlierPersonalities: event.earlier_personalities || [],
+      draft: {},
+    }));
+    if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
+    else if (saving) setSystemStatus("Saved.", "success");
+  }
+
+  function requestSetupChecks(identity = null) {
+    if (setupChecksModel.read().pending) return;
+    setupChecksModel.update(state => ({ ...state, pending: true, error: "" }));
+    send(identity ? { kind: "save_git_identity", ...identity } : { kind: "get_setup_checks" });
+  }
+  function applySetupChecks(event) {
+    const state = setupChecksModel.read();
+    if (!state.pending) return;
+    setupChecksModel.update(() => event.kind === "setup_checks"
+      ? { checks: event.checks || [], pending: false, error: "" }
+      : { ...state, pending: false, error: event.message || "Could not check." });
+  }
+
+  function setAutoApplyUpdates(enabled) {
+    globalUpdateModel.update(state => ({ ...state, draft: enabled }));
+    send({ kind: "set_auto_apply_updates", enabled });
+  }
+  // An answer without a status is a refusal: what is saved shows again.
+  function applyGlobalUpdateSettings({ status, project_root: root }) {
+    globalUpdateModel.update(state => ({ ...state, draft: null, ...(status && { ...status, loaded: true,
+      drains: { ...state.drains, [root || ""]: status.update_drain } }) }));
+  }
+  function applyUpdateApplyFailure(failure) {
+    if (failure) globalUpdateModel.update(state => ({ ...state, last_apply_error: { ...failure, at: new Date().toISOString() } }));
+  }
+
+  function applyUpdateCheckLabel(label) {
+    updateCheckModel.update(() => ({ label }));
+  }
+
+  // --- the settings of a project ---
+
+  const patchIssues = (root, patch) => issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root], ...patch } }));
+  function applyIssueSettingsStatus(status, projectRoot) {
+    if (!projectRoot) return;
+    globalUpdateModel.update(state => ({ ...state, drains: { ...state.drains, [projectRoot]: status.update_drain } }));
+    patchIssues(projectRoot, { status });
+  }
+  // Issue #7741: `execution_environments` carries the list of the project
+  // the reply was scoped to.
+  function applyExecutionEnvironments(view) {
+    const root = view?.project?.project_root;
+    if (root) patchIssues(root, { environments: view, environmentsPending: false, environmentsError: null });
+  }
+  // Only a save this window sent is answered here; other refusals belong
+  // to the Execution environments screen.
+  function applyExecutionEnvironmentError({ project_root: root, message }) {
+    if (issueSettingsModel.read()[root]?.environmentsPending) patchIssues(root, { environmentsPending: false, environmentsError: message });
+  }
+  function chooseEnvironmentSet(root, name) {
+    if (!inOpenProject(root)) return;
+    projectEnvironmentSetsModel.update(state => ({ ...state, [root]: { ...state[root], assigned: name, saving: true } }));
+    send({ kind: "set_project_environment_set", name });
+  }
+
+  // --- the agents and their tools ---
+
+  const setSettingsStatus = (statusMessage, statusKind) => customAgentsModel.update(state => ({ ...state, statusMessage, statusKind }));
+  const editCustomAgent = id => customAgentEditorModel.update(() => ({ id }));
+  function saveCustomAgent(draft) {
+    const current = customAgentsModel.read().catalog.agents.find(agent => agent.id === draft.id);
+    editCustomAgent(null);
+    if (!current) {
+      setSettingsStatus("Custom agent is no longer available.", "error");
+      return;
+    }
+    setSettingsStatus("Saving custom agent…", "info");
+    send({ kind: "update_custom_agent", agent: { ...current, env: draft.env } });
+  }
+  function applySupportedAgentList(event) {
+    supportedAgentsModel.update(state => supportedAgentsListed(state, event));
+  }
+
+  function applySupportedAgentMaintenance(event) {
+    supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
+  }
+
+  function applyAgentBackendsReceiveEvent(event) {
+    const key = event.agent;
+    if (event.kind === "agent_backend_list" && key) {
+      agentBackendsModel.update(state => ({ ...state,
+        backends: { ...state.backends, [key]: event.backends || [] }, loadingAgent: null,
+      }));
+    } else if (event.kind === "agent_backend_saved" && key && event.profile) {
+      agentBackendsModel.update(state => {
+        const profiles = [...(state.backends[key] || [])];
+        const index = profiles.findIndex(profile => profile.id === event.profile.id);
+        if (index >= 0) profiles[index] = event.profile;
+        else profiles.push(event.profile);
+        return { ...state, backends: { ...state.backends, [key]: profiles } };
       });
+      setSettingsStatus(`Saved backend "${event.profile.id}" for ${key}.`, "success");
+    } else if (event.kind === "agent_backend_deleted" && key && event.id) {
+      agentBackendsModel.update(state => ({ ...state, backends: { ...state.backends,
+        [key]: (state.backends[key] || []).filter(profile => profile.id !== event.id),
+      } }));
+      setSettingsStatus(`Deleted backend "${event.id}" for ${key}.`, "success");
+    } else if (event.kind === "agent_backend_error") {
+      setSettingsStatus(event.message || "Agent backend error.", "error");
     }
-    control.checked = status?.[key] === true;
-    control.dataset.confirmed = String(control.checked);
-    control.disabled = !status;
-    setControlExplanation(control, `Allow eligible issues to run without waiting for human approval. ${AUTOMATIC_REPORTS_NOTE} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.`, `settings-${action}`);
-    row({ title: name, help: "Eligible issues start without waiting for your approval.", controls: [control] })
-      .dataset.settingsLaunchAction = action;
   }
-  const openWork = document.createElement("button");
-  openWork.type = "button";
-  openWork.className = "wizard-button";
-  openWork.dataset.action = "open-work-settings";
-  openWork.textContent = "Change the limit";
-  openWork.addEventListener("click", () => document.dispatchEvent(
-    new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } })));
-  row({ title: "At the same time", help: projectCapacityNote(status), controls: [openWork] }).dataset.projectCapacity = "";
-}
 
-export function switchSettingsTab(body, target, focus = false) {
-  if (target === "agents" || target === "hooks") target = "issues";
-  body.dataset.settingsSection = target;
-  const tabs = body.querySelectorAll(".settings-tab");
-  tabs.forEach((tab) => {
-    const isSelected = tab.dataset.settingsTab === target;
-    tab.setAttribute("aria-selected", String(isSelected));
-    tab.classList.toggle("active", isSelected);
-    if (isSelected) tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  });
-  const panels = body.querySelectorAll(".settings-panel");
-  panels.forEach((panel) => {
-    panel.classList.toggle("hidden", panel.dataset.settingsPanel !== target);
-    if (focus && panel.dataset.settingsPanel === target) {
-      panel.tabIndex = -1;
-      const scroller = body.dataset.surfaceOwner === "pm" ? body.querySelector(".settings-body") : null;
-      if (scroller) scroller.scrollTop = Math.max(0, panel.offsetTop - scroller.offsetTop);
-      else panel.scrollIntoView?.({ block: "start" });
-      panel.focus({ preventScroll: true });
+  function applyCustomAgentsReceiveEvent(event) {
+    if (event.kind === "custom_agent_deleted" && customAgentEditorModel.read().id === event.agent_id) editCustomAgent(null);
+    customAgentsModel.update(state => {
+      switch (event.kind) {
+        case "custom_agent_list":
+          return { ...state, catalog: { agents: event.agents || [], loading: false, loaded: true } };
+        case "custom_agent_saved": {
+          const agents = [...state.catalog.agents];
+          if (event.agent) {
+            const index = agents.findIndex(agent => agent.id === event.agent.id);
+            if (index >= 0) agents[index] = event.agent;
+            else agents.push(event.agent);
+          }
+          return { ...state, catalog: { ...state.catalog, agents, loading: false },
+            statusMessage: `Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
+        }
+        case "custom_agent_deleted":
+          return { ...state, catalog: { ...state.catalog,
+              agents: state.catalog.agents.filter(agent => agent.id !== event.agent_id) },
+            statusMessage: `Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
+        case "custom_agent_error":
+          return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
+            statusMessage: `Error [${event.code}]: ${event.message}`, statusKind: "error" };
+        case "backend_connection_result":
+          return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
+        default: return state;
+      }
+    });
+  }
+
+  // --- the window ---
+
+  function requestSupportedAgentRefresh() {
+    if (openWindows().size) send({ kind: "list_supported_agents" });
+  }
+
+  function requestSettingsSnapshots(recovering = false) {
+    if (activeProjectTab()?.project_root) {
+      send({ kind: "get_project_environment_set" });
+      send({ kind: "list_issue_monitor" });
+      send({ kind: "get_execution_environments" });
+    } else {
+      send({ kind: "get_execution_environments" });
     }
-  });
-  body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true,
-    detail: { windowId: body.dataset.settingsWindowId, section: target } }));
-}
+    send({ kind: "list_supported_agents" });
+    send({ kind: "get_system_settings" });
+    send({ kind: "get_machine_settings" });
+    send({ kind: "get_update_settings" });
+    const autostart = systemSettingsModel.read();
+    const shouldRequestAutostartStatus = recovering || (!autostart.autostartPending
+      && !autostart.autostartChecking);
+    if (shouldRequestAutostartStatus) {
+      systemSettingsModel.update(state => ({ ...state, autostartChecking: true,
+        autostartStatusMessage: "", autostartStatusKind: "",
+      }));
+      send({ kind: "get_autostart_status" });
+    }
+    const customAgents = customAgentsModel.read().catalog;
+    if (recovering || (!customAgents.loading && customAgents.agents.length === 0)) {
+      // Keep a known catalog and any unsaved environment editor while reads recover.
+      customAgentsModel.update(state => state.catalog.loading || state.catalog.agents.length > 0 ? state : ({ ...state,
+        catalog: { ...state.catalog, loading: true },
+      }));
+      send({ kind: "list_custom_agents" });
+    }
+    for (const agent of ["claudeCode", "codex"]) {
+      send({ kind: "list_agent_backends", agent });
+    }
+  }
 
-function installSettingsOpenHandler(options) {
-  const {
-    document,
-    send,
-    settingsWindowBodies,
-    focusOrSpawnPreset,
-    setPendingTarget,
-    activeProjectTab,
-    onOpenTools,
-  } = options;
-  document.addEventListener("settings:open", (event) => {
-    const target = event?.detail?.section || event?.detail?.target || "general";
-    const projectRoot = event?.detail?.project_root || activeProjectTab?.()?.project_root || "";
-    const surfaceOwner = event?.detail?.surface_owner === "pm" ? "pm" : null;
-    // Links of earlier versions to what has a screen of its own now.
+  function resyncSettings() {
+    if (openWindows().size) {
+      requestSettingsSnapshots(true);
+      // The answer to a check sent before the connection dropped is lost.
+      if (setupChecksModel.read().pending) {
+        setupChecksModel.update(state => ({ ...state, pending: false }));
+        requestSetupChecks();
+      }
+    }
+  }
+
+  const released = island => island && (() => island.unmount());
+  const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
+
+  // What other surfaces put into this window.
+  function createMounts(windowData, project) {
+    const dispatch = projectSend(project.root);
+    return {
+      projectsFolder: host => released(mountProjectsFolder(host)),
+      githubApps: host => released(mountGithubApps(host)),
+      projectManager: host => mountPmSettings(host),
+      environmentSets: host => mountEnvironmentSets(windowData, host),
+      notifications: host => released(mountNotificationSettings(host)),
+      messageStorage: host => released(mountMessageStorage(host)),
+      developerMode: developerMode && (host => developerMode.mount(host)),
+      phone: phoneConnection && (host => phoneConnection.mount(host)),
+      ownComputers: ownComputers && (host => ownComputers.mount(host)),
+      usage: host => renderUsagePanel(host),
+      // Issue #7728: one control for each window.
+      autonomy: createProjectAutonomyControl && (host => {
+        const control = createProjectAutonomyControl({
+          projectTitle: () => project.name,
+          send: (running, force_stop, automatic) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+        });
+        placeIslandContainer(control.element, host);
+        return {
+          update: ({ status, pmPaused }) => control.update(status ? {
+            monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
+            start_notice: status.automatic_start_notice === true,
+          } : null),
+          unmount: () => control.unmount(),
+        };
+      }),
+      githubIdentity: host => released(mountGithubIdentity(host)),
+      // Issue #7741: the project's available execution environments.
+      environments: host => ({ update: view => renderProjectEnvironments(host, { ...view, send: message => {
+        if (!inOpenProject(project.root)) return;
+        patchIssues(project.root, { environmentsPending: true, environmentsError: null });
+        send(message);
+      } }) }),
+      scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      team: teamSettings && (host => teamSettings.mount(host)),
+    };
+  }
+
+  function createActions(body, windowData, project) {
+    return {
+      openSection: section => openSection(body, section),
+      pressed: () => {
+        focusWindowLocally(windowData.id);
+        send({ kind: "focus_window", id: windowData.id });
+      },
+      openShortcuts: () => command("open-help"),
+      openTerminal: () => command("spawn-shell"),
+      openLogs: () => focusOrSpawnPreset("logs"),
+      manageTools: onOpenTools,
+      copyText: text => document.defaultView.navigator.clipboard?.writeText(text),
+      checkForUpdates: () => send({ kind: "check_for_updates" }),
+      openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
+      setAutoApplyUpdates, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setLanguage: language => {
+        patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
+        send({ kind: "update_system_settings", language });
+      },
+      setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
+      setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
+      setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, "Build parallelism must be a whole number of at least 1, or empty for automatic."),
+      keepBoardHere: () => saveSystem({ boardProvider: "local" }, { board_provider: "local" }),
+      openAgentBackends: () => {
+        openSection(body, "agent-backends");
+        setSettingsStatus("Backend Override moved to Agent Backends. Add your Claude Code / Codex backend there.", "success");
+      },
+      editCustomAgent, saveCustomAgent,
+      deleteCustomAgent: id => {
+        if (window.confirm(`Delete custom agent "${id}"?`)) send({ kind: "delete_custom_agent", agent_id: id });
+      },
+      setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
+      openWork: () => openSettings({ section: "work" }),
+      chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
+    };
+  }
+
+  // What a section reads when it opens.
+  function sectionOpened(body, { id, project }, section) {
+    // "Saved" belongs to the section it was saved on.
+    if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
+    if (section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
+    if (section === "issues" && project.root) {
+      send({ kind: "get_project_environment_set" });
+      projectHooks?.check();
+    }
+    body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
+  }
+
+  function openSection(body, name, focus = false) {
+    const opened = windows.get(body), target = MOVED_SECTIONS[name] || name;
+    if (!opened) return;
+    opened.section.update(state => ({ target, focus: state.focus + (focus ? 1 : 0) }));
+    sectionOpened(body, opened, target);
+  }
+
+  function renderSettingsWindow(body, windowData) {
+    openWindows();
+    disposeSettingsBody(body);
+    const open = activeProjectTab(), root = open?.project_root || "";
+    const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
+    const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
+    pendingSections.delete(surfaceOwner);
+    const target = MOVED_SECTIONS[asked] || asked || "general";
+    const section = createUiStateStore({ target, focus: asked ? 1 : 0 });
+    const container = createIslandContainer(body);
+    const opened = { id: windowData.id, project, surfaceOwner, section, container };
+    windows.set(body, opened);
+    requestSettingsSnapshots();
+    opened.island = mountIsland("settings-window", container, {
+      windowId: windowData.id, title: windowData.title || "Settings", project, surfaceOwner, section, stores,
+      theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
+      actions: createActions(body, windowData, project), mounts: createMounts(windowData, project),
+    });
+    sectionOpened(body, opened, target);
+  }
+
+  function disposeSettingsBody(body) {
+    const opened = windows.get(body);
+    if (!opened) return;
+    windows.delete(body);
+    opened.island.unmount();
+    removeIslandContainer(opened.container);
+  }
+
+  function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
     if (target === "supported-agents") {
       onOpenTools();
       return;
@@ -421,1941 +600,38 @@ function installSettingsOpenHandler(options) {
       focusOrSpawnPreset("index");
       return;
     }
-    const existingBody = Array.from(settingsWindowBodies).find(
-      (settingsBody) => settingsBody.isConnected && (settingsBody.dataset.settingsProjectRoot || "") === projectRoot
-        && (settingsBody.dataset.surfaceOwner || null) === surfaceOwner,
-    );
-    if (existingBody) {
-      focusOrSpawnPreset("settings", { surfaceOwner });
-      switchSettingsTab(existingBody, target, true);
-      if (target === "general") send({ kind: "get_update_settings" });
-      return;
-    }
-    setPendingTarget(target, surfaceOwner);
+    const root = asked || activeProjectTab()?.project_root || "", surfaceOwner = owner === "pm" ? "pm" : null;
+    const existing = [...openWindows()].find(([, opened]) => opened.project.root === root && opened.surfaceOwner === surfaceOwner)?.[0];
+    if (!existing) pendingSections.set(surfaceOwner, target);
     focusOrSpawnPreset("settings", { surfaceOwner });
-  });
-}
-
-export function createSettingsSurface({
-  onOpenTools = () => {},
-  send,
-  createNode,
-  focusWindowLocally,
-  activeProjectTab,
-  focusOrSpawnPreset,
-  renderUsagePanel,
-  getIndexStatus,
-  mountPmSettings = null,
-  mountProjectsFolder = null,
-  projectHooks = null,
-  renderProjectEnvironments = null,
-  mountEnvironmentSets = null,
-  mountNotificationSettings = null,
-  mountMessageStorage = null,
-  getThemeManager = null,
-  projectEnvironmentSetsModel = createUiStateStore({}),
-  // Issue #7728: the PM half of the project stop/start state.
-  projectAutonomyPmModel = createUiStateStore({ paused: null }),
-  createProjectAutonomyControl = null,
-  phoneConnection = null,
-  mountGithubApps = null,
-  mountGithubIdentity = null,
-  // SPEC developer-mode: the detailed records, under Measurement.
-  developerMode = null,
-  teamSettings = null,
-  ownComputers = null,
-  scheduleFrame,
-}) {
-      // Issue #2698 PR 4 — same guard applied to the System Settings
-      // Output Language `<select>`. Backend echoes `system_settings`
-      // and `system_settings_updated` events; if either arrives while
-      // the user has the dropdown open, `renderSystemPanel()` does a
-      // `while (panel.firstChild) panel.removeChild(panel.firstChild)`
-      // pass that destroys the live `<select>` and breaks the user's
-      // commit. Delegated listeners scope to `select.settings-select`
-      // so the guard covers every Settings window without per-window
-      // wiring.
-      function applyAutostartStatus(event, statusMessage = systemSettingsModel.read().autostartPending
-        ? "Saved login launch setting." : "") {
-        systemSettingsModel.update(state => ({
-          ...state,
-          autostartEnabled: event.enabled === true,
-          autostartPreviousEnabled: event.enabled === true,
-          autostartMechanism: event.mechanism || "",
-          autostartInstallPath: event.install_path || "",
-          autostartLoaded: true,
-          autostartPending: false,
-          autostartChecking: false,
-          autostartStatusMessage: statusMessage,
-          autostartStatusKind: statusMessage ? "success" : "",
-        }));
-      }
-
-      function applyAutostartError(event) {
-        systemSettingsModel.update(state => ({
-          ...state,
-          autostartEnabled: state.autostartPending
-            ? state.autostartPreviousEnabled === true : state.autostartEnabled,
-          autostartPending: false,
-          autostartChecking: false,
-          autostartStatusMessage: event.message || (state.autostartLoaded
-            ? "Failed to update login launch setting."
-            : "Failed to check login launch status."),
-          autostartStatusKind: "error",
-        }));
-      }
-
-      // SPEC #1921 Phase 86 (#3813): the backend echoes the complete agent
-      // resource policy on every system_settings / system_settings_updated
-      // event; it is authoritative over any optimistic local edit.
-      function normalizeAgentResource(snapshot, previous) {
-        if (!snapshot || typeof snapshot !== "object") return previous;
-        return {
-          enabled: snapshot.enabled !== false,
-          preset: typeof snapshot.preset === "string" && snapshot.preset ? snapshot.preset : "automatic",
-          priority: typeof snapshot.priority === "string" && snapshot.priority ? snapshot.priority : "below-normal",
-          cpuLimitPercent: Number.isInteger(snapshot.cpu_limit_percent) ? snapshot.cpu_limit_percent : null,
-          buildJobs: Number.isInteger(snapshot.build_jobs) ? snapshot.build_jobs : null,
-        };
-      }
-
-      const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
-      // What the backend last said is saved. A refused save goes back to it, so
-      // the screen never keeps showing a choice that is not in effect.
-      let savedSystemSettings = {};
-
-      function applySystemSettingsEvent(event) {
-        systemSettingsModel.update(state => {
-          if (event.kind === "system_settings_error") {
-            return { ...state, ...savedSystemSettings,
-              statusMessage: event.message || "Failed to update system settings.", statusKind: "error" };
-          }
-          const updated = event.kind === "system_settings_updated";
-          const clearStatus = !state.statusMessage || state.statusKind === "info";
-          return {
-            ...state,
-            language: event.language || (updated ? state.language : "auto"),
-            codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
-            boardProvider: event.board_provider || state.boardProvider || "local",
-            agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
-            loaded: state.loaded || !updated,
-            statusMessage: updated ? "Saved system settings." : clearStatus ? "" : state.statusMessage,
-            statusKind: updated ? "success" : clearStatus ? "" : state.statusKind,
-          };
-        });
-        if (event.kind !== "system_settings_error") {
-          const saved = systemSettingsModel.read();
-          savedSystemSettings = Object.fromEntries(SAVED_SYSTEM_SETTINGS.map(name => [name, saved[name]]));
-        }
-      }
-
-      // Empty input = automatic (null). A non-integer or value below 1 is
-      // invalid (undefined) and is rejected before anything is sent.
-      function parseOptionalPositiveInteger(raw) {
-        const text = String(raw ?? "").trim();
-        if (text === "") {
-          return null;
-        }
-        const value = Number(text);
-        if (!Number.isInteger(value) || value < 1) {
-          return undefined;
-        }
-        return value;
-      }
-
-      function agentResourceWirePayload() {
-        const resource = systemSettingsModel.read().agentResource;
-        return {
-          enabled: resource.enabled !== false,
-          preset: resource.preset || "automatic",
-          priority: resource.priority || "below-normal",
-          cpu_limit_percent: Number.isInteger(resource.cpuLimitPercent)
-            ? resource.cpuLimitPercent
-            : null,
-          build_jobs: Number.isInteger(resource.buildJobs)
-            ? resource.buildJobs
-            : null,
-        };
-      }
-
-      const systemSettingsInteractionGuard = createInteractionGuard({
-        onFlush: () => renderSystemPanelInAllSettingsWindows(),
-      });
-
-
-      // All DOM nodes are built via createElement + textContent to avoid
-      // innerHTML with mixed trust. Secrets in env tables are redacted by
-      // the backend before reaching this layer (see redact_secrets_in_agent).
-      let renderedCustomAgentsState = null;
-      const customAgentsModel = createUiStateStore({
-        catalog: { agents: [], loading: false, loaded: false },
-        statusMessage: "",
-        statusKind: "",
-      }, { scheduleFrame });
-      // SPEC-1921 2026-05-18 amendment / FR-099: Settings > Agent Backends
-      // per-built-in backend profile state. `backends` is keyed by
-      // BuiltinAgentId string ("claudeCode" / "codex"). Status messages keep
-      // using the shared Custom Agents status channel.
-      const agentBackendsModel = createUiStateStore({
-        backends: { claudeCode: [], codex: [] },
-        loadingAgent: null,
-      }, { scheduleFrame });
-      // SPEC-1933 US-4: System tab state. `language` is the raw stored value
-      // (auto/en/ja); the backend `system_settings` reply seeds it.
-      const systemSettingsModel = createUiStateStore({
-        language: "auto",
-        codexTrustManagedHooks: true,
-        // SPEC #1921 Phase 86 (#3813): agent process-tree resource policy.
-        // Numeric null = automatic (derived from max active agents / cores).
-        agentResource: {
-          enabled: true,
-          preset: "automatic",
-          priority: "below-normal",
-          cpuLimitPercent: null,
-          buildJobs: null,
-        },
-        // Where the Board is saved to be kept: "local", or a retired "slack" / "teams".
-        boardProvider: "local",
-        loaded: false,
-        statusMessage: "",
-        statusKind: "",
-        autostartEnabled: false,
-        autostartPreviousEnabled: false,
-        autostartMechanism: "",
-        autostartInstallPath: "",
-        autostartLoaded: false,
-        autostartPending: false,
-        autostartChecking: false,
-        autostartStatusMessage: "",
-        autostartStatusKind: "",
-      }, { scheduleFrame });
-      const settingsWindowBodies = new Set();
-      // SPEC settings-and-profiles FR-027, FR-028 and FR-030.
-      const machineSettingsModel = createUiStateStore({
-        loaded: false,
-        settingsDirectory: "",
-        terminalShell: null,
-        terminalShells: [],
-        measurementEnabled: true,
-        measurementRetentionDays: 30,
-        workerCount: null,
-        lowerWhenBusy: true,
-      }, { scheduleFrame });
-      function setSystemStatus(statusMessage, statusKind) {
-        systemSettingsModel.update(state => ({ ...state, statusMessage, statusKind }));
-      }
-      // Set by a save, so the answer to a plain read claims nothing was saved.
-      let machineSettingsSaving = false;
-      function saveMachineSettings(change) {
-        machineSettingsSaving = true;
-        setSystemStatus("Saving…", "info");
-        renderSystemPanelInAllSettingsWindows();
-        send({ kind: "update_machine_settings", ...change });
-      }
-      function applyMachineSettings(event) {
-        const saving = machineSettingsSaving;
-        machineSettingsSaving = false;
-        machineSettingsModel.update(() => ({
-          loaded: true,
-          settingsDirectory: event.settings_directory || "",
-          terminalShell: event.terminal_shell || null,
-          terminalShells: event.terminal_shells || [],
-          measurementEnabled: event.measurement_enabled !== false,
-          measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
-          workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
-          lowerWhenBusy: event.lower_when_busy !== false,
-          speed: event.speed || "normal",
-          paidSpeedAllowed: event.paid_speed_allowed === true,
-          earlierPersonalities: event.earlier_personalities || [],
-        }));
-        if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
-        else if (saving) setSystemStatus("Saved.", "success");
-      }
-      function renderTasksAtOnceNote(body, state = machineSettingsModel.read()) {
-        const note = body.querySelector("[data-machine-setting='workers-note']");
-        if (!note) return;
-        note.textContent = state.loaded && state.workerCount === null
-          ? "gwt shows the number once it has read every project."
-          : tasksAtOnceNote(state, projectSettingsSnapshot(body).status?.agent_capacity);
-        note.hidden = !note.textContent;
-      }
-      // Every control stays in place, so an answer never closes an open list.
-      function renderMachineSettings(body, state = machineSettingsModel.read()) {
-        const shell = body.querySelector("[data-machine-setting='shell']");
-        if (!shell) return;
-        const fillSelect = (select, choices, value) => {
-          const signature = JSON.stringify(choices);
-          if (select.dataset.choices !== signature) {
-            select.dataset.choices = signature;
-            select.replaceChildren(...choices.map(([choice, label]) => {
-              const option = createNode("option", "", label);
-              option.value = String(choice);
-              return option;
-            }));
-          }
-          select.value = String(value);
-        };
-        const saved = state.terminalShell;
-        const missing = Boolean(saved) && !state.terminalShells.includes(saved);
-        fillSelect(shell, [
-          ["", "Automatic (login shell)"],
-          ...state.terminalShells.map(path => [path, shellName(path)]),
-          ...(missing ? [[saved, `${shellName(saved)} (not found)`]] : []),
-        ], saved || "");
-        shell.disabled = !state.loaded;
-        const shellNote = body.querySelector("[data-machine-setting='shell-note']");
-        shellNote.hidden = !missing;
-        shellNote.textContent = missing
-          ? `${saved} is not on this computer now, so new terminals use Automatic.` : "";
-        body.querySelector("[data-machine-setting='directory']").textContent =
-          state.settingsDirectory || "Loading…";
-        const enabled = body.querySelector("[data-machine-setting='measurement']");
-        enabled.checked = state.measurementEnabled;
-        enabled.disabled = !state.loaded;
-        const retention = body.querySelector("[data-machine-setting='retention']");
-        const days = state.measurementRetentionDays;
-        fillSelect(retention, RETENTION_CHOICES.some(([value]) => value === days)
-          ? RETENTION_CHOICES : [...RETENTION_CHOICES, [days, retentionLabel(days)]], days);
-        retention.disabled = !state.loaded || !state.measurementEnabled;
-        body.querySelector("[data-machine-setting='retention-note']").hidden = state.measurementEnabled;
-        const workers = body.querySelector("[data-machine-setting='workers']");
-        const known = state.workerCount !== null;
-        workers.disabled = !known;
-        if (!workers.dataset.draft) workers.value = known ? String(state.workerCount) : "";
-        const lower = body.querySelector("[data-machine-setting='lower-when-busy']");
-        lower.checked = state.lowerWhenBusy;
-        lower.disabled = !known;
-        renderTasksAtOnceNote(body, state);
-        const speed = body.querySelector("[data-machine-setting='speed']");
-        for (const button of speed.querySelectorAll("button")) {
-          button.disabled = !state.loaded;
-          button.setAttribute("aria-pressed", String(button.dataset.choice === state.speed));
-        }
-        body.querySelector("[data-machine-setting='speed-help']").textContent = SPEED_HELP[state.speed] || SPEED_HELP.normal;
-        const paid = body.querySelector("[data-machine-setting='paid-speed']");
-        paid.checked = state.paidSpeedAllowed;
-        paid.disabled = !state.loaded;
-        const earlier = body.querySelector("[data-machine-setting='earlier-personalities']");
-        const texts = state.earlierPersonalities || [];
-        const drawn = JSON.stringify(texts);
-        if (earlier.dataset.drawn !== drawn) {
-          earlier.dataset.drawn = drawn;
-          earlier.hidden = !texts.length;
-          earlier.querySelector("ul").replaceChildren(...texts.map(({ name, text }) => {
-            const item = createNode("li");
-            const copy = createNode("button", "wizard-button", "Copy");
-            copy.type = "button";
-            copy.setAttribute("aria-label", `Copy the text of ${name}`);
-            copy.addEventListener("click", () => {
-              document.defaultView.navigator.clipboard?.writeText(text).then(
-                () => { copy.textContent = "Copied"; }, () => { copy.textContent = "Not copied"; });
-            });
-            item.append(createNode("b", "", name), createNode("p", "", text), copy);
-            return item;
-          }));
-        }
-      }
-      machineSettingsModel.subscribe(state => state, state => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) renderMachineSettings(body, state);
-      });
-      // FR-032: the state of what gwt uses. Checking runs commands and asks
-      // GitHub, so it happens when General is first shown and on request.
-      const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
-      function requestSetupChecks(identity = null) {
-        if (setupChecksModel.read().pending) return;
-        setupChecksModel.update(state => ({ ...state, pending: true, error: "" }));
-        send(identity ? { kind: "save_git_identity", ...identity } : { kind: "get_setup_checks" });
-      }
-      function applySetupChecks(event) {
-        const state = setupChecksModel.read();
-        if (!state.pending) return;
-        setupChecksModel.update(() => event.kind === "setup_checks"
-          ? { checks: event.checks || [], pending: false, error: "" }
-          : { ...state, pending: false, error: event.message || "Could not check." });
-      }
-      function renderSetupChecks(body, state = setupChecksModel.read()) {
-        const card = body.querySelector("[data-setup-checks]");
-        if (!card) return;
-        const part = name => card.querySelector(`[data-setup-part="${name}"]`);
-        const text = check => state.pending && !state.checks ? { text: "Checking…" } : setupCheckText(check);
-        const find = id => state.checks?.find(check => check.id === id);
-        for (const id of ["github", "git"]) {
-          const found = text(find(id));
-          part(id).textContent = found.text;
-          part(id).classList.toggle("settings-row-attention", Boolean(found.attention));
-        }
-        const { command } = text(find("github"));
-        part("github-command").textContent = command || "";
-        part("github-command").hidden = !command;
-        part("github-terminal").hidden = !command;
-        const tools = state.checks?.filter(check => check.id !== "github" && check.id !== "git") || [];
-        part("tools").textContent = tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : text(null).text;
-        part("error").textContent = state.error;
-        part("check").disabled = state.pending;
-        part("check").textContent = state.pending ? "Checking…" : "Check again";
-        const git = find("git");
-        // A form in use keeps what was typed.
-        if (part("git-form").hidden) {
-          part("git-name").value = git?.account || "";
-          part("git-email").value = git?.email || "";
-        } else if (!state.pending && !state.error && git?.state === "ready"
-          && git.account === part("git-name").value.trim() && git.email === part("git-email").value.trim()) {
-          part("git-form").hidden = true;
-        }
-        part("git-change").hidden = !git || git.reason === "not_installed" || !part("git-form").hidden;
-        part("git-save").disabled = state.pending;
-      }
-      setupChecksModel.subscribe(state => state, state => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) renderSetupChecks(body, state);
-      });
-      // Renderer cache only: the model remains the sole source of settings values.
-      const renderedSystemPanels = new WeakMap();
-      function renderProjectEnvironmentSet(body, snapshots = projectEnvironmentSetsModel.read()) {
-        const event = snapshots[body.dataset.settingsProjectRoot];
-        const select = body.querySelector("[data-project-environment-set]");
-        if (!event || !select) return;
-        const names = event.names || [];
-        const options = [createNode("option", "", "Pass nothing"), ...names.map(name => createNode("option", "", name))];
-        options[0].value = "";
-        select.replaceChildren(...options);
-        select.value = event.assigned || "";
-        select.disabled = Boolean(event.error && !names.length);
-        body.querySelector("[data-project-environment-set-status]").textContent =
-          event.error || "";
-      }
-      projectEnvironmentSetsModel.subscribe(state => state, state => {
-        for (const body of settingsWindowBodies) {
-          renderProjectEnvironmentSet(body, state);
-        }
-      });
-      agentBackendsModel.subscribeFrame(state => state, state => {
-        renderAgentBackendsPanelInAllSettingsWindows(state);
-      });
-      // Autostart must disable before send and recover immediately. Other
-      // received snapshots only change presentation on the next shared frame.
-      let previousSystemSettingsState = systemSettingsModel.read();
-      systemSettingsModel.subscribe(state => state, state => {
-        const autostartChanged = Object.keys(state).some(key => key.startsWith("autostart")
-          && !Object.is(previousSystemSettingsState[key], state[key]));
-        previousSystemSettingsState = state;
-        if (autostartChanged) renderSystemPanelInAllSettingsWindows(state);
-      });
-      systemSettingsModel.subscribeFrame(state => state, state => {
-        renderSystemPanelInAllSettingsWindows(state, true);
-      });
-      const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
-      const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, loaded: false, drains: {} }, { scheduleFrame });
-      const renderedUpdateStatuses = new WeakMap();
-      function renderUpdateStatus(body, state) {
-        const panel = body.querySelector('[data-update-settings-status]');
-        if (!panel || !state.loaded) return;
-        const root = body.dataset.settingsProjectRoot || "";
-        const previous = renderedUpdateStatuses.get(panel);
-        if (previous && previous.auto_apply_updates === state.auto_apply_updates
-          && previous.auto_apply_updates_effective === state.auto_apply_updates_effective
-          && previous.last_apply_result === state.last_apply_result
-          && previous.last_apply_error === state.last_apply_error
-          && previous.drains[root] === state.drains[root]) return;
-        renderUpdateSettingsStatus(panel, { ...state, update_drain: state.drains[root] || null }, send);
-        renderedUpdateStatuses.set(panel, state);
-      }
-      // Preserve synchronous control reconciliation, including same-value save errors.
-      globalUpdateModel.subscribe(state => state, state => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) {
-          const toggle = body.querySelector('[aria-label="Auto-apply updates"]');
-          if (toggle) {
-            toggle.checked = state.auto_apply_updates_effective;
-            toggle.disabled = !state.loaded;
-          }
-        }
-      });
-      globalUpdateModel.subscribeFrame(state => state, state => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) renderUpdateStatus(body, state);
-      });
-      function applyGlobalUpdateSettings(event) {
-        if (!event.status) {
-          globalUpdateModel.update(state => ({ ...state }));
-          return;
-        }
-        globalUpdateModel.update(state => ({ ...state, ...event.status, loaded: true,
-          drains: { ...state.drains, [event.project_root || ""]: event.status.update_drain },
-        }));
-      }
-      function applyUpdateApplyFailure(failure) {
-        if (!failure) return;
-        globalUpdateModel.update(state => ({ ...state,
-          last_apply_error: { ...failure, at: new Date().toISOString() } }));
-      }
-      const updateCheckModel = createUiStateStore({ label: "" });
-      function applyUpdateCheckLabel(label) {
-        updateCheckModel.update(() => ({ label }));
-      }
-      updateCheckModel.subscribe(state => state.label, label => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) {
-          body.querySelector("[data-update-check-status]").textContent = label;
-        }
-      });
-      function projectSettingsSnapshot(body) {
-        const root = body.dataset.settingsProjectRoot || "";
-        return issueSettingsModel.read()[root] || {};
-      }
-      // Issue #7728: one control per Settings window, re-rendered in place.
-      function projectAutonomyControl(body, status, dispatch) {
-        if (!createProjectAutonomyControl) return null;
-        body.projectAutonomyControl ??= createProjectAutonomyControl({
-          projectTitle: () => body.dataset.settingsProjectName || "",
-          send: (running, force_stop, automatic) => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
-        });
-        body.projectAutonomyDispatch = dispatch;
-        const pmPaused = projectAutonomyPmModel.read().paused;
-        body.projectAutonomyControl.update(status ? {
-          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
-          start_notice: status.automatic_start_notice === true,
-        } : null);
-        return body.projectAutonomyControl;
-      }
-      projectAutonomyPmModel.subscribe(state => state.paused, () => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) renderProjectSettings(body);
-      });
-      function renderProjectSettings(body) {
-        const root = body.dataset.settingsProjectRoot || "";
-        const current = projectSettingsSnapshot(body);
-        renderTasksAtOnceNote(body);
-        const project = { project_root: root, name: body.dataset.settingsProjectName };
-        const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
-        for (const control of launchControls) {
-          control.checked = current.status?.autonomous_mode === true;
-          control.dataset.confirmed = String(control.checked);
-          control.disabled = !current.status;
-        }
-        const focusedLaunchControl = launchControls.find(control => control === document.activeElement);
-        const dispatch = message => {
-          // Project WebSockets own mutation authority. Never replay this
-          // window's edit through a different active project's connection.
-          if (!root || activeProjectTab()?.project_root !== root) return "unavailable";
-          return send(message);
-        };
-        // Issue #7741: the project's available execution environments.
-        const environmentsPanel = body.querySelector("[data-settings-environments]");
-        if (environmentsPanel) renderProjectEnvironments?.(environmentsPanel, {
-          view: current.environments || null, error: current.environmentsError || null,
-          send: message => {
-            if (!root || activeProjectTab()?.project_root !== root) return;
-            issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root], environmentsPending: true, environmentsError: null } }));
-            send(message);
-          },
-        });
-        const issuesPanel = body.querySelector("[data-settings-issues-controls]");
-        const editing = issuesPanel?.contains(document.activeElement)
-          && document.activeElement?.matches("input:not([type=checkbox]), select, textarea");
-        if (editing) body.dataset.issuesRenderDeferred = "true";
-        else if (issuesPanel) renderIssuesSettingsPanel(issuesPanel, {
-          project, status: current.status, send: dispatch, launchControls,
-          autonomyControl: projectAutonomyControl(body, current.status, dispatch),
-        });
-        focusedLaunchControl?.focus({ preventScroll: true });
-        body.settingsExplanations?.refresh();
-      }
-      function applyIssueSettingsStatus(status, projectRoot) {
-        if (!projectRoot) return;
-        globalUpdateModel.update(state => ({ ...state, drains: { ...state.drains, [projectRoot]: status.update_drain } }));
-        issueSettingsModel.update(state => ({ ...state, [projectRoot]: { ...state[projectRoot], status } }));
-      }
-      // Issue #7741: `execution_environments` carries the list of the project
-      // the reply was scoped to.
-      function applyExecutionEnvironments(view) {
-        const root = view?.project?.project_root;
-        if (!root) return;
-        issueSettingsModel.update(state => ({ ...state, [root]: {
-          ...state[root], environments: view, environmentsPending: false, environmentsError: null,
-        } }));
-      }
-      // Only a save this window sent is answered here; other refusals belong
-      // to the Execution environments screen.
-      function applyExecutionEnvironmentError(event) {
-        const root = event.project_root;
-        if (!root) return;
-        issueSettingsModel.update(state => state[root]?.environmentsPending ? { ...state, [root]: {
-          ...state[root], environmentsPending: false, environmentsError: event.message,
-        } } : state);
-      }
-      issueSettingsModel.subscribe(state => state, () => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) {
-          renderProjectSettings(body);
-        }
-      });
-      const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
-      const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
-      function applySupportedAgentList(event) {
-        supportedAgentsModel.update(state => supportedAgentsListed(state, event));
-      }
-
-      function applySupportedAgentMaintenance(event) {
-        supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
-      }
-
-      customAgentsModel.subscribeFrame(state => state, state => {
-        if (state !== renderedCustomAgentsState) renderSettingsAgentList(state);
-      });
-
-      function requestSupportedAgentRefresh() {
-        purgeDetachedSettingsBodies();
-        if (settingsWindowBodies.size) send({ kind: "list_supported_agents" });
-      }
-
-      function requestSettingsSnapshots(recovering = false) {
-        if (activeProjectTab()?.project_root) {
-          send({ kind: "get_project_environment_set" });
-          send({ kind: "list_issue_monitor" });
-          send({ kind: "get_execution_environments" });
-        } else {
-          send({ kind: "get_execution_environments" });
-        }
-        send({ kind: "list_supported_agents" });
-        send({ kind: "get_system_settings" });
-        send({ kind: "get_machine_settings" });
-        send({ kind: "get_update_settings" });
-        const autostart = systemSettingsModel.read();
-        const shouldRequestAutostartStatus = recovering || (!autostart.autostartPending
-          && !autostart.autostartChecking);
-        if (shouldRequestAutostartStatus) {
-          systemSettingsModel.update(state => ({ ...state, autostartChecking: true,
-            autostartStatusMessage: "", autostartStatusKind: "",
-          }));
-          send({ kind: "get_autostart_status" });
-        }
-        const customAgents = customAgentsModel.read().catalog;
-        if (recovering || (!customAgents.loading && customAgents.agents.length === 0)) {
-          // Keep a known catalog and any unsaved environment editor while reads recover.
-          customAgentsModel.update(state => state.catalog.loading || state.catalog.agents.length > 0 ? state : ({ ...state,
-            catalog: { ...state.catalog, loading: true },
-          }));
-          send({ kind: "list_custom_agents" });
-        }
-        for (const agent of ["claudeCode", "codex"]) {
-          send({ kind: "list_agent_backends", agent });
-        }
-      }
-
-      function resyncSettings() {
-        purgeDetachedSettingsBodies();
-        if (settingsWindowBodies.size) {
-          requestSettingsSnapshots(true);
-          // The answer to a check sent before the connection dropped is lost.
-          if (setupChecksModel.read().pending) {
-            setupChecksModel.update(state => ({ ...state, pending: false }));
-            requestSetupChecks();
-          }
-          renderSystemPanelInAllSettingsWindows();
-        }
-      }
-      let editingCustomAgentId = null;
-
-      function createDiv(className) {
-        const el = document.createElement("div");
-        if (className) el.className = className;
-        return el;
-      }
-
-      function disposeSettingsBody(body) {
-        if (!body) return;
-        body.settingsExplanations?.dispose();
-        body.themeControl?.();
-        body.themeControl = null;
-        body.notificationSettings?.unmount();
-        body.notificationSettings = null;
-        body.messageStorage?.unmount();
-        body.messageStorage = null;
-        body.projectsFolder?.unmount();
-        body.projectsFolder = null;
-        body.pmSettings?.();
-        body.pmSettings = null;
-        body.githubIdentity?.unmount();
-        body.githubIdentity = null;
-        body.githubApps?.unmount();
-        body.githubApps = null;
-        body.releasePhoneConnection?.();
-        body.releasePhoneConnection = null;
-        body.releaseDeveloperMode?.();
-        body.releaseDeveloperMode = null;
-        body.releaseTeamSettings?.();
-        body.releaseTeamSettings = null;
-        body.releaseOwnComputers?.();
-        body.releaseOwnComputers = null;
-        body.projectAutonomyControl?.unmount?.();
-        body.projectAutonomyControl = null;
-        settingsWindowBodies.delete(body);
-      }
-
-      function purgeDetachedSettingsBodies() {
-        for (const body of Array.from(settingsWindowBodies)) {
-          if (!body.isConnected) {
-            disposeSettingsBody(body);
-          }
-        }
-      }
-
-      // SPEC-1933 Phase: System Settings (Output Language).
-      // Build a tabbed Settings surface (System | Custom Agents) using
-      // Operator Design tokens. Existing renderSettingsAgentList continues
-      // to populate the Custom Agents panel via [data-role='settings-scroll'].
-      function renderSettingsWindow(body, windowData) {
-        // Sweep detached bodies up-front so repeated open/close cycles do
-        // not accumulate references.
-        purgeDetachedSettingsBodies();
-        disposeSettingsBody(body);
-        while (body.firstChild) body.removeChild(body.firstChild);
-        const project = activeProjectTab();
-        body.dataset.settingsSection = "general";
-        body.dataset.settingsWindowId = windowData.id;
-        body.dataset.surfaceOwner = windowData.surface_owner || "";
-        body.dataset.settingsProjectRoot = project?.project_root || "";
-        body.dataset.settingsProjectName = project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "No project";
-
-        const root = createDiv("settings-root");
-        body.settingsExplanations = bindControlExplanations({ document, root, id: `settings-control-explanation-${windowData.id}` });
-
-        const toolbar = document.createElement("header");
-        toolbar.className = "settings-toolbar";
-        const heading = document.createElement("h2");
-        heading.className = "settings-heading";
-        heading.textContent = windowData.title || "Settings";
-
-        const tabs = document.createElement("nav");
-        tabs.className = "settings-tabs";
-        tabs.setAttribute("role", "tablist");
-        tabs.setAttribute("aria-label", "Settings sections");
-        for (const [scope, label, entries] of [
-          ["machine", "", MACHINE_SETTINGS_TABS],
-          ["tools", "Agents and tools", TOOL_SETTINGS_TABS],
-          ["project", `Project settings · ${body.dataset.settingsProjectName}`, PROJECT_SETTINGS_TABS],
-        ]) {
-          const group = createDiv("settings-tab-group");
-          group.setAttribute("role", "presentation");
-          group.dataset.settingsScope = scope;
-          if (label) group.appendChild(createNode("span", "settings-label", label));
-          for (const [id, text] of entries) group.appendChild(buildSettingsTab(id, text, false, windowData.id));
-          tabs.appendChild(group);
-        }
-
-        toolbar.appendChild(heading);
-
-        const bodyEl = createDiv("settings-body");
-        bodyEl.dataset.systemSettingsContent = "";
-
-        const machinePanels = Object.fromEntries(MACHINE_SETTINGS_TABS.map(([id]) => {
-          const panel = document.createElement("section");
-          panel.className = "settings-panel hidden";
-          panel.setAttribute("role", "tabpanel");
-          panel.dataset.settingsPanel = id;
-          linkSettingsPanel(panel, windowData.id, id);
-          bodyEl.appendChild(panel);
-          return [id, panel];
-        }));
-        // The rows of the saved system settings live in these slots, which
-        // renderSystemPanel fills, beside the rows built here once.
-        const systemSlot = id => {
-          const slot = createDiv("settings-slot");
-          slot.dataset.systemSettingsSlot = id;
-          slot.id = `${machinePanels[id].id}-content`;
-          return slot;
-        };
-        const card = (...rows) => {
-          const element = createDiv("settings-card");
-          element.append(...rows);
-          return element;
-        };
-        const row = options => settingsRow(document, options);
-        const rowButton = (label, onClick, options = {}) => {
-          const button = createNode("button", "wizard-button", label);
-          button.type = "button";
-          if (options.action) button.dataset.action = options.action;
-          if (options.ariaLabel) button.setAttribute("aria-label", options.ariaLabel);
-          button.addEventListener("click", onClick);
-          return button;
-        };
-        const machineSelect = (name, label, onChange) => {
-          const select = createNode("select", "settings-select");
-          select.dataset.machineSetting = name;
-          select.setAttribute("aria-label", label);
-          select.addEventListener("change", () => onChange(select.value));
-          return select;
-        };
-        const machineNote = (name, text = "") => {
-          const note = createNode("p", "settings-help settings-row-reason", text);
-          note.dataset.machineSetting = name;
-          note.hidden = true;
-          return note;
-        };
-        const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
-
-        const updateToggle = settingsSwitch(document, {
-          label: "Auto-apply updates",
-          checked: globalUpdateModel.read().auto_apply_updates_effective,
-          disabled: !globalUpdateModel.read().loaded,
-        });
-        updateToggle.addEventListener("change", () => send({ kind: "set_auto_apply_updates", enabled: updateToggle.checked }));
-        const updateStatus = createDiv();
-        updateStatus.dataset.updateSettingsStatus = "";
-        updateStatus.setAttribute("role", "status");
-        const updateCheck = createNode("p", "settings-help", updateCheckModel.read().label);
-        updateCheck.dataset.updateCheckStatus = "";
-        updateCheck.setAttribute("role", "status");
-        const themeHost = createDiv("settings-theme-control");
-        const themeManager = getThemeManager?.();
-        body.themeControl = themeManager ? mountThemeChoice(themeHost, themeManager) : null;
-        const directory = createNode("code", "settings-value");
-        directory.dataset.machineSetting = "directory";
-        const projectsFolder = createDiv();
-        body.projectsFolder = mountProjectsFolder?.(projectsFolder) || null;
-        // Issue #7731: every step of the first-run setup stays reachable
-        // from here. The setup lives on the Hub page.
-        const setupLinks = createDiv("settings-link-row");
-        for (const { step, label } of SETUP_REVIEW_STEPS) {
-          const link = createNode("a", "wizard-button", label);
-          link.href = firstRunSetupUrlPath(step);
-          link.dataset.setupStep = step;
-          setupLinks.appendChild(link);
-        }
-        const setupRow = row({
-          title: "Review first-run setup",
-          help: "Open any step of the setup again. It shows this machine's current state.",
-          controls: [setupLinks],
-        });
-        setupRow.dataset.firstRunSetupReview = "";
-        machinePanels.general.appendChild(card(
-          row({ title: "Theme", help: "Auto follows this computer's appearance.", controls: [themeHost] }),
-          systemSlot("general"),
-          projectsFolder,
-          row({
-            title: "Terminal shell",
-            help: "Used by the next terminal you open. Terminals and agents already running keep theirs.",
-            controls: [machineSelect("shell", "Terminal shell", value => saveMachineSettings({ terminal_shell: value }))],
-            details: [machineNote("shell-note")],
-          }),
-          row({ title: "Settings folder", help: "Where gwt keeps its settings.", controls: [directory] }),
-          row({
-            title: "Auto-apply updates",
-            help: "Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish.",
-            controls: [
-              rowButton("Check for updates", () => send({ kind: "check_for_updates" }), { action: "check-for-updates" }),
-              updateToggle,
-            ],
-            details: [updateStatus, updateCheck],
-          }),
-          row({
-            title: "Keyboard shortcuts",
-            help: "Every key you can use in gwt.",
-            controls: [rowButton("View shortcuts", () => command("open-help"), { action: "open-shortcuts" })],
-          }),
-          setupRow,
-        ));
-
-        const setupPart = (node, name) => {
-          node.dataset.setupPart = name;
-          return node;
-        };
-        const setupField = (name, label, type) => {
-          const field = createNode("label", "settings-inline-field", label);
-          const input = setupPart(createNode("input", "settings-input"), name);
-          input.type = type;
-          input.required = true;
-          field.append(input);
-          return field;
-        };
-        const gitForm = setupPart(createNode("form", "settings-inline-form"), "git-form");
-        gitForm.hidden = true;
-        const saveIdentity = setupPart(createNode("button", "wizard-button", "Save"), "git-save");
-        saveIdentity.type = "submit";
-        const cancelIdentity = rowButton("Cancel", () => { gitForm.hidden = true; renderSetupChecks(body); });
-        gitForm.append(setupField("git-name", "Name", "text"), setupField("git-email", "Email address", "email"), saveIdentity, cancelIdentity);
-        gitForm.addEventListener("submit", event => {
-          event.preventDefault();
-          requestSetupChecks({
-            name: gitForm.querySelector('[data-setup-part="git-name"]').value.trim(),
-            email: gitForm.querySelector('[data-setup-part="git-email"]').value.trim(),
-          });
-        });
-        const commandText = setupPart(createNode("code", "settings-value"), "github-command");
-        commandText.hidden = true;
-        const setupState = name => setupPart(createNode("p", "settings-help"), name);
-        const setupCard = card(
-          row({
-            title: "GitHub",
-            details: [setupState("github"), commandText],
-            controls: [
-              setupPart(rowButton("Open a terminal", () => command("spawn-shell")), "github-terminal"),
-              setupPart(rowButton("Check again", () => requestSetupChecks(), { ariaLabel: "Check what gwt uses again" }), "check"),
-            ],
-          }),
-          row({
-            title: "Git",
-            details: [setupState("git"), gitForm],
-            controls: [setupPart(rowButton("Change", () => {
-              gitForm.hidden = false;
-              renderSetupChecks(body);
-              gitForm.querySelector("input").focus();
-            }, { ariaLabel: "Change the name and email address Git records" }), "git-change")],
-          }),
-          row({
-            title: "Agent tools",
-            details: [setupState("tools")],
-            controls: [rowButton("Manage tools", onOpenTools, { action: "manage-agent-tools" })],
-          }),
-        );
-        setupCard.dataset.setupChecks = "";
-        const setupError = setupPart(createNode("p", "settings-status settings-card-error"), "error");
-        setupError.setAttribute("role", "alert");
-        setupCard.append(setupError);
-        const githubAppsHost = createDiv();
-        machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard, githubAppsHost);
-
-        const workers = createNode("input", "settings-input");
-        Object.assign(workers, { type: "number", min: "1", max: "32", step: "1", disabled: true });
-        workers.setAttribute("aria-label", "Tasks at once");
-        workers.dataset.machineSetting = "workers";
-        const showSavedWorkers = () => {
-          delete workers.dataset.draft;
-          renderMachineSettings(body);
-        };
-        workers.addEventListener("input", () => { workers.dataset.draft = "true"; });
-        workers.addEventListener("blur", showSavedWorkers);
-        workers.addEventListener("change", () => {
-          const count = Number(workers.value);
-          // The backend says what is wrong with a number it cannot take.
-          if (workers.value.trim() && Number.isSafeInteger(count) && count >= 0) saveMachineSettings({ worker_count: count });
-          else showSavedWorkers();
-          delete workers.dataset.draft;
-        });
-        const lowerWhenBusy = settingsSwitch(document, { label: "Do less while this computer is busy" });
-        lowerWhenBusy.disabled = true;
-        lowerWhenBusy.dataset.machineSetting = "lower-when-busy";
-        lowerWhenBusy.addEventListener("change", () => saveMachineSettings({ lower_when_busy: lowerWhenBusy.checked }));
-        const speed = settingsSegment(document, "Speed", SPEEDS, value => saveMachineSettings({ speed: value }));
-        speed.group.dataset.machineSetting = "speed";
-        const speedHelp = createNode("p", "settings-help");
-        speedHelp.dataset.machineSetting = "speed-help";
-        const paidSpeed = settingsSwitch(document, { label: "Use speeds that cost extra" });
-        paidSpeed.disabled = true;
-        paidSpeed.dataset.machineSetting = "paid-speed";
-        paidSpeed.addEventListener("change", () => saveMachineSettings({ paid_speed_allowed: paidSpeed.checked }));
-        // What was written for registered agents stays readable (FR-018).
-        const earlier = createDiv("settings-earlier");
-        earlier.dataset.machineSetting = "earlier-personalities";
-        earlier.hidden = true;
-        earlier.append(
-          createNode("h3", "settings-card-title", "Written for your agents earlier"),
-          createNode("p", "settings-help", "gwt no longer registers agents and does not pass these texts to new tasks. To keep a rule, copy it to the project's AGENTS.md or CLAUDE.md."),
-          createNode("ul"));
-        machinePanels.work.appendChild(card(
-          row({
-            title: "Tasks at once",
-            help: "Across all projects. Project Managers are not counted. If you lower it, running tasks go on until they are done.",
-            controls: [workers],
-            details: [machineNote("workers-note")],
-          }),
-          row({
-            title: "Do less while this computer is busy",
-            help: "gwt starts fewer tasks while CPU, memory or disk space is short.",
-            controls: [lowerWhenBusy],
-          }),
-          row({ title: "Speed", details: [speedHelp], controls: [speed.group] }),
-          row({
-            title: "Use speeds that cost extra",
-            help: "Claude charges for Fast on top of the plan. It applies only while the speed above is Fast or Ultra Fast.",
-            controls: [paidSpeed],
-          }),
-          systemSlot("work"),
-        ));
-        machinePanels.work.appendChild(earlier);
-
-        const pmHost = createDiv();
-        machinePanels.pm.appendChild(pmHost);
-        body.pmSettings = mountPmSettings?.(pmHost) || null;
-
-        // FR-018: the rows and their state belong to the notification surface.
-        const notificationHost = createDiv("settings-notifications");
-        const messagesHost = createDiv();
-        machinePanels.board.append(
-          notificationHost,
-          createNode("h3", "settings-card-title", "Messages between agents"),
-          card(systemSlot("board"), messagesHost),
-        );
-
-        const measurement = settingsSwitch(document, { label: "Always-on measurement" });
-        measurement.dataset.machineSetting = "measurement";
-        measurement.addEventListener("change", () => saveMachineSettings({ measurement_enabled: measurement.checked }));
-        machinePanels.metrics.appendChild(card(
-          row({
-            title: "Always-on measurement",
-            help: "Records how long gwt's own work takes. Turning it off stops new records and keeps the ones already saved.",
-            controls: [measurement],
-          }),
-          row({
-            title: "Keep measurements for",
-            help: "Older records are deleted, also when you shorten this.",
-            controls: [machineSelect("retention", "Keep measurements for",
-              value => saveMachineSettings({ measurement_retention_days: Number(value) }))],
-            details: [machineNote("retention-note", "Unavailable while measurement is off.")],
-          }),
-        ));
-        const developerHost = createDiv("settings-card");
-        if (developerMode) machinePanels.metrics.appendChild(developerHost);
-
-        machinePanels.system.appendChild(card(
-          row({
-            title: "Menu bar icon",
-            help: "gwt stays in the menu bar or system tray while it runs. Its menu opens gwt or one of your projects, shows how many agents run or fail in each, copies the server URL and quits gwt.",
-          }),
-          systemSlot("system"),
-          row({
-            title: "Logs",
-            help: "What gwt, its background process, updates and terminals recorded.",
-            controls: [rowButton("Open logs", () => focusOrSpawnPreset("logs"), { action: "open-logs" })],
-          }),
-        ));
-        if (phoneConnection) {
-          const phone = createDiv("settings-card");
-          phone.dataset.settingsPhone = "";
-          machinePanels.system.append(createNode("h3", "settings-card-title", "Phone connection"), phone);
-        }
-        // What is shared belongs to a project, so gwt answers for the open one.
-        if (ownComputers && body.dataset.settingsProjectRoot) {
-          const computers = createDiv();
-          computers.dataset.settingsOwnComputers = "";
-          machinePanels.system.append(createNode("h3", "settings-card-title", "My computers"), computers);
-        }
-
-        const panelAgents = document.createElement("section");
-        panelAgents.className = "settings-panel hidden";
-        panelAgents.setAttribute("role", "tabpanel");
-        panelAgents.dataset.settingsPanel = "custom-agents";
-        linkSettingsPanel(panelAgents, windowData.id, "custom-agents");
-        // Existing renderSettingsAgentList queries this attribute to inject
-        // the Add button and agent rows.
-        panelAgents.dataset.role = "settings-scroll";
-
-        const panelBackends = document.createElement("section");
-        panelBackends.className = "settings-panel hidden";
-        panelBackends.setAttribute("role", "tabpanel");
-        panelBackends.dataset.settingsPanel = "agent-backends";
-        linkSettingsPanel(panelBackends, windowData.id, "agent-backends");
-        panelBackends.dataset.role = "settings-scroll";
-
-        const panelUsage = document.createElement("section");
-        panelUsage.className = "settings-panel hidden";
-        panelUsage.setAttribute("role", "tabpanel");
-        panelUsage.dataset.settingsPanel = "usage";
-        linkSettingsPanel(panelUsage, windowData.id, "usage");
-        panelUsage.dataset.role = "settings-scroll";
-
-        bodyEl.appendChild(panelAgents);
-        bodyEl.appendChild(panelBackends);
-        bodyEl.appendChild(panelUsage);
-        const panelIssues = document.createElement("section");
-        panelIssues.className = "settings-panel settings-issues-panel hidden";
-        panelIssues.setAttribute("role", "tabpanel");
-        panelIssues.dataset.settingsPanel = "issues";
-        linkSettingsPanel(panelIssues, windowData.id, "issues");
-        bodyEl.appendChild(panelIssues);
-        const panelTeam = document.createElement("section");
-        panelTeam.className = "settings-panel hidden";
-        panelTeam.setAttribute("role", "tabpanel");
-        panelTeam.dataset.settingsPanel = "team";
-        linkSettingsPanel(panelTeam, windowData.id, "team");
-        if (!body.dataset.settingsProjectRoot) panelTeam.appendChild(createNode("p", "settings-help", "Open a project first."));
-        bodyEl.appendChild(panelTeam);
-        const systemStatus = createNode("p", "settings-status settings-save-status");
-        systemStatus.dataset.role = "system-settings-status";
-        systemStatus.setAttribute("role", "status");
-        bodyEl.appendChild(systemStatus);
-        const controls = createDiv();
-        controls.dataset.settingsIssuesControls = "";
-        const identityHost = createDiv();
-        const environments = createDiv();
-        environments.dataset.settingsEnvironments = "";
-        panelIssues.append(controls, identityHost, environments);
-        if (project?.project_root) {
-          const select = createNode("select", "settings-select");
-          select.dataset.projectEnvironmentSet = "";
-          select.append(createNode("option", "", "Loading…"));
-          select.disabled = true;
-          select.id = `settings-${windowData.id}-environment-set`;
-          const status = createNode("p", "settings-help", "Loading environment variable sets…");
-          status.setAttribute("role", "status");
-          status.dataset.projectEnvironmentSetStatus = "";
-          select.addEventListener("change", () => {
-            if (activeProjectTab()?.project_root !== project.project_root) return;
-            select.disabled = true;
-            send({ kind: "set_project_environment_set", name: select.value || null });
-          });
-          const variables = createDiv();
-          variables.append(createNode("h3", "settings-card-title", "Environment variables"), card(row({
-            title: "Environment variable set", labelFor: select.id,
-            help: "Agents that start in this project get these. With \"Pass nothing\" they get none. The Project Manager always gets the set \"default\".",
-            controls: [select], details: [status],
-          })));
-          const scriptsHost = createDiv();
-          panelIssues.append(variables, scriptsHost);
-          body.projectScripts = projectHooks?.mount(scriptsHost) || null;
-        }
-
-        const layout = createDiv("settings-layout");
-        layout.appendChild(tabs);
-        layout.appendChild(bodyEl);
-        root.appendChild(toolbar);
-        root.appendChild(layout);
-        body.appendChild(root);
-
-        tabs.addEventListener("click", (e) => {
-          const btn = e.target.closest("[data-settings-tab]");
-          if (!btn) return;
-          switchSettingsTab(body, btn.dataset.settingsTab);
-        });
-        tabs.addEventListener("keydown", (e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          const btn = e.target.closest("[data-settings-tab]");
-          if (!btn) return;
-          e.preventDefault();
-          switchSettingsTab(body, btn.dataset.settingsTab);
-        });
-
-        body.addEventListener("mousedown", () => {
-          focusWindowLocally(windowData.id);
-          send({ kind: "focus_window", id: windowData.id });
-        });
-        settingsWindowBodies.add(body);
-        body.addEventListener("settings:section-changed", event => {
-          // Issue #6476: read only while shown; an open pairing ends with it.
-          body.releasePhoneConnection?.();
-          body.releasePhoneConnection = event.detail.section === "system"
-            ? phoneConnection?.mount(body.querySelector("[data-settings-phone]")) : null;
-          body.releaseDeveloperMode?.();
-          body.releaseDeveloperMode = event.detail.section === "metrics"
-            ? developerMode?.mount(developerHost) : null;
-          body.releaseTeamSettings?.();
-          body.releaseTeamSettings = event.detail.section === "team" && body.dataset.settingsProjectRoot
-            ? teamSettings?.mount(panelTeam) : null;
-          const computers = body.querySelector("[data-settings-own-computers]");
-          body.releaseOwnComputers?.();
-          body.releaseOwnComputers = event.detail.section === "system" && computers ? ownComputers.mount(computers) : null;
-          if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
-          if (event.detail.section === "general") body.githubApps ??= mountGithubApps?.(githubAppsHost) || null;
-          if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
-            mountEnvironmentSets?.(windowData, machinePanels.environment);
-          }
-          if (event.detail.section === "board") {
-            body.notificationSettings ??= mountNotificationSettings?.(notificationHost) || null;
-            body.messageStorage ??= mountMessageStorage?.(messagesHost) || null;
-          }
-          // "Saved" belongs to the tab it was saved on.
-          if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
-          if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
-            body.githubIdentity ??= mountGithubIdentity?.(identityHost) || null;
-            send({ kind: "get_project_environment_set" });
-            projectHooks?.check();
-          }
-        });
-        renderUpdateStatus(body, globalUpdateModel.read());
-        body.addEventListener("focusout", event => {
-          // activeElement can still be BODY until the next focusin fires.
-          queueMicrotask(() => {
-            if (!body.isConnected || !settingsWindowBodies.has(body)) return;
-            if (body.dataset.issuesRenderDeferred === "true") {
-              delete body.dataset.issuesRenderDeferred;
-              renderProjectSettings(body);
-            }
-          });
-        });
-        renderProjectSettings(body);
-        renderProjectEnvironmentSet(body);
-        requestSettingsSnapshots();
-        renderMachineSettings(body);
-        renderSetupChecks(body);
-        renderSystemPanel(bodyEl);
-        renderUsagePanel(panelUsage);
-        renderSettingsAgentList();
-        // SPEC-1921 2026-05-18 amendment / FR-099: hydrate the Agent
-        // Backends panel for both built-in agents that support Backend
-        // Override (Claude Code, Codex). The backend returns the redacted
-        // list (api_key replaced with `***REDACTED***`).
-        renderAgentBackendsPanel(panelBackends);
-
-        // Honour any pending settings:open dispatch (e.g. from the badge
-        // click) by switching to the requested tab once the panel is mounted.
-        const target = pendingSettingsTabTargets.get(windowData.surface_owner || null);
-        switchSettingsTab(body, target || "general", Boolean(target));
-        pendingSettingsTabTargets.delete(windowData.surface_owner || null);
-      }
-
-      const pendingSettingsTabTargets = new Map();
-
-      function renderIndexPanel(panel) {
-        const activeProjectRoot = activeProjectTab()?.project_root || "";
-        const status =
-          getIndexStatus(activeProjectRoot);
-        renderIndexSettingsPanel({
-          panel,
-          status,
-          projectRoot: activeProjectRoot,
-          send,
-        });
-      }
-
-      // SPEC-1921 2026-05-18 amendment / FR-099: render the `Agent Backends`
-      // Settings tab body. Two `[data-agent]` sections (`claudeCode` /
-      // `codex`) host the per-built-in backend lists; each saved backend
-      // renders as a row with the redacted profile shape. The Add /
-      // Edit / Delete affordances will land alongside the protocol
-      // dispatch when the inline forms move out of the legacy
-      // `Custom Agents` tab (T308 follow-up). Today the panel exposes a
-      // read-only mirror that confirms FR-101 silent migration produced
-      // the expected `[builtinAgents.claudeCode.backends.*]` rows.
-      function renderAgentBackendsPanel(panel, state = agentBackendsModel.read()) {
-        while (panel.firstChild) panel.removeChild(panel.firstChild);
-
-        for (const agent of ["claudeCode", "codex"]) {
-          const section = createDiv("settings-section");
-          section.dataset.agent = agent;
-
-          const heading = document.createElement("h3");
-          heading.className = "settings-section-heading";
-          heading.textContent =
-            agent === "claudeCode" ? "Claude Code" : "Codex";
-          section.appendChild(heading);
-
-          const list = createDiv("agent-backends-list");
-          list.dataset.role = "agent-backends-list";
-          list.dataset.agent = agent;
-          renderAgentBackendsList(list, agent, state);
-          section.appendChild(list);
-
-          panel.appendChild(section);
-        }
-      }
-
-      function renderAgentBackendsList(container, agent, state = agentBackendsModel.read()) {
-        while (container.firstChild) container.removeChild(container.firstChild);
-        const profiles = state.backends[agent] || [];
-        if (profiles.length === 0) {
-          const empty = document.createElement("p");
-          empty.className = "settings-help";
-          empty.textContent =
-            agent === "claudeCode"
-              ? "No Claude Code backend profiles saved. Default Anthropic upstream is used."
-              : "No Codex backend profiles saved. Default OpenAI upstream is used.";
-          container.appendChild(empty);
-          return;
-        }
-        for (const profile of profiles) {
-          const row = createDiv("agent-backend-row");
-          row.dataset.backendId = profile.id;
-          const title = document.createElement("strong");
-          title.textContent =
-            profile.display_name || profile.displayName || profile.id;
-          row.appendChild(title);
-          const detail = document.createElement("span");
-          detail.className = "settings-help";
-          const baseUrl = profile.base_url || profile.baseUrl || "";
-          const model = profile.model || "";
-          detail.textContent = ` · ${baseUrl} · ${model}`;
-          row.appendChild(detail);
-          container.appendChild(row);
-        }
-      }
-
-      function renderAgentBackendsPanelInAllSettingsWindows(state = agentBackendsModel.read()) {
-        for (const settingsBody of Array.from(settingsWindowBodies)) {
-          if (!settingsBody.isConnected) {
-            disposeSettingsBody(settingsBody);
-            continue;
-          }
-          const panel = settingsBody.querySelector(
-            "[data-settings-panel='agent-backends']",
-          );
-          if (panel) renderAgentBackendsPanel(panel, state);
-        }
-      }
-
-      function renderIndexPanelInAllSettingsWindows() {
-        for (const settingsBody of Array.from(settingsWindowBodies)) {
-          if (!settingsBody.isConnected) {
-            disposeSettingsBody(settingsBody);
-            continue;
-          }
-          const panel = settingsBody.querySelector(
-            "[data-settings-panel='index']",
-          );
-          if (panel) renderIndexPanel(panel);
-        }
-      }
-
-      function requestFullIndexStatusRefresh() {
-        const activeProjectRoot = activeProjectTab()?.project_root || "";
-        if (!activeProjectRoot) return;
-        send({ kind: "refresh_index_status", project_root: activeProjectRoot });
-      }
-
-      installSettingsOpenHandler({
-        document,
-        send,
-        settingsWindowBodies,
-        focusOrSpawnPreset,
-        activeProjectTab,
-        onOpenTools,
-        setPendingTarget: (target, surfaceOwner) => {
-          pendingSettingsTabTargets.set(surfaceOwner, target);
-        },
-      });
-
-      function buildSettingsTab(id, label, selected, windowId) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = selected ? "settings-tab active" : "settings-tab";
-        btn.setAttribute("role", "tab");
-        btn.setAttribute("aria-selected", String(selected));
-        btn.id = settingsTabId(windowId, id);
-        btn.setAttribute("aria-controls", settingsPanelId(windowId, id));
-        btn.dataset.settingsTab = id;
-        btn.textContent = label;
-        return btn;
-      }
-
-      function syncAutostartCheckbox(autostartCheckbox, state = systemSettingsModel.read()) {
-        autostartCheckbox.checked = state.autostartEnabled === true;
-        autostartCheckbox.disabled = !state.autostartLoaded ||
-          state.autostartChecking === true || state.autostartPending === true;
-      }
-
-      function renderAutostartStatus(autostartStatus, state = systemSettingsModel.read()) {
-        if (state.autostartPending) {
-          autostartStatus.textContent = "Saving…";
-          autostartStatus.dataset.kind = "info";
-        } else if (state.autostartChecking) {
-          autostartStatus.textContent = "Checking login launch status…";
-          autostartStatus.dataset.kind = "info";
-        } else {
-          const message = state.autostartStatusMessage || "";
-          autostartStatus.textContent = !state.autostartLoaded && message
-            ? `Login launch status unavailable. ${message}`
-            : message;
-          if (state.autostartStatusKind) {
-            autostartStatus.dataset.kind = state.autostartStatusKind;
-          } else {
-            delete autostartStatus.dataset.kind;
-          }
-        }
-      }
-
-      function renderSystemPanel(panel, state = systemSettingsModel.read()) {
-        const previous = renderedSystemPanels.get(panel);
-        if (previous && ["boardProvider",
-          "autostartLoaded", "autostartMechanism", "autostartInstallPath"]
-          .every(key => Object.is(previous[key], state[key]))) {
-          // Scalar changes must not detach the next pointer target when a
-          // numeric input's focusout flushes the interaction guard.
-          const resource = state.agentResource;
-          const control = suffix => panel.querySelector(`[id$='-settings-${suffix}']`);
-          for (const [suffix, value] of [
-            ["system-language", state.language || "auto"],
-            ["system-agent-preset", resource.preset || "automatic"],
-            ["system-agent-priority", resource.priority || "below-normal"],
-            ["system-agent-cpu-limit", resource.cpuLimitPercent ?? ""],
-            ["system-agent-build-jobs", resource.buildJobs ?? ""],
-          ]) control(suffix).value = String(value);
-          control("system-codex-hooks").checked = state.codexTrustManagedHooks !== false;
-          control("system-agent-resource-enabled").checked = resource.enabled !== false;
-          for (const suffix of ["system-agent-preset", "system-agent-priority",
-            "system-agent-cpu-limit", "system-agent-build-jobs"]) {
-            control(suffix).disabled = resource.enabled === false;
-          }
-          panel.querySelector("[data-role='agent-resource-custom']").hidden = resource.preset !== "custom";
-          syncAutostartCheckbox(control("system-autostart"), state);
-          renderAutostartStatus(panel.querySelector("[data-role='autostart-settings-status']"), state);
-          renderSystemPanelStatus(panel, state);
-          renderedSystemPanels.set(panel, state);
-          return;
-        }
-        const select = document.createElement("select");
-        select.className = "settings-select";
-        select.id = "settings-system-language";
-        for (const opt of [
-          { value: "auto", text: "Auto (OS locale)" },
-          { value: "en", text: "English" },
-          { value: "ja", text: "日本語" },
-        ]) {
-          const option = document.createElement("option");
-          option.value = opt.value;
-          option.textContent = opt.text;
-          select.appendChild(option);
-        }
-        select.value = state.language || "auto";
-        select.addEventListener("change", (e) => {
-          const next = e.target.value;
-          systemSettingsModel.update(state => ({ ...state, language: next,
-            statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({ kind: "update_system_settings", language: next });
-        });
-        const languageRow = settingsRow(document, {
-          title: "Output Language",
-          help: "Used for narrative outputs (work summaries and messages between agents). "
-            + "Settings UI text and gwtd subcommands stay English.",
-          labelFor: "settings-system-language",
-          controls: [select],
-        });
-
-        const trustCheckbox = settingsSwitch(document, {
-          id: "settings-system-codex-hooks",
-          checked: state.codexTrustManagedHooks !== false,
-        });
-        trustCheckbox.addEventListener("change", (e) => {
-          const next = e.target.checked === true;
-          systemSettingsModel.update(state => ({ ...state, codexTrustManagedHooks: next,
-            statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({
-            kind: "update_system_settings",
-            language: systemSettingsModel.read().language || "auto",
-            codex_trust_managed_hooks: next,
-          });
-        });
-
-        const trustRow = settingsRow(document, {
-          title: "Trust gwt-managed Codex hooks",
-          help: "Enabled by default. Registers only generated gwt hook commands in Codex hook trust state.",
-          labelFor: "settings-system-codex-hooks",
-          controls: [trustCheckbox],
-        });
-
-        // SPEC #1921 Phase 86 (#3813): agent process-tree resource isolation.
-        // Every control sends the complete policy object so the backend can
-        // validate it as a unit and echo the authoritative result.
-        const agentResource = state.agentResource;
-        const resourceEnabled = agentResource.enabled !== false;
-        const sendAgentResourceUpdate = patch => {
-          systemSettingsModel.update(state => ({ ...state,
-            agentResource: { ...state.agentResource, ...patch },
-            statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({
-            kind: "update_system_settings",
-            language: systemSettingsModel.read().language || "auto",
-            agent_resource: agentResourceWirePayload(),
-          });
-        };
-        const rejectAgentResourceInput = (message, input, previous) => {
-          input.value = Number.isInteger(previous) ? String(previous) : "";
-          systemSettingsModel.update(state => ({ ...state, statusMessage: message, statusKind: "error" }));
-          renderSystemPanelInAllSettingsWindows();
-        };
-
-        const resourceCheckbox = settingsSwitch(document, {
-          id: "settings-system-agent-resource-enabled",
-          checked: resourceEnabled,
-        });
-        resourceCheckbox.addEventListener("change", (e) => {
-          sendAgentResourceUpdate({ enabled: e.target.checked === true });
-        });
-        const resourceRow = settingsRow(document, {
-          title: "Isolate agent process trees",
-          help: "Enabled by default. Agent launches (and everything they spawn: cargo, bun, tsc, "
-            + "docker build, ...) run below gwt's scheduling priority; on Windows the whole tree "
-            + "also gets a CPU cap.",
-          labelFor: "settings-system-agent-resource-enabled",
-          controls: [resourceCheckbox],
-        });
-
-        // User feedback 2026-09-02: thresholds are hard to pick by hand, so the
-        // preset carries the intent and Custom is the only place with numbers.
-        const presetSelect = document.createElement("select");
-        presetSelect.className = "settings-select";
-        presetSelect.id = "settings-system-agent-preset";
-        for (const opt of [
-          { value: "automatic", text: "Automatic (recommended)" },
-          { value: "gui-responsiveness", text: "Prioritize GUI responsiveness" },
-          { value: "build-speed", text: "Prioritize build speed" },
-          { value: "custom", text: "Custom" },
-        ]) {
-          const option = document.createElement("option");
-          option.value = opt.value;
-          option.textContent = opt.text;
-          presetSelect.appendChild(option);
-        }
-        presetSelect.value = agentResource.preset || "automatic";
-        presetSelect.disabled = !resourceEnabled;
-        presetSelect.addEventListener("change", (e) => {
-          sendAgentResourceUpdate({ preset: e.target.value });
-        });
-        const presetRow = settingsRow(document, {
-          title: "Resource preset",
-          help: "Automatic: below-normal priority, CPU and build parallelism shared by the max "
-            + "active agents. GUI responsiveness: idle priority and half of that budget. "
-            + "Build speed: below-normal priority with no CPU cap and full parallelism.",
-          labelFor: "settings-system-agent-preset",
-          controls: [presetSelect],
-        });
-
-        const customSection = createDiv("settings-slot");
-        customSection.dataset.role = "agent-resource-custom";
-        customSection.hidden = agentResource.preset !== "custom";
-
-        const prioritySelect = document.createElement("select");
-        prioritySelect.className = "settings-select";
-        prioritySelect.id = "settings-system-agent-priority";
-        for (const opt of [
-          { value: "normal", text: "Normal (same as gwt)" },
-          { value: "below-normal", text: "Below normal" },
-          { value: "idle", text: "Idle" },
-        ]) {
-          const option = document.createElement("option");
-          option.value = opt.value;
-          option.textContent = opt.text;
-          prioritySelect.appendChild(option);
-        }
-        prioritySelect.value = agentResource.priority || "below-normal";
-        prioritySelect.disabled = !resourceEnabled;
-        prioritySelect.addEventListener("change", (e) => {
-          sendAgentResourceUpdate({ priority: e.target.value });
-        });
-        customSection.appendChild(settingsRow(document, {
-          title: "Agent process priority",
-          labelFor: "settings-system-agent-priority",
-          controls: [prioritySelect],
-        }));
-
-        const cpuInput = document.createElement("input");
-        cpuInput.type = "number";
-        cpuInput.className = "settings-input";
-        cpuInput.id = "settings-system-agent-cpu-limit";
-        cpuInput.min = "1";
-        cpuInput.max = "100";
-        cpuInput.step = "1";
-        cpuInput.placeholder = "Automatic";
-        cpuInput.value = Number.isInteger(agentResource.cpuLimitPercent)
-          ? String(agentResource.cpuLimitPercent)
-          : "";
-        cpuInput.disabled = !resourceEnabled;
-        cpuInput.addEventListener("change", (e) => {
-          const next = parseOptionalPositiveInteger(e.target.value);
-          if (next === undefined || (next !== null && next > 100)) {
-            rejectAgentResourceInput(
-              "CPU limit must be a whole number between 1 and 100, or empty for automatic.",
-              e.target,
-              systemSettingsModel.read().agentResource.cpuLimitPercent,
-            );
-            return;
-          }
-          sendAgentResourceUpdate({ cpuLimitPercent: next });
-        });
-        customSection.appendChild(settingsRow(document, {
-          title: "CPU limit per agent (%, Windows)",
-          help: "Empty is automatic: 100 / max active agents. macOS and Linux have no CPU cap; there, use the priority.",
-          labelFor: "settings-system-agent-cpu-limit",
-          controls: [cpuInput],
-        }));
-
-        const jobsInput = document.createElement("input");
-        jobsInput.type = "number";
-        jobsInput.className = "settings-input";
-        jobsInput.id = "settings-system-agent-build-jobs";
-        jobsInput.min = "1";
-        jobsInput.step = "1";
-        jobsInput.placeholder = "Automatic";
-        jobsInput.value = Number.isInteger(agentResource.buildJobs)
-          ? String(agentResource.buildJobs)
-          : "";
-        jobsInput.disabled = !resourceEnabled;
-        jobsInput.addEventListener("change", (e) => {
-          const next = parseOptionalPositiveInteger(e.target.value);
-          if (next === undefined) {
-            rejectAgentResourceInput(
-              "Build parallelism must be a whole number of at least 1, or empty for automatic.",
-              e.target,
-              systemSettingsModel.read().agentResource.buildJobs,
-            );
-            return;
-          }
-          sendAgentResourceUpdate({ buildJobs: next });
-        });
-        customSection.appendChild(settingsRow(document, {
-          title: "Build parallelism per agent (jobs)",
-          help: "Empty is automatic: logical cores / max active agents. The value is handed to "
-            + "build tools through their environment (CARGO_BUILD_JOBS, MAKEFLAGS); an explicit "
-            + "value already in the launch environment always wins.",
-          labelFor: "settings-system-agent-build-jobs",
-          controls: [jobsInput],
-        }));
-
-        // Slack and Teams are no longer offered for the messages. A computer
-        // that still keeps them there sees that, and can bring it back here.
-        const remoteBoard = { slack: "Slack", teams: "Teams" }[state.boardProvider];
-        const keepHere = createNode("button", "wizard-button", "Keep them on this computer");
-        keepHere.type = "button";
-        keepHere.dataset.action = "board-keep-here";
-        keepHere.addEventListener("click", () => {
-          systemSettingsModel.update(state => ({ ...state, boardProvider: "local",
-            statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({
-            kind: "update_system_settings",
-            language: systemSettingsModel.read().language || "auto",
-            board_provider: "local",
-          });
-        });
-        const boardRow = settingsRow(document, {
-          title: "Stored in",
-          help: remoteBoard
-            ? `The messages are still kept in ${remoteBoard}, which gwt no longer offers. The saved ${remoteBoard} settings stay as they are.`
-            : "The messages are kept on this computer.",
-          controls: remoteBoard ? [keepHere] : [],
-        });
-
-        const autostartCheckbox = settingsSwitch(document, { id: "settings-system-autostart" });
-        syncAutostartCheckbox(autostartCheckbox, state);
-        autostartCheckbox.addEventListener("change", (e) => {
-          const next = e.target.checked === true;
-          systemSettingsModel.update(state => ({ ...state,
-            autostartPreviousEnabled: state.autostartEnabled === true,
-            autostartEnabled: next, autostartPending: true,
-            autostartStatusMessage: "Saving…", autostartStatusKind: "info",
-          }));
-          send({ kind: "update_autostart", enabled: next });
-        });
-
-        const autostartDetails = [];
-        if (state.autostartLoaded) {
-          const autostartDetail = document.createElement("p");
-          autostartDetail.className = "settings-help";
-          const mechanism = state.autostartMechanism || "Unknown";
-          const installPath = state.autostartInstallPath || "";
-          autostartDetail.textContent = installPath
-            ? `Autostart: ${mechanism} · ${installPath}`
-            : `Autostart: ${mechanism}`;
-          autostartDetails.push(autostartDetail);
-        }
-
-        const autostartStatus = document.createElement("p");
-        autostartStatus.className = "settings-status";
-        autostartStatus.dataset.role = "autostart-settings-status";
-        autostartStatus.setAttribute("role", "status");
-        autostartStatus.setAttribute("aria-live", "polite");
-        renderAutostartStatus(autostartStatus, state);
-        autostartDetails.push(autostartStatus);
-        const autostartRow = settingsRow(document, {
-          title: "Launch GWT at login",
-          help: "Starts GWT in the menu bar when you log in. The browser does not open automatically.",
-          labelFor: "settings-system-autostart",
-          controls: [autostartCheckbox],
-          details: autostartDetails,
-        });
-
-        for (const [id, rows] of [
-          ["general", [languageRow]],
-          ["work", [resourceRow, presetRow, customSection, trustRow]],
-          ["board", [boardRow]],
-          ["system", [autostartRow]],
-        ]) {
-          const slot = panel.querySelector(`[data-system-settings-slot="${id}"]`);
-          slot.replaceChildren(...rows);
-          scopeSettingsControlIds(slot);
-        }
-        renderSystemPanelStatus(panel, state);
-        renderedSystemPanels.set(panel, state);
-      }
-
-      function renderSystemPanelStatus(panel, state = systemSettingsModel.read()) {
-        const status = panel.querySelector(
-          "[data-role='system-settings-status']",
-        );
-        if (!status) return;
-        status.textContent = state.statusMessage || "";
-        if (state.statusKind) {
-          status.dataset.kind = state.statusKind;
-        } else {
-          delete status.dataset.kind;
-        }
-      }
-
-      function renderSystemPanelInAllSettingsWindows(state = systemSettingsModel.read(), skipAlreadyRendered = false) {
-        // State commits immediately; only destructive DOM swaps wait for a
-        // native select/input interaction to finish. Flush reads the latest version.
-        let deferred;
-        for (const body of Array.from(settingsWindowBodies)) {
-          if (!body.isConnected) {
-            disposeSettingsBody(body);
-            continue;
-          }
-          const panel = body.querySelector("[data-system-settings-content]");
-          if (panel && (!skipAlreadyRendered || renderedSystemPanels.get(panel) !== state)) {
-            deferred ??= systemSettingsInteractionGuard.defer(true);
-            if (deferred) renderSystemPanelStatus(panel, state);
-            else renderSystemPanel(panel, state);
-          }
-        }
-      }
-
-      function renderCustomAgentStatus(scroll, state) {
-        let section = scroll.querySelector('[data-role="custom-agent-status"]');
-        if (!state.statusMessage) {
-          section?.remove();
-          return;
-        }
-        if (!section) {
-          section = createDiv("mock-section");
-          section.dataset.role = "custom-agent-status";
-          const label = createDiv("mock-label");
-          label.textContent = "Status";
-          section.appendChild(label);
-          const row = createDiv("mock-row");
-          row.appendChild(document.createElement("span"));
-          section.appendChild(row);
-          scroll.insertBefore(section, scroll.children[1] || null);
-        }
-        section.querySelector(".mock-label").style.color = state.statusKind === "error"
-          ? "var(--color-state-blocked)" : state.statusKind === "success"
-            ? "var(--color-state-success)" : "var(--color-text-muted)";
-        section.querySelector("span").textContent = state.statusMessage;
-      }
-
-      function renderSettingsAgentList(state = customAgentsModel.read()) {
-        for (const body of Array.from(settingsWindowBodies)) {
-          if (!body.isConnected) {
-            disposeSettingsBody(body);
-            continue;
-          }
-          const scroll = body.querySelector("[data-role='settings-scroll']");
-          if (!scroll) continue;
-          const editor = scroll.querySelector('[data-role="custom-agent-env-editor"]');
-          if (editor?.dataset.agentId === editingCustomAgentId &&
-              state.catalog.agents.some(agent => agent.id === editingCustomAgentId)) {
-            // Keep the live draft and focus while the canonical catalog advances.
-            renderCustomAgentStatus(scroll, state);
-            continue;
-          }
-          while (scroll.firstChild) scroll.removeChild(scroll.firstChild);
-
-          const addBtn = document.createElement("button");
-          addBtn.className = "wizard-button";
-          addBtn.style.margin = "8px 0";
-          // SPEC-1921 Phase 63H / T326: the legacy
-          // `+ Add Claude Code (OpenAI-compat backend)` button now points
-          // users at the new `Agent Backends` tab. The underlying
-          // `add_custom_agent_from_preset` dispatch is preserved for
-          // existing callers (Phase 52 contract), but the entry point
-          // visible in Custom Agents redirects to the proper surface so
-          // External CLI rows and Backend Override profiles never get
-          // conflated again.
-          addBtn.textContent = "＋ Add Claude Code backend (moved to Agent Backends)";
-          addBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            // Switch the Settings window to the Agent Backends tab.
-            const body = scroll.closest(".settings-body")?.parentElement;
-            if (body) switchSettingsTab(body, "agent-backends");
-            setSettingsStatus(
-              "Backend Override moved to Agent Backends. Add your Claude Code / Codex backend there.",
-              "success",
-            );
-          });
-          scroll.appendChild(addBtn);
-          renderCustomAgentStatus(scroll, state);
-
-          if (state.catalog.loading && state.catalog.agents.length === 0) {
-            const section = createDiv("mock-section");
-            const row = createDiv("mock-row");
-            const text = document.createElement("span");
-            text.textContent = "Loading custom agents…";
-            row.appendChild(text);
-            section.appendChild(row);
-            scroll.appendChild(section);
-            continue;
-          }
-
-          if (state.catalog.agents.length === 0) {
-            const section = createDiv("mock-section");
-            const row = createDiv("mock-row");
-            const text = document.createElement("span");
-            text.textContent = "No custom agents configured yet.";
-            row.appendChild(text);
-            section.appendChild(row);
-            scroll.appendChild(section);
-            continue;
-          }
-
-          for (const agent of state.catalog.agents) {
-            const section = createDiv("mock-section");
-            const label = createDiv("mock-label");
-            label.textContent = agent.display_name || agent.id;
-            section.appendChild(label);
-            const row = createDiv("mock-row");
-            const text = document.createElement("span");
-            const envCount = Object.keys(agent.env || {}).length;
-            const baseUrl =
-              agent.env && agent.env.ANTHROPIC_BASE_URL
-                ? ` · ${agent.env.ANTHROPIC_BASE_URL}`
-                : "";
-            text.textContent = `${agent.id} · ${agent.command} · ${envCount} env entries${baseUrl}`;
-            row.appendChild(text);
-            const delBtn = document.createElement("button");
-            delBtn.className = "icon-button";
-            delBtn.setAttribute("aria-label", "Delete agent");
-            delBtn.textContent = "×";
-            delBtn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              if (window.confirm(`Delete custom agent "${agent.id}"?`)) {
-                send({ kind: "delete_custom_agent", agent_id: agent.id });
-              }
-            });
-            const editBtn = document.createElement("button");
-            editBtn.className = "icon-button";
-            editBtn.setAttribute("aria-label", "Edit agent environment");
-            editBtn.title = "Edit environment";
-            editBtn.textContent = "✎";
-            editBtn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              editingCustomAgentId =
-                editingCustomAgentId === agent.id ? null : agent.id;
-              renderSettingsAgentList();
-            });
-            row.appendChild(editBtn);
-            row.appendChild(delBtn);
-            section.appendChild(row);
-            if (editingCustomAgentId === agent.id) {
-              const editor = renderCustomAgentEnvEditor({
-                document,
-                agent,
-                onSave: (draftAgent) => {
-                  const currentAgent = customAgentsModel.read().catalog.agents.find(entry => entry.id === draftAgent.id);
-                  editingCustomAgentId = null;
-                  if (!currentAgent) {
-                    setSettingsStatus("Custom agent is no longer available.", "error");
-                    renderSettingsAgentList();
-                    return;
-                  }
-                  const updatedAgent = { ...currentAgent, env: draftAgent.env };
-                  setSettingsStatus("Saving custom agent…", "info");
-                  renderSettingsAgentList();
-                  send({ kind: "update_custom_agent", agent: updatedAgent });
-                },
-                onCancel: () => {
-                  editingCustomAgentId = null;
-                  renderSettingsAgentList();
-                },
-              });
-              section.appendChild(editor);
-            }
-            scroll.appendChild(section);
-          }
-        }
-        // Local edits can render this snapshot before its scheduled frame.
-        renderedCustomAgentsState = state;
-      }
-
-
-      function setSettingsStatus(message, kind) {
-        customAgentsModel.update(state => ({
-          ...state, statusMessage: message, statusKind: kind,
-        }));
-      }
-
-      function applyAgentBackendsReceiveEvent(event) {
-        const key = event.agent;
-        if (event.kind === "agent_backend_list" && key) {
-          agentBackendsModel.update(state => ({ ...state,
-            backends: { ...state.backends, [key]: event.backends || [] }, loadingAgent: null,
-          }));
-        } else if (event.kind === "agent_backend_saved" && key && event.profile) {
-          agentBackendsModel.update(state => {
-            const profiles = [...(state.backends[key] || [])];
-            const index = profiles.findIndex(profile => profile.id === event.profile.id);
-            if (index >= 0) profiles[index] = event.profile;
-            else profiles.push(event.profile);
-            return { ...state, backends: { ...state.backends, [key]: profiles } };
-          });
-          setSettingsStatus(`Saved backend "${event.profile.id}" for ${key}.`, "success");
-        } else if (event.kind === "agent_backend_deleted" && key && event.id) {
-          agentBackendsModel.update(state => ({ ...state, backends: { ...state.backends,
-            [key]: (state.backends[key] || []).filter(profile => profile.id !== event.id),
-          } }));
-          setSettingsStatus(`Deleted backend "${event.id}" for ${key}.`, "success");
-        } else if (event.kind === "agent_backend_error") {
-          setSettingsStatus(event.message || "Agent backend error.", "error");
-        }
-      }
-
-      function applyCustomAgentsReceiveEvent(event) {
-        if (event.kind === "custom_agent_deleted" && editingCustomAgentId === event.agent_id) {
-          editingCustomAgentId = null;
-        }
-        customAgentsModel.update(state => {
-          switch (event.kind) {
-            case "custom_agent_list":
-              return { ...state, catalog: { agents: event.agents || [], loading: false, loaded: true } };
-            case "custom_agent_saved": {
-              const agents = [...state.catalog.agents];
-              if (event.agent) {
-                const index = agents.findIndex(agent => agent.id === event.agent.id);
-                if (index >= 0) agents[index] = event.agent;
-                else agents.push(event.agent);
-              }
-              return { ...state, catalog: { ...state.catalog, agents, loading: false },
-                statusMessage: `Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
-            }
-            case "custom_agent_deleted":
-              return { ...state, catalog: { ...state.catalog,
-                  agents: state.catalog.agents.filter(agent => agent.id !== event.agent_id) },
-                statusMessage: `Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
-            case "custom_agent_error":
-              return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
-                statusMessage: `Error [${event.code}]: ${event.message}`, statusKind: "error" };
-            case "backend_connection_result":
-              return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
-            default: return state;
-          }
-        });
-      }
-
-      return {
-        applyGlobalUpdateSettings,
-        applyUpdateApplyFailure,
-        applyUpdateCheckLabel,
-        applyIssueSettingsStatus,
-        applyExecutionEnvironments,
-        applyExecutionEnvironmentError,
-        customAgentsModel,
-        supportedAgentsModel,
-        supportedAgents,
-        agentBackendsModel,
-        applyAgentBackendsReceiveEvent,
-        systemSettingsModel,
-        systemSettingsInteractionGuard,
-        applySystemSettingsEvent,
-        machineSettingsModel,
-        applyMachineSettings,
-        setupChecksModel,
-        applySetupChecks,
-        applyAutostartStatus,
-        applyAutostartError,
-        applyCustomAgentsReceiveEvent,
-        applySupportedAgentList,
-        applySupportedAgentMaintenance,
-        requestSupportedAgentRefresh,
-        resyncSettings,
-        renderSettingsWindow,
-        disposeSettingsBody,
-        renderSettingsAgentList,
-        renderAgentBackendsPanel,
-        renderAgentBackendsPanelInAllSettingsWindows,
-        renderSystemPanelInAllSettingsWindows,
-        renderIndexPanelInAllSettingsWindows,
-        requestFullIndexStatusRefresh,
-        setSettingsStatus,
-      };
+    if (!existing) return;
+    openSection(existing, target, true);
+    if (target === "general") send({ kind: "get_update_settings" });
+  }
+  document.addEventListener("settings:open", event => openSettings(event.detail || {}));
+
+  return {
+    applyGlobalUpdateSettings,
+    applyUpdateApplyFailure,
+    applyUpdateCheckLabel,
+    applyIssueSettingsStatus,
+    applyExecutionEnvironments,
+    applyExecutionEnvironmentError,
+    customAgentsModel,
+    supportedAgentsModel,
+    supportedAgents,
+    applyAgentBackendsReceiveEvent,
+    applySystemSettingsEvent,
+    applyMachineSettings,
+    applySetupChecks,
+    applyAutostartStatus,
+    applyAutostartError,
+    applyCustomAgentsReceiveEvent,
+    applySupportedAgentList,
+    applySupportedAgentMaintenance,
+    requestSupportedAgentRefresh,
+    resyncSettings,
+    renderSettingsWindow,
+    disposeSettingsBody,
+  };
 }

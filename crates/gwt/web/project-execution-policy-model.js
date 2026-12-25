@@ -1,6 +1,5 @@
 import { createUiStateStore } from './ui-state-store.js';
 import { formatObservedTime } from './time-format.js';
-import { createIslandContainer, mountIsland, removeIslandContainer } from './react/islands.js';
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -84,12 +83,11 @@ function executionStatusView(state, title) {
   };
 }
 
-export function mountProjectExecutionStatus(parent, model, { projectTitle = '' } = {}) {
-  const container = createIslandContainer(parent);
+// What the project control shows below its state: `read` it, and `subscribe`
+// to what it says next.
+export function projectExecutionStatus(model, { projectTitle = '' } = {}) {
   const view = state => executionStatusView(state, typeof projectTitle === 'function' ? projectTitle() : projectTitle);
-  const island = mountIsland('project-execution-status', container, view(model.read()));
-  const unsubscribe = model.subscribe(state => state, state => island.update(view(state)));
-  return () => { unsubscribe(); island.unmount(); removeIslandContainer(container); };
+  return { read: () => view(model.read()), subscribe: show => model.subscribe(state => state, state => show(view(state))) };
 }
 
 export function createProjectViewReadiness({ document, projectKey, send, viewId = createProjectOperationId(),

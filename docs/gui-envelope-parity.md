@@ -98,8 +98,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartGithubSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
 | `StartToolSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、AI ツールそのもののサインインを始める。初回セットアップの画面からの操作に限る。 |
 | `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
-| `ChangeCrew` | 人だけ | — | この端末の PM と担当の 1 人について、名前、アイコン、速さ、性格を変える、足す、外す。人の画面操作に限る。 |
-| `ChangeProjectCrew` | 人だけ | — | このプロジェクトだけの担当の変更（外す、戻す、速さと性格、このプロジェクトだけの担当）。人の画面操作に限る。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `GithubApps` | 人だけ | — | gwt の GitHub App の状態を読み、用意、鍵の追加、片付け、プロジェクトごとの身元の切り替えを進める。GitHub での登録・インストール・鍵の作成・削除の確認は利用者が押す（github-identity-separation FR-028〜FR-050）。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |

@@ -96,7 +96,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/terminal-viewport-reflow.test.mjs \
   crates/gwt/web/__tests__/startup-metrics.test.mjs \
   crates/gwt/web/__tests__/window-worktree-form.test.mjs \
-  crates/gwt/web/__tests__/custom-agent-env-editor.test.mjs \
   crates/gwt/web/__tests__/settings-system-tab.test.mjs \
   crates/gwt/web/__tests__/settings-issues.test.mjs \
   crates/gwt/web/__tests__/settings-agent-backends-tab.test.mjs \
@@ -113,7 +112,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/profile-variable-names.test.mjs \
   crates/gwt/web/__tests__/ui-trace-profiler.test.mjs \
   crates/gwt/web/__tests__/ui-trace-wiring.test.mjs \
-  crates/gwt/web/__tests__/interaction-guard.test.mjs \
   crates/gwt/web/__tests__/agent-completion-notifications.test.mjs \
   crates/gwt/web/__tests__/project-page-metadata.test.mjs \
   crates/gwt/web/__tests__/toast-host.test.mjs \
@@ -122,7 +120,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/notification-settings.test.mjs \
   crates/gwt/web/__tests__/playwright-cleanup.test.mjs \
   crates/gwt/web/__tests__/playwright-embedded-routes.test.mjs \
-  crates/gwt/web/__tests__/system-settings-interaction-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/clone-modal-focus-guard.test.mjs \
   crates/gwt/web/__tests__/clone-modal-focus-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/recent-row-style.test.mjs \

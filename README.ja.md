@@ -1153,7 +1153,7 @@ Kanban は既定で全幅です。カードを選ぶとプレビューが開き�
 全幅に戻ります。狭い幅ではプレビューをボードの上に重ね、列は縮めず横スクロールします。
 従来の `issue_monitor` preset も同じ Issue サーフェスを開きます。
 
-共有の **Machine budget** は、名簿が要求するメンバー数とは別の設定です。既定の **Auto** は CPU、空きメモリとディスク、
+同時に進めるタスクの数は、この端末に 1 つで、全プロジェクトで共通です。既定の **Auto** は CPU、空きメモリとディスク、
 GUI の CPU 使用量、他プロジェクトの稼働中エージェントを反映します。稼働中のエージェントが
 ない登録済みプロジェクトは配分を消費しません。**Machine budget** には制約になった資源を
 表示し、Monitor の実装・レビュー上限と PM を含む総数を区別します。計測が未完了または
@@ -1166,16 +1166,13 @@ Auto/Manual の machine policy は全プロジェクトで共通です。Manual 
 PM 窓の会計は別に表示します。
 共通の容量設定の仕様は [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。推奨値を超える入力も許可しますが、
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
-名簿のあるプロジェクトでは `scheduler.config.set` に `{"max_active":4}` を渡すと登録メンバーが4人に満たない場合に追加します。
 画面では、**gwt settings > Work > Tasks at once** がこの端末で同時に進める数で、
 **Do less while this computer is busy** がオンの間は、CPU・メモリ・ディスクが足りない時に gwt が数を減らします。
-`scheduler.config.set` の `{"max_active_mode":"auto"}` は、この切り替えをオンにします。
-名簿のあるプロジェクトでも使え、登録メンバーは維持します。
-明示的な Manual 上限・名簿サイズの指定は 256 以下です。`max_active` は従来どおり正数を指定します。
-人数を減らしても登録メンバーは削除せず、256 人を超える既存名簿も読み取りできます。名簿のない旧設定では、
-`{"max_active":4}` を渡すと上限 4 の Manual になります。`scheduler.status` は実効上限、
+自動化からは、`scheduler.config.set` に `{"max_active":4}`（256 以下の正数）を渡して数を決め、
+`{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を減らしても、動いている作業は止めません。
+`scheduler.status` は実効上限、
 `max_active_agents_override`（共有の要求値）、`max_active_agents_scope: "machine"`、共有実測値の `agent_capacity` を返します。
-名簿のあるプロジェクトでは `agent_roster_capacity` と `agent_roster_revision` が共有の人数設定を表します。
+`agent_roster_capacity` と `agent_roster_revision` は、gwt が動かすエージェントのために持つ枠を表します。人がエージェントを登録することはありません。
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 

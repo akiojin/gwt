@@ -4082,7 +4082,6 @@ mod tests {
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
-                        project_crew: None,
                         capacity: 0,
                         total_enabled: 0,
                         recommended_capacity: None,

@@ -715,7 +715,7 @@ test("PM settings do not show the project execution line", async () => {
   policy.applyStatus({ project_key: 'alpha', generation: 1, revision: 2, choice: 'continue', effective_state: 'waiting', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z' });
   assert.equal(views[0].querySelector('[data-project-execution-status]'), null);
   assert.doesNotMatch(views[0].textContent, /Waiting|Saved choice/);
-  assert.match(appJs, /createProjectAutonomyControl: options => \{[\s\S]{0,240}mountProjectExecutionStatus\(control\.element/,
+  assert.match(appJs, /createProjectAutonomyControl: options => projectAutonomyControl\(\{[\s\S]{0,80}execution: projectExecutionStatus\(/,
     "the project execution line moves next to the project stop/start control");
 });
 

@@ -1,7 +1,3 @@
-import { mountIsland } from "./react/islands.js";
-
-// Settings and the Index window each own their panel.
-const islands = new WeakMap();
 
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine search scopes, in the order
 // the search offers them. Health is counted over this list, so the search and
@@ -58,8 +54,7 @@ export function buildIndexHealthSummary(status) {
   return summary;
 }
 
-// The health table is drawn by Settings (its own island) and inside the search
-// window.
+// What the health table of the search window shows and does.
 export function indexSettingsProps({ status, projectRoot, send }) {
   return {
     key: projectRoot, projectRoot, status, summary: buildIndexHealthSummary(status),
@@ -71,12 +66,4 @@ export function indexSettingsProps({ status, projectRoot, send }) {
       send(message);
     },
   };
-}
-
-export function renderIndexSettingsPanel({ panel, status, projectRoot, send }) {
-  if (!panel) return;
-  const props = indexSettingsProps({ status, projectRoot, send });
-  const island = islands.get(panel);
-  if (island) island.update(props);
-  else islands.set(panel, mountIsland("index-settings", panel, props));
 }

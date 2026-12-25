@@ -1240,8 +1240,7 @@ previews remain subject to launch-time checks. **Windowize** opens the agent in 
 board; columns scroll horizontally instead of shrinking. The legacy
 `issue_monitor` preset opens this same Issue surface.
 
-The shared **Machine budget** remains separate from a roster's requested member count.
-Its default **Auto** policy reflects CPU,
+How many tasks run at once is one number for this computer, shared by all projects. Its default **Auto** policy reflects CPU,
 free memory and disk space, the GUI's CPU use, and live agents in other projects.
 Registered projects without live agents consume no share. **Machine budget**
 shows the limiting resource and distinguishes the Monitor's implementation/review
@@ -1255,20 +1254,16 @@ Manual is a total worker limit; each project receives the remaining capacity
 after other projects' workers, while PM windows stay separate.
 See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capacity policy. Values above
 the recommendation are allowed, with a warning that verification may not finish and
-timing-dependent test failures may block unrelated PRs. In roster projects, automation uses
-`scheduler.config.set` with `{"max_active":4}` to grow the roster to at least four
-registered members. In the app, **gwt settings > Work > Tasks at once** is the number for
+timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Work > Tasks at once** is the number for
 this computer, and **Do less while this computer is busy** lets gwt start fewer while
-CPU, memory or disk space is short. `scheduler.config.set` with `{"max_active_mode":"auto"}`
-turns that switch on; this also works with a roster and keeps its members.
-Explicit Manual limits and roster resize requests may not exceed 256; `max_active`
-still requires a positive value. Reducing a request preserves registered members,
-and existing larger rosters remain readable.
-Without a roster,
-`{"max_active":4}` sets a Manual limit of four. `scheduler.status` reports the effective limit,
+CPU, memory or disk space is short. Automation sets the number with
+`scheduler.config.set` and `{"max_active":4}`, a positive value up to 256, and turns the
+switch on with `{"max_active_mode":"auto"}`. A smaller number does not stop running
+work. `scheduler.status` reports the effective limit,
 `max_active_agents_override` (the shared requested value), `max_active_agents_scope: "machine"`,
-and the shared `agent_capacity` measurement. Roster projects also report
-`agent_roster_capacity` and `agent_roster_revision` for the shared member setting.
+and the shared `agent_capacity` measurement. `agent_roster_capacity` and
+`agent_roster_revision` describe the places gwt keeps for running agents; people do not
+register agents.
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 

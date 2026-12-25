@@ -3,7 +3,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { INDEX_SCOPE_IDS, buildIndexHealthSummary, renderIndexSettingsPanel } from "../index-settings-panel.js";
+import { INDEX_SCOPE_IDS, buildIndexHealthSummary, indexSettingsProps } from "../index-settings-panel.js";
+import { mountIsland } from "../react/islands.js";
+
+// The health table of the search window, as its host shows it.
+const islands = new WeakMap();
+function showIndexHealth({ panel, status, projectRoot, send }) {
+  const props = { view: { tab: "health", query: "" }, actions: {}, health: indexSettingsProps({ status, projectRoot, send }) };
+  if (islands.has(panel)) islands.get(panel).update(props);
+  else islands.set(panel, mountIsland("search-window", panel, props));
+}
 
 const previousWindow = globalThis.window;
 test.afterEach(() => { globalThis.window = previousWindow; });
@@ -24,20 +33,19 @@ function fixture() {
   };
 }
 
-test("renderIndexSettingsPanel shows empty hint when no project root is selected", () => {
+test("the index health shows empty hint when no project root is selected", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: null,
     projectRoot: "",
     send: ctx.send,
-    document: ctx.document,
   });
 
   const empty = ctx.panel.querySelector("[data-role='index-settings-empty']");
   assert.ok(empty, "expected the empty state placeholder");
   assert.equal(
-    ctx.panel.querySelector("[data-action='refresh-index-status']"),
+    ctx.panel.querySelector(".index-health-table [data-action='refresh-index-status']"),
     null,
     "without a project root the empty state must not send refresh requests",
   );
@@ -45,14 +53,13 @@ test("renderIndexSettingsPanel shows empty hint when no project root is selected
   assert.equal(ctx.panel.querySelector("table"), null);
 });
 
-test("renderIndexSettingsPanel shows refresh action when status is unavailable for a project", () => {
+test("the index health shows refresh action when status is unavailable for a project", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: null,
     projectRoot: "/abs/repo",
     send: ctx.send,
-    document: ctx.document,
   });
 
   const empty = ctx.panel.querySelector("[data-role='index-settings-empty']");
@@ -62,7 +69,7 @@ test("renderIndexSettingsPanel shows refresh action when status is unavailable f
   assert.doesNotMatch(empty.textContent, /Open Project/i);
   assert.equal(ctx.panel.querySelector("table"), null);
 
-  const refresh = ctx.panel.querySelector("[data-action='refresh-index-status']");
+  const refresh = ctx.panel.querySelector(".index-health-table [data-action='refresh-index-status']");
   assert.ok(refresh, "expected a project-scoped refresh action");
   refresh.click();
   assert.deepEqual(ctx.sent, [
@@ -73,9 +80,9 @@ test("renderIndexSettingsPanel shows refresh action when status is unavailable f
   ]);
 });
 
-test("renderIndexSettingsPanel distinguishes an empty status payload from unavailable status", () => {
+test("the index health distinguishes an empty status payload from unavailable status", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: {
       state: "skipped",
@@ -85,7 +92,6 @@ test("renderIndexSettingsPanel distinguishes an empty status payload from unavai
     },
     projectRoot: "/abs/repo",
     send: ctx.send,
-    document: ctx.document,
   });
 
   assert.equal(
@@ -99,9 +105,9 @@ test("renderIndexSettingsPanel distinguishes an empty status payload from unavai
   assert.match(status.textContent, /Project index bootstrap/);
 });
 
-test("renderIndexSettingsPanel renders one row per scope and one column per worktree", () => {
+test("the index health renders one row per scope and one column per worktree", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: {
       scopes: {
@@ -140,7 +146,6 @@ test("renderIndexSettingsPanel renders one row per scope and one column per work
     },
     projectRoot: "/abs/repo",
     send: ctx.send,
-    document: ctx.document,
   });
 
   const table = ctx.panel.querySelector("[data-role='index-settings-table']");
@@ -149,7 +154,7 @@ test("renderIndexSettingsPanel renders one row per scope and one column per work
   const summary = ctx.panel.querySelector("[data-role='index-health-summary']");
   assert.ok(summary, "expected summary cards before the health table");
   assert.equal(
-    ctx.panel.firstElementChild,
+    ctx.panel.querySelector(".index-health-table").firstElementChild,
     summary,
     "summary cards should appear before the detailed table",
   );
@@ -224,7 +229,7 @@ test("renderIndexSettingsPanel renders one row per scope and one column per work
 
 test("Rebuild button dispatches rebuild_index_cell with scope + worktree hash", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: {
       scopes: {
@@ -243,7 +248,6 @@ test("Rebuild button dispatches rebuild_index_cell with scope + worktree hash", 
     },
     projectRoot: "/abs/repo",
     send: ctx.send,
-    document: ctx.document,
   });
 
   const cellRebuild = ctx.panel.querySelector(
@@ -251,13 +255,13 @@ test("Rebuild button dispatches rebuild_index_cell with scope + worktree hash", 
   );
   assert.ok(cellRebuild, "expected per-cell Rebuild button");
   // Inserting a preceding column must not move keyboard focus to another worktree.
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: {
       scopes: { files: { wtAhash: { healthy: true, document_count: 23 } } },
       worktrees: { other: { branch: "other" }, wtAhash: { branch: "develop" } },
     },
-    projectRoot: "/abs/repo", send: ctx.send, document: ctx.document,
+    projectRoot: "/abs/repo", send: ctx.send,
   });
   assert.equal(cellRebuild.isConnected, true, "retain the worktree action on a health update");
   assert.match(cellRebuild.closest("td").textContent, /23 docs/);
@@ -274,7 +278,7 @@ test("Rebuild button dispatches rebuild_index_cell with scope + worktree hash", 
 
 test("Rebuild all button dispatches rebuild_index_cell without worktree hash", () => {
   const ctx = fixture();
-  renderIndexSettingsPanel({
+  showIndexHealth({
     panel: ctx.panel,
     status: {
       scopes: {
@@ -284,7 +288,6 @@ test("Rebuild all button dispatches rebuild_index_cell without worktree hash", (
     },
     projectRoot: "/abs/repo",
     send: ctx.send,
-    document: ctx.document,
   });
 
   const scopeRebuild = ctx.panel.querySelector(".settings-index-rebuild-all[data-scope='issues']");

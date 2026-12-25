@@ -142,6 +142,8 @@ test.describe("Machine settings", () => {
         constructor(url: string) {
           super();
           this.url = url;
+          (window as any).__settingsEmit = (event: object) =>
+            this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
           setTimeout(() => { this.readyState = FixtureWebSocket.OPEN; this.dispatchEvent(new Event("open")); }, 0);
         }
         send(raw: string) {
@@ -231,6 +233,46 @@ test.describe("Machine settings", () => {
     await expect(measurement).not.toBeChecked();
     await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
     await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  // Issue #9180 AC-3 and AC-4.
+  test("answers that arrive while a field is used take nothing away from it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await page.locator('[data-settings-tab="work"]').click();
+    const panel = page.locator('[data-settings-panel="work"]'), scroller = page.locator(".settings-body");
+    const tasks = panel.getByRole("spinbutton", { name: "Tasks at once", exact: true });
+    const preset = panel.getByLabel("Resource preset", { exact: true });
+    await expect(tasks).toHaveValue("3");
+    await tasks.selectText();
+    await tasks.pressSequentially("12");
+    await scroller.evaluate(node => { node.scrollTop = 40; });
+    const mark = (field: typeof tasks) => field.evaluate(node => { (node as any).__kept = true; });
+    const kept = (field: typeof tasks) => field.evaluate(node => (node as any).__kept === true && document.activeElement === node);
+    const answer = (count: number) => page.evaluate(async count => {
+      const emit = (window as any).__settingsEmit;
+      emit({ kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true,
+        measurement_retention_days: 30, worker_count: count, lower_when_busy: true });
+      emit({ kind: "system_settings", language: "en", board_provider: "local", codex_trust_managed_hooks: false,
+        agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } });
+      emit({ kind: "autostart_status", enabled: false, mechanism: "LaunchAgent", install_path: "/fixture/other.plist" });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, count);
+    await mark(tasks);
+    const scrolled = await scroller.evaluate(node => node.scrollTop);
+    await answer(5);
+    await expect(tasks).toHaveValue("12");
+    expect(await kept(tasks), "the field stays, with the keyboard in it").toBe(true);
+    expect(await scroller.evaluate(node => node.scrollTop)).toBe(scrolled);
+    await expect(panel.getByRole("switch", { name: "Trust gwt-managed Codex hooks", exact: true })).not.toBeChecked();
+    await tasks.press("Enter");
+    await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
+    await expect(tasks).toHaveValue("12");
+
+    await preset.focus();
+    await mark(preset);
+    await answer(6);
+    expect(await kept(preset), "a list that is open is not replaced").toBe(true);
+    await expect(tasks).toHaveValue("6");
   });
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {

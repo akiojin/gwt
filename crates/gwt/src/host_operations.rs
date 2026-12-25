@@ -400,8 +400,6 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("BoardProviderSignIn", BOARD),
     ("BoardProviderSignOut", BOARD),
-    ("ChangeCrew", AGENTS),
-    ("ChangeProjectCrew", PROJECT_AGENTS),
     ("ClosePoolAccountLogin", SIGN_IN),
     ("DeletePoolAccount", SIGN_IN),
     (
@@ -475,8 +473,6 @@ const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
-const AGENTS: &str = "Change how the PM works in gwt's Settings, under PM.";
-const PROJECT_AGENTS: &str = "Change how the PM works in gwt's Settings, under PM.";
 const PROJECT_SIGN_INS: &str =
     "Choose the environments and sign-ins this project uses in gwt's Settings, under This project.";
 const SIGN_IN_NAME: &str = "Rename the sign-in on gwt's Environments screen.";

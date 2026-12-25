@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { focusElement } from "../hosts/focus.js";
+import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 
 // Issue #7728: the one project stop/start (design items 56, 179 and 191).
 // Stopping halts Issues assignment and the Project Manager patrol together;
@@ -43,7 +44,7 @@ export function projectAutonomyState(autonomy) {
 
 // `switchLabel` draws the one operation that fits the state as a switch; the
 // forced stops stay buttons, because each names the work it ends.
-export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "" }) {
+export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", execution = null }) {
   const view = projectAutonomyState(autonomy);
   const rootRef = useRef(null);
   const actionRef = useRef(null);
@@ -121,7 +122,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
   const buttons = switchLabel ? actions.filter(action => action.kind.startsWith("force-stop")) : actions;
   const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
 
-  return (
+  const control = (
     <span className="project-autonomy" ref={rootRef} data-state={view.state}>
       {switchLabel ? (
         <>
@@ -167,4 +168,5 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
       ) : null}
     </span>
   );
+  return execution ? <>{control}<ProjectExecutionStatus {...execution} /></> : control;
 }

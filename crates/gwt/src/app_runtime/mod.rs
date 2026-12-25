@@ -12322,7 +12322,6 @@ impl AppRuntime {
             | FrontendEvent::GetPmRepair { .. }
             | FrontendEvent::RepairPmRegistration { .. }
             | FrontendEvent::AgentRoster { .. }
-            | FrontendEvent::ChangeProjectCrew { .. }
             | FrontendEvent::AgentSchedule { .. }
             | FrontendEvent::AgentSwitch { .. }
             | FrontendEvent::OpenIssueMonitor
@@ -12473,9 +12472,6 @@ impl AppRuntime {
             ),
             FrontendEvent::StartFirstRunSetup { crew } => {
                 self.first_run_setup_events(client_id, Some(SetupSave::Crew(crew)))
-            }
-            FrontendEvent::ChangeCrew { change } => {
-                self.first_run_setup_events(client_id, Some(SetupSave::Change(change)))
             }
             FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
             FrontendEvent::SaveGitIdentity { name, email } => {
@@ -12957,7 +12953,6 @@ impl AppRuntime {
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
-            | FrontendEvent::ChangeCrew { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
             // Settings shows the same checks (settings-and-profiles FR-032).
@@ -13134,25 +13129,6 @@ impl AppRuntime {
                         expected_revision,
                         request_id,
                     )
-                }
-            }
-            FrontendEvent::ChangeProjectCrew {
-                project_key,
-                request_id,
-                change,
-            } => {
-                if project_key == context.project_key.as_str() {
-                    self.change_project_crew_events(context, &client_id, *change, request_id)
-                } else {
-                    vec![OutboundEvent::reply(
-                        &client_id,
-                        BackendEvent::AgentRosterError {
-                            project_key,
-                            message: "This project is not open here. Open it, then try again."
-                                .into(),
-                            request_id: Some(request_id),
-                        },
-                    )]
                 }
             }
             FrontendEvent::GithubApps { action, person, .. } => self.github_apps_events(

@@ -11,8 +11,6 @@ use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-mod crew;
-pub(crate) use crew::change_crew;
 mod dedicated_pm;
 mod final_storage;
 use crate::issue_monitor::closed_history;
@@ -4233,21 +4231,6 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
     })
 }
 
-/// The personality of a registered agent, read without taking writer locks.
-/// `None` when the member is unknown or has none.
-pub fn member_personality(member_id: &str) -> io::Result<Option<String>> {
-    Ok(load_proving(Mirrors::None)?
-        .filter(|registry| registry.phase == RegistryPhase::Active)
-        .and_then(|registry| registry.roster)
-        .and_then(|roster| {
-            roster
-                .members
-                .into_iter()
-                .find(|member| member.agent_member_id == member_id)
-        })
-        .and_then(|member| member.traits.personality))
-}
-
 /// The existing shared configuration revision, without acquiring writer locks.
 /// Project runtime commits advance the durable generation independently.
 pub(crate) fn active_settings_revision(prefs_path: &Path) -> io::Result<Option<u64>> {
@@ -4868,7 +4851,7 @@ fn project_decoded(
     project_identity(registry, key, &mut prefs)?;
     prefs.agent_roster = project_roster(registry, key);
     if let Some(roster) = &mut prefs.agent_roster {
-        prefs.project_crew.mark(roster, key);
+        crate::issue_monitor::ProjectCrew::mark(roster, key);
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
@@ -5624,7 +5607,7 @@ impl RegistryWrite {
         }
         candidate.agent_roster = project_roster(&next, key);
         if let Some(roster) = &mut candidate.agent_roster {
-            candidate.project_crew.mark(roster, key);
+            crate::issue_monitor::ProjectCrew::mark(roster, key);
             candidate.max_active_agents = roster.enabled_count();
         }
         project_profiles(&next, key, &mut candidate);

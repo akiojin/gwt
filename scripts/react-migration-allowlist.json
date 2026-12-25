@@ -1,6 +1,5 @@
 [
   "crates/gwt/web/agents-surface.js",
   "crates/gwt/web/app.js",
-  "crates/gwt/web/settings-surface.js",
   "crates/gwt/web/split-surfaces.js"
 ]

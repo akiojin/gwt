@@ -361,7 +361,7 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
             && settings_js.contains("set_project_autonomy")
             && !surface_js.contains("set_issue_monitor_enabled")
             && !settings_js.contains("set_issue_monitor_enabled")
-            && settings_js.contains("saveMachineSettings({ worker_count: count })")
+            && settings_js.contains("update_machine_settings")
             && !settings_js.contains("set_issue_monitor_max_active_agents")
             && !surface_js.contains("set_issue_monitor_max_active_agents")
             && !surface_js.contains("update_machine_settings"),
@@ -1400,10 +1400,8 @@ fn embedded_web_project_bar_omits_index_status_badge() {
         "frontend must still consume project_index_status events for the Index Health tab",
     );
     assert!(
-            // SPEC-3064 Phase 3 (E4): the Settings window renderer moved to
-            // the extracted settings surface module.
-            !settings_surface_js().contains("buildSettingsTab(\"index\"")
-                && settings_surface_js().contains("renderIndexSettingsPanel({"),
+            !include_str!("../web-react/src/surfaces/SettingsWindow.jsx").contains("[\"index\"")
+                && project_index_search_surface_js().contains("indexSettingsProps({"),
             "SPEC-1939 Phase 15: Settings must drop Index while the Index window keeps the health panel",
         );
     assert!(!index_html().contains("id=\"project-tabs\""));
@@ -2032,7 +2030,6 @@ fn embedded_web_root_js_module_registry_covers_app_imports() {
         "/terminal-context-menu.js",
         "/terminal-copy-shortcut.js",
         "/terminal-wheel-scroll.js",
-        "/custom-agent-env-editor.js",
     ] {
         assert!(
             registry_paths.contains(&module_path),
