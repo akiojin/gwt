@@ -36,7 +36,7 @@ function entry(id, body = id) {
   return { id, body, created_at: `2026-10-15T00:00:0${id}Z` };
 }
 
-test("Board destination batches settings while mount and popover read the latest cache", t => {
+test("Board destination batches settings and names a retired place that can come back to this computer", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { document } = parseHTML('<div id="board"><div class="window-body"></div></div><div id="second"><div class="window-body"></div></div>');
   const previousDocument = globalThis.document;
@@ -55,15 +55,6 @@ test("Board destination batches settings while mount and popover read the latest
     globalThis.cancelAnimationFrame = previousCancelFrame;
   });
   const flush = () => { for (const callback of [...frames.values()]) callback(); };
-  // Match the writable select.value browser contract (linkedom is getter-only).
-  const selectPrototype = Object.getPrototypeOf(document.createElement("select"));
-  const selectValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", {
-    configurable: true,
-    get() { return this.__testValue ?? selectValue.get.call(this); },
-    set(value) { this.__testValue = String(value); },
-  });
-  t.after(() => Object.defineProperty(selectPrototype, "value", selectValue));
   const sent = [];
   const windows = [];
   let projectRoot = "/project-a";
@@ -107,11 +98,6 @@ test("Board destination batches settings while mount and popover read the latest
   assert.deepEqual(destinationRenders(), [0, 0], "receipt must not render before the frame");
   assert.deepEqual([...document.querySelectorAll(".board-destination-text")], before);
   assert.equal(frames.size, 1, "all updates share one scheduled frame");
-  document.querySelector("[data-action='board-destination']").click();
-  assert.equal(document.querySelector(".board-destination-popover input").value, "#burst-49",
-    "the model is already current before its render frame");
-  t.mock.timers.tick(0);
-  document.querySelector(".board-destination-popover-close").click();
   flush();
   assert.deepEqual(destinationRenders(), [1, 1], "each Board renders once from the latest configuration");
   assert.equal(frames.size, 0);
@@ -121,10 +107,10 @@ test("Board destination batches settings while mount and popover read the latest
   surface.applyProjectBoardConfigEventToBoard({ project_root: "", resolved_channel: "#invalid" });
   assert.equal(frames.size, 0);
 
-  document.querySelector("[data-action='board-destination']").click();
-  const popover = document.querySelector(".board-destination-popover");
-  const channelInput = popover.querySelector("input");
-  channelInput.value = "#unsaved-destination";
+  sent.length = 0;
+  document.querySelector("[data-action='board-keep-here']").click();
+  assert.deepEqual(sent, [{ kind: "update_project_board_config", project_root: "/project-a", provider: "local" }],
+    "the saved channel is left out, so it stays");
   sent.length = 0;
   surface.resyncBoardLogs(["board", "second"]);
   assert.deepEqual(sent.filter(event => event.kind === "get_project_board_config"),
@@ -136,9 +122,7 @@ test("Board destination batches settings while mount and popover read the latest
   for (const chip of document.querySelectorAll(".board-destination-text")) {
     assert.equal(chip.textContent, "Local");
   }
-  assert.equal(document.querySelector(".board-destination-popover"), popover);
-  assert.equal(popover.querySelector("input"), channelInput);
-  assert.equal(channelInput.value, "#unsaved-destination");
+  assert.equal(document.querySelector("[data-action='board-keep-here']"), null);
   assert.ok(!sent.some(event => event.kind === "update_project_board_config"));
   sent.length = 0;
   surface.resyncBoardLogs(["logs"]);

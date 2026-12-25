@@ -1157,7 +1157,7 @@ test.describe("Surface rail", () => {
     await board.locator(".board-all-filter").click();
     await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
     await expect(draft).toHaveValue("Unsent draft");
-    const controls = ".board-root:visible :is(.board-toolbar button, .board-destination-chip, .board-composer-bar :is(button, input, select, textarea)):visible";
+    const controls = ".board-root:visible :is(.board-toolbar button, .board-composer-bar :is(button, input, select, textarea)):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
       return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 30) || node.className, width: box.width, height: box.height };
@@ -1173,7 +1173,7 @@ test.describe("Surface rail", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Not set", "Send to", "Post"]));
+      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Send to", "Post"]));
       for (const control of measured) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);

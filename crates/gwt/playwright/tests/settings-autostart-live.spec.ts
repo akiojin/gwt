@@ -48,9 +48,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
             if (!lostReply) { lostReply = true; return; }
             connection.reply = reply;
           }
-          // Show the provider draft controls without saving remote configuration.
-          if (reply?.kind === "system_settings") socket.send(JSON.stringify({ ...reply, board_provider: "slack" }));
-          else socket.send(message);
+          socket.send(message);
         });
       });
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
@@ -60,17 +58,13 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const status = settings.locator('[data-role="autostart-settings-status"]');
       const toggle = settings.locator('input[id$="-settings-system-autostart"]');
-      const client = settings.getByLabel("Client ID", { exact: true });
-      const port = settings.getByLabel("OAuth callback port", { exact: true });
+      const labels = settings.getByLabel("Allowed labels", { exact: true });
       await expect.poll(() => lostReply).toBe(true);
       await expect(status).toHaveText("Checking login launch status…");
       await expect(toggle).toBeDisabled();
-      await client.fill("unsaved-client-draft");
-      await port.fill("9876");
-      // End the native input interaction; its guard deliberately defers display updates.
-      await port.blur();
-      await client.evaluate(input => { (window as any).__settingsReconnectClient = input; });
-      await port.evaluate(input => { (window as any).__settingsReconnectPort = input; });
+      await settings.locator('[data-settings-tab="issues"]').click();
+      await labels.fill("unsaved-label-draft");
+      await labels.evaluate(input => { (window as any).__settingsReconnectDraft = input; });
       reconnectRequested = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
@@ -83,18 +77,15 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(toggle).toBeEnabled();
       expect(await toggle.isChecked()).toBe(replacement!.reply!.enabled);
       await expect(status).toHaveText("");
-      await expect(client).toHaveValue("unsaved-client-draft");
-      await expect(port).toHaveValue("9876");
-      expect(await client.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectClient)).toBe(true);
-      expect(await port.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectPort)).toBe(true);
+      await expect(labels).toHaveValue("unsaved-label-draft");
+      expect(await labels.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectDraft)).toBe(true);
       expect(requests.filter(kind => ["update_system_settings", "update_autostart", "set_auto_apply_updates",
-        "update_board_provider_config", "update_board_oauth_port", "update_custom_agent", "delete_custom_agent"].includes(kind))).toEqual([]);
+        "update_custom_agent", "delete_custom_agent"].includes(kind))).toEqual([]);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // Recovery is proven above, even when navigation has parked this live view.
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       await expect(settings).toBeVisible();
-      expect(await client.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectClient)).toBe(true);
-      expect(await port.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectPort)).toBe(true);
+      expect(await labels.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectDraft)).toBe(true);
       await info.attach(`settings-reconnect-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       await info.attach("Settings reconnect requests", { body: JSON.stringify({ requests, preventedPmOpens }), contentType: "application/json" });
       expect(errors).toEqual([]);
@@ -616,94 +607,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel.getByLabel("Build parallelism per agent (jobs)", { exact: true })).toHaveValue("2");
       await expect(secret).toHaveValue("");
       expect(requests.filter(request => request.kind === "update_system_settings")).toHaveLength(2);
-      const provider = await panel.evaluate(panel => {
-        const select = panel.querySelector<HTMLSelectElement>('[id$="-settings-system-board-provider"]')!;
-        select.value = "teams";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        return panel.querySelector<HTMLElement>(".board-config-form")?.dataset.provider;
-      });
-      expect(provider).toBe("teams");
       await settings.evaluate(element => element.querySelector('select[id$="-settings-system-language"]')?.scrollIntoView({ block: "center" }));
       await info.attach(`system-settings-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
-      expect(errors).toEqual([]);
-    });
-  });
-
-  test("Board auth snapshots preserve guarded controls and unsaved provider drafts", async ({ page }, info) => {
-    await withLiveGwtBackendLock(BASE, info, async () => {
-      const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-      const theme = info.project.name.endsWith("light") ? "light" : "dark";
-      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-      const requests: any[] = [];
-      let transport: WebSocketRoute | undefined;
-      await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
-        const server = socket.connectToServer();
-        transport = socket;
-        socket.onMessage(message => {
-          const payload = typeof message === "string" ? JSON.parse(message) : null;
-          // Exercise the actual receiver without external OAuth or secret writes.
-          if (["get_board_auth_status", "board_provider_sign_out", "update_board_provider_config"].includes(payload?.kind)) {
-            requests.push(payload);
-          } else server.send(message);
-        });
-        server.onMessage(message => {
-          const payload = typeof message === "string" ? JSON.parse(message) : null;
-          if (payload?.kind === "board_auth_status") return;
-          if (payload?.kind === "system_settings") {
-            socket.send(JSON.stringify({ ...payload, board_provider: "slack" }));
-          } else socket.send(message);
-        });
-      });
-      const reply = (slack: boolean, client: string) => transport!.send(JSON.stringify({
-        kind: "board_auth_status", slack, slack_client_id: client, oauth_redirect_port: 8765,
-      }));
-      await gotoLiveGwt(page, BASE, { enableTestBridge: true });
-      await openLiveGwtProject(page, PROJECT);
-      await page.bringToFront();
-      await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
-      const settings = page.locator('.workspace-window[data-preset="settings"]');
-      const panel = settings.locator('[data-system-settings-content]');
-      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
-      await show("board");
-      await expect(panel.locator(".board-auth-status")).toBeVisible();
-      await expect.poll(() => requests.filter(request => request.kind === "get_board_auth_status").length).toBeGreaterThan(0);
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      reply(true, "client-a");
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "true");
-      const language = panel.getByLabel("Output Language", { exact: true });
-      await show("general");
-      await language.focus();
-      await language.dispatchEvent("pointerdown");
-      await language.evaluate(element => element.setAttribute("data-probe", "guarded"));
-      const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
-      reply(false, "client-b");
-      // A native-select guard keeps the node until focus leaves it.
-      await page.waitForFunction(before => ((window as any).__gwtPlaywrightMessages ?? [])
-        .some(({ sequence, payload }: any) => sequence > before && payload.kind === "board_auth_status" && payload.slack === false), before);
-      await expect(language).toHaveAttribute("data-probe", "guarded");
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "true");
-      await language.blur();
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "false");
-      await expect(panel.locator('.board-config-form input[type="text"]').first()).toHaveValue("client-b");
-      await show("board");
-      const secret = panel.locator('.board-config-form input[type="password"]');
-      await secret.fill("fixture-unsaved-secret");
-      reply(true, "client-c");
-      await expect(secret).toHaveValue("fixture-unsaved-secret");
-      await panel.locator(".board-config-form button").click();
-      await expect.poll(() => requests.filter(request => request.kind === "update_board_provider_config").length).toBe(1);
-      reply(true, "client-c");
-      await expect(secret).toHaveValue("");
-      await expect(panel.locator('.board-config-form input[type="text"]').first()).toHaveValue("client-c");
-      await panel.getByRole("button", { name: "Sign out", exact: true }).click();
-      await expect.poll(() => requests.some(request => request.kind === "board_provider_sign_out" && request.provider === "slack")).toBe(true);
-      reply(false, "client-c");
-      await expect(panel.locator(".board-auth-status")).toHaveText("Not signed in to slack");
-      await settings.evaluate(element => element.querySelector(".board-auth-status")
-        ?.scrollIntoView({ block: "center" }));
-      await info.attach(`board-auth-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       expect(errors).toEqual([]);
     });
   });

@@ -60,14 +60,6 @@ test("threads, types and works fit every width", async ({ page }, info) => {
     const work = info.outputPath(`board-work-${width}.png`);
     await page.screenshot({ path: work });
     await info.attach(`board-work-${width}`, { path: work, contentType: "image/png" });
-
-    await board(page).locator(".board-destination-chip").click();
-    const box = (await page.locator(".board-destination-popover").boundingBox())!;
-    expect(box.x, `the destination settings stay on the page at ${width}px`).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height).toBeLessThanOrEqual(height);
-    await page.keyboard.press("Escape");
   }
 });
 

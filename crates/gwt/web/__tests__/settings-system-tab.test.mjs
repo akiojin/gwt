@@ -559,7 +559,6 @@ test("System replies advance one immutable snapshot for all mounts, including wh
   surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "ja", codex_trust_managed_hooks: false });
   flush();
   surface.applyAutostartStatus({ enabled: true });
-  surface.applyBoardAuthStatus({ slack: true });
   flush();
   assert.equal(surface.systemSettingsModel.read().language, "ja", "guard delays DOM only");
   assert.equal(body.querySelector('[id$="-settings-system-language"]'), select);
@@ -691,47 +690,6 @@ test("System local resource edits use current model values and preserve wire val
   assert.equal(surface.systemSettingsModel.read().statusKind, "error");
 });
 
-test("Board auth snapshots jointly render Settings and survive guarded System refreshes", () => {
-  const { surface, body, document, flush } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
-  flush();
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const second = document.createElement("main");
-  document.body.appendChild(second);
-  surface.renderSettingsWindow(second, { id: "settings-second", title: "Settings" });
-  const previous = surface.systemSettingsModel.read();
-  surface.applyBoardAuthStatus({ slack: true, slack_client_id: "client-a", message: "Connected" });
-  flush();
-  const signedIn = surface.systemSettingsModel.read();
-  assert.ok(Object.isFrozen(signedIn.boardConfig));
-  assert.equal(previous.boardAuth.slack, false, "later replies cannot mutate earlier snapshots");
-  for (const host of [body, second]) {
-    assert.equal(host.querySelector(".board-auth-status").dataset.signedIn, "true");
-    assert.equal(host.querySelector('input[id$="-settings-board-slack-client-id"]').value, "client-a");
-  }
-  surface.systemSettingsInteractionGuard.activate();
-  surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "ja" });
-  flush();
-  surface.applyBoardAuthStatus({ slack: false, slack_client_id: "client-b" });
-  flush();
-  assert.equal(surface.systemSettingsModel.read().boardAuth.slack, false,
-    "the shared model updates while a dropdown is open");
-  assert.equal(body.querySelector(".board-auth-status").dataset.signedIn, "true");
-  surface.systemSettingsInteractionGuard.release();
-  assert.equal(surface.systemSettingsModel.read().language, "ja", "the queued System reply still flushes");
-  assert.equal(signedIn.boardAuth.slack, true);
-  surface.renderSystemPanelInAllSettingsWindows();
-  for (const host of [body, second]) {
-    assert.equal(host.querySelector(".board-auth-status").dataset.signedIn, "false");
-    assert.equal(host.querySelector('input[id$="-settings-board-slack-client-id"]').value, "client-b");
-  }
-  second.remove();
-  surface.applyBoardAuthStatus({ slack: true });
-  flush();
-  assert.equal(second.querySelector(".board-auth-status").dataset.signedIn, "false",
-    "detached mounts are removed from the subscription");
-});
-
 test("Autostart snapshots jointly render mounted Settings and remain immutable across replies", () => {
   const { surface, body, document, window } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
@@ -805,7 +763,7 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
     { kind: "get_project_environment_set" },
     { kind: "list_issue_monitor" }, { kind: "get_repository_labels", refresh: false }, { kind: "get_execution_environments" },
     { kind: "list_supported_agents" }, { kind: "get_system_settings" }, { kind: "get_machine_settings" },
-    { kind: "get_update_settings" }, { kind: "get_board_auth_status" },
+    { kind: "get_update_settings" },
     { kind: "get_autostart_status" }, { kind: "list_custom_agents" },
     { kind: "list_agent_backends", agent: "claudeCode" },
     { kind: "list_agent_backends", agent: "codex" },
@@ -819,44 +777,13 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.deepEqual(sent, [{ kind: "get_system_settings" }], "only shared Works presentation settings are read without a Settings mount");
 });
 
-test("Issue #5531: recovered System snapshots preserve unsaved provider and OAuth inputs", () => {
-  const { surface, body, window, flush } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const secret = body.querySelector('input[type="password"]');
-  const port = body.querySelector(".board-oauth-port-form input");
-  secret.value = "unsaved-secret";
-  secret.dispatchEvent(new window.Event("input", { bubbles: true }));
-  port.value = "9876";
-  port.dispatchEvent(new window.Event("input", { bubbles: true }));
-  surface.resyncSettings();
-  surface.applyBoardAuthStatus({ oauth_redirect_port: 8765 });
-  flush();
-  assert.equal(body.querySelector('input[type="password"]'), secret);
-  assert.equal(secret.value, "unsaved-secret");
-  assert.equal(body.querySelector(".board-oauth-port-form input"), port);
-  assert.equal(port.value, "9876");
-  body.querySelector(".board-config-form button").click();
-  body.querySelector(".board-oauth-port-form button").click();
-  surface.renderSystemPanelInAllSettingsWindows();
-  assert.notEqual(body.querySelector('input[type="password"]'), secret,
-    "explicit saves allow the next authoritative snapshot to render");
-  assert.equal(body.querySelector('input[type="password"]').value, "");
-});
-
-test("Issue #5531: dirty provider drafts keep autostart pending and error state synchronized", () => {
+test("Issue #5531: a recovery read keeps autostart pending and error state synchronized", () => {
   const { surface, body, window, sent } = createSettingsHarness();
-  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "slack" });
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   surface.applyAutostartStatus({ enabled: false });
   surface.applySystemSettingsEvent({ kind: "system_settings_updated" });
   surface.renderSystemPanelInAllSettingsWindows();
-  const secret = body.querySelector('input[type="password"]');
-  secret.value = "unsaved-secret";
-  secret.dispatchEvent(new window.Event("input", { bubbles: true }));
-  const port = body.querySelector(".board-oauth-port-form input");
-  port.value = "9876";
-  port.dispatchEvent(new window.Event("input", { bubbles: true }));
   const autostart = body.querySelector('input[id$="-settings-system-autostart"]');
   autostart.checked = true;
   autostart.dispatchEvent(new window.Event("change"));
@@ -885,9 +812,7 @@ test("Issue #5531: dirty provider drafts keep autostart pending and error state 
   assert.equal(autostart.disabled, false);
   assert.equal(status.textContent, "");
   assert.equal(status.dataset.kind, undefined);
-  assert.equal(body.querySelector('input[type="password"]'), secret);
-  assert.equal(secret.value, "unsaved-secret");
-  assert.equal(port.value, "9876");
+
 });
 
 test("Supported Agents renders the catalog, identifiers, versions, and install actions", () => {
@@ -1298,7 +1223,7 @@ test("every machine setting has one place", () => {
   assert.deepEqual(titles("pm"), ["Agents"]);
   assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks", "Monitor output lines"]);
-  assert.deepEqual(titles("board"), ["Board provider"]);
+  assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
   assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
   for (const label of body.querySelectorAll("label.settings-row-title")) {
@@ -1572,211 +1497,22 @@ test("renderSystemPanel exposes Codex managed hook trust opt-in", () => {
   );
 });
 
-test("System tab Board provider select offers Local/Slack/Teams as selectable (SPEC-2963)", () => {
-  // SPEC-2963 Phase 5: slack/teams are now real, selectable options (sign-in
-  // gated rather than disabled "coming soon").
-  assert.match(
-    settingsSource,
-    /id\s*=\s*"settings-system-board-provider"/,
-    "expected a Board provider select with the canonical id",
-  );
-  for (const provider of ["local", "slack", "teams"]) {
-    assert.match(
-      settingsSource,
-      new RegExp(`value:\\s*"${provider}"`),
-      `${provider} must be a Board provider option`,
-    );
-  }
-});
-
-test("System tab exposes remote provider sign-in affordance + auth status (SPEC-2963)", () => {
-  assert.match(settingsSource, /"board-auth-status"/, "expected an auth status element");
-  assert.match(
-    settingsSource,
-    /kind:\s*"board_provider_sign_in",\s*provider:\s*selectedProvider/,
-    "Sign in button must send board_provider_sign_in",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"board_provider_sign_out",\s*provider:\s*selectedProvider/,
-    "Sign out button must send board_provider_sign_out",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"get_board_auth_status"/,
-    "panel must fetch board auth status",
-  );
-  assert.match(
-    appSource,
-    /case\s+"board_auth_status":/,
-    "dispatch must handle board_auth_status",
-  );
-});
-
-test("System tab exposes remote provider config form that saves via update_board_provider_config (SPEC-2963)", () => {
-  // FR-006: client_id / default_channel / tenant_id / secret editable from the
-  // UI instead of hand-editing config.toml.
-  assert.match(
-    settingsSource,
-    /board-config-form/,
-    "expected a provider config form container",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-slack-client-id"/,
-    "Slack client id input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-slack-secret"/,
-    "Slack client secret input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-teams-tenant-id"/,
-    "Teams tenant id input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_board_provider_config"/,
-    "Save button must send update_board_provider_config",
-  );
-  // The secret must only be sent when the user typed one (empty box keeps the
-  // stored secret), so it is conditional rather than always included.
-  assert.match(
-    settingsSource,
-    /secretInput\.value\.length\s*>\s*0/,
-    "secret must be sent only when the user typed a value",
-  );
-  // Dispatch must store the non-secret config view for prefill.
-  assert.match(
-    settingsSource,
-    /slackClientId:\s*event\.slack_client_id/,
-    "dispatch must prefill slack client id from board_auth_status",
-  );
-  // The secret field clears after Save by design; an explicit saved-state note
-  // must make persistence obvious instead of looking like data loss.
-  assert.match(
-    settingsSource,
-    /board-secret-state/,
-    "a client-secret saved-state indicator must exist",
-  );
-  assert.match(
-    settingsSource,
-    /A client secret is saved/,
-    "the saved-state indicator must confirm the secret persisted",
-  );
-});
-
-test("System tab accepts a Teams channel link without exposing Team ID fields (SPEC-2963 Phase 9)", () => {
-  assert.match(
-    settingsSource,
-    /function\s+parseTeamsChannelLink\(/,
-    "expected a helper that parses a copied Teams channel link",
-  );
-  assert.match(
-    settingsSource,
-    /function\s+composeTeamsDefaultChannel\(/,
-    "expected the parsed Teams link to save as team_id/channel_id",
-  );
-  assert.match(
-    settingsSource,
-    /function\s+formatTeamsChannelLink\(/,
-    "expected saved team_id/channel_id config to render back into the link field",
-  );
-  assert.match(
-    settingsSource,
-    /"settings-board-teams-channel-link"/,
-    "Teams channel link paste input must exist",
-  );
-  assert.doesNotMatch(
-    settingsSource,
-    /"settings-board-teams-team-id"/,
-    "Teams Team ID must not be exposed as a separate input",
-  );
-  assert.doesNotMatch(
-    settingsSource,
-    /"settings-board-teams-channel-id"/,
-    "Teams Channel ID must not be exposed as a separate input",
-  );
-  assert.match(
-    settingsSource,
-    /const\s+parsedTeamsChannel\s*=\s*parseTeamsChannelLink\(\s*teamsChannelLinkValue\s*,?\s*\)/,
-    "Save must parse the Teams channel link",
-  );
-  assert.match(
-    settingsSource,
-    /default_channel:\s*nextTeamsDefaultChannel/,
-    "Save payload must use the parsed or preserved Teams channel",
-  );
-  assert.match(
-    settingsSource,
-    /let\s+nextTeamsDefaultChannel\s*=\s*cfg\.teamsDefaultChannel\s*\|\|\s*""/,
-    "saving client/tenant settings without a new link must preserve the existing channel",
-  );
-  assert.match(
-    settingsSource,
-    /formatTeamsChannelLink\(\s*cfg\.teamsDefaultChannel,\s*cfg\.teamsTenantId,?\s*\)/,
-    "saved channel must remain visible in the Teams channel link field after rerender",
-  );
-});
-
-test("Teams channel helpers parse and rehydrate channel links without losing the saved channel (SPEC-2963 Phase 9)", () => {
-  const parseTeamsChannelLink = loadFunction("parseTeamsChannelLink");
-  const formatTeamsChannelLink = loadFunctionWithDeps("formatTeamsChannelLink", [
-    "parseTeamsDefaultChannel",
-  ]);
-  const composeTeamsDefaultChannel = loadFunction("composeTeamsDefaultChannel");
-  const teamId = "0abf2b52-ada6-40ee-96ba-c8010f5be083";
-  const channelId = "19:04685a0564cd4f7eb712f8152167360a@thread.skype";
-  const tenantId = "0ff7b59c-80f2-4925-99ca-f6d55b11d31c";
-  const defaultChannel = `${teamId}/${channelId}`;
-
-  assert.deepEqual(
-    parseTeamsChannelLink(
-      `https://teams.microsoft.com/l/channel/${encodeURIComponent(channelId)}/gwt-test?groupId=${teamId}&tenantId=${tenantId}`,
-    ),
-    { teamId, channelId },
-  );
-  assert.equal(composeTeamsDefaultChannel(teamId, channelId), defaultChannel);
-  assert.deepEqual(parseTeamsChannelLink(formatTeamsChannelLink(defaultChannel, tenantId)), {
-    teamId,
-    channelId,
-  });
-  assert.equal(parseTeamsChannelLink("not a Teams link"), null);
-});
-
-test("System tab exposes an editable OAuth callback port + redirect URL hint (SPEC-2963 FR-005)", () => {
-  // The OAuth redirect must use a fixed, registerable loopback port; the UI
-  // exposes it (default 8765) and shows the exact URL to register.
-  assert.match(
-    settingsSource,
-    /"settings-board-oauth-port"/,
-    "OAuth callback port input must exist",
-  );
-  assert.match(
-    settingsSource,
-    /127\.0\.0\.1:\$\{[^}]+\}\/oauth\/callback/,
-    "the redirect URL hint must show http://127.0.0.1:<port>/oauth/callback",
-  );
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_board_oauth_port"/,
-    "Save port must send update_board_oauth_port",
-  );
-  assert.match(
-    settingsSource,
-    /oauthRedirectPort:\s*event\.oauth_redirect_port/,
-    "dispatch must prefill the OAuth port from board_auth_status",
-  );
-});
-
-test("renderSystemPanel sends update_system_settings with board_provider on change (SPEC-2959)", () => {
-  assert.match(
-    settingsSource,
-    /kind:\s*"update_system_settings",[\s\S]*?board_provider:\s*next/,
-    "Board provider select onChange must send update_system_settings with board_provider",
-  );
+test("Slack and Teams are not offered; a Board still kept there names it and can come back", () => {
+  const { surface, body, sent, flush } = createSettingsHarness();
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const slot = () => body.querySelector('[data-system-settings-slot="board"]');
+  assert.match(slot().textContent, /Posts are kept on this computer/);
+  assert.equal(slot().querySelector("button, select, input"), null);
+  assert.ok(!sent.some(message => message.kind === "get_board_auth_status"));
+  surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "teams", language: "ja" });
+  flush();
+  surface.renderSystemPanelInAllSettingsWindows();
+  assert.match(slot().textContent, /still kept in Teams, which gwt no longer offers/);
+  assert.equal(slot().querySelector("select, input"), null);
+  sent.length = 0;
+  slot().querySelector('[data-action="board-keep-here"]').click();
+  assert.deepEqual(sent, [{ kind: "update_system_settings", language: "ja", board_provider: "local" }]);
 });
 
 test("System tab exposes Launch GWT at login autostart control", () => {

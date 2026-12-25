@@ -2,8 +2,8 @@ import { shortIdentifier } from "./time-format.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (the tabs of SPEC settings-and-profiles
 // FR-024), the customAgentsModel /
-// agentBackendsModel / systemSettingsModel stores, the Teams channel link
-// converters, the add-from-preset flow, the autostart appliers, and the
+// agentBackendsModel / systemSettingsModel stores, the
+// add-from-preset flow, the autostart appliers, and the
 // systemSettingsInteractionGuard that defers destructive System panel
 // re-renders while a native <select> dropdown is open. Pure movement from
 // app.js: behavior, DOM output, and WS protocol are unchanged; the moved
@@ -871,23 +871,6 @@ export function createSettingsSurface({
       // commit. Delegated listeners scope to `select.settings-select`
       // so the guard covers every Settings window without per-window
       // wiring.
-      function applyBoardAuthStatus(event) {
-        systemSettingsModel.update(state => ({
-          ...state,
-          boardAuth: { slack: event.slack === true, teams: event.teams === true },
-          boardAuthMessage: event.message || "",
-          boardConfig: {
-            slackClientId: event.slack_client_id || "",
-            slackDefaultChannel: event.slack_default_channel || "",
-            slackHasSecret: event.slack_has_secret === true,
-            teamsClientId: event.teams_client_id || "",
-            teamsTenantId: event.teams_tenant_id || "",
-            teamsDefaultChannel: event.teams_default_channel || "",
-            oauthRedirectPort: event.oauth_redirect_port || 8765,
-          },
-        }));
-      }
-
       function applyAutostartStatus(event, statusMessage = systemSettingsModel.read().autostartPending
         ? "Saved login launch setting." : "") {
         systemSettingsModel.update(state => ({
@@ -1020,25 +1003,11 @@ export function createSettingsSurface({
           cpuLimitPercent: null,
           buildJobs: null,
         },
-        // SPEC-2959/2963: selected Board backend (local/slack/teams).
+        // Where the Board is saved to be kept: "local", or a retired "slack" / "teams".
         boardProvider: "local",
         loaded: false,
         statusMessage: "",
         statusKind: "",
-        // SPEC-2963: remote provider sign-in state + last sign-in message.
-        boardAuth: { slack: false, teams: false },
-        boardAuthMessage: "",
-        // SPEC-2963: editable (non-secret) provider config for the settings UI.
-        // Secrets are never echoed back; `*HasSecret` flags reflect store state.
-        boardConfig: {
-          slackClientId: "",
-          slackDefaultChannel: "",
-          slackHasSecret: false,
-          teamsClientId: "",
-          teamsTenantId: "",
-          teamsDefaultChannel: "",
-          oauthRedirectPort: 8765,
-        },
         autostartEnabled: false,
         autostartPreviousEnabled: false,
         autostartMechanism: "",
@@ -1566,7 +1535,6 @@ export function createSettingsSurface({
         send({ kind: "get_system_settings" });
         send({ kind: "get_machine_settings" });
         send({ kind: "get_update_settings" });
-        send({ kind: "get_board_auth_status" });
         const autostart = systemSettingsModel.read();
         const shouldRequestAutostartStatus = recovering || (!autostart.autostartPending
           && !autostart.autostartChecking);
@@ -2251,63 +2219,6 @@ export function createSettingsSurface({
         return btn;
       }
 
-      function composeTeamsDefaultChannel(teamId, channelId) {
-        const team = String(teamId || "").trim();
-        const channel = String(channelId || "").trim();
-        if (!team && !channel) return "";
-        if (!team) return channel;
-        if (!channel) return team;
-        return `${team}/${channel}`;
-      }
-
-      function parseTeamsDefaultChannel(value) {
-        const raw = String(value || "").trim();
-        if (!raw) return { teamId: "", channelId: "" };
-        const slash = raw.indexOf("/");
-        if (slash === -1) return { teamId: "", channelId: raw };
-        return {
-          teamId: raw.slice(0, slash).trim(),
-          channelId: raw.slice(slash + 1).trim(),
-        };
-      }
-
-      function formatTeamsChannelLink(defaultChannel, tenantId) {
-        const { teamId, channelId } = parseTeamsDefaultChannel(defaultChannel);
-        if (!teamId || !channelId) return "";
-        const tenant = String(tenantId || "").trim();
-        const params = new URLSearchParams({ groupId: teamId });
-        if (tenant) params.set("tenantId", tenant);
-        return `https://teams.microsoft.com/l/channel/${encodeURIComponent(channelId)}/configured-channel?${params.toString()}`;
-      }
-
-      function parseTeamsChannelLink(value) {
-        const raw = String(value || "").trim();
-        if (!raw) return null;
-        let url;
-        try {
-          url = new URL(raw);
-        } catch (_) {
-          return null;
-        }
-        const teamId = (url.searchParams.get("groupId") || "").trim();
-        const segments = url.pathname.split("/").filter(Boolean);
-        const channelIndex = segments.findIndex(
-          (segment) => segment.toLowerCase() === "channel",
-        );
-        const encodedChannel =
-          channelIndex >= 0 ? segments[channelIndex + 1] || "" : "";
-        let channelId = encodedChannel.trim();
-        if (channelId) {
-          try {
-            channelId = decodeURIComponent(channelId);
-          } catch (_) {
-            // Keep the raw segment; it is still a better hint than clearing it.
-          }
-        }
-        if (!teamId && !channelId) return null;
-        return { teamId, channelId };
-      }
-
       function syncAutostartCheckbox(autostartCheckbox, state = systemSettingsModel.read()) {
         autostartCheckbox.checked = state.autostartEnabled === true;
         autostartCheckbox.disabled = !state.autostartLoaded ||
@@ -2335,20 +2246,8 @@ export function createSettingsSurface({
       }
 
       function renderSystemPanel(panel, state = systemSettingsModel.read()) {
-        // Reads used for recovery must not destroy explicit-save drafts,
-        // including secrets that only exist in these input elements.
-        if (panel.querySelector(".board-config-form[data-dirty='true'], .board-oauth-port-form[data-dirty='true']")) {
-          const autostart = panel.querySelector("input[id$='-settings-system-autostart']");
-          if (autostart) {
-            syncAutostartCheckbox(autostart, state);
-          }
-          const autostartStatus = panel.querySelector("[data-role='autostart-settings-status']");
-          if (autostartStatus) renderAutostartStatus(autostartStatus, state);
-          renderSystemPanelStatus(panel, state);
-          return;
-        }
         const previous = renderedSystemPanels.get(panel);
-        if (previous && ["boardProvider", "boardAuth", "boardAuthMessage", "boardConfig",
+        if (previous && ["boardProvider",
           "autostartLoaded", "autostartMechanism", "autostartInstallPath"]
           .every(key => Object.is(previous[key], state[key]))) {
           // Scalar changes must not detach the next pointer target when a
@@ -2615,312 +2514,29 @@ export function createSettingsSurface({
           controls: [jobsInput],
         }));
 
-        // SPEC-2959/2963: Board provider selector. `local` keeps the Board
-        // offline; `slack` / `teams` are network-backed and selectable. Picking
-        // a remote provider reveals its config form (client id / channel /
-        // secret) and a sign-in affordance below.
-        const boardSection = createDiv("settings-board");
-
-        const boardSelect = document.createElement("select");
-        boardSelect.className = "settings-select";
-        boardSelect.id = "settings-system-board-provider";
-        for (const opt of [
-          { value: "local", text: "Local (offline)" },
-          { value: "slack", text: "Slack" },
-          { value: "teams", text: "Teams" },
-        ]) {
-          const option = document.createElement("option");
-          option.value = opt.value;
-          option.textContent = opt.text;
-          boardSelect.appendChild(option);
-        }
-        boardSelect.value = state.boardProvider || "local";
-        boardSelect.addEventListener("change", (e) => {
-          const next = e.target.value;
-          for (const form of panel.querySelectorAll("[data-dirty]")) delete form.dataset.dirty;
-          systemSettingsModel.update(state => ({ ...state, boardProvider: next,
+        // Slack and Teams are no longer offered as the Board's place. A computer
+        // that still keeps it there sees that, and can bring it back here.
+        const remoteBoard = { slack: "Slack", teams: "Teams" }[state.boardProvider];
+        const keepHere = createNode("button", "wizard-button", "Keep the Board on this computer");
+        keepHere.type = "button";
+        keepHere.dataset.action = "board-keep-here";
+        keepHere.addEventListener("click", () => {
+          systemSettingsModel.update(state => ({ ...state, boardProvider: "local",
             statusMessage: "Saving…", statusKind: "info" }));
           renderSystemPanelInAllSettingsWindows();
           send({
             kind: "update_system_settings",
             language: systemSettingsModel.read().language || "auto",
-            board_provider: next,
+            board_provider: "local",
           });
         });
-        boardSection.appendChild(settingsRow(document, {
-          title: "Board provider",
-          help: "Where the coordination Board is stored. Local keeps the Board offline and "
-            + "on this machine. Slack / Teams require sign-in and are network-backed.",
-          labelFor: "settings-system-board-provider",
-          controls: [boardSelect],
-        }));
-
-        // SPEC-2963 FR-011/FR-012: sign-in affordance + auth status for the
-        // selected remote provider. Local needs no sign-in.
-        const selectedProvider = state.boardProvider || "local";
-        if (selectedProvider === "slack" || selectedProvider === "teams") {
-          // SPEC-2963 FR-006: provider config form. Non-secret fields persist to
-          // config.toml; the client secret is routed to the secure credential
-          // store and never echoed back (placeholder shows "configured").
-          const cfg = state.boardConfig || {};
-          const configForm = createDiv("settings-section board-config-form");
-          configForm.dataset.provider = selectedProvider;
-          configForm.addEventListener("input", () => { configForm.dataset.dirty = "true"; });
-
-          const makeField = (id, labelText, value, opts = {}) => {
-            const wrap = createDiv("settings-field");
-            const fieldLabel = document.createElement("label");
-            fieldLabel.className = "settings-label";
-            fieldLabel.setAttribute("for", id);
-            fieldLabel.textContent = labelText;
-            wrap.appendChild(fieldLabel);
-            const input = document.createElement("input");
-            input.className = "settings-input";
-            input.id = id;
-            input.type = opts.password ? "password" : "text";
-            input.value = value || "";
-            if (opts.placeholder) input.placeholder = opts.placeholder;
-            if (opts.autocomplete) input.autocomplete = opts.autocomplete;
-            wrap.appendChild(input);
-            configForm.appendChild(wrap);
-            return input;
-          };
-
-          let clientIdInput;
-          let defaultChannelInput;
-          let tenantIdInput;
-          let teamsChannelLinkInput;
-          let secretInput;
-          if (selectedProvider === "slack") {
-            clientIdInput = makeField(
-              "settings-board-slack-client-id",
-              "Client ID",
-              cfg.slackClientId,
-              { placeholder: "e.g. 1234567890.1234567890" },
-            );
-            defaultChannelInput = makeField(
-              "settings-board-slack-channel",
-              "Default channel ID",
-              cfg.slackDefaultChannel,
-              { placeholder: "e.g. C0123456789" },
-            );
-            secretInput = makeField(
-              "settings-board-slack-secret",
-              "Client secret",
-              "",
-              {
-                password: true,
-                autocomplete: "new-password",
-                placeholder: cfg.slackHasSecret
-                  ? "configured — leave blank to keep"
-                  : "required for Slack sign-in",
-              },
-            );
-            // The secret is stored securely and never echoed back, so the
-            // field intentionally clears after Save. Show an explicit saved
-            // state so it is obvious the secret persisted (id used by tests).
-            const secretState = createNode(
-              "p",
-              "settings-help board-secret-state",
-              cfg.slackHasSecret
-                ? "✓ A client secret is saved (the field stays blank for security)."
-                : "No client secret saved yet.",
-            );
-            secretState.dataset.hasSecret = cfg.slackHasSecret ? "true" : "false";
-            configForm.appendChild(secretState);
-          } else {
-            clientIdInput = makeField(
-              "settings-board-teams-client-id",
-              "Application (client) ID",
-              cfg.teamsClientId,
-              { placeholder: "Entra app id" },
-            );
-            tenantIdInput = makeField(
-              "settings-board-teams-tenant-id",
-              "Tenant ID",
-              cfg.teamsTenantId,
-              { placeholder: "tenant id / common / organizations" },
-            );
-            teamsChannelLinkInput = makeField(
-              "settings-board-teams-channel-link",
-              "Teams channel link",
-              formatTeamsChannelLink(
-                cfg.teamsDefaultChannel,
-                cfg.teamsTenantId,
-              ),
-              { placeholder: "https://teams.microsoft.com/l/channel/..." },
-            );
-            const teamsChannelHelp = createNode(
-              "p",
-              "settings-help",
-              cfg.teamsDefaultChannel
-                ? "Saved channel link is shown here. Paste a new channel link to change it."
-                : "Paste the link from Teams > Get link to channel. gwt extracts the team and channel IDs when saving.",
-            );
-            configForm.appendChild(teamsChannelHelp);
-          }
-
-          const saveBtn = createNode(
-            "button",
-            "wizard-button",
-            "Save configuration",
-          );
-          saveBtn.type = "button";
-          saveBtn.addEventListener("click", () => {
-            if (selectedProvider === "teams") {
-              const teamsChannelLinkValue = teamsChannelLinkInput
-                ? teamsChannelLinkInput.value.trim()
-                : "";
-              let nextTeamsDefaultChannel = cfg.teamsDefaultChannel || "";
-              if (teamsChannelLinkValue) {
-                const parsedTeamsChannel = parseTeamsChannelLink(
-                  teamsChannelLinkValue,
-                );
-                if (
-                  !parsedTeamsChannel ||
-                  !parsedTeamsChannel.teamId ||
-                  !parsedTeamsChannel.channelId
-                ) {
-                  systemSettingsModel.update(state => ({ ...state,
-                    statusMessage: "Paste a valid Teams channel link with groupId and /channel/...",
-                    statusKind: "error" }));
-                  renderSystemPanelInAllSettingsWindows();
-                  return;
-                }
-                nextTeamsDefaultChannel = composeTeamsDefaultChannel(
-                  parsedTeamsChannel.teamId,
-                  parsedTeamsChannel.channelId,
-                );
-              }
-              delete configForm.dataset.dirty;
-              send({
-                kind: "update_board_provider_config",
-                provider: selectedProvider,
-                client_id: clientIdInput ? clientIdInput.value.trim() : "",
-                default_channel: nextTeamsDefaultChannel,
-                tenant_id: tenantIdInput ? tenantIdInput.value.trim() : "",
-              });
-              return;
-            }
-            const payload = {
-              kind: "update_board_provider_config",
-              provider: selectedProvider,
-              client_id: clientIdInput ? clientIdInput.value.trim() : "",
-              default_channel: defaultChannelInput
-                ? defaultChannelInput.value.trim()
-                : "",
-            };
-            if (selectedProvider === "slack" && secretInput) {
-              // Only send the secret when the user typed one, so an empty box
-              // does not clear an already-configured secret.
-              if (secretInput.value.length > 0) {
-                payload.client_secret = secretInput.value;
-              }
-            }
-            delete configForm.dataset.dirty;
-            send(payload);
-          });
-          configForm.appendChild(saveBtn);
-          boardSection.appendChild(configForm);
-
-          // SPEC-2963 FR-005: fixed OAuth callback port. The redirect_uri must
-          // exactly match a URL registered in the provider app; gwt binds this
-          // loopback port so sign-in works regardless of the (ephemeral) GUI
-          // server port. Editable so a busy 8765 can be changed.
-          const oauthPort = Number(cfg.oauthRedirectPort) || 8765;
-          const oauthForm = createDiv("settings-section board-oauth-port-form");
-          const portField = createDiv("settings-field");
-          const portLabel = document.createElement("label");
-          portLabel.className = "settings-label";
-          portLabel.setAttribute("for", "settings-board-oauth-port");
-          portLabel.textContent = "OAuth callback port";
-          portField.appendChild(portLabel);
-          const portInput = document.createElement("input");
-          portInput.className = "settings-input";
-          portInput.id = "settings-board-oauth-port";
-          portInput.type = "number";
-          portInput.min = "1";
-          portInput.max = "65535";
-          portInput.value = String(oauthPort);
-          portField.appendChild(portInput);
-          oauthForm.appendChild(portField);
-
-          const redirectHint = createNode(
-            "p",
-            "settings-help board-oauth-redirect-hint",
-            "",
-          );
-          const renderRedirectHint = () => {
-            const p = Number(portInput.value) || oauthPort;
-            redirectHint.textContent =
-              "Register this exact Redirect URL in the Slack/Teams app: " +
-              `http://127.0.0.1:${p}/oauth/callback`;
-          };
-          renderRedirectHint();
-          portInput.addEventListener("input", renderRedirectHint);
-          portInput.addEventListener("input", () => { oauthForm.dataset.dirty = "true"; });
-          oauthForm.appendChild(redirectHint);
-
-          const savePortBtn = createNode("button", "wizard-button", "Save port");
-          savePortBtn.type = "button";
-          savePortBtn.addEventListener("click", () => {
-            const next = Number(portInput.value);
-            delete oauthForm.dataset.dirty;
-            send({
-              kind: "update_board_oauth_port",
-              port: Number.isFinite(next) && next > 0 ? Math.floor(next) : 0,
-            });
-          });
-          oauthForm.appendChild(savePortBtn);
-          boardSection.appendChild(oauthForm);
-
-          const auth = state.boardAuth || { slack: false, teams: false };
-          const signedIn = auth[selectedProvider] === true;
-          const authRow = createDiv("settings-section board-auth-row");
-          const statusText = createNode(
-            "span",
-            "board-auth-status",
-            signedIn
-              ? `Signed in to ${selectedProvider}`
-              : `Not signed in to ${selectedProvider}`,
-          );
-          statusText.dataset.signedIn = signedIn ? "true" : "false";
-          authRow.appendChild(statusText);
-
-          const signInBtn = createNode(
-            "button",
-            "wizard-button",
-            signedIn ? "Re-sign in" : "Sign in",
-          );
-          signInBtn.type = "button";
-          signInBtn.addEventListener("click", () => {
-            send({ kind: "board_provider_sign_in", provider: selectedProvider });
-          });
-          authRow.appendChild(signInBtn);
-
-          if (signedIn) {
-            const signOutBtn = createNode("button", "text-button", "Sign out");
-            signOutBtn.type = "button";
-            signOutBtn.addEventListener("click", () => {
-              send({ kind: "board_provider_sign_out", provider: selectedProvider });
-            });
-            authRow.appendChild(signOutBtn);
-          }
-
-          const refreshBtn = createNode("button", "text-button", "Refresh");
-          refreshBtn.type = "button";
-          refreshBtn.addEventListener("click", () => {
-            send({ kind: "get_board_auth_status" });
-          });
-          authRow.appendChild(refreshBtn);
-          boardSection.appendChild(authRow);
-
-          if (state.boardAuthMessage) {
-            boardSection.appendChild(
-              createNode("p", "settings-help", state.boardAuthMessage),
-            );
-          }
-        }
+        const boardRow = settingsRow(document, {
+          title: "Stored in",
+          help: remoteBoard
+            ? `The Board is still kept in ${remoteBoard}, which gwt no longer offers. The saved ${remoteBoard} settings stay as they are.`
+            : "Posts are kept on this computer.",
+          controls: remoteBoard ? [keepHere] : [],
+        });
 
         const autostartCheckbox = settingsSwitch(document, { id: "settings-system-autostart" });
         syncAutostartCheckbox(autostartCheckbox, state);
@@ -2964,7 +2580,7 @@ export function createSettingsSurface({
         for (const [id, rows] of [
           ["general", [languageRow]],
           ["work", [resourceRow, presetRow, customSection, trustRow, worksRow]],
-          ["board", [boardSection]],
+          ["board", [boardRow]],
           ["system", [autostartRow]],
         ]) {
           const slot = panel.querySelector(`[data-system-settings-slot="${id}"]`);
@@ -3248,7 +2864,6 @@ export function createSettingsSurface({
         applyMachineSettings,
         setupChecksModel,
         applySetupChecks,
-        applyBoardAuthStatus,
         applyAutostartStatus,
         applyAutostartError,
         applyCustomAgentsReceiveEvent,
