@@ -201,6 +201,8 @@ pub(crate) fn execution_environments_view(
             .collect(),
     };
     ExecutionEnvironmentsView {
+        account_order: environments::account_order(store),
+        accounts_off: store.accounts_off.clone(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -1030,6 +1032,16 @@ impl AppRuntime {
                 return self.refresh_execution_environments_after(client_id, context, move || {
                     environments::mutate(|store| Ok(store.use_pool_account(&account_id)?))
                         .map(|_| ())
+                });
+            }
+            FrontendEvent::SetAccountOrder { account_ids } => {
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    environments::set_account_order(&account_ids)
+                });
+            }
+            FrontendEvent::SetAccountUsed { account_id, on } => {
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    environments::set_account_used(&account_id, on)
                 });
             }
             FrontendEvent::RenamePoolAccount { account_id, name } => {

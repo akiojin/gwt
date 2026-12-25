@@ -2450,6 +2450,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::SetAccountOrder { .. }
+            | FrontendEvent::SetAccountUsed { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
@@ -3649,6 +3651,8 @@ mod tests {
             r#"{"kind":"pool_account_login_input","login_id":"l","data":"x"}"#,
             r#"{"kind":"close_pool_account_login","login_id":"l"}"#,
             r#"{"kind":"set_pm_execution_environments","environment_ids":["claude"]}"#,
+            r#"{"kind":"set_account_order","account_ids":["claude"]}"#,
+            r#"{"kind":"set_account_used","account_id":"claude","on":false}"#,
         ] {
             let request: FrontendEvent = serde_json::from_str(request).unwrap();
             assert!(hub_frontend_event_allowed(&request), "{request:?}");

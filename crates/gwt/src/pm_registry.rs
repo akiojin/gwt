@@ -413,6 +413,8 @@ pub(crate) fn project_manager_places(
             });
         }
     }
+    // The user's one order goes across the tools.
+    places.sort_by_key(|place| store.place_in_order(&place.tool, place.account.as_deref()));
     places
 }
 
