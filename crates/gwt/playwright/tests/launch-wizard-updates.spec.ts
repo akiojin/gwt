@@ -8,7 +8,7 @@ import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embe
 const WIZARD = {
   title: "Launch Agent", branch_name: "work/tabs", selected_branch_name: "work/tabs", branch_mode: "create_new", show_back_button: true,
   show_branch_controls: true, show_manual_setup: true, show_runtime_confirmation: false, show_confirm: false, show_start_methods: false,
-  show_agent_settings: true, runtime_context_resolved: true, primary_action_enabled: true, launch_summary: [], progress_steps: [],
+  show_agent_settings: true, answered_actions: 0, runtime_context_resolved: true, primary_action_enabled: true, launch_summary: [], progress_steps: [],
   launch_target_options: [{ value: "agent", label: "Agent" }, { value: "shell", label: "Shell" }], selected_launch_target: "agent",
   agent_options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }], selected_agent_id: "codex",
   model_options: ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna"].map(value => ({ value, label: value })), selected_model: "gpt-6-astra",
@@ -67,21 +67,23 @@ test("updates that arrive while choosing turn nothing back and leave the fields 
   // The same element through every update: a list that is open is not closed.
   const [list, slider] = [await model.elementHandle(), await level.elementHandle()];
   await model.focus();
-  await update(page, { title: "Launch Agent", launch_summary: [{ label: "Agent", value: "Codex" }] });
-  await expect(wizard).toContainText("Codex");
+  await update(page, { launch_summary: [{ label: "Place", value: "Another machine" }] });
+  await expect(wizard).toContainText("Another machine");
   await expect(model).toBeFocused();
 
-  // An answer that gwt gave before it read the choice does not turn it back.
+  // A wizard that gwt sent before it read the choices does not turn them back.
   await model.selectOption("gpt-6-sol");
   await level.focus();
   await level.press("ArrowRight");
   await level.press("ArrowRight");
   await update(page);
+  await update(page, { launch_summary: [{ label: "Place", value: "This machine" }] });
+  await expect(wizard).toContainText("This machine");
   await expect(model).toHaveValue("gpt-6-sol");
   await expect(level).toHaveValue("2");
-  await update(page, { selected_model: "gpt-6-sol" });
-  await update(page, { selected_model: "gpt-6-sol", selected_reasoning: "medium" });
-  await update(page, { selected_model: "gpt-6-sol", selected_reasoning: "high" });
+  await update(page, { selected_model: "gpt-6-sol", answered_actions: 1 });
+  await update(page, { selected_model: "gpt-6-sol", selected_reasoning: "medium", answered_actions: 2 });
+  await update(page, { selected_model: "gpt-6-sol", selected_reasoning: "high", answered_actions: 3 });
   await expect(model).toHaveValue("gpt-6-sol");
   await expect(level).toHaveValue("2");
   await expect(level).toBeFocused();
@@ -90,7 +92,7 @@ test("updates that arrive while choosing turn nothing back and leave the fields 
   expect(await slider!.evaluate(node => node.isConnected)).toBe(true);
 
   // What gwt decided stands once every choice is answered.
-  await update(page, { selected_model: "gpt-6-luna", selected_reasoning: "low" });
+  await update(page, { selected_model: "gpt-6-luna", selected_reasoning: "low", answered_actions: 3 });
   await expect(model).toHaveValue("gpt-6-luna");
   await expect(level).toHaveValue("0");
 });

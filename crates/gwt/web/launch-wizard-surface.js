@@ -10,8 +10,11 @@ const CLOSED = Object.freeze({
   wizard: null, openError: null, opening: null,
   // The step that was asked for and locks the wizard until gwt answers.
   pending: null,
-  // Changes sent whose answer is still to come.
-  unanswered: 0,
+  // How many changes gwt has answered, and how many it will have once all that
+  // were sent are. A wizard that reports for another reason counts none of them.
+  answered: 0, awaiting: 0,
+  // After a new connection the next wizard is the truth, whatever was sent.
+  resync: false,
   // `sent` is what gwt has, `draft` what the field shows.
   branch: { draft: "", sent: "" }, request: { draft: "", sent: "" },
   advisory: { loading: false, results: [] },
@@ -63,7 +66,9 @@ function withWizard(state, wizard) {
   // A wizard that opens starts without the text written in the last one: that
   // text would be shown here but never reach the new launch.
   const base = state.wizard ? state : CLOSED;
-  return { ...base, wizard, pending, unanswered: Math.max(0, base.unanswered - 1),
+  const answered = wizard.answered_actions ?? base.awaiting;
+  const anew = !state.wizard || base.resync || answered < base.answered;
+  return { ...base, wizard, pending, answered, awaiting: anew ? answered : base.awaiting, resync: false,
     branch: !state.wizard || name !== base.branch.sent ? { draft: name, sent: name } : base.branch };
 }
 
@@ -136,7 +141,7 @@ function launchWizardView(state) {
   const candidates = Array.isArray(wizard.open_branch_candidates) ? wizard.open_branch_candidates : [];
   const picker = wizard.mode === "existing_branch";
   return {
-    wizard, plan, confirm, settings, blocked: locked, busy: locked, answered: state.unanswered === 0,
+    wizard, plan, confirm, settings, blocked: locked, busy: locked, answered: state.answered >= state.awaiting,
     title: wizard.title || "Launch Agent",
     meta: takesRequest(state) ? "Plan Agent launch" : `Selected branch · ${branchLabel(wizard.selected_branch_name || wizard.branch_name || "Work")}`,
     error: wizard.error || wizard.hydration_error || "",
@@ -178,7 +183,7 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
 
   function send(action, options) {
     const disposition = options ? sendWizardAction(action, options) : sendWizardAction(action);
-    if (disposition !== "unavailable") state.update(current => current.wizard ? { ...current, unanswered: current.unanswered + 1 } : current);
+    if (disposition !== "unavailable") state.update(current => current.wizard ? { ...current, awaiting: Math.max(current.awaiting, current.answered) + 1 } : current);
     return disposition;
   }
 
@@ -299,9 +304,8 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
       if (takesRequest(current) && current.advisory.loading && !advisoryTimer && !replayedRequestIds.includes(latestAdvisory)) searchAdvisory();
     },
     handleLaunchWizardTransportChange(connected) {
-      // What was on its way is lost, and gwt sends the wizard anew.
-      if (!connected) state.update(current => ({ ...current, unanswered: 0,
-        pending: isHolderAction(current.pending?.action) ? { ...current.pending, disconnected: true } : current.pending }));
+      state.update(current => connected ? { ...current, resync: true }
+        : { ...current, pending: isHolderAction(current.pending?.action) ? { ...current.pending, disconnected: true } : current.pending });
     },
     // Escape is Cancel. An open wizard takes the key even when it cannot close.
     handleWizardEscapeKeydown(event) {

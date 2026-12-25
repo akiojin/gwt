@@ -72,32 +72,51 @@ test("Launch says what it does next, and waits for what is still being read", as
   assert.deepEqual([page.find(CANCEL).disabled, page.find(".launch-panel").hasAttribute("disabled")], [false, true]);
 });
 
-test("a choice stands until gwt answers it, and earlier answers on their way do not turn it back", async () => {
+test("a choice stands until gwt answers it, and a wizard sent for another reason does not turn it back", async () => {
   const page = await launchWizardHarness();
-  const at = level => page.show(settings({ show_reasoning: true, reasoning_options: REASONING, selected_reasoning: level, model_options: [{ value: "opus", label: "Opus" }, { value: "fable", label: "Fable" }], selected_model: "opus" }));
-  at("low");
+  const at = (answered_actions, level, extra) => page.show(settings({ show_reasoning: true, reasoning_options: REASONING, selected_reasoning: level,
+    model_options: [{ value: "opus", label: "Opus" }, { value: "fable", label: "Fable" }], selected_model: "opus", answered_actions, ...extra }));
+  at(4, "low");
   const slider = page.find(".launch-range__input");
   await page.settle(slider, "1");
   await page.settle(slider, "2");
   assert.deepEqual(page.sent, [{ kind: "set_reasoning", reasoning: "medium" }, { kind: "set_reasoning", reasoning: "high" }]);
-  at("medium");
-  assert.equal(page.value(slider), 2, "the answer to the first key does not move the slider back");
-  at("high");
+  for (let news = 0; news < 3; news += 1) at(4, "low");
+  assert.equal(page.value(slider), 2, "news that was on its way does not move the slider back");
+  at(5, "medium");
+  assert.equal(page.value(slider), 2, "nor does the answer to the first key");
+  at(6, "high");
   assert.equal(page.value(slider), 2);
-  at("low");
+  at(6, "low");
   assert.equal(page.value(slider), 0, "an answered slider follows gwt");
   assert.equal(page.find(".launch-range__input"), slider, "the slider is never made anew");
 
   page.click('[data-value="codex"]');
   assert.deepEqual(radio(page, "Agent"), ["Codex"]);
-  at("low");
+  at(7, "low");
   assert.deepEqual(radio(page, "Agent"), ["Claude Code"], "a choice gwt refused is not shown as made");
 
+  // The page takes only the newest of several wizards that arrive together.
+  await page.settle(slider, "2");
+  await page.settle(slider, "1");
+  at(9, "high");
+  assert.equal(page.value(slider), 2);
+});
+
+test("after a new connection the wizard gwt sends is the truth", async () => {
+  const page = await launchWizardHarness();
+  const at = answered_actions => page.show(settings({ model_options: [{ value: "opus", label: "Opus" }, { value: "fable", label: "Fable" }], selected_model: "opus", answered_actions }));
+  at(1);
   await page.choose("Model", "fable");
-  assert.equal(page.selected("Model"), "fable");
-  assert.deepEqual(page.last(), { kind: "set_model", model: "fable" });
   page.surface.handleLaunchWizardTransportChange(false);
-  assert.equal(page.selected("Model"), "opus", "a lost change is not shown as made");
+  assert.equal(page.selected("Model"), "fable", "the choice is kept while there is no connection");
+  page.surface.handleLaunchWizardTransportChange(true);
+  at(1);
+  assert.equal(page.selected("Model"), "opus", "a change that was lost is not shown as made");
+  // A wizard that starts over counts from zero.
+  await page.choose("Model", "fable");
+  at(0);
+  assert.equal(page.selected("Model"), "opus");
 });
 
 test("a choice that could not be sent goes back to what gwt has", async () => {
