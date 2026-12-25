@@ -840,6 +840,8 @@ export function createSettingsSurface({
   phoneConnection = null,
   mountGithubApps = null,
   mountGithubIdentity = null,
+  // SPEC developer-mode: the detailed records, under Measurement.
+  developerMode = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1588,6 +1590,8 @@ export function createSettingsSurface({
         body.githubApps = null;
         body.releasePhoneConnection?.();
         body.releasePhoneConnection = null;
+        body.releaseDeveloperMode?.();
+        body.releaseDeveloperMode = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1894,6 +1898,8 @@ export function createSettingsSurface({
             details: [machineNote("retention-note", "Unavailable while measurement is off.")],
           }),
         ));
+        const developerHost = createDiv("settings-card");
+        if (developerMode) machinePanels.metrics.appendChild(developerHost);
 
         machinePanels.system.appendChild(card(
           row({
@@ -2023,6 +2029,9 @@ export function createSettingsSurface({
           body.releasePhoneConnection?.();
           body.releasePhoneConnection = event.detail.section === "system"
             ? phoneConnection?.mount(body.querySelector("[data-settings-phone]")) : null;
+          body.releaseDeveloperMode?.();
+          body.releaseDeveloperMode = event.detail.section === "metrics"
+            ? developerMode?.mount(developerHost) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "general") body.githubApps ??= mountGithubApps?.(githubAppsHost) || null;

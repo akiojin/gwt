@@ -58,6 +58,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { GithubAppDialogs, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
+import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -118,6 +119,7 @@ const islands = Object.freeze({
   "github-app-dialogs": GithubAppDialogs,
   "github-apps": GithubApps,
   "github-identity": GithubIdentity,
+  "developer-mode": DeveloperMode,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

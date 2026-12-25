@@ -156,6 +156,8 @@ root_js_modules! {
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
     "bug-report.js" => "createBugReport",
+    // SPEC developer-mode: Settings > Measurement. app.js imports it.
+    "developer-mode.js" => "createDeveloperMode",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -288,6 +290,7 @@ root_js_modules! {
     // Imported by app.js and works-surface.js at module top level.
     "monitor-issues.js" => "monitorIssuePanels",
     "terminal-links.js" => "createTerminalLinkProvider",
+    "terminal-widths.js" => "installServerWidths",
     "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 
