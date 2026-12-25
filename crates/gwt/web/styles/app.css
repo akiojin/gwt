@@ -843,97 +843,6 @@ body {
   }
 }
 
-.terminal-overlay {
-  position: absolute;
-  inset: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--color-canvas-dark);
-  color: var(--color-terminal-text);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  border: 1px solid var(--color-border-strong);
-  pointer-events: none;
-  user-select: none;
-  display: none;
-}
-
-.terminal-overlay.visible {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 8px;
-  background: var(--color-canvas-dark);
-  pointer-events: auto;
-  user-select: text;
-}
-
-.overlay-spinner {
-  font-size: var(--type-xl);
-  line-height: 1;
-  display: inline-block;
-  color: var(--color-accent);
-  animation: spin-text 0.8s steps(8) infinite;
-}
-
-.overlay-message {
-  font-family: var(--font-mono);
-  font-size: var(--type-sm);
-  color: var(--color-text);
-  max-width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 100%;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: text;
-}
-
-.overlay-copy-button {
-  align-self: flex-end;
-  position: sticky;
-  top: 0;
-  min-width: 56px;
-  height: 26px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-canvas-dark));
-  color: var(--color-text-strong);
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: var(--tracking-mono);
-  user-select: none;
-}
-
-.overlay-copy-button:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--color-accent) 28%, var(--color-canvas-dark));
-}
-
-.overlay-copy-button:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.overlay-copy-button[hidden] {
-  display: none;
-}
-
-@keyframes spin-text {
-  0% { content: "⣾"; }
-  12.5% { content: "⣽"; }
-  25% { content: "⣻"; }
-  37.5% { content: "⢿"; }
-  50% { content: "⡿"; }
-  62.5% { content: "⣟"; }
-  75% { content: "⣯"; }
-  87.5% { content: "⣷"; }
-}
-
 .board-root,
 .logs-root,
 .knowledge-root,
@@ -6535,7 +6444,7 @@ body.route-body {
 
 .route-body .app-head { grid-area: head; }
 .route-body > .gwt-hub-page { grid-area: page; }
-.route-body > .route-not-found { grid-area: page; align-self: start; }
+.route-body .route-not-found { grid-area: page; align-self: start; }
 
 @media (max-width: 860px) {
   body.route-body {
@@ -6858,6 +6767,7 @@ a.gwt-hub__project:hover,
 }
 .issue-list-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-5) var(--space-3); }
 .issue-list-empty p { margin: 0; max-width: 60ch; }
+.issue-search-gap { margin: 0; padding: var(--space-2) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
 .issue-queue-feedback { font-size: var(--type-xs); color: var(--color-text-muted); }
 .issue-queue-feedback:not(:empty) { padding: var(--space-2); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }

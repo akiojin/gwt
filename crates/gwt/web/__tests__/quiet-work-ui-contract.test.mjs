@@ -88,7 +88,6 @@ test("Core readable surfaces opt into the text-first app-wide format bridge", ()
     ".workspace-overview-row",
     ".workspace-detail-agent",
     ".workspace-detail-event",
-    ".terminal-overlay",
     ".board-panel",
     ".logs-panel",
     ".knowledge-panel",

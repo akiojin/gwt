@@ -1344,14 +1344,13 @@ Queue cards and details distinguish urgent and demotion;
 `issue.monitor.queue.list` and `issue.monitor.status` include the reason and
 observed GitHub label actor/time. Missing audit data is shown as unknown.
 
-The PM decides which member takes each queued Issue and in what order. Issues
-only carries the decision out: an Issue that nobody has assigned waits, and is
-listed in `assignment_waits` with the reason and the time. When no PM is running,
-assign it yourself in Agents. Read `issue.monitor.schedule.read` for the members,
-their plans and a suggestion, then call `issue.monitor.schedule.assign`, or pass
-`agent_member_id` to `issue.monitor.queue.push`. A failure of the host or a
-vanished window retries by itself with the same member; a failure of the work
-waits for the PM. After three attempts the Issue stops and waits for a person.
+The PM decides which Issues start and in what order. An Issue that the PM or a
+person queued starts, in that order, as soon as a slot is free. Nobody chooses
+who works on it. An Issue whose work failed waits for the PM, and is listed in
+`assignment_waits` with the reason and the time. Queue it again with
+`issue.monitor.queue.push` to start it once more. A failure of the host or a
+vanished window retries by itself. After three attempts the Issue stops and
+waits for a person.
 
 Agents and automation can inspect the queue with `issue.monitor.status` and
 change membership/order with `issue.monitor.queue.push`,

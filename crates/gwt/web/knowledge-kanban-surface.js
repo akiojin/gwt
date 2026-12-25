@@ -2123,6 +2123,9 @@ export function createKnowledgeKanbanSurface({
             semanticRetryGeneration: 0,
             semanticRetryActive: false,
             semanticRetryTyped: false,
+            // Why the shown search result lacks its rows found by meaning:
+            // "" (it has them), "waiting" (a retry runs) or "unavailable".
+            semanticGap: "",
             searchGeneration: 0,
             searchIntentKind: normalizeKnowledgeKind(knowledgeKind),
             searchIntentQuery: "",
@@ -2668,6 +2671,7 @@ export function createKnowledgeKanbanSurface({
           state.pendingSearchTimer = null;
         }
         invalidateKnowledgeSemanticRetry(state);
+        state.semanticGap = "";
         state.searchGeneration = (state.searchGeneration || 0) + 1;
         state.searchIntentKind = normalizeKnowledgeKind(nextKind);
         state.searchIntentQuery = String(nextQuery || "").trim();
@@ -3686,6 +3690,19 @@ export function createKnowledgeKanbanSurface({
         }
       }
 
+      const SEMANTIC_UNAVAILABLE_TEXT = "Searching by meaning is not working, so only an exact number, title or label is found. " +
+        "Ask the Project Manager on Home to check the search index.";
+
+      // Rows found by exact words alone must not pass for the whole answer.
+      function renderIssueSearchGap(state, list, board, visible) {
+        let note = list.querySelector(".issue-search-gap");
+        if (state.semanticGap !== "unavailable" || !state.query.trim() || !visible) { note?.remove(); return; }
+        if (note) return;
+        note = createNode("p", "issue-search-gap", SEMANTIC_UNAVAILABLE_TEXT);
+        note.setAttribute("role", "status");
+        board.before(note);
+      }
+
       // One message for a list that shows nothing, with the way out of it.
       function renderIssueListEmpty(windowId, state, list, board, entries, visible, closed) {
         let empty = list.querySelector(".issue-list-empty");
@@ -3694,9 +3711,11 @@ export function createKnowledgeKanbanSurface({
           : query ? "search" : entries.length ? "filter" : closed ? "closed" : "none";
         if (empty?.dataset.kind !== kind) { empty?.remove(); empty = null; }
         if (!kind) return;
-        const text = kind === "search" ? (closed
-          ? `No open issues match “${query}”. Closed issues open from their theme, Search or a link.`
-          : `No issues match “${query}” here.`)
+        const text = kind === "search"
+          ? state.semanticGap === "unavailable" ? `Nothing matches “${query}” here. ${SEMANTIC_UNAVAILABLE_TEXT}`
+            : state.semanticGap === "waiting" ? `Searching by meaning is not ready yet, and nothing matches “${query}” exactly. This list updates by itself when it is ready.`
+              : closed ? `No open issues match “${query}”. Closed issues open from their theme, Search or a link.`
+                : `No issues match “${query}” here.`
           : kind === "closed" ? "No open issues. Closed issues open from their theme, Search or a link."
           : kind === "filter" ? "No issues are in this state."
             : "No issues yet. Ask the Project Manager on Home for what you want done; it sorts the work into issues that appear here.";
@@ -3746,8 +3765,9 @@ export function createKnowledgeKanbanSurface({
         renderIssueListFilters(windowId, state,
           Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.length])));
         renderIssueBulkBar(windowId, state, list, board, entries);
-        renderIssueListEmpty(windowId, state, list, board, entries, shown.some(key => groups[key].length > 0),
-          allEntries.length - entries.length);
+        const visible = shown.some(key => groups[key].length > 0);
+        renderIssueSearchGap(state, list, board, visible);
+        renderIssueListEmpty(windowId, state, list, board, entries, visible, allEntries.length - entries.length);
         const queued = canonicalQueuedKnowledgeEntries(state);
         const focusedNumber = Number(document.activeElement?.closest?.("[data-issue-number]")?.dataset.issueNumber);
         const queuePositions = new Map(queued.map((entry, index) => [entry.number, index]));
@@ -5910,7 +5930,7 @@ export function createKnowledgeKanbanSurface({
         // replacing it between pointerdown and pointerup loses the user's click.
         const other = list.querySelector(".issue-other-group");
         for (const child of Array.from(list.childNodes)) {
-          if (child === other || (!splitMode && ["issue-queue-board", "issue-queue-feedback", "issue-bulk-bar", "issue-list-empty"].some(name => child.classList?.contains(name)))) continue;
+          if (child === other || (!splitMode && ["issue-queue-board", "issue-queue-feedback", "issue-bulk-bar", "issue-list-empty", "issue-search-gap"].some(name => child.classList?.contains(name)))) continue;
           for (const host of child.querySelectorAll?.(".issue-queue-items") || []) keyedKnowledgeLists.get(host)?.dispose();
           child.remove();
         }
@@ -6662,6 +6682,8 @@ export function createKnowledgeKanbanSurface({
           const transientDirective =
             isSilentSemanticKind(activeIntent.kind) &&
             isKnowledgeSemanticRetryDirective(directive);
+          state.semanticGap = transientDirective ? "waiting"
+            : event.semantic_unavailable === true ? "unavailable" : "";
           if (transientDirective) {
             state.semanticRetryTyped = true;
             scheduleKnowledgeSemanticRetry(

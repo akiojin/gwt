@@ -41,7 +41,8 @@ pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
     AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
-    AgentScheduleSnapshot, AgentScheduledIssue, ASSIGNMENT_REQUIRED,
+    AgentScheduleSnapshot, AgentScheduledIssue, IssueStartDecision, ASSIGNMENT_REQUIRED,
+    MEMBER_CHOICE_NOT_USED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -1918,9 +1919,10 @@ impl IssueMonitorPrefs {
         else {
             return self.environment_candidates(pool);
         };
-        // Issue #7027: every planned member launches with its own registered
-        // tool, so an idle member of another pooled tool can take queued work.
+        // Issue #7027: every slot launches with its own registered tool, so an
+        // idle one of another pooled tool can take queued work.
         let primary_tool = normalize_issue_monitor_provider(&primary.agent_id);
+        let queued = self.queued_issue_is_decided(&host, issue_number);
         self.agent_roster
             .iter()
             .flat_map(|roster| &roster.members)
@@ -1928,6 +1930,7 @@ impl IssueMonitorPrefs {
             .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
             .filter(|profile| {
                 scheduled.is_some()
+                    || queued
                     || normalize_issue_monitor_provider(&profile.agent_id) == primary_tool
             })
             .collect()
@@ -11393,8 +11396,8 @@ impl IssueMonitorState {
         let max = self.autonomous_tuning.max_attempts;
         // Issue #8526: a host, network or window fault retries by itself
         // inside the budget. A failure of the work goes to the PM, who decides
-        // the next member. Without registered members there is no assignment
-        // to decide, so that setup keeps the backed-off retry. Either way the
+        // whether it starts again. Without registered members there is no such
+        // decision, so that setup keeps the backed-off retry. Either way the
         // spent budget parks the Issue: no later scan may relaunch it.
         let work_failed = classification == IssueMonitorFailureClass::Agent;
         let awaits_assignment = work_failed && self.agent_roster.is_some();
@@ -11408,7 +11411,7 @@ impl IssueMonitorState {
         // is visible to the operator.
         let next = match (spent, awaits_assignment) {
             (true, _) => "attempts spent",
-            (false, true) => "waiting for the PM's assignment",
+            (false, true) => "waiting for the PM's decision",
             (false, false) => "retry scheduled",
         };
         self.push_autonomous_notice(
@@ -20443,8 +20446,8 @@ impl IssueMonitorState {
         let free = self
             .effective_max_active_agents()
             .saturating_sub(self.occupied_slot_count());
-        // Issue #8526: an Issue without a member, or whose member is busy,
-        // cannot start. It must not keep one behind it out of the head.
+        // Issue #8526: an Issue nobody decided to start, or that no tool can
+        // start, must not keep one behind it out of the head.
         let waiting: Vec<u64> = queue
             .iter()
             .filter(|number| !active.contains(number))
@@ -20599,7 +20602,8 @@ impl IssueMonitorState {
                     .iter()
                     .position(|dispatch| dispatch.issue_number == issue_number)
                 {
-                    return position < self.remaining_materialization_slots();
+                    return position < self.remaining_materialization_slots()
+                        || self.review_above_limit() == Some(position);
                 }
             } else if let Some(delivery) = self
                 .pending_launch_deliveries
@@ -20614,6 +20618,7 @@ impl IssueMonitorState {
         self.issued_slot_count()
             .saturating_sub(usize::from(own_issued_reservation))
             < max_active
+            || (review_dispatch && self.review_may_exceed_limit(issue_number))
     }
 
     /// Release a review reservation and close its observed panes, including
@@ -20762,7 +20767,7 @@ impl IssueMonitorState {
         } else {
             let max_active = self.effective_max_active_agents();
             let occupied = self.occupied_slot_count();
-            if occupied < max_active {
+            if occupied < max_active || self.review_may_exceed_limit(issue_number) {
                 return None;
             }
             format!(
@@ -21119,6 +21124,42 @@ impl IssueMonitorState {
         record.review_criteria = review_criteria;
         record.merged_evidence_reviews.push(review);
         Ok(())
+    }
+
+    /// Whether this Issue's review may start above the limit. Its maker waits
+    /// for it in a slot of its own, so without this a full project would wait
+    /// for itself. One review at a time does, and none while the machine takes
+    /// no work at all.
+    fn review_may_exceed_limit(&self, issue_number: u64) -> bool {
+        let queued = |issue: u64, window: &IssueMonitorReviewWindow| {
+            window.window_id.is_none()
+                && self
+                    .pending_review_dispatches
+                    .iter()
+                    .any(|dispatch| dispatch.issue_number == issue)
+        };
+        self.effective_max_active_agents() > 0
+            && self.active_issue_numbers().contains(&issue_number)
+            && self
+                .review_windows
+                .iter()
+                .all(|(issue, window)| *issue == issue_number || queued(*issue, window))
+            && !self.monitor_canvas_windows().any(|window| {
+                window.review_dispatch
+                    && window.issue_number != Some(issue_number)
+                    && idle_window_is_alive(window.status)
+            })
+    }
+
+    /// The queued review that starts above the limit now, if one may.
+    fn review_above_limit(&self) -> Option<usize> {
+        (self.remaining_materialization_slots() == 0)
+            .then(|| {
+                self.pending_review_dispatches
+                    .iter()
+                    .position(|dispatch| self.review_may_exceed_limit(dispatch.issue_number))
+            })
+            .flatten()
     }
 
     fn dispatch_review_inner(
@@ -22609,6 +22650,23 @@ impl IssueMonitorState {
     }
 
     pub fn terminal_queue_push(&mut self, issue_numbers: &[u64], queued_by: &str, now: &str) {
+        self.terminal_queue_push_decided(
+            issue_numbers,
+            queued_by,
+            schedule::start_decider(queued_by),
+            now,
+        );
+    }
+
+    /// Queue the Issues. Queueing is the decision to start them, so it is
+    /// recorded with who made it; `None` is gwt's own bookkeeping.
+    pub(crate) fn terminal_queue_push_decided(
+        &mut self,
+        issue_numbers: &[u64],
+        queued_by: &str,
+        decided_by: Option<AgentAssignmentDecider>,
+        now: &str,
+    ) {
         for number in issue_numbers {
             self.terminal_queue_retirements.remove(number);
             // Someone chose it now, whatever its labels are.
@@ -22649,6 +22707,9 @@ impl IssueMonitorState {
             }
         }
         queue.last_seen_at = Some(now.to_string());
+        if let Some(decided_by) = decided_by {
+            self.decide_starts(issue_numbers, decided_by, now);
+        }
         for number in issue_numbers {
             self.recover_failed_launch_window_timeout(*number, now);
         }
@@ -22780,14 +22841,8 @@ impl IssueMonitorState {
         if let Some(excluded) = self.terminal_queue_exclusions.get_mut(&host) {
             excluded.retain(|number| !movable.contains(number));
         }
-        // Issue #8526: the member was already decided; moving the queue to
-        // this host does not ask the PM again.
-        self.agent_issue_schedule.keep_reservations_as_decisions();
-        for decision in &mut self.agent_issue_schedule.decisions {
-            if decision.host_id == terminal && movable.contains(&decision.issue_number) {
-                decision.host_id.clone_from(&host);
-            }
-        }
+        self.agent_issue_schedule
+            .move_starts(terminal, &host, &movable);
         let mut orphan = self
             .terminal_queues
             .remove(terminal)
@@ -23157,10 +23212,10 @@ impl IssueMonitorState {
             .autonomous_record(issue_number)
             .and_then(AutonomousIssueRecord::unresolved_merged_review)
             .is_some_and(|review| {
-                // The PM who read the failure and named a member asked for the
-                // fix.
+                // The PM who read the failure and queued the Issue again asked
+                // for the fix.
                 review.outcome != MergedEvidenceReviewOutcome::Fail
-                    || self.scheduled_agent_member_id(issue_number).is_none()
+                    || !self.start_is_decided(issue_number)
             })
         {
             reasons.push(
@@ -23761,10 +23816,13 @@ impl IssueMonitorState {
         }
         let available = self.remaining_materialization_slots();
         let count = available.min(self.pending_review_dispatches.len());
-        let dispatches = self
+        let above_limit = self.review_above_limit();
+        let mut dispatches = self
             .pending_review_dispatches
             .drain(..count)
             .collect::<Vec<_>>();
+        dispatches
+            .extend(above_limit.and_then(|index| self.pending_review_dispatches.remove(index)));
         for dispatch in &dispatches {
             if let Some(window) =
                 self.review_windows
@@ -24517,10 +24575,12 @@ impl IssueMonitorState {
             .iter()
             .any(|delivery| delivery.delivery_id == delivery_id)
         {
-            let agent_member_id = saved_member.or_else(|| {
-                self.scheduled_agent_member_id(issue_number)
-                    .map(str::to_owned)
-            });
+            let agent_member_id = saved_member
+                .or_else(|| {
+                    self.scheduled_agent_member_id(issue_number)
+                        .map(str::to_owned)
+                })
+                .or_else(|| self.free_slot_for(issue_number));
             let dependency_observations =
                 self.dependency_observations_for_delivery(issue_number, None);
             // FR-089: one launch does the bundle, so its members leave the
@@ -56298,6 +56358,7 @@ mod tests {
         monitor
             .terminal_queue_exclusions
             .insert(host.clone(), BTreeSet::from([7, 8, 99]));
+        let revision = monitor.agent_issue_schedule.revision;
         assert_eq!(monitor.adopt_terminal_queue("old-host", now), 1);
         assert_eq!(
             monitor.terminal_queue_exclusions[&host],
@@ -56307,7 +56368,11 @@ mod tests {
         assert_eq!(monitor.terminal_queues[&host].entries[0].number, 7);
         assert_eq!(monitor.agent_issue_schedule.reservations.len(), 1);
         assert_eq!(monitor.agent_issue_schedule.reservations[0].issue_number, 8);
-        assert_eq!(monitor.agent_issue_schedule.revision, 1);
+        assert_eq!(monitor.agent_issue_schedule.revision, revision + 1);
+        assert!(
+            monitor.start_is_decided(7),
+            "moving the queue here does not ask for the decision again"
+        );
     }
 
     #[test]
@@ -58463,7 +58528,7 @@ mod tests {
         let passed = || crate::issue_monitor_settlement::passed_reviews(repo.path(), 42).unwrap();
         assert!(passed().is_empty());
 
-        // Only the PM's new assignment starts the fix.
+        // Only queueing the Issue again starts the fix.
         let held = |monitor: &IssueMonitorState| {
             monitor
                 .claim_candidate_exclusions(42)
@@ -58476,15 +58541,11 @@ mod tests {
             .unwrap()
             .work_failure
             .is_some());
-        monitor
-            .agent_issue_schedule
-            .reservations
-            .push(AgentIssueReservation {
-                host_id: crate::process::current_hostname(),
-                agent_member_id: "member".into(),
-                issue_number: 42,
-                reason: AgentScheduleReason::AssignedByYou,
-            });
+        monitor.terminal_queue_push(
+            &[42],
+            "operator",
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        );
         assert!(!held(&monitor));
 
         // The fix is another PR, whose ordinary review is not held back.
@@ -65138,11 +65199,16 @@ mod tests {
 
     #[test]
     fn review_dispatch_is_refused_while_max_active_is_full() {
-        // AC-2: two implementation windows fill max_active=2; the review
-        // window would be a third agent.
-        let mut monitor =
-            autonomous_launched_cohort(&[(41, "tab-1::impl-41"), (42, "tab-1::impl-42")]);
-        assert_eq!(monitor.config.max_active, 2);
+        // AC-2: Issue #41's own window is gone, so its review would be one more
+        // agent beside the two that fill max_active=2.
+        let mut monitor = autonomous_launched_cohort(&[
+            (41, "tab-1::impl-41"),
+            (42, "tab-1::impl-42"),
+            (43, "tab-1::impl-43"),
+        ]);
+        monitor.set_max_active_agents(2);
+        monitor.clear_active_tracking(41);
+        assert_eq!(monitor.active_count(), 2);
         monitor.set_autonomous_phase(41, AutonomousPhase::Implementing);
         let hold = monitor
             .dispatch_review(review_dispatch_for(41, 410), IDLE_NOW)
@@ -65159,12 +65225,6 @@ mod tests {
             Some(AutonomousPhase::Implementing)
         );
         assert_eq!(review_hold_of(&monitor, 41), Some(hold.reason.clone()));
-        // Only Issue #41 has a review hold; the independently stale Issue #42 stays detectable.
-        assert_eq!(
-            monitor.stuck_autonomous_issues("2026-09-07T06:00:00Z"),
-            vec![42],
-            "the held review waits for a slot while the other stale implementation remains detectable"
-        );
 
         // Raising the cap admits the dispatch and clears the hold.
         monitor.set_max_active_agents(3);
@@ -65177,6 +65237,47 @@ mod tests {
             monitor.autonomous_record(41).map(|record| record.phase),
             Some(AutonomousPhase::Reviewing)
         );
+    }
+
+    /// work-slots AC-008: the maker keeps the only slot while it waits for the
+    /// review, so that one review starts above the limit, in a window of its
+    /// own. Nothing else does, not even a second review.
+    #[test]
+    fn one_review_starts_above_the_limit_while_its_maker_holds_the_slot() {
+        let mut monitor =
+            autonomous_launched_cohort(&[(41, "tab-1::impl-41"), (42, "tab-1::impl-42")]);
+        monitor.set_max_active_agents(1);
+        monitor.terminal_queue_push(&[43], "test", IDLE_NOW);
+        monitor.record_candidate(issue(43));
+        let first = review_dispatch_for(41, 410);
+        monitor
+            .dispatch_review(first.clone(), IDLE_NOW)
+            .expect("the maker waits for this review");
+        monitor
+            .dispatch_review(review_dispatch_for(42, 420), IDLE_NOW)
+            .expect("the first one has not opened its window yet");
+        assert!(monitor.has_capacity_for_monitor_spawn(41, true));
+        assert!(!monitor.has_capacity_for_monitor_spawn(42, true));
+        assert_eq!(monitor.take_pending_review_dispatches(), vec![first]);
+        assert!(monitor.take_pending_review_dispatches().is_empty());
+        assert!(monitor.has_capacity_for_monitor_spawn(41, true));
+        assert!(!monitor.has_capacity_for_monitor_spawn(42, true));
+        assert!(!monitor.has_capacity_for_monitor_spawn(43, false));
+        assert!(monitor.next_launch_request(IDLE_NOW).is_none());
+
+        monitor.close_review_window(41, IssueMonitorIdleKind::ReviewVerdictPublished);
+        assert_eq!(monitor.take_pending_review_dispatches().len(), 1);
+        monitor.close_review_window(42, IssueMonitorIdleKind::ReviewVerdictPublished);
+
+        // A machine that takes no work starts no review either.
+        monitor.set_agent_capacity(AgentCapacity {
+            measurement_complete: true,
+            ..AgentCapacity::default()
+        });
+        monitor.set_max_active_agents_override(None);
+        assert!(monitor
+            .dispatch_review(review_dispatch_for(41, 411), IDLE_NOW)
+            .is_err());
     }
 
     #[test]

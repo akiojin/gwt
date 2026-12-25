@@ -2217,20 +2217,25 @@ impl AppRuntime {
                         &mut view,
                         &monitor_snapshot,
                     );
-                    OutboundEvent::reply_with_knowledge_semantic_retry(
-                        client_id,
-                        BackendEvent::KnowledgeSearchResults {
-                            id: id.clone(),
-                            knowledge_kind: kind,
-                            query: query.clone(),
-                            request_id,
-                            entries: view.entries,
-                            selected_number: view.selected_number,
-                            empty_message: view.empty_message,
-                            refresh_enabled: view.refresh_enabled,
-                        },
-                        outcome.semantic_retry,
-                    )
+                    let event = BackendEvent::KnowledgeSearchResults {
+                        id: id.clone(),
+                        knowledge_kind: kind,
+                        query: query.clone(),
+                        request_id,
+                        entries: view.entries,
+                        selected_number: view.selected_number,
+                        empty_message: view.empty_message,
+                        refresh_enabled: view.refresh_enabled,
+                    };
+                    if outcome.semantic_unavailable {
+                        OutboundEvent::reply_with_knowledge_semantic_unavailable(client_id, event)
+                    } else {
+                        OutboundEvent::reply_with_knowledge_semantic_retry(
+                            client_id,
+                            event,
+                            outcome.semantic_retry,
+                        )
+                    }
                 }
                 Err(error) => OutboundEvent::reply_with_nonsemantic_knowledge_error(
                     client_id,

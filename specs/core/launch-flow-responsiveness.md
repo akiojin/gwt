@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -171,7 +171,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-097: A canonical non-blocking search on missing/corrupt index state must queue coordinated repair before returning typed `INDEX_NOT_READY`. Spawn failure, deadline expiry, unavailable transport, or unstructured runner termination must map to typed retryable `SEARCH_UNAVAILABLE`; a healthy-store query failure remains typed non-retryable `SEARCH_FAILED`.
 - FR-098: Every correlated Knowledge Bridge search completion must return cache-backed/local exact results and may include optional retry metadata containing only error code, retryable flag, and retry delay. Raw semantic diagnostics must never cross the Knowledge Bridge UI protocol. Older frontends must continue to accept a success event without the optional metadata.
 - FR-099: The frontend must keep at most one semantic attempt in flight per retry window and one latest queued intent. Its fixed delay sequence is 5, 10, 20, 30, then 30 seconds indefinitely. Success, query/kind/window generation change, clear, destroy, and disconnect must cancel stale work as defined by AS-17.2.
-- FR-100: All semantic degradation is silent in Knowledge Bridge. Only typed transient outcomes trigger the indefinite retry policy; untyped legacy semantic errors are hidden without indefinite retry. Non-semantic failures continue to use the visible error channel.
+- FR-100: All semantic degradation is silent in Knowledge Bridge. Only typed transient outcomes trigger the indefinite retry policy; untyped legacy semantic errors are hidden without indefinite retry. Non-semantic failures continue to use the visible error channel.（2026-12-25 補足：黙って劣化させる範囲を FR-110 で改めた）
 - FR-101: Row selection must create an independent monotonically increasing selection generation, synchronously materialize the local selection preview, and fence load, search, refresh, detail, and legacy request-ID-less responses from changing the latest explicit selection.
 - FR-102: `SelectKnowledgeBridgeEntry` must use a background cache-backed detail-only path. It must not start remote refresh, rebuild the full list, or synchronously rescan related work; it should reuse the latest related-work snapshot when available.
 - FR-103: The interactive semantic subprocess must use the shared process lifecycle boundary with a 30-second deadline, no terminal forwarding, and full tree termination/reaping. On non-zero exit, structured stdout diagnostics are parsed before stderr progress; diagnostics remain backend-only.
@@ -190,6 +190,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-107: イメージとサービスの段階は、`docker compose up` の出力の行から見分ける。見分けられない行は、段階を変えない。
 - FR-108: 段階は、いまの `launch_progress` に項目を足して知らせる。後から開いた画面にも同じことが分かるように、まだ担当が動いていない窓の一覧（段階、始めた時刻、いまの段階に入った時刻）を、プロジェクトの画面の状態にも入れる。担当が動き出したら、一覧から外す。
 - FR-109: 始められなかった窓は、止まった段階と理由を付けて一覧に残す。もう一度始めるか、窓を閉じるまで残る。課題につながらない単発の作業も同じである。
+- FR-110: 意味の検索が、待っても戻らない失敗（再試行できない失敗）で終わったときは、検索の答えに `semantic_unavailable: true` を付ける。付けるのは印だけで、失敗の中身、場所、内部の文は渡さない（FR-098）。待てば戻る失敗には、これまでどおり `semantic_retry` だけを付ける。画面は、言葉の一致だけの結果を、全部を探した結果と同じに見せない（出し方は specs/gui/issue-window-sole-work-surface.md FR-056）。印を知らない画面は、これまでどおり動く。
 
 ## 受け入れ基準
 
@@ -315,6 +316,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-111:（2026-12-25）始めた直後に画面を開き直しても、その窓の段階と始めた時刻が分かり、担当が動き出すと一覧から消える。
 - AC-112:（2026-12-25）始められなかった単発の作業は、止まった段階と理由が一覧に出る。
 - AC-113:（2026-12-25）Docker を使わない起動には、Docker の段階が出ない。
+- AC-114: 再試行できない失敗の後の検索の答えには `semantic_unavailable` だけが、待てば戻る失敗の後の答えには `semantic_retry` だけが付き、うまくいった検索にはどちらも付かない。失敗の中身は答えに出ない（検証方法：Rust unit）（FR-110）
 
 ## 非機能要件
 
@@ -370,3 +372,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-041。文面は変えていない。
 - v8 r1（2026-12-25、#3170）：始めてから動き出すまでの段階の知らせ方（FR-106〜FR-109、AC-111〜AC-113）を足した。FR-006〜FR-008、AC-068、`docker-devcontainer-ui` の FR-001・FR-014、`launch-wizard` の FR-091〜FR-093 を、いまの作り（窓の一覧と `launch_progress`）で満たすための具体化である。任された範囲での決定であり、後から変えられる。
 - v9 r1（2026-12-25、#7007）：意味変更。キャンバスの視点と窓の切り替えを定めた FR-042・AC-019・AC-078 に、廃止された部分を明記した。元の文面は変えていない。
+- v10 r1（2026-12-25、#7007）：意味変更。待っても戻らない失敗を画面へ伝える FR-110 と AC-114 を足し、FR-100 に補足を付けた。意味の検索が壊れていても「0 件」と同じに見えていたため。

@@ -260,11 +260,13 @@ pub struct KnowledgeSemanticRetry {
 
 /// Search completion for the Knowledge Bridge (SPEC #3170 FR-098): the view
 /// always carries usable cache/local rows; `semantic_retry` is present only
-/// for typed transient semantic failures.
+/// for typed transient semantic failures, and `semantic_unavailable` is set
+/// when no retry can bring the semantic rows back (FR-110).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnowledgeSearchOutcome {
     pub view: KnowledgeBridgeView,
     pub semantic_retry: Option<KnowledgeSemanticRetry>,
+    pub semantic_unavailable: bool,
 }
 
 /// Private typed semantic failure used by the production Project Index
@@ -279,8 +281,8 @@ enum SemanticSearchFailure {
         retry_after_ms: u64,
         reason: String,
     },
-    /// Non-retryable (`SEARCH_FAILED`) or legacy untyped failure: silent
-    /// degradation without a retry directive.
+    /// Non-retryable (`SEARCH_FAILED`) or legacy untyped failure: no retry
+    /// directive; the completion only says that the rows are incomplete.
     Fatal { reason: String },
 }
 
@@ -464,7 +466,7 @@ impl TypedSemanticSearchClient for CanonicalSemanticSearchClient {
 /// semantic failure taxonomy (SPEC #3170 FR-097/FR-100): typed retryable
 /// outcomes become `Transient` (they carry the retry directive), everything
 /// else — including healthy-store `SEARCH_FAILED` and untyped errors — is
-/// silent `Fatal` degradation.
+/// `Fatal`.
 fn semantic_failure_from_index_error(
     error: crate::index_search::IndexSearchAttemptError,
 ) -> SemanticSearchFailure {
@@ -951,6 +953,7 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
             KnowledgeSearchOutcome {
                 view,
                 semantic_retry: None,
+                semantic_unavailable: false,
             }
         });
     }
@@ -964,6 +967,7 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
         return Ok(KnowledgeSearchOutcome {
             view: non_repo_view(kind),
             semantic_retry: None,
+            semantic_unavailable: false,
         });
     }
 
@@ -976,9 +980,9 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
     // cache-backed/local exact rows below stay usable. Typed transient
     // failures additionally carry the retry directive; the raw reason stays
     // backend-only.
-    let (hits, semantic_retry) =
+    let (hits, semantic_retry, semantic_unavailable) =
         match client.search(repo_path, kind, query, KNOWLEDGE_SEARCH_RESULT_LIMIT) {
-            Ok(hits) => (hits, None),
+            Ok(hits) => (hits, None, false),
             Err(failure) => {
                 let directive = match &failure {
                     SemanticSearchFailure::Transient {
@@ -1001,7 +1005,8 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
                     error_code,
                     "semantic search degraded; serving cache-backed results"
                 );
-                (Vec::new(), directive)
+                let unavailable = directive.is_none();
+                (Vec::new(), directive, unavailable)
             }
         };
 
@@ -1054,6 +1059,7 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
             detail: None,
         },
         semantic_retry,
+        semantic_unavailable,
     })
 }
 
@@ -2570,6 +2576,7 @@ exit 1\n",
             outcome.view.entries
         );
         assert_eq!(outcome.semantic_retry, None);
+        assert!(!outcome.semantic_unavailable);
         assert!(
             runner_invocations_containing(&runner_log, "--action search-issues").is_empty(),
             "the legacy search-issues action must not be used by this surface (FR-096)"
@@ -2800,6 +2807,7 @@ exit 1\n",
                 retry_after_ms: 5_000,
             })
         );
+        assert!(!outcome.semantic_unavailable);
         let serialized = serde_json::to_string(&outcome.view).expect("serialize view");
         assert!(
             !serialized.contains("issues index is missing"),
@@ -2879,6 +2887,10 @@ exit 1\n",
         assert_eq!(
             outcome.semantic_retry, None,
             "non-retryable failures must not schedule the retry window (FR-100)"
+        );
+        assert!(
+            outcome.semantic_unavailable,
+            "the screen must not show exact rows as the whole answer (FR-110)"
         );
         let serialized = serde_json::to_string(&outcome.view).expect("serialize view");
         assert!(

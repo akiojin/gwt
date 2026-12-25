@@ -2,7 +2,7 @@
 id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -101,6 +101,7 @@ develop 向け PR の検査を絞り、残りを先行版の前に置く（本 I
 - **FR-025**: `coverage / Rust Coverage` は、ビルド、workspace の全テストの実行、行カバレッジの 2 つの基準の判定を、1 つの job で行う。分割して集計用の job を別に持つ形にはしない。基準、対象の範囲、全テストの棚卸しは変えない。
 - **FR-026**: develop 向けの pull request では、変更ファイルから影響が及ばないと判定できる次の作業を省く。(1) Python の索引 runner、CI のスクリプト、workflow のどれも変えない変更では、`Test (Python runner)`。(2) 画面のファイルとその試験の道具を変えない変更では、`Test (Frontend + WebView E2E)` の中の画面付きブラウザー試験。同じ job の他のテストは実行する。画面付きブラウザー試験を実行する場合、develop 向けの pull request では全ケースを暗い配色で 1 回、2 分割で並行に実行する。明るい配色を含む両方の配色は、先行版の公開の前、main 向けの pull request、本文で証拠（`Headed Evidence: CI`）を求めた pull request で実行する。判定に失敗した場合と変更の一覧が空の場合は、省かない。
 - **FR-027**: Rust の整形、rustdoc の警告、Markdown の書式は検査しない。CI、pre-push hook、`verify.plan` が導く必須の検証のどこにも置かない。これらは動作の誤りも、安全の問題も見つけない。検査を一部だけに残すと、別の変更が残した書式で、関係のない変更が止まる。`Clippy & Rustfmt` は required context の名前なので変えず、Clippy、使われていない依存、deny rule、リリース手順、hook の契約、仕様の検査を続ける。変更した文書に対するローカルの Markdown の確認は、文書だけの変更の検証として残してよい。
+- **FR-028**: 画面の証拠（`Headed Evidence: CI`）を求めた pull request では、必須の検査 `Test (Frontend + WebView E2E)` を、画面の試験とは別の軽い job にする。この job は、画面の試験の job が成功し、合格の記録が、その実行、証拠を作った回、pull request の先頭のコミットの 3 つに一致する場合だけ成功する。記録は pull request の作成者のものだけを認める。記録を待つ時間は 1 時間とする。記録が後から付いた場合は、失敗した job の再実行で、画面の試験を回し直さずに確かめられる。
 
 ## 受け入れ基準
 
@@ -143,6 +144,7 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - **AC-028**: 契約テストが、coverage の job が 1 つで、基準の判定に省略の条件が付かないことを固定する。（検証方法：`ci_pre_pr_contract_test`）
 - **AC-029**: 判定のテストが、画面だけ、Rust だけ、CI だけ、空の一覧のそれぞれで省く作業を固定し、契約テストが、省略の条件が develop 向けの pull request だけに当たり、判定の失敗では省かないことを固定する。（検証方法：`scripts/test_ci_changed_surface.py`、`ci_concurrency_contract_test`、`frontend_e2e_workflow_contract_test`）
 - **AC-030**: 契約テストが、`Clippy & Rustfmt` の job、pre-push hook、`verify.plan` の導出のいずれにも、整形・rustdoc・Markdown の書式の検査が無いことを固定する。（検証方法：`ci_concurrency_contract_test`、`scripts/verify-husky-hooks.sh`、`verify_derivation` のテスト）
+- **AC-031**: 契約テストが、必須の検査の job が画面の試験の成功を求めること、記録の照合が実行・証拠を作った回・先頭のコミット・作成者を見ること、画面の試験の job が記録を待たないことを固定する。（検証方法：`ci_concurrency_contract_test`）
 
 ## 非機能要件
 
@@ -173,3 +175,4 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - v4 r1（2026-12-24、#5170）：意味変更。develop 向け PR で実行する検査を絞り、残りを先行版の公開の条件へ移した（FR-023・FR-024、AC-025〜AC-027、用語 1 件、振る舞い 2 行、設計 1 項）。根拠：オーナーの指示（「developの時点で不要なのは除外するとか」「念のためにとかいらないのです」）と、2026-12-24 の実測。
 - v5 r1（2026-12-24、#5170）：意味変更。coverage を 1 つの job にまとめ、develop 向け PR で変更の影響が及ばない Python のテストと画面付きブラウザー試験を省く定めを追加した（FR-025・FR-026、AC-028・AC-029、振る舞い 1 行、設計 1 項）。根拠：オーナーの指示（PR 1 本を 30 分ぐらいにする）と、2026-12-24 の実測。
 - v6 r1（2026-12-24、#5170）：意味変更。整形・rustdoc・Markdown の書式の検査をやめる定めを追加し、FR-021・FR-022・AC-023・AC-024 と振る舞いの該当の語を合わせた（FR-027、AC-030）。根拠：オーナーの指示（「lintとか不要では？」「コード整形ってAIには不要と思ってるので」）。
+- v7 r1（2026-12-25、#5170）：意味変更。写真の判定を待つ所を、画面の試験から分けた（FR-028、AC-031）。待ち時間 12 分を過ぎると、判定の対象だった証拠ごと画面の試験をやり直すことになり、画面の pull request が何本も止まったためである。合格の条件は変えていない。

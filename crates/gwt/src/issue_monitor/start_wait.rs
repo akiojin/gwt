@@ -25,7 +25,7 @@ pub enum IssueStartWaitCode {
     Dependency,
     /// The agent of another Issue works on this one too.
     BundledWith,
-    /// The PM has not decided the member yet.
+    /// Nobody has decided that it starts, or its work failed after that.
     Unassigned,
     /// Starting by itself is off for the project.
     AutoStartStopped,
@@ -43,7 +43,7 @@ pub enum IssueStartWaitCode {
     ToolSignIn,
     /// Every usable tool is at its usage limit.
     UsageLimit,
-    /// The assigned member cannot start now.
+    /// No tool can start it now, or its conversation waits to be restored.
     MemberUnavailable,
     /// The Issue waits before its next try.
     RetryLater,
@@ -236,7 +236,7 @@ impl IssueMonitorState {
             _ => return Vec::new(),
         }
         self.push_issue_waits(prefs, number, now, &mut waits);
-        self.push_project_waits(prefs, now, &mut waits);
+        self.push_project_waits(prefs, number, now, &mut waits);
         waits
     }
 
@@ -278,15 +278,22 @@ impl IssueMonitorState {
             waits.push(wait);
         }
         if let Some(wait) = self.assignment_wait(number) {
-            waits.push(
-                IssueStartWait::new(Code::Unassigned, "Waiting for the PM to assign an agent.")
-                    .detail(Some(wait.describe())),
-            );
-        } else if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, number) {
+            let message = match wait.cause {
+                AgentAssignmentWaitCause::Undecided => "Waiting for the PM to decide to start it.",
+                AgentAssignmentWaitCause::WorkFailed => {
+                    "The last attempt failed. Waiting for the PM to decide what to do."
+                }
+            };
+            waits.push(IssueStartWait::new(Code::Unassigned, message).detail(Some(wait.describe())));
+        } else if let Some(reason) = self
+            .agent_schedule_launch_exclusion_in(prefs, number)
+            // A full project is named last, when nothing else holds the Issue.
+            .filter(|reason| !reason.starts_with(schedule::NO_FREE_SLOT))
+        {
             waits.push(
                 IssueStartWait::new(
                     Code::MemberUnavailable,
-                    "The assigned agent cannot start right now.",
+                    "No agent can start this issue right now.",
                 )
                 .detail(Some(reason)),
             );
@@ -336,7 +343,13 @@ impl IssueMonitorState {
 
     /// The gates the whole project shares. They hold every queued Issue, so
     /// they follow the Issue's own.
-    fn push_project_waits(&self, prefs: &SharedPrefs, now: &str, waits: &mut Vec<IssueStartWait>) {
+    fn push_project_waits(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+        now: &str,
+        waits: &mut Vec<IssueStartWait>,
+    ) {
         use IssueStartWaitCode as Code;
         if let Some(reason) = self.start_gate.first_order_exclusion() {
             waits.push(
@@ -405,10 +418,13 @@ impl IssueMonitorState {
         }
         // Nothing else holds the queue: it waits for a free slot.
         if waits.is_empty()
-            && self
+            && (self
                 .claim_probe_plan_in(prefs, self.effective_max_active_agents())
                 .0
                 == 0
+                || self
+                    .agent_schedule_launch_exclusion_in(prefs, number)
+                    .is_some())
         {
             waits.push(IssueStartWait::new(
                 Code::SlotsFull,
