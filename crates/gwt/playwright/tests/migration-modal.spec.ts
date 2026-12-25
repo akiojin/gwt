@@ -35,7 +35,7 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   const dialog = modal.locator(".modal-shell");
   const trigger = page.locator('.op-rail__item[data-cmd="open-logs"]');
   await trigger.focus();
-  await inject({ ...detected, has_locked: true });
+  await inject({ ...detected, locked_worktrees: ["/fixture/project-hotfix"] });
   await expect(modal).toHaveClass(/open/);
   await expect(dialog).toHaveAttribute("role", "dialog");
   await expect(dialog).toHaveAttribute("aria-modal", "true");
@@ -44,6 +44,7 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   await expect(dialog).toBeFocused();
   await expect(dialog.getByRole("button")).toHaveCount(1);
   await expect(dialog.getByRole("button", { name: "Migrate", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("region", { name: "Locked worktrees" })).toContainText('git worktree unlock "/fixture/project-hotfix"');
   await page.keyboard.press("Escape");
   await expect(modal).toHaveClass(/open/);
   await inject(detected);

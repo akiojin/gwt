@@ -3266,57 +3266,67 @@ fn cache_live_plain_issue_sources(
     issues: &[gwt_git::issue::Issue],
 ) -> Result<(), String> {
     let cache = Cache::new(cache_root.to_path_buf());
-    for issue in issues
+    'issues: for issue in issues
         .iter()
         .filter(|issue| !gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default()))
     {
         let number = IssueNumber(issue.number);
-        let generation = cache
-            .current_generation(number)
-            .map_err(|error| error.to_string())?;
-        let cached = cache.load_entry(number);
-        let updated_at = issue
-            .updated_at
-            .as_deref()
-            .ok_or_else(|| format!("Issue #{number} has no listed revision"))?;
-        let listed_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(updated_at)
-            .map_err(|error| format!("Issue #{number} has an invalid listed revision: {error}"))?;
-        // A targeted read can be newer than a retained listing page.
-        if cached.as_ref().is_some_and(|entry| {
-            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
-                .is_ok_and(|cached_at| cached_at > listed_at)
-        }) {
-            continue;
-        }
-        let snapshot = gwt_github::IssueSnapshot {
-            number,
-            author_login: issue.author_login.clone(),
-            title: issue.title.clone(),
-            body: issue.body.clone().unwrap_or_default(),
-            labels: issue.labels.clone(),
-            state: if issue.state.eq_ignore_ascii_case("closed") {
-                IssueState::Closed
-            } else {
-                IssueState::Open
-            },
-            updated_at: gwt_github::UpdatedAt::new(updated_at),
-            // The listing has no comment census. Preserve the existing payloads
-            // and let the normal CAS write invalidate full-snapshot validation.
-            comments: cached
+        for _ in 0..crate::issue_cache::CONTESTED_WRITE_ATTEMPTS {
+            let generation = cache
+                .current_generation(number)
+                .map_err(|error| error.to_string())?;
+            let cached = cache.load_entry(number);
+            let updated_at = issue
+                .updated_at
+                .as_deref()
+                .ok_or_else(|| format!("Issue #{number} has no listed revision"))?;
+            let listed_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(updated_at)
+                .map_err(|error| {
+                    format!("Issue #{number} has an invalid listed revision: {error}")
+                })?;
+            // A targeted read can be newer than a retained listing page.
+            if cached.as_ref().is_some_and(|entry| {
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+                    .is_ok_and(|cached_at| cached_at > listed_at)
+            }) {
+                continue 'issues;
+            }
+            let snapshot = gwt_github::IssueSnapshot {
+                number,
+                author_login: issue.author_login.clone(),
+                title: issue.title.clone(),
+                body: issue.body.clone().unwrap_or_default(),
+                labels: issue.labels.clone(),
+                state: if issue.state.eq_ignore_ascii_case("closed") {
+                    IssueState::Closed
+                } else {
+                    IssueState::Open
+                },
+                updated_at: gwt_github::UpdatedAt::new(updated_at),
+                // The listing has no comment census. Preserve the existing payloads
+                // and let the normal CAS write invalidate full-snapshot validation.
+                comments: cached
+                    .as_ref()
+                    .map(|entry| entry.snapshot.comments.clone())
+                    .unwrap_or_default(),
+            };
+            if cached
                 .as_ref()
-                .map(|entry| entry.snapshot.comments.clone())
-                .unwrap_or_default(),
-        };
-        if cached
-            .as_ref()
-            .is_some_and(|entry| entry.snapshot == snapshot)
-        {
-            continue;
+                .is_some_and(|entry| entry.snapshot == snapshot)
+            {
+                continue 'issues;
+            }
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|error| format!("Issue #{number} write failed: {error}"))?
+                .is_some()
+            {
+                continue 'issues;
+            }
         }
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|error| format!("Issue #{number} write failed: {error}"))?
-            .ok_or_else(|| format!("Issue #{number} changed during Live source publication"))?;
+        return Err(format!(
+            "Issue #{number} changed during Live source publication"
+        ));
     }
     Ok(())
 }

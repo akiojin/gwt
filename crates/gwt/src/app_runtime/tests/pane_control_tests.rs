@@ -613,12 +613,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for target in &targets {
             socket
                 .send(WebSocketMessage::Text(
@@ -633,12 +628,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -655,12 +645,7 @@ fn control_close_series(project: &Path, count: u64) {
         }
         let mut completed = BTreeSet::new();
         for _ in 0..count {
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert!(
                 completed.insert(closed["window_id"].as_str().unwrap().to_owned()),
@@ -675,12 +660,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -2505,9 +2485,6 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     // Rows of `long_running_test_pane`, which the snapshot replays on top of
     // the capped scrollback.
     const PANE_ROWS: usize = 24;
-    // The holder releases as soon as the dispatch returns, so this only bounds
-    // the failing path where the dispatch waits on the mutex forever.
-    const HOLDER_DEADLOCK_GUARD: Duration = Duration::from_secs(60);
     // Print well past the cap so the clamp is exercised rather than assumed.
     let printed_lines = SNAPSHOT_SCROLLBACK_REPLAY_LIMIT + PANE_ROWS + 1_000;
 
@@ -2536,7 +2513,8 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     let holder = thread::spawn(move || {
         let _guard = contended_pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(HOLDER_DEADLOCK_GUARD);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a dispatch that waits for this mutex.
+        let _ = release_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &panes[1], AgentFrontendRequest::Ready);
@@ -2636,12 +2614,7 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let _ = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             let _trace = gwt::project_runtime::agent_frontend::capture_owner_agent_trace(
                 caller.grant.as_ref().unwrap(),
                 gwt::project_runtime::agent_frontend::OwnerAgentTraceRequest::CloseWindow,
@@ -2659,24 +2632,14 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let listed = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|row| row["id"] == caller.id));
             release_tx.send(()).unwrap();
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert_eq!(closed["window_id"], target.id);
             socket.close(None).await.unwrap();
@@ -3233,12 +3196,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for _ in 0..2 {
             socket
                 .send(WebSocketMessage::Text(
@@ -3249,12 +3207,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
                 .await
                 .unwrap();
         }
-        let reclose = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let reclose = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(
             reclose["ok"], false,
             "the accepted close waits for its exact finalizer; re-close still answers"
@@ -3263,12 +3216,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -3280,12 +3228,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             ))
             .await
             .unwrap();
-        let snapshot = next_test_agent_websocket_event(
-            &mut socket,
-            "terminal_snapshot",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let snapshot = next_test_agent_websocket_event(&mut socket, "terminal_snapshot").await;
         assert_eq!(snapshot["id"], pane.id);
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(snapshot["data_base64"].as_str().unwrap())
@@ -3293,22 +3236,12 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
         assert!(String::from_utf8_lossy(&bytes)
             .contains("caller snapshot remains readable after peer close"));
         socket.send(WebSocketMessage::Text(serde_json::json!({"kind":"pane_send_input","session_id":pane.session.as_ref().unwrap().id,"text":"status after peer close"}).to_string().into())).await.unwrap();
-        let sent = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_send_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let sent = next_test_agent_websocket_event(&mut socket, "pane_send_result").await;
         assert_eq!(sent["ok"], true);
         assert_eq!(sent["window_id"], pane.id);
         // All wire requests returned before the held parser was released.
         release_tx.send(()).unwrap();
-        let closed = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(closed["ok"], true);
         assert_eq!(closed["window_id"], target.id);
         assert!(target.pty.try_wait().unwrap().is_some());
@@ -3316,12 +3249,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -4227,12 +4155,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
                 } else {
                     None
                 };
-                let reply = next_test_agent_websocket_event(
-                    &mut socket,
-                    "pane_name_result",
-                    Duration::from_secs(5),
-                )
-                .await;
+                let reply = next_test_agent_websocket_event(&mut socket, "pane_name_result").await;
                 drop(release_tx);
                 assert_eq!(reply["request_id"], session_id);
                 if let Some(error) = expected_error {

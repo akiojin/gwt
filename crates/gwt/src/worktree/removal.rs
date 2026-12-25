@@ -488,8 +488,11 @@ fn archive_records(
             std::fs::create_dir_all(dir)?;
         }
         let original = std::fs::read(target.root.join(record))?;
-        std::fs::write(&copy, &original)?;
-        std::fs::File::open(&copy)?.sync_all()?;
+        // Windows only flushes a file through a handle that may write to it.
+        let mut file = std::fs::File::create(&copy)?;
+        std::io::Write::write_all(&mut file, &original)?;
+        file.sync_all()?;
+        drop(file);
         if std::fs::read(&copy)? != original {
             return Err(std::io::Error::other(format!(
                 "copy differs: {}",

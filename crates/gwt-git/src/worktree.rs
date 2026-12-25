@@ -4579,14 +4579,9 @@ prunable gitdir file points to non-existent location
             .trim()
             .parse()
             .expect("descendant pid");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while windows_process_alive(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        assert!(
-            !windows_process_alive(pid),
-            "descendant {pid} survived the fallback timeout tree kill"
-        );
+        gwt_core::test_support::wait_until("the fallback tree kill ends the descendant", || {
+            !windows_process_alive(pid)
+        });
     }
 
     #[test]

@@ -205,14 +205,44 @@ fn append_index_audit_event(log_dir: &Path, fields: Value) -> io::Result<()> {
     std::fs::create_dir_all(log_dir)?;
     let path = gwt_core::logging::current_log_file(log_dir);
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    write_audit_line(&mut file, fields)
+}
+
+/// Other processes append to the same file, so a line is one write.
+fn write_audit_line(file: &mut impl Write, fields: Value) -> io::Result<()> {
     let event = json!({
         "timestamp": gwt_core::timestamp::UtcTimestamp::now_local_rfc3339(),
         "level": "INFO",
         "target": "gwt::index",
         "fields": fields,
     });
-    serde_json::to_writer(&mut file, &event)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    file.write_all(b"\n")?;
+    file.write_all(format!("{event}\n").as_bytes())?;
     file.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_audit_line_is_appended_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writes = Writes(Vec::new());
+        write_audit_line(&mut writes, json!({"message": "index status"})).unwrap();
+        let [line] = writes.0.as_slice() else {
+            panic!("{} writes", writes.0.len());
+        };
+        let line = line.strip_suffix(b"\n").expect("one full line");
+        let event: Value = serde_json::from_slice(line).unwrap();
+        assert_eq!(event["fields"]["message"], "index status");
+    }
 }

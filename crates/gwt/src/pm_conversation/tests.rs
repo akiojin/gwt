@@ -629,6 +629,62 @@ fn reader_only_parses_appended_complete_records() {
     );
 }
 
+/// One record gwt cannot read hides itself, not the conversation, and the
+/// reader does not go back to the start of the file for it.
+#[test]
+fn an_unreadable_record_hides_only_itself() {
+    use std::io::Write;
+    let _env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let answer = lines(&[claude_message(
+        "a",
+        "assistant",
+        json!([{"type":"text","text":"Answer"}]),
+    )]);
+    let oversized = lines(&[claude_message(
+        "big",
+        "user",
+        json!([{"type":"tool_result","content":"x".repeat(2 * MAX_RECORD_BYTES as usize)}]),
+    )]);
+    for unreadable in [oversized, b"{broken\n".to_vec()] {
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
+        let dir = home.path().join("projects/project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conversation.jsonl");
+        let mut written = lines(&[claude_message("u", "user", json!("Question"))]);
+        written.extend(&unreadable[..unreadable.len() - 1]);
+        std::fs::write(&path, &written).unwrap();
+        let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
+        session.agent_session_id = Some("conversation".to_owned());
+        let mut reader = PmConversationReader::default();
+        let half_written = reader.read_for_session(&session);
+        assert_eq!(half_written.messages.len(), 1);
+        assert_eq!(
+            half_written.detail, None,
+            "a record being written is not lost"
+        );
+
+        let mut output = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        output.write_all(b"\n").unwrap();
+        output.write_all(&answer).unwrap();
+        let shown = reader.read_for_session(&session);
+        assert_eq!(shown.availability, PmConversationAvailability::Ready);
+        assert_eq!(shown.messages.len(), 2);
+        assert!(shown.detail.unwrap().contains("not shown"));
+        assert_eq!(
+            reader.processed_bytes,
+            (written.len() + 1 + answer.len()) as u64,
+            "every complete record is read once"
+        );
+    }
+}
+
 #[test]
 fn reader_resets_for_truncation_replacement_and_same_length_rewrite() {
     let _env = gwt_core::test_support::env_lock()

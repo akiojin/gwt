@@ -152,14 +152,17 @@ impl UpdateChannel {
     }
 }
 
+/// Settings that exist but cannot be read may name a channel. Formal releases
+/// are the choice that never moves the installation to one it did not name.
 fn configured_update_channel() -> Option<String> {
     let path = crate::paths::gwt_config_path();
     if !path.try_exists().unwrap_or(false) {
         return None;
     }
-    gwt_config::Settings::load_from_path(&path)
-        .ok()?
-        .update_channel
+    match gwt_config::Settings::load_from_path(&path) {
+        Ok(settings) => settings.update_channel,
+        Err(_) => Some("stable".to_string()),
+    }
 }
 
 /// The newest published version in a release list. Drafts and tags that are
@@ -576,11 +579,34 @@ pub struct UpdateResumeMarker {
     pub target_exe: Option<PathBuf>,
 }
 
+/// The helper starts within seconds of the marker. A process under its id that
+/// started later than this is another one: the OS reuses process ids.
+const UPDATE_HELPER_START_SLACK_SECS: i64 = 60 * 60;
+
 /// How long an apply started by another install is left for that install to
 /// settle. After that it counts as abandoned.
 const FOREIGN_UPDATE_RESUME_GRACE_SECS: i64 = 60 * 60;
 
 impl UpdateResumeMarker {
+    fn helper_is_running(&self) -> bool {
+        let Some(pid) = self.helper_pid else {
+            return false;
+        };
+        SystemProcessExecutor
+            .run(process_probe_request(pid, cfg!(windows)))
+            .map_or(true, |output| output.success)
+            && !self.pid_started_after_the_apply(pid)
+    }
+
+    fn pid_started_after_the_apply(&self, pid: u32) -> bool {
+        let applied_at = UtcTimestamp::parse_rfc3339(&self.started_at)
+            .map(|at| at.whole_seconds_since(UtcTimestamp::UNIX_EPOCH));
+        let process_started_at = process_started_at(pid).and_then(|at| i64::try_from(at).ok());
+        applied_at
+            .zip(process_started_at)
+            .is_some_and(|(applied, started)| started > applied + UPDATE_HELPER_START_SLACK_SECS)
+    }
+
     fn started_by_another_install(&self) -> bool {
         belongs_to_another_install(self.target_exe.as_deref())
     }
@@ -606,6 +632,23 @@ pub fn update_resume_target() -> Option<PathBuf> {
 /// start. An abandoned apply of another install blocks nobody.
 pub fn update_awaits_restart(now: UtcTimestamp) -> bool {
     load_update_resume_marker().is_some_and(|marker| !marker.abandoned_by_another_install(now))
+}
+
+/// Wall-clock start of a live process, in Unix seconds.
+fn process_started_at(pid: u32) -> Option<u64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system
+        .process(pid)
+        .map(sysinfo::Process::start_time)
+        .filter(|started| *started > 0)
 }
 
 fn default_update_resume_attempt() -> u32 {
@@ -972,11 +1015,7 @@ fn settle_update_resume_marker_for_startup(
     if cli_startup && !is_cli_update_restart(&marker.restart_args) {
         return None;
     }
-    if marker.helper_pid.is_some_and(|pid| {
-        SystemProcessExecutor
-            .run(process_probe_request(pid, cfg!(windows)))
-            .map_or(true, |output| output.success)
-    }) {
+    if marker.helper_is_running() {
         return None;
     }
     let foreign = marker.started_by_another_install();
@@ -1563,6 +1602,7 @@ impl UpdateManager {
             if let Some(cache) = &cache {
                 if Duration::try_from(now.signed_duration_since(cache.checked_at))
                     .is_ok_and(|age| age < self.ttl)
+                    && !self.cached_for_another_channel(cache)
                 {
                     return self.state_from_cache(cache, current_exe);
                 }
@@ -2288,6 +2328,17 @@ impl UpdateManager {
             })
     }
 
+    /// Only the RC channel remembers a prerelease, so a formal channel that
+    /// finds one was chosen after that check.
+    fn cached_for_another_channel(&self, cache: &UpdateCacheFile) -> bool {
+        self.channel == UpdateChannel::Stable
+            && cache
+                .latest_version
+                .as_deref()
+                .and_then(|version| Version::parse(version).ok())
+                .is_some_and(|version| !version.pre.is_empty())
+    }
+
     fn state_from_cache(&self, cache: &UpdateCacheFile, current_exe: Option<&Path>) -> UpdateState {
         let checked_at = cache.checked_at;
 
@@ -2400,6 +2451,36 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
     Ok(value)
 }
 
+/// Ask the new gwt and gwtd for their version before they replace the old ones:
+/// one that cannot start (a missing library, a broken signature, another
+/// architecture) would leave the device without gwt, and nothing would bring
+/// the old one back. Only a definite failure counts. A slow answer does not,
+/// or a busy device could never update.
+fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<(), String> {
+    const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+    for exe in [new_exe.to_path_buf(), companion_binary_path(new_exe)?] {
+        let refused = |reason: String| {
+            format!(
+                "The new version does not start ({}: {reason}); the installed one is kept.",
+                exe.display()
+            )
+        };
+        let answer = executor
+            .run(
+                ProcessRequest::new(&exe)
+                    .arg("--version")
+                    .mode(ExecutionMode::StatusWithin(ANSWER_LIMIT))
+                    .hide_window(true),
+            )
+            .map_err(refused)?;
+        if !answer.success && !answer.timed_out {
+            return Err(refused(answer.status_display));
+        }
+    }
+    Ok(())
+}
+
 /// The old gwt has exited to be replaced. When the replacement fails, bring it
 /// back: an unattended device would otherwise stay without gwt. The version it
 /// reports at startup settles the attempt as failed, so the same update is not
@@ -2438,6 +2519,7 @@ fn internal_apply_update_stages(
     let args = UpdateManager::read_restart_args_file(args_file)?;
     let cli_marker = owned_cli_update_marker(&args)?;
     log_swap(target_exe, || {
+        new_version_starts(source_exe, executor)?;
         replace_bundle_executables(target_exe, source_exe)
     })?;
     finish_cli_update_apply(cli_marker)?;
@@ -3364,6 +3446,9 @@ fn run_macos_dmg_installer_with_privileges(
         let target_app = app_bundle_from_executable(target_exe)
             .unwrap_or_else(|| PathBuf::from("/Applications").join(source_name));
         let (temp_app, backup_app) = macos_swap_bundle_paths(&target_app)?;
+        let new_exe = app_bundle_executable_path(&source_app, target_exe)
+            .ok_or_else(|| "Mounted app bundle has no gwt executable".to_string())?;
+        new_version_starts(&new_exe, executor)?;
 
         let shell_cmd =
             build_macos_dmg_install_shell_cmd(&source_app, &target_app, &temp_app, &backup_app);
@@ -3389,7 +3474,7 @@ fn run_macos_dmg_installer_with_privileges(
         Ok(target_app)
     })();
 
-    let detach_output = executor
+    let detached = executor
         .run(
             ProcessRequest::new("hdiutil")
                 .arg("detach")
@@ -3397,17 +3482,23 @@ fn run_macos_dmg_installer_with_privileges(
                 .arg("-force")
                 .mode(ExecutionMode::Status),
         )
-        .map_err(|e| format!("Failed to unmount dmg: {e}"))?;
-    let _ = fs::remove_dir_all(&mount_dir);
-
-    let target_app = install_result?;
-    if !detach_output.success {
-        return Err(format!(
-            "hdiutil detach exited with {}",
-            detach_output.status_display
-        ));
+        .map_err(|e| e.to_string())
+        .and_then(|output| {
+            output
+                .success
+                .then_some(())
+                .ok_or_else(|| format!("exited with {}", output.status_display))
+        });
+    // A mount left behind changes nothing about the result: an installed
+    // bundle must still restart, and an install failure keeps its own reason.
+    if let Err(reason) = detached {
+        log_update_event(
+            "warn",
+            &[("stage", "dmg_detach"), ("reason", reason.as_str())],
+        );
     }
-    Ok(target_app)
+    let _ = fs::remove_dir_all(&mount_dir);
+    install_result
 }
 
 #[cfg(any(test, target_os = "windows"))]
@@ -3572,13 +3663,17 @@ fn stage_replacement(target_exe: &Path, source_exe: &Path) -> Result<PlannedRepl
     }
 
     let backup_path = target_dir.join(format!("{file_name}.old"));
-    let _ = fs::remove_file(&backup_path);
+    let had_target = target_exe.exists();
+    // Without a target, the backup of an earlier attempt is the only copy.
+    if had_target {
+        let _ = fs::remove_file(&backup_path);
+    }
 
     Ok(PlannedReplacement {
         target: target_exe.to_path_buf(),
         backup: backup_path,
         tmp: tmp_path,
-        had_target: target_exe.exists(),
+        had_target,
     })
 }
 
@@ -3797,6 +3892,56 @@ mod tests {
             requested.recv().unwrap(),
             "/repos/akiojin/gwt/releases/latest"
         );
+    }
+
+    /// FR-RC4: a prerelease remembered by the RC channel is not a candidate once
+    /// the formal channel is chosen, even while the cached check is still fresh.
+    #[test]
+    fn stable_channel_does_not_offer_a_prerelease_cached_by_the_rc_channel() {
+        let temp = tempfile::tempdir().unwrap();
+        let (base_url, requested) = serve_once_recording(release_json("v0.0.1", "").into_bytes());
+        let mgr = UpdateManager::new()
+            .with_channel(UpdateChannel::Stable)
+            .with_api_base_url(base_url)
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"));
+        write_cache(
+            mgr.cache_path(),
+            &UpdateCacheFile {
+                checked_at: UtcTimestamp::now(),
+                latest_version: Some("99.0.0-rc.1".to_string()),
+                release_url: None,
+                portable_asset_url: None,
+                installer_asset_url: None,
+                asset_url: None,
+            },
+        )
+        .unwrap();
+
+        let state = mgr.check(false);
+        assert!(matches!(state, UpdateState::UpToDate { .. }), "{state:?}");
+        assert_eq!(
+            requested.recv().unwrap(),
+            "/repos/akiojin/gwt/releases/latest"
+        );
+    }
+
+    /// FR-RC4: settings that cannot be read may name the formal channel, so an
+    /// RC build must not move to another RC on its own.
+    #[test]
+    fn unreadable_settings_keep_updates_on_formal_releases() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let rc = Version::parse("9.187.0-rc.3").unwrap();
+        let path = crate::paths::gwt_config_path();
+        let channel = || UpdateChannel::resolve(configured_update_channel().as_deref(), &rc);
+        assert_eq!(channel(), UpdateChannel::Rc, "no settings file");
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "update_channel = \"rc\"\n").unwrap();
+        assert_eq!(channel(), UpdateChannel::Rc);
+        fs::write(&path, "update_channel = \"stable\"\nbroken = [\n").unwrap();
+        assert_eq!(channel(), UpdateChannel::Stable);
     }
 
     /// Issue #8213 AC-5 (FR-RC3): only the executable a payload was staged
@@ -4916,6 +5061,50 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].args_lossy()[0], "-c");
         assert!(requests[0].args_lossy()[1].contains("/usr/bin/ditto"));
+
+        // The mounted version answers before the installed one is touched.
+        for name in ["gwt", "gwtd"] {
+            let asked = executor.mock.requests_for(name);
+            assert_eq!(asked.len(), 1, "{name}");
+            assert_eq!(asked[0].args_lossy(), ["--version"]);
+        }
+    }
+
+    /// The new bundle is already in place, so a mount that will not detach
+    /// must not stop the restart.
+    #[test]
+    fn run_macos_dmg_installer_succeeds_when_only_the_detach_fails() {
+        let _guard = DMG_MOUNT_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let target_app = temp.path().join("GWT.app");
+        fs::create_dir_all(target_app.join("Contents/MacOS")).unwrap();
+        let executor = DmgFixtureExecutor {
+            mock: MockProcessExecutor::new(),
+            #[cfg(unix)]
+            lock_bundle_on_attach: None,
+        };
+        executor
+            .mock
+            .set_default_response(ProcessOutput::succeeded());
+        executor
+            .mock
+            .push_program_response("hdiutil", ProcessOutput::succeeded());
+        executor
+            .mock
+            .push_program_response("hdiutil", ProcessOutput::failed(1));
+
+        let installed = run_macos_dmg_installer_with_privileges(
+            &temp.path().join("gwt.dmg"),
+            &target_app.join("Contents/MacOS/gwt"),
+            false,
+            &executor,
+        );
+
+        assert_eq!(installed, Ok(target_app));
+        assert_eq!(executor.mock.requests_for("hdiutil").len(), 2);
     }
 
     #[cfg(unix)]
@@ -5145,6 +5334,7 @@ mod tests {
         let _home = crate::test_support::ScopedGwtHome::set(temp.path());
         let marker = UpdateResumeMarker {
             restart_args: vec!["update".to_string()],
+            started_at: UtcTimestamp::now().to_rfc3339(),
             helper_pid: Some(std::process::id()),
             ..sample_resume_marker()
         };
@@ -5182,6 +5372,9 @@ mod tests {
         // PID probe: report "already exited" for either platform's probe.
         mock.push_program_response("kill", ProcessOutput::failed(1));
         mock.push_program_response("powershell", ProcessOutput::failed(1));
+        for new_exe in [&source_exe, &source_daemon] {
+            mock.push_program_response(new_exe.to_string_lossy(), ProcessOutput::succeeded());
+        }
         // Restart spawn of the replaced executable.
         mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
 
@@ -5251,6 +5444,84 @@ mod tests {
             ["apply_start", "swap_start", "reopened_previous", "fail"]
         );
         assert_eq!(entries[3]["reason"], err.as_str());
+    }
+
+    #[test]
+    fn a_new_version_that_does_not_start_never_replaces_the_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let target_exe = temp.path().join("install").join("gwt");
+        let source_exe = temp.path().join("payload").join("gwt");
+        let args_file = temp.path().join("restart-args.json");
+        for (exe, version) in [(&target_exe, "old"), (&source_exe, "new")] {
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(exe, version).unwrap();
+            fs::write(exe.with_file_name("gwtd"), version).unwrap();
+        }
+        let source_daemon = source_exe.with_file_name("gwtd");
+        let apply = |gwt: Result<ProcessOutput, String>, gwtd: ProcessOutput| {
+            write_json_atomic(
+                &args_file,
+                &RestartArgsFile {
+                    args: vec!["--no-tray".to_string()],
+                    cwd: String::new(),
+                    allow_elevation: false,
+                },
+            )
+            .unwrap();
+            let mock = MockProcessExecutor::new();
+            // The probe finds no process.
+            mock.set_default_response(ProcessOutput::failed(1));
+            match gwt {
+                Ok(output) => mock.push_program_response(source_exe.to_string_lossy(), output),
+                Err(error) => mock.push_program_error(source_exe.to_string_lossy(), error),
+            }
+            mock.push_program_response(source_daemon.to_string_lossy(), gwtd);
+            mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
+            let result = internal_apply_update_with_executor(
+                4242,
+                &target_exe,
+                &source_exe,
+                &args_file,
+                &mock,
+            );
+            (
+                result,
+                mock.requests_for(&target_exe.to_string_lossy()).len(),
+            )
+        };
+
+        for (gwt, gwtd) in [
+            (Err("Exec format error".into()), ProcessOutput::succeeded()),
+            (Ok(ProcessOutput::failed(1)), ProcessOutput::succeeded()),
+            (Ok(ProcessOutput::succeeded()), ProcessOutput::failed(1)),
+        ] {
+            let (result, reopened) = apply(gwt, gwtd);
+            let error = result.expect_err("a broken version must be refused");
+            assert!(error.contains("does not start"), "{error}");
+            assert_eq!(fs::read(&target_exe).unwrap(), b"old");
+            assert_eq!(fs::read(target_exe.with_file_name("gwtd")).unwrap(), b"old");
+            assert_eq!(reopened, 1, "the old gwt comes back");
+        }
+
+        // Slow is not broken: a busy device must still get its update.
+        let slow = ProcessOutput {
+            timed_out: true,
+            ..ProcessOutput::failed(1)
+        };
+        apply(Ok(slow), ProcessOutput::succeeded()).0.unwrap();
+        assert_eq!(fs::read(&target_exe).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_retry_keeps_the_backup_when_it_is_the_only_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("gwt");
+        let source = temp.path().join("new-gwt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(temp.path().join("gwt.old"), b"old").unwrap();
+        stage_replacement(&target, &source).unwrap();
+        assert_eq!(fs::read(temp.path().join("gwt.old")).unwrap(), b"old");
     }
 
     #[test]
@@ -7108,6 +7379,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("marker.json"), b"{not json").unwrap();
         assert!(load_update_resume_marker_in(dir.path()).is_none());
+    }
+
+    /// The OS reuses process ids. A process that started long after the apply
+    /// is not its helper, so it must not keep the marker unsettled for good.
+    #[test]
+    fn a_reused_helper_pid_does_not_keep_the_resume_marker_pending() {
+        let resume_dir = tempfile::tempdir().unwrap();
+        let updates_dir = tempfile::tempdir().unwrap();
+        let settle = |started_at: UtcTimestamp| {
+            let marker = UpdateResumeMarker {
+                started_at: started_at.to_rfc3339(),
+                helper_pid: Some(std::process::id()),
+                ..sample_resume_marker()
+            };
+            persist_update_resume_marker_in(resume_dir.path(), &marker).unwrap();
+            settle_update_resume_marker_in(
+                resume_dir.path(),
+                updates_dir.path(),
+                &marker.to_version,
+                UtcTimestamp::now(),
+            )
+        };
+
+        assert!(settle(UtcTimestamp::now()).is_none(), "a live helper");
+        let settled = settle(UtcTimestamp::now() - time::Duration::days(2))
+            .expect("this process started long after the apply");
+        assert_eq!(settled.outcome, UpdateResumeOutcome::Applied);
     }
 
     // Issue #4038 (AC-4): a marker whose `to_version` matches the running

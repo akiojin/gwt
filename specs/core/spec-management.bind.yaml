@@ -60,6 +60,10 @@ criteria:
     impl:
       - scripts/spec-bindings.mjs
       - .github/workflows/lint.yml
+  FR-040:
+    impl:
+      - scripts/spec_version_notice.mjs
+      - .github/workflows/spec-version-notice.yml
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -147,3 +151,8 @@ criteria:
       - scripts/spec-bindings.mjs
     verify:
       - scripts/spec-bindings.test.mjs
+  AC-024:
+    impl:
+      - scripts/spec_version_notice.mjs
+    verify:
+      - scripts/spec_version_notice.test.mjs
