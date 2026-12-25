@@ -50,7 +50,19 @@ test.describe("Machine settings", () => {
         pm: { saved: true, entries: ["claude", "codex"].map(entry) },
         project: { project_root: "/fixture", saved: true, docker_services: [], entries: chosen.map(entry) },
       } });
+      const developer: any = { enabled: false, capture_next_start: null, capture: null, recorded: 0,
+        losses: { thinned: 0, busy: 0, log: { overflowed: 0, write_failed: 0 } }, kept_one_in: 1, cpu_percent_limit: 1 };
       const answers: Record<string, (message: any) => object> = {
+        developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
+          let document;
+          if (action === "set_enabled") developer.enabled = enabled;
+          if (action === "reserve_next_start") developer.capture_next_start = scope;
+          if (action === "start_capture") developer.capture = { scope, seconds, trigger: "user", started_at: new Date().toISOString(), ended: null, entries: 0 };
+          if (action === "stop_capture") Object.assign(developer.capture, { ended: "stopped", entries: 1 });
+          if (action === "discard_capture") developer.capture = null;
+          if (action === "document") document = '{"kind":"gwt_developer_capture","count":1}\n{"source":"sent","name":"status","bytes":42}\n';
+          return { kind: "developer_mode", request_id, status: structuredClone(developer), document };
+        },
         frontend_ready: () => workspace,
         get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
           agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } }),
@@ -166,6 +178,29 @@ test.describe("Machine settings", () => {
     await expect(measurement).not.toBeChecked();
     await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
     await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  test("detailed records are turned on, read in full and only then saved", async ({ page }) => {
+    expect(await sent(page, "developer_mode")).toEqual([]);
+    await page.locator('[data-settings-tab="metrics"]').click();
+    const panel = page.locator('[data-settings-panel="metrics"]');
+    const mode = panel.getByRole("switch", { name: "Developer Mode", exact: true });
+    await expect(mode).not.toBeChecked();
+    await mode.click();
+    await expect(mode).toBeChecked();
+
+    await panel.getByLabel("What to record").selectOption("sent");
+    await panel.getByRole("button", { name: "Record", exact: true }).click();
+    await expect(panel.getByText(/^Recording until/)).toBeVisible();
+    await panel.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(panel.getByRole("button", { name: "Save file", exact: true })).toBeHidden();
+    await panel.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(panel.getByLabel("Recorded data")).toContainText('"bytes":42');
+    const download = page.waitForEvent("download");
+    await panel.getByRole("button", { name: "Save file", exact: true }).click();
+    expect((await download).suggestedFilename()).toMatch(/^gwt-developer-mode-.*\.jsonl$/);
+    await panel.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(panel.getByRole("button", { name: "Record", exact: true })).toBeVisible();
   });
 
   test("the notifications of this computer are read once their tab opens, and saved from there", async ({ page }) => {
