@@ -992,7 +992,7 @@ test.describe("Surface rail", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
       "general", "pm", "work", "environment", "board", "metrics", "system",
-      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "hooks",
+      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "team", "hooks",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.
@@ -1589,6 +1589,12 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           windows.push(surfaceWindow(windows.some(data => data.id === id) ? `${id}-${zCounter}` : id, { preset: message.preset, surface_owner: message.surface_owner, z_index: zCounter }));
           this.emit(workspaceState());
         }
+        // Their controls are drawn from gwt's answer.
+        const asked = message as any;
+        if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
+          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+        if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
+          this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {
           const index = windows.findIndex(data => data.id === message.id);
           if (index >= 0) windows.splice(index, 1);

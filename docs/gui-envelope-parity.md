@@ -185,6 +185,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
+| `SetAccountOrder` | 人だけ | — | この端末のアカウントを使う順を、保存した手元のモデルも含めた 1 列で保存する。どの契約を先に使うかが変わるため、人の画面操作に限る。 |
 | `RenamePoolAccount` | 人だけ | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 人だけ | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
 | `ResumeNextPoolAccount` | 後回し | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |

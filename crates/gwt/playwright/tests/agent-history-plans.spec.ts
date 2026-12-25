@@ -51,7 +51,7 @@ test.describe("Agent history and planned assignments", () => {
     await expect(history.locator("thead th")).toHaveText(
       ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started"]);
     const rows = history.locator("tbody tr");
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     // Newest first, across members.
     await expect(rows.nth(0).locator("td")).toHaveText(
       ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 10:00"]);
@@ -62,6 +62,7 @@ test.describe("Agent history and planned assignments", () => {
       ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 09:00"]);
     await expect(rows.nth(2).locator("td")).toHaveText(
       ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"]);
+    await expect(rows.nth(3)).toHaveAttribute("data-session-id", "moved");
     await expect(history).toBeVisible();
 
     const plans = surface(page).getByRole("list", { name: "Planned assignments" }).locator("li");
@@ -71,6 +72,32 @@ test.describe("Agent history and planned assignments", () => {
     // A changed plan replaces the list.
     await page.evaluate(() => window.__emitSchedule([{ agent_member_id: "m2", issues: [{ issue_number: 5561, reason: "assigned_by_you" }], empty_reason: null }]));
     await expect(plans.locator("strong")).toHaveText(["Himeno → #5561"]);
+  });
+
+  // Issue #4777 AC-HO1/AC-HO2.
+  test("the history and Past name their project and repository, and separate another repository's issues", async ({ page }, info) => {
+    await rail(page).click();
+    const history = surface(page).locator(".agent-history");
+    await expect(history.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
+    const earlier = history.locator('tr[data-session-id="moved"] td').nth(1);
+    await expect(earlier).toHaveText("#7048 (another repository) Earlier model");
+    await expect(earlier.getByRole("button")).toHaveCount(0);
+    await expect(history.locator('tr[data-session-id="s1"]').getByRole("button", { name: "#7048 Shared state model" })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("history-scope.png") });
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(history.locator("[data-history-scope]")).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      const box = await history.locator("[data-history-scope]").boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    }
+    await history.locator("[data-history-scope]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("history-scope-400.png") });
+    await surface(page).getByRole("tab", { name: "Past" }).click();
+    const past = surface(page).locator(".roster-past");
+    await expect(past.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
+    await expect(past.locator('td[data-label="Issues"]')).toHaveText("#7048, #7048 (another repository)");
+    await page.screenshot({ path: info.outputPath("past-scope-400.png") });
   });
 
   test("AC-3: the header opens the ledger without history or planned assignments", async ({ page }) => {
@@ -117,7 +144,9 @@ async function installRosterBackend(page: Page) {
     });
     const roster = {
       project_key: projectKey, revision: 3, revision_decimal: "3", capacity: 2, total_enabled: 3, recommended_capacity: 6,
-      past_contributors: [], past_complete: true, by_session: {}, error: null,
+      project_name: "Alpha", repository: "acme/alpha",
+      past_contributors: [{ session_id: "s1", name: "Oda", kind: "implementation", issue_numbers: [7048], other_repository_issue_numbers: [7048],
+        first_posted_at: "2026-11-18T10:00:00Z", last_posted_at: "2026-11-20T10:00:00Z", post_count: 2 }], past_complete: true, by_session: {}, error: null,
       members: [
         member("pm", "Hikari", { agent_id: "claude", provider: "claude", pm_eligible: true, pm_project_key: projectKey, history: [
           session("pm-1", "pm", "claude", "2026-11-20T09:00:00Z", { environment: "Claude pool", environment_model: "claude-opus", result: "Running" }),
@@ -126,6 +155,7 @@ async function installRosterBackend(page: Page) {
           session("s1", "implementation", "codex", "2026-11-20T10:00:00Z", { model: "gpt-6.2", reasoning: "high", environment: "Codex pool",
             issue_number: 7048, title: "Shared state model", result: "WaitingInput" }),
           session("s0", "implementation", "codex", "2026-11-19T10:00:00Z", { issue_number: 7047, ended_at: "2026-11-19T12:00:00Z" }),
+          session("moved", "implementation", "codex", "2026-11-18T10:00:00Z", { issue_number: 7048, title: "Earlier model", other_repository: true }),
         ] }),
         member("m2", "Himeno", { active_assignments: [
           { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Recorded Waiting" },
