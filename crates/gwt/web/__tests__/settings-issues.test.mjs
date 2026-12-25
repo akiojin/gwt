@@ -6,7 +6,6 @@ import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation 
 import { createUiStateStore } from "../ui-state-store.js";
 import { createInteractionGuard } from "../interaction-guard.js";
 import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
-import * as uiContent from "../ui-content.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
