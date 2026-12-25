@@ -1429,7 +1429,6 @@ impl IssueMonitorState {
                         .is_some()
             });
             let available = intent.source.assignment.host_id == host
-                && !self.launch_auto
                 && (intent.stage == AgentSwitchStage::Returned || exact_delivery)
                 && member_available
                 && !fixed_assignment
@@ -2848,18 +2847,6 @@ mod tests {
             Some(0)
         );
         let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
-        let automatic = prefs
-            .select_auto_launch_profile(41, false, None, |pool| {
-                select_launch_profile(pool, &BTreeMap::new(), None, now)
-            })
-            .expect("Auto tiers must use the explicitly selected member's tool");
-        assert_eq!(automatic.profile.agent_id, "claude");
-        assert_eq!(
-            automatic.profile.agent_member_id,
-            profiles[0].agent_member_id
-        );
-        prefs.launch_auto = false;
         prefs
             .provider_quota_holds
             .insert("claude".into(), "2026-11-05T00:00:00Z".into());

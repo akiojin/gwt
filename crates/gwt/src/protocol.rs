@@ -1548,11 +1548,6 @@ pub enum FrontendEvent {
         issue_number: u64,
         position: usize,
     },
-    SetIssueMonitorTier {
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: String,
-    },
     /// Audit-only notice for client-side Open Monitor navigation.
     /// It does not control monitoring or create/focus a backend window.
     OpenIssueMonitor,
@@ -2264,6 +2259,10 @@ pub struct HubStateView {
     pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
+    /// Set while GitHub refuses this machine's requests, for every project.
+    /// The page drops the notice itself once `until` has passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5813,23 +5812,6 @@ mod tests {
             assert_eq!(event.delivery_policy().kind, event.event_kind());
             assert!(!event.delivery_policy().coalesces_on_frontend());
         }
-    }
-
-    #[test]
-    fn issue_monitor_tier_set_requires_an_observed_configuration() {
-        let event = serde_json::json!({
-            "kind": "set_issue_monitor_tier",
-            "issue_number": 4499,
-            "tier": 1,
-            "expected_config_token": "observed-tier-config"
-        });
-        assert!(serde_json::from_value::<FrontendEvent>(event.clone()).is_ok());
-        let mut unguarded = event;
-        unguarded
-            .as_object_mut()
-            .unwrap()
-            .remove("expected_config_token");
-        assert!(serde_json::from_value::<FrontendEvent>(unguarded).is_err());
     }
 
     #[test]

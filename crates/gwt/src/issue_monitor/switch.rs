@@ -289,7 +289,7 @@ impl IssueMonitorState {
             reasons.push(format!("launch_admission_held: {hold:?}"));
         }
         if !proposed.retry_ready_for_saved_profile(target, &now) {
-            reasons.push("target_retry_or_tier_held: wait for the normal launch policy".into());
+            reasons.push("target_retry_held: wait for the normal launch policy".into());
         }
         if let Some(record) = proposed.permission_readiness_block_for_launch(target, &now) {
             reasons.push(format!("permission_readiness: {}", record.reason));
@@ -992,9 +992,6 @@ impl IssueMonitorPrefs {
             claim_is_active, claim_is_queued, extract_claim_comments,
         };
 
-        if self.launch_auto {
-            return Err("Save-and-return requires Manual Agent launch settings".into());
-        }
         let owner = intent
             .source
             .assignment
@@ -1854,22 +1851,6 @@ mod tests {
             "permission incompatible",
             !exclusions(&unsupported).is_empty(),
         ));
-        let mut automatic = monitor.clone();
-        automatic.launch_auto = true;
-        automatic.launch_tiers = vec![
-            automatic.launch_profiles.clone(),
-            vec![serde_json::from_value(serde_json::json!({"agent_id":"claude"})).unwrap()],
-        ];
-        automatic.launch_profiles.clear();
-        automatic
-            .provider_quota_holds
-            .insert("claude".into(), "9999-01-01T00:00:00Z".into());
-        holds.push(("SPEC tier unavailable", !exclusions(&automatic).is_empty()));
-        automatic.provider_quota_holds.clear();
-        assert!(
-            exclusions(&automatic).is_empty(),
-            "a healthy automatic tier is usable without a legacy profile pool"
-        );
         let mut closed = monitor.clone();
         let mut closed_issue = issue.clone();
         closed_issue.state = IssueMonitorIssueState::Closed;
@@ -2505,18 +2486,6 @@ mod tests {
             .recover_agent_switches_after_restart("host")
             .is_empty());
         assert_eq!(prefs.agent_switch_intents[&operation], resuming);
-    }
-
-    #[test]
-    fn agent_switch_save_and_return_rejects_auto_before_source_stop() {
-        let (mut prefs, _, mut intent) = fixture();
-        intent.request.disposition = AgentSwitchDisposition::SaveAndReturn;
-        intent.request.target_issue_number = None;
-        prefs.launch_auto = true;
-        assert_eq!(
-            prefs.validate_agent_switch_return_condition(Path::new("."), &intent, None, None),
-            Err("Save-and-return requires Manual Agent launch settings".into()),
-        );
     }
 
     #[test]
