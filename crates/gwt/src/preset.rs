@@ -259,7 +259,15 @@ pub enum PresetResolveError {
     NotLaunchable { preset: String },
 }
 
+/// The shell for a terminal the person opens: the one saved in Settings, or
+/// the login shell and then what this computer has.
 pub fn detect_shell_program() -> Result<ShellProgram, PresetResolveError> {
+    if let Some(shell) = crate::machine_settings::preferred_shell() {
+        return Ok(ShellProgram {
+            args: login_shell_args(&shell),
+            command: shell,
+        });
+    }
     detect_shell_program_with(
         std::env::var("SHELL").ok().as_deref(),
         cfg!(windows),

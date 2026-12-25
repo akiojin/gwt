@@ -55,7 +55,7 @@ function DiscussionCopy({ discussion: { repository, problem, detail } }) {
 
 // FR-041: the Works that have posts, and where the Board is stored. On a
 // narrow screen the list becomes one select (FR-045).
-export function BoardWorks({ works, selected, selectedTitle, destination, onSelect, onDestination }) {
+export function BoardWorks({ works, selected, selectedTitle, destination, onSelect, onKeepHere }) {
   const scopes = [["all", "All posts"], ["active", "Active works"],
     ...(selected === "selected_work" ? [["selected_work", selectedTitle]] : [])];
   return <>
@@ -87,14 +87,15 @@ export function BoardWorks({ works, selected, selectedTitle, destination, onSele
     </select>
     <section className="board-source" aria-label="Stored in">
       <h2>Stored in</h2>
-      <button className="board-destination-chip" data-action="board-destination" type="button"
-        aria-label={`Board destination settings, currently ${destination.text}`} title={destination.title}
-        data-provider={destination.provider} data-signed-in={destination.signedIn}
-        onClick={event => onDestination(event.currentTarget)}>
+      <p className="board-destination-chip" data-provider={destination.provider} data-signed-in={destination.signedIn}>
         <span className="board-destination-dot" />
-        <span className="board-destination-text">{destination.text}</span>
-        <span className="board-destination-gear">⚙</span>
-      </button>
+        <span className="board-destination-text" title={destination.text}>{destination.text}</span>
+      </p>
+      {destination.retired && <div className="board-source-copy">
+        <p>{`gwt no longer offers ${destination.retired} for the Board. The saved ${destination.retired} settings stay as they are.`}</p>
+        {destination.message && <p role="status">{destination.message}</p>}
+        <button className="wizard-button" type="button" data-action="board-keep-here" onClick={onKeepHere}>Keep the Board on this computer</button>
+      </div>}
       {destination.discussion && <DiscussionCopy discussion={destination.discussion} />}
     </section>
   </>;

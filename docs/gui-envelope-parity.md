@@ -96,6 +96,11 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetSetupChecks` | 読み取り | — | 初回セットアップに出す、AI ツール、GitHub、Git がそろっているかを確かめる。 |
 | `SaveGitIdentity` | 人だけ | — | Git の記録に使う名前とメールを、この端末の設定に保存する。初回セットアップの画面からの操作に限る。 |
 | `StartGithubSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
+| `StartToolSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、AI ツールそのもののサインインを始める。初回セットアップの画面からの操作に限る。 |
+| `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
+| `ChangeCrew` | 人だけ | — | この端末の PM と担当の 1 人について、名前、アイコン、速さ、性格を変える、足す、外す。人の画面操作に限る。 |
+| `ChangeProjectCrew` | 人だけ | — | このプロジェクトだけの担当の変更（外す、戻す、速さと性格、このプロジェクトだけの担当）。人の画面操作に限る。 |
+| `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `GithubApps` | 人だけ | — | 担当ごとの GitHub App の状態を読み、用意と片付けを進める。GitHub での登録・インストール・削除の確認は利用者が押す（github-identity-separation FR-032〜FR-047）。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
@@ -118,6 +123,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AttachmentUploadFailed` | GUI 内部 | — | ブラウザの添付アップロード失敗を操作 ID に対応づける。 |
 | `AttachFiles` | GUI 内部 | — | ブラウザから受け取った添付をペインへ渡す。接続に紐づく添付を照合する。 |
 | `LoadBranches` | 読み取り | — | プロジェクト表示用のブランチ一覧を取得する。 |
+| `Repository` | 人だけ | — | ブランチの画面。ブランチ、worktree、ファイルを読み、片付けで残るものを調べる。変えるのは、完了したタスクの worktree を自動で消すかどうかのこのプロジェクトの選択だけで、消えるものを利用者が画面で確かめて選ぶ。 |
 | `RequestRemoteStartWorkBranches` | 読み取り | — | Start Work の対象として選択可能なリモートブランチを取得する。 |
 | `LoadBoard` | 対応 | `board.show` | 現在のプロジェクトの Board を取得する。 |
 | `LoadBoardHistory` | 一部対応 | `board.show` | Board 履歴を読める。GUI は表示済みエントリーを起点としたページングを行う。 |
@@ -130,8 +136,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SearchProjectIndex` | 対応 | `search` | プロジェクトインデックスを指定スコープで検索する。 |
 | `RequestWorkAdvisory` | 読み取り | — | Start Work で重複作業を調べるための候補を取得する。 |
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
+| `EditIssue` | 対応 | `issue.edit`, `issue.comment`, `issue.close` | 選択中の課題の題名を変える、コメントを足す、閉じる。課題詳細を更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
-| `EditIssue` | 一部対応 | `issue.edit`, `issue.comment`, `issue.close` | 課題の件名を変える、コメントを足す、閉じる。GUI は読み直した課題詳細で答える。 |
 | `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
 | `RunWorkspaceCleanup` | 後回し | — | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
@@ -179,6 +185,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
+| `RenamePoolAccount` | 人だけ | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 人だけ | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
 | `ResumeNextPoolAccount` | 後回し | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |
 | `PoolAccountLoginInput` | 人だけ | — | 操作元のブラウザ専用サインインターミナルへ入力する（Issue #7842）。 |
@@ -189,6 +196,9 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 後回し | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
 | `SetProjectEnvironmentDocker` | 後回し | — | プロジェクトの利用可能な実行環境リストの 1 行に、Docker の service と lifecycle を保存する。プロジェクトの実行環境リストの画面からの操作に限る（Issue #4777）。 |
+| `SetProjectSignIn` | 人だけ | — | この端末のサインイン 1 つを、このプロジェクトで使うかどうかを保存する。サインイン自体は消さない。人の画面操作に限る。 |
+| `SetProjectTakesLater` | 人だけ | — | この端末に後から足した実行環境とサインインを、このプロジェクトでも使うかどうかを保存する。人の画面操作に限る。 |
+| `UseComputerEnvironments` | 人だけ | — | このプロジェクトの実行環境とサインインを、この端末と同じに戻す。人の画面操作に限る。 |
 | `SetProjectExecutionEnvironments` | 後回し | — | プロジェクトの利用可能な実行環境リストを優先度順で保存する。プロジェクト設定からの操作に限る（Issue #7741）。 |
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
@@ -236,6 +246,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SkipMigration` | GUI 内部 | — | 現在のタブを従来のレイアウトで開く。 |
 | `QuitMigration` | GUI 内部 | — | 移行ダイアログの判断からネイティブのアプリ終了経路へ進む。 |
 | `GetSystemSettings` | 対応 | `settings.system.read` | ホストの設定画面に表示する現在値を取得する。 |
+| `GetNotificationSettings` | 対応 | `settings.notifications.read` | 通知の種類、音、静かな時間の現在値を取得する。 |
 | `GetBoardAuthStatus` | 対応 | `settings.board_auth.read` | Board 用の OAuth 認証状態と接続設定を表示する。 |
 | `BoardProviderSignIn` | 人だけ | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 人だけ | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
@@ -245,10 +256,11 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語と Works の表示行数は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
+| `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
+| `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
+| `UpdateMachineSettings` | 対応 | `settings.machine.set` | 端末で使うシェルと、常時計測の入り切り、保持期間を変更する。利用者の確認が要る。 |
 | `GetAutostartStatus` | 対応 | `settings.autostart.read` | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対応 | `settings.autostart.set` | OS のユーザー別自動起動登録を追加・削除する。利用者の確認が要る。 |
-| `GetNotificationSettings` | 対応 | `settings.notifications.read` | 通知の種類、音、静かな時間の現在値を取得する。 |
-| `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `SaveUiTrace` | GUI 内部 | — | ブラウザで採取した UI トレースをプロジェクトの診断ファイルに保存する。 |
 | `OpenReleaseNotes` | GUI 内部 | — | バンドル済み変更履歴の指定バージョンを GUI ウィンドウに表示する。 |
 | `ApplyUpdateToVersion` | 対応 | `update.download` | 指定した版のアセットをダウンロードして準備する。利用者の確認が要る。 |

@@ -71,10 +71,14 @@ pub fn evaluate_disk_space(required: u64, available: u64) -> Result<(), Validati
 /// migration writes a full backup before mutating the layout, so we require
 /// `directory_size × 2` bytes of headroom.
 pub fn check_disk_space(project_root: &Path) -> Result<(), ValidationError> {
-    let used = directory_size(project_root)?;
-    let required = used.saturating_mul(2);
+    let required = required_disk_space(project_root)?;
     let available = available_space(project_root).map_err(ValidationError::Io)?;
     evaluate_disk_space(required, available)
+}
+
+/// Free space a migration of `project_root` needs before it starts.
+pub fn required_disk_space(project_root: &Path) -> Result<u64, ValidationError> {
+    Ok(directory_size(project_root)?.saturating_mul(2))
 }
 
 /// Compute the total bytes consumed by `path`, walking subdirectories.
