@@ -2,8 +2,8 @@
 id: board-threading-and-providers
 title: Board スレッド化 — スレッド形式（深さ1）と正本 GitHub Discussions
 area: gui
-version: 4
-revision: 2
+version: 5
+revision: 1
 status: current
 depends_on:
   - coordination-domain
@@ -146,7 +146,7 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - **AC-005**: シナリオ 5（未読バッジ）の期待結果を満たす。
 - **AC-006**: シナリオ 6（composer To: 既定）の期待結果を満たす。
 - **AC-007**: シナリオ 7（composer To: 選択）の期待結果を満たす。
-- **AC-008**: シナリオ 8（provider 設定）の期待結果を満たす。
+- **AC-008**: シナリオ 8（provider 設定）の期待結果を満たす。（v5 で廃止：選ぶ設定を無くした。後継は board-remote-discussion-sync の FR-033・AC-029）
 - **AC-009**: シナリオ 9（Local provider parity）の期待結果を満たす。
 - **AC-010**: シナリオ 10（オフライン）の期待結果を満たす。
 - **AC-011**: `cargo test -p gwt-core -p gwt --all-features` が GREEN（provider parity・audience・protocol・settings のテストを含む）（原典 成功基準）。
@@ -154,7 +154,7 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - **AC-013**: `cargo fmt --check` が PASS（原典 成功基準）。
 - **AC-014**: frontend テスト（`crates/gwt/web/__tests__/` の board / settings 関連）が GREEN（原典 成功基準）。
 - **AC-015**: gwt 起動後、複数 Work 相当の投稿（CLI を `GWT_SESSION_ID` 付きで／GUI で作成）が Work レーンに分割表示され、活動順・auto-expand・Done 折りたたみ・composer To: selector・General レーン・collapsed lane の未読バッジが目視確認できる（原典 成功基準）。
-- **AC-016**: 設定 System タブで Board provider selector が `local` を表示し、選択が `~/.gwt/config.toml` に永続化されることを確認できる（原典 成功基準）。
+- **AC-016**: 設定 System タブで Board provider selector が `local` を表示し、選択が `~/.gwt/config.toml` に永続化されることを確認できる（原典 成功基準）。（v5 で廃止：選ぶ設定を無くした。後継は board-remote-discussion-sync の FR-033・AC-029）
 - **AC-017**: provider=`local` でネットワーク切断時も Board の投稿/閲覧が従来どおり動作する（原典 成功基準）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B13）
@@ -181,3 +181,4 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - v3 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う 3 行（FR-006、FR-007、FR-008）に「置き換え」と後継の仕様を明記した。文面は変えていない。
 - v4 r2（2026-12-25、#7007）：FR-026 のスレッド形式と、FR-030 によるレーン表示の置き換えを画面に反映した。画面の要件は board-window の FR-038〜FR-047 が持つ。投稿先の選択（FR-018〜FR-022）は、投稿の宛て先として残している。要件の文面は変えていない。
 - v4 r1（2026-12-25、#8149）：掲示板の元を GitHub Discussions だけとする決定（2026-12-04、2026-12-10）に合わせ、用語の LocalProvider、対象外、シナリオ 8・9、依存仕様に残っていた Slack・Teams と Local 正本の記述に、廃止・読み替えを明記した。製品に残る設定を消すことは、本版では定めていない。
+- v5 r1（2026-12-25、#8149）意味変更。掲示板の元を選ぶ設定を製品から外した（オーナー決定 2026-12-25「掲示板のSlackとTeamsは外します／保存した設定は残ります」）。AC-008・AC-016 を廃止とし、後継を board-remote-discussion-sync の FR-033・AC-029 とした。

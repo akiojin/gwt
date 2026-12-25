@@ -2,7 +2,7 @@
 id: launch-profile-candidate-pool
 title: 起動プロファイル候補プール — 起動時に使うプロファイルの候補管理と選択
 area: monitor
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -60,7 +60,7 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 
 - **FR-001**: `IssueMonitorPrefs` に `launch_profiles: Vec<IssueMonitorLaunchProfile>` を追加し、`launch_profile` を pool[0] の互換ミラーとして維持する。読み書きは `launch_profile_pool()` / `set_launch_profile_pool()` のみを経由する。
 - **FR-002**: `IssueMonitorLaunchProfile` に `prefer_for: Vec<String>` を、`IssueMonitorPrefs` に `launch_usage_threshold_percent: u8`（既定 80）を追加する。他のフィールドは変更しない。（廃止済み、2026-12-25 に明記：`prefer_for` は廃止した（オーナー裁定 2026-12-10。specs/monitor/launch-resolver.md FR-009）。使用率のしきい値は撤去した（ユーザー指示 2026-10-02、#4908。specs/core/usage-threshold-removal.md）。削除せず明記して残す）
-- **FR-003**: プールは agent_id 単位で一意。Agent Settings 保存は先頭候補の置換（#4079）。候補プール編集の追加・移動・削除は `profiles.set` と同じ全置換意味論で行い、既存 provider の省略フィールドを保持する。
+- **FR-003**: プールは agent_id 単位で一意。Agent Settings 保存は先頭候補の置換（#4079）。候補プール編集の追加・移動・削除は `profiles.set` と同じ全置換意味論で行い、既存 provider の省略フィールドを保持する。（2026-12-25 追記、#4079）新しい provider が保存済みの先頭から引き継ぐ「動かす場所」は、`runtime_target`・`runtime_inherit`・`docker_service` の 3 つをひと組とする。どれかを要求が指定したら、残りも引き継がない。
 - **FR-004**: 純関数 `select_launch_profile(pool, holds, usage, threshold, work_tags, avoid_provider, now)` を実装する。手順: (1) hold 中と `limit_reached` の候補を除外、(2) `work_tags` と `prefer_for` の交差がある候補 → 汎用（`prefer_for` 空）→ 不一致の順に並べ、各群はプール順、(3) `avoid_provider` があればそれ以外で先に試す（soft）、(4) 順に走査し使用率が不明またはしきい値未満の最初の候補を採用、(5) 全候補がしきい値以上なら既知使用率の最小（同率はプール順）。除外で候補が尽きたときだけ None を返し、skip 理由の列を返す。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。使用量は観測専用。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）（#4777 AC-085、2026-12-24 改訂：`prefer_for` は廃止した。保存済みの値は読み込んで保持するが、担当とツールの選択には使わない。手順 (2) は行わず、プール順に見る。）
 - **FR-005**: hold は `provider_quota_holds` の reset_at が now より後のとき。使用率は `state == Ok` の `ProviderUsage` の FiveHour / Weekly（model 名に opus / sonnet を含むときは対応する weekly 窓も）の最大 used_percent。`Disabled` / `NoData` / `Unavailable` / `Stale` と telemetry の無い provider は不明として起動を止めない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）
 - **FR-006**: 純関数 `issue_monitor_work_tags` は `type:<タイトル先頭の Conventional Commits 種別>`、`kind:spec` / `kind:issue`、`label:<小文字ラベル>` の集合を返す。タグは `IssueMonitorLaunchRequest` / delivery に載せて GUI へ届ける。（一部置き換え、2026-12-25 に明記：`prefer_for` は廃止した（オーナー裁定 2026-12-10。specs/monitor/launch-resolver.md FR-009）ので、このタグは担当とツールの選択に使わない。削除せず明記して残す）
@@ -150,3 +150,4 @@ Issue #4153 AC-1 through AC-7 own acceptance for this amendment. Hook trust, unk
 - v3 r1（2026-12-12、#8541 D-4、#8552）：FR-004・FR-007・FR-008 の候補の意味と全候補が利用できない場合を確定した。
 - v4 r1（2026-12-24、#4777）意味変更。`prefer_for` による選択と設定画面の候補欄を廃止した（US-5・FR-004・FR-010・AC-002・AC-010・AC-017）。保存済みの値はエラーにせず無視する。
 - v5 r1（2026-12-25、#4777、#4922）：意味変更。撤去した使用率のしきい値と `prefer_for` が残っていた FR-002・FR-006・FR-009・FR-011 と AC-003・AC-007・AC-009・AC-014 に、廃止された部分を明記した。元の文面は変えていない。
+- v6 r1（2026-12-25、#8526）：意味変更。FR-003 に、動かす場所の 3 つの値をひと組で引き継ぐことを足した。

@@ -262,7 +262,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["board_provider"],
         replies: SYSTEM_SETTINGS,
         snapshot: Some("settings.system.read"),
-        effect: "Changes where Board posts are written. Slack and Teams send them outside this machine.",
+        effect: "Accepts only local. Slack and Teams are no longer Board sources.",
     },
     read(
         "settings.machine.read",

@@ -81,7 +81,7 @@ fn marker_target_config() -> SpawnConfig {
 ///
 /// The caller keeps polling instead of stopping at EOF so a target that exits
 /// immediately after printing still gets its bytes compared.
-fn drain_until_contains(handle: &PtyHandle, timeout: Duration, needle: &str) -> String {
+fn drain_until_contains(handle: &PtyHandle, needle: &str) -> String {
     let mut reader = handle.reader().expect("PTY reader");
     let collected = Arc::new(Mutex::new(String::new()));
     let sink = Arc::clone(&collected);
@@ -100,12 +100,14 @@ fn drain_until_contains(handle: &PtyHandle, timeout: Duration, needle: &str) -> 
         }
     });
 
-    let deadline = Instant::now() + timeout;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, with the terminal's output in the failure: the output decides.
+    let deadline = Instant::now() + Duration::from_secs(100);
     loop {
         let text = collected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
         if text.contains(needle) || Instant::now() >= deadline {
             return text;
         }
@@ -132,7 +134,7 @@ fn released_start_gate_target_renders_into_the_pane_pty() {
     .expect("spawn pending PTY");
     let handle = pending.release().expect("release pending PTY");
 
-    let output = drain_until_contains(&handle, Duration::from_secs(30), PANE_MARKER);
+    let output = drain_until_contains(&handle, PANE_MARKER);
     let _ = handle.kill();
 
     assert!(

@@ -2,7 +2,7 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -124,7 +124,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-053**: status payload は `state` を `ready|repairing|repair_required|error|checking|skipped` enum で公開し、`repairing` 中は `repair_started_at` と進捗 (`scopes_done` / `scopes_total`) を含める。
 - **FR-054**: `board` は repo-scoped index scope として `~/.gwt/index/<repo-hash>/board/` に格納され、`index-board` / `search-board` / `gwt index rebuild --scope board` / `status.board` を公開する。
 - **FR-055**: Board index は `~/.gwt/projects/<repo-hash>/coordination/events.manifest.json` と segmented event history を入力とし、legacy `$PROJECT/.gwt/coordination` を fallback として読む。
-- **FR-056**: Board search results は entry id、kind、author、title_summary、body preview、audience、topics、owners、distance を返し、GUI 側で Board audience scope に合わせて visibility filter を適用する。
+- **FR-056**: Board search results は entry id、kind、author、title_summary、body preview、audience、topics、owners、distance を返し、GUI 側で Board audience scope に合わせて visibility filter を適用する。（2026-12-25 改定：投稿に付けた題 `title` も索引と結果に入れる。題の無い投稿の記録は変えない）
 - **FR-057**: GUI は `WindowPreset::Index` / `WindowSurface::Index` を持ち、Canvas/Add Window と command palette から dedicated Index window を開ける。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-058**: Settings ウィンドウから Index tab/panel を撤去し、`settings:open target=index` は dedicated Index window へ route する。
 - **FR-059**: Index window は Search と Health の 2 tab を持ち、Search では scope toggles、Files/Docs worktree select、result list、preview detail、Open action を提供する。（2026-12-25 改定：画面の形は specs/gui/search-window.md v2 が正本。Search と Health の内容は残し、Health は索引の欄から開く）
@@ -137,7 +137,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-078**: Search/open hot paths must not invoke remote GitHub commands. They may read local cache fingerprints and local index metadata, then use existing local auto-build behavior when the source cache changed.
 - **FR-079**: Startup remote refresh failures are fail-open. The application keeps using the existing cache/index, records a structured warning, and surfaces stale health through existing status diagnostics without blocking startup.
 - **FR-062**: Define a shared Index path policy artifact that is consumed by both Rust and the Python runner. The policy owns built-in deny prefixes, allowlisted durable knowledge files, binary extensions, skipped file extensions, and the maximum file size used by file indexing.
-- **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.
+- **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.（2026-12-25 改定：読み方は Git と同じにする。後に書いた規則が勝ち、`info/exclude`、ルートの `.gitignore`、下のフォルダーの `.gitignore` の順に読む。`!` で戻した指定、先頭や途中の `/`、`**`、`[ ]`、`\` の書き方も Git と同じに扱う。無視されたフォルダーの中は戻せない）
 - **FR-064**: The filesystem watcher, read-only file tree/content path filtering, and runner file collection apply the same allowlist-before-deny-before-project-ignore ordering.
 - **FR-065**: `tasks/lessons.md` and `tasks/memory.md` are durable knowledge allowlist entries even though `tasks/` remains denied by default. Other task artifacts such as `tasks/todo.md` and `tasks/spec-*` remain excluded.
 - **FR-066**: The built-in deny list includes gwt-generated surfaces and common dependency/build/cache directories so generated artifacts do not trigger watcher batches or dominate semantic file search when the target project forgot to list them in `.gitignore`.
@@ -428,6 +428,11 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-427**: 検索の「意味で探す」の基盤は、現行のままローカルとする。意味検索の埋め込みは現行実装のまま端末ローカルで作る（モデルは intfloat/multilingual-e5-base、ベクトルの置き場は ChromaDB のローカル保存（chroma.sqlite3）で、書き込みは Python ランナー経由）。外部の埋め込み API は使わず、プロジェクトの内容を外部へ送らない（#7007 項目184。項目15の基盤の確定）
 - **FR-434**: 検索と索引の実装の最終形は Rust とする。移行は、検索の契約（入力と出力、鮮度、資源の予算）を固定した後に行う。固定するまでは、現行の Python と ChromaDB による実装を使い続ける。FR-427 のうち、ChromaDB と Python ランナーを挙げた部分は移行までの実装を指す。端末ローカルで作ること、外部の埋め込み API を使わないこと、プロジェクトの内容を外部へ送らないことは、移行の後も変わらない。（オーナー裁定 2026-12-13、裁定9。「Python と ChromaDB を維持する」とした 2026-12-02 の方向付けを置き換える）
 - **FR-435**: GitHub で閉じた Issue は、Issue の控えと索引に抱え込まない。閉じたことを取り込んだ時点で、控えと索引から外す。閉じた Issue が要るときは、その 1 件だけを GitHub から取得して見せ、控えと索引には入れない。（#7007 項目 117・154・218。画面の側の定めは specs/gui/issue-window-sole-work-surface.md FR-035・FR-036・FR-040）
+- **FR-442**: 1 つの worktree の索引の記録（head、直前の head、View の記述）が壊れていても、片付けは止めない。何を指しているか分からない間は、その worktree の全部と共有の base の全部を残し、ほかは片付ける。猶予の印が読めないときは、猶予を最初から数え直す。使用中の印（pin）が読めないときだけ、従来どおり片付けの全体を止める。
+- **FR-443**: ファイル索引の `head.json` の中身が壊れているときは、確かめ終わった新しい View の公開で置き換える。直前の head が読めれば、それを `previous_view_id` に残し、番号は失われた head より進める。読み取り自体の失敗と、新しい版の gwt が書いた head は置き換えない。
+- **FR-444**: `index.cancel` は、Issue の索引の作り直しが動いているか順番を待っているときだけ、止める印を置く。何も無いときは「止めるものが無い」と答え、後の作り直しを止めない。印を置いたときは、`index.repair` まで作り直しが止まることを答えに書く。
+- **FR-445**: 答えるとすぐ終わる `search` は、無いか壊れた範囲の作り直しを、切り離した gwtd に渡す。同じ範囲の作り直しが端末のどこかで動いているか順番を待っているときは、新しく起動しない。古いだけの範囲（stale）では起動しない。
+- **FR-446**: 検索用の Python の環境の作成、部品の導入、確かめ、作り直しは、同じ鍵の中で行う。ほかのプロセスは、作りかけの環境を壊れたものとして消さない。
 
 ### 2026-06-17 Cross-reference: `works` semantic scope（SPEC-2359 US-80/US-81、原典の ID なしの箇条）
 
@@ -833,6 +838,11 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-364**（#8954）: 候補が版を答えない、または実際に動いているものがスクリプトのとき、Python とみなさずに飛ばす。飛ばした候補とその理由は、使える候補が無いときの理由にすべて並べる。版を切り替える道具の入口がスクリプトでも、その先で動く Python が本物なら使う。
 - **AC-365**: 仕様ファイルの元の Issue が近い候補に入ったとき、結果には仕様ファイルが1件だけ出て、古い Issue の本文は出ない。ファイルの無い SPEC Issue はそのまま出る。（検証方法：runner unit、Rust unit）（FR-440）
 - **AC-366**: 索引を作り直さなくても、仕様ファイルにそのまま入っている言葉で、その仕様と節が見つかる。ファイルを直した後の検索には、直した後の内容が出る。（検証方法：runner unit）（FR-440）
+- **AC-367**: `!` で戻した指定、先頭の `/`、`**`、`[ ]`、下のフォルダーの `.gitignore`、`info/exclude` を組み合わせたとき、索引に入るファイルが `git ls-files` の選ぶものと一致する。（検証方法：runner unit、Rust unit）（FR-063）
+- **AC-368**: 1 つの worktree の head、直前の head、View の記述のどれが壊れていても、ほかの worktree の使っていない View と overlay は消え、壊れた worktree の全部と base は残る。（検証方法：Rust 統合）（FR-442）
+- **AC-369**: 最初の View しか無い状態で `head.json` を壊しても、次の索引の更新が成功し、検索が戻る。（検証方法：runner unit）（FR-443）
+- **AC-370**: 何も動いていないときの `index.cancel` の後も、`index.rebuild` が動く。（検証方法：Rust unit）（FR-444）
+- **AC-371**: 無い範囲を `search` で 2 回続けて探しても、切り離した作り直しは 1 つだけ始まり、答えた後も終わりまで動く。（検証方法：Rust unit）（FR-445）
 
 ## 非機能要件
 
@@ -890,6 +900,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の現行版に ID つきで定義されていながら v1 に無かった 164 件を原文のまま追加した（Phase 35〜60 の FR-156〜FR-289 が 134 件、2026-07-04 Index Window Follow-up の FR-365〜FR-370 が 6 件、Phase 69 の FR-371〜FR-378 が 8 件〔原典の Phase 70 優先の注記つき〕、Phase 71 の AS-20〜AS-33 が 14 件、Issue #4840 の AC-9 revised contract が 2 件〔AC-4840-9' / AC-4840-9''〕）。原典の行の折り返し位置で切り詰められていた 46 件（FR-379〜FR-401 のうち 23 件、AC-041〜AC-056 のうち 13 件、NF-002〜NF-012 のうち 10 件）の本文を原典の全文へ差し替えた。転記注記の「欠番あり」を事実（原典の欠番は FR-290〜FR-364）に直した。既存 ID の付け替えはない。
 - v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。
+- v11 r1（2026-12-25、#8149）：意味変更。除外の読み方を Git に合わせ（FR-063）、掲示板の投稿の題を索引に入れ（FR-056）、索引の片付け・公開・取り消し・検索からの作り直し・環境の作成が 1 つの破損や重なりで止まらない定め（FR-442〜FR-446、AC-367〜AC-371）を足した。
 - v10 r1（2026-12-25、#7007）：`specs` の検索が、正本の仕様ファイルではなく古い SPEC Issue の本文を出していたのを改める FR-440・FR-441 と AC-365・AC-366 を足した。言葉だけで見つかった仕様は、ほかの範囲の結果が多いときも、結果の3分の1までの場所を残す。索引の作り方（FR-033・FR-034）は変えていない。
 - v9 r2（2026-12-25、#7007、全体のモックの反映）：検索画面の形を specs/gui/search-window.md v2 に改めたので、画面の形を書いた FR-059・FR-072・FR-365・FR-370・AC-316 に、どこが替わったかを書いた。FR-070 に、全ての語を含む記録を、意味の近さの順位に関わらず見つけることを書いた。索引の作り方は変えていない。
 - v7 r1（2026-12-24、#8149）：オーナー裁定9（2026-12-13）を FR-434 として足した。最終形は Rust、時期は検索の契約を固定した後。既存の行の文面は変えていない。検索の契約そのもの（固定の条件）はまだ書かれていない。
