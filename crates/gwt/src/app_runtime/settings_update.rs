@@ -454,10 +454,16 @@ impl AppRuntime {
         tenant: Option<String>,
     ) -> Vec<OutboundEvent> {
         let path = std::path::Path::new(&project_root);
+        if let Some(Err(error)) = provider
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty() && raw.trim() != "inherit")
+            .map(gwt::system_settings::validate_board_provider)
+        {
+            let event = self.project_board_config_event(&project_root, Some(error.to_string()));
+            return vec![OutboundEvent::reply(client_id, event)];
+        }
         let provider_arg = provider.map(|raw| match raw.trim().to_ascii_lowercase().as_str() {
             "local" => Some(gwt_config::BoardProviderKind::Local),
-            "slack" => Some(gwt_config::BoardProviderKind::Slack),
-            "teams" => Some(gwt_config::BoardProviderKind::Teams),
             // "" / "inherit" / unknown → clear the override (inherit global).
             _ => None,
         });
@@ -494,8 +500,8 @@ impl AppRuntime {
             tenant: project.tenant,
             resolved_provider: routing.provider,
             resolved_source: routing.provider_source.to_string(),
-            resolved_channel: routing.channel,
-            signed_in: routing.signed_in,
+            resolved_channel: None,
+            signed_in: false,
             message,
             discussion: gwt::board_discussion_sync::view(path),
         }
@@ -544,38 +550,18 @@ impl AppRuntime {
         self.board_auth_status_events(client_id, Some(message))
     }
 
-    /// SPEC-2963: begin OAuth sign-in for a remote Board provider by opening the
-    /// browser to the authorize URL (redirect back to the embedded server).
+    /// board-remote-discussion-sync FR-018: Slack and Teams are no longer Board
+    /// sources, so a screen that still asks gets the reason instead of a sign-in.
     pub(super) fn board_provider_sign_in_events(
         &self,
         client_id: ClientId,
         provider: &str,
     ) -> Vec<OutboundEvent> {
-        let kind = match provider.trim().to_ascii_lowercase().as_str() {
-            "slack" => gwt_config::BoardProviderKind::Slack,
-            "teams" => gwt_config::BoardProviderKind::Teams,
-            other => {
-                return self.board_auth_status_events(
-                    client_id,
-                    Some(format!("Unknown provider '{other}'")),
-                );
-            }
+        let message = match gwt::system_settings::validate_board_provider(provider) {
+            Ok(_) => "The Board on this machine needs no sign-in.".to_string(),
+            Err(error) => error.to_string(),
         };
-        // The OAuth redirect uses a fixed loopback callback port (from
-        // settings.board.oauth_redirect_port), not the embedded server's
-        // ephemeral URL, so sign-in works regardless of how the GUI server
-        // bound. The dedicated callback listener is started at server boot.
-        let settings = gwt_config::Settings::load().unwrap_or_default();
-        let message = match gwt::board_remote::signin::begin_signin(kind, &settings) {
-            Ok(authorize_url) => match open_url_with_os_default(&authorize_url) {
-                Ok(()) => Some(format!(
-                    "Opened the browser to sign in to {provider}. Complete it, then Refresh."
-                )),
-                Err(error) => Some(format!("Failed to open browser: {error}")),
-            },
-            Err(reason) => Some(reason),
-        };
-        self.board_auth_status_events(client_id, message)
+        self.board_auth_status_events(client_id, Some(message))
     }
 
     /// SPEC-2963: clear stored credentials for a remote Board provider.

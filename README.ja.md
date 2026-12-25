@@ -1009,9 +1009,8 @@ signal で停止できます。
    自動で拾う、または owner が既知なら Issue detail から `gwt-execute #N` で直接 Launch Agent する
 5. Execute 起動が確定すると、gwt が作業用の branch と worktree を用意します。
 6. Agent 実行中は shared Board に status、claim、next、blocked、
-   handoff、decision を残して coordination する。Board 投稿を Slack / Teams
-   にも流したい場合は、先に remote Board provider を設定します。手順は
-   [Board プロバイダ](#board-プロバイダ-local--slack--teams) を参照してください
+   handoff、decision を残して coordination する。保存先は
+   [Board の置き場所](#board-の置き場所) を参照してください
 
 主なウィンドウ:
 
@@ -2440,169 +2439,17 @@ category = "General" # 省略時の既定値
   他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
 - 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
   リポジトリに書き込めるアカウントだけです。
-- Slack / Teams を使うプロジェクトと、GitHub リポジトリの無いプロジェクトの Board は変わりません。
+- GitHub リポジトリの無いプロジェクトの Board は変わりません。
 
-## Board プロバイダ (Local / Slack / Teams)
+## Board の置き場所
 
-調整用の **Board** は 3 つのプロバイダのいずれかをバックエンドにできます。
-**Settings → System → Board provider** で選択します:
+**Board** はこのマシンに保存され、設定は要りません。上の設定を有効にすると、
+GitHub Discussions が正本になります。
 
-- **Local**（既定）— ファイルシステム保存・オフライン・worktree 単位。設定不要。
-- **Slack** — Slack Web API で Slack チャンネルに投稿/読み取り。
-- **Teams** — Microsoft Graph 経由の Microsoft Teams チャンネル。*実験的: コードは
-  実装済みだが実テナントでの end-to-end 検証は未実施。プレビュー扱い。*
-
-プロバイダを切り替えると Board の内容ごと入れ替わります（各プロバイダは独立した
-ストアで、切り替え中は旧プロバイダのエントリは不可視になり、戻すと再表示）。
-シークレットや OAuth トークンは `~/.gwt/credentials/` 配下の権限制限ストアに保存し、
-`config.toml` には平文で保存しません。
-
-最短手順は、**Slack** または **Teams** を選び、provider の **Default channel**
-を保存してサインインし、そのチャンネルに bot またはサインインユーザーがアクセス
-できる状態にすることです。Default channel が基本の Board 関連付けで、Workspace
-別の指定がない投稿はそこへ送られます。
-
-### Workspace を Slack/Teams チャンネルに関連付ける
-
-Remote provider は Board 投稿の送信先チャンネルを次の順で決定します:
-
-1. 投稿の最初の Workspace audience に対応する `channel_map`
-2. provider の `default_channel`
-
-Workspace audience がない投稿は `default_channel` を使い、General thread に配置
-されます。gwt は Workspace/channel の組ごとに remote root message を 1 つ作成し、
-root id を `.gwt/work/board-remote-roots.jsonl` に保存します。このファイルと
-対応する `.gitattributes` の `merge=union` ルールを git に含めることで、他の端末や
-Agent も同じ thread を再利用できます。
-
-Settings UI から編集できるのは default channel です。Workspace 別に送信先を分ける
-場合は、`~/.gwt/config.toml` を編集します:
-
-```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
-```
-
-### Slack を Board バックエンドにする
-
-> 📷 *スクショ挿入位置を下記に記載。Slack 管理画面は `api.slack.com`（アカウント
-> 固有）、gwt 画面は Settings → System 配下。各ステップでキャプチャを追加。*
-
-#### 1. Slack アプリを作成
-
-1. <https://api.slack.com/apps> → **Create New App** → **From scratch**。
-2. 名前（例 `gwt`）と対象ワークスペースを選び **Create App**。
-   - 📷 *スクショ: Create App ダイアログ。*
-
-#### 2. リダイレクト URL を追加
-
-1. アプリの **OAuth & Permissions → Redirect URLs → Add New Redirect URL**。
-2. gwt の OAuth コールバック URL を**正確に**入力し **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `localhost` ではなく `127.0.0.1`、`/oauth/callback` パスを含め、末尾スラッシュ
-     なし。gwt の **OAuth callback port**（既定 `8765`、Settings で変更可 — 手順 5）
-     と一致させる必要があります。gwt はポート欄の隣に登録すべき URL を表示します。
-   - 📷 *スクショ: 保存済みの Redirect URLs。*
-
-#### 3. Bot スコープを追加
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** に追加:
-   `chat:write`, `channels:history`, `channels:read`。
-2. **Install App → Install to Workspace**（スコープ/リダイレクト変更後は再インストール
-   して反映）。
-   - 📷 *スクショ: Bot Token Scopes 一覧。*
-
-#### 4. 認証情報を控える
-
-**Basic Information → App Credentials** から **Client ID** と **Client Secret** を控え、
-対象チャンネルの **Channel ID**（Slack: チャンネル → **View channel details** →
-ダイアログ下部）も控えます。
-
-#### 5. gwt を設定
-
-1. gwt の **Settings → System → Board provider** で **Slack** を選択。
-2. フォームに入力し **Save configuration**:
-   - **Client ID** / **Default channel ID** / **Client secret**（secret は安全に
-     保存され `config.toml` には書かれません。保存後は欄が空になり
-     "✓ A client secret is saved" と表示）。
-   - 必要なら **OAuth callback port**（既定 `8765`）を変更。フォームに手順 2 で登録
-     すべき Redirect URL が表示されます。変更は次回起動で反映。
-   - 📷 *スクショ: gwt Settings → System → Board provider = Slack（設定フォーム）。*
-3. **Sign in** をクリック → ブラウザで Slack 同意画面 → **Allow（許可）**。
-   コールバック画面に "Signed in / Connected the slack Board provider" が表示され、
-   gwt が "Signed in to slack" に変わります。
-   - 📷 *スクショ: Slack 同意画面と "Signed in" 結果画面。*
-
-#### 6. Bot をチャンネルに招待
-
-Slack の Bot は参加済みのチャンネルしか読み書きできません。対象チャンネルで実行:
-
-```text
-/invite @gwt
-```
-
-（`gwt` はアプリ名に置換）。招待前は Board に
-`conversations.history error: not_in_channel` が表示されます。招待後は gwt の Board
-からの投稿が Slack チャンネルに反映され、チャンネルのメッセージが Board に表示されます。
-
-> OAuth コールバックポートが必要なのはサインイン時だけです。トークン保存後の Board
-> 読み書きはトークンのみで動作するため、以降はポートが変わったり塞がっても既存
-> セッションには影響しません（再サインイン時のみ登録済みリダイレクト URL が必要）。
-
-### Microsoft Teams を Board バックエンドにする（実験的）
-
-> Teams 対応は実装済みだが実テナントでの end-to-end 検証は未実施。以下は Microsoft
-> identity / Graph の要件に基づく手順です。
-
-#### 1. Entra (Azure AD) アプリを登録
-
-1. <https://entra.microsoft.com> → **アプリの登録 → 新規登録**。
-2. 名前 `gwt`（シングルテナントで可）。
-3. **リダイレクト URI**: プラットフォームで **「モバイルおよびデスクトップ
-   アプリケーション（パブリック クライアント）」** を選び、**正確に**入力:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `127.0.0.1`（gwt が送るホスト）を使い、gwt の OAuth callback port（既定
-     `8765`）に合わせる（loopback ではポートが照合で無視されるため
-     `http://127.0.0.1/oauth/callback` でも可）。
-   - ポータルが http-loopback を拒否する場合は、アプリの **マニフェスト** で
-     `replyUrlsWithType` に `"type": "InstalledClient"` として追加。
-   - ⚠️ **「Web」で登録しないこと** — public client のトークン交換はシークレットを
-     送らないため、Web 登録だと `AADSTS invalid_client` で失敗します。
-4. **認証 → 詳細設定 → パブリック クライアント フローを許可する → はい**。
-
-#### 2. Microsoft Graph 委任アクセス許可を付与
-
-**API のアクセス許可 → アクセス許可の追加 → Microsoft Graph → 委任**:
-`ChannelMessage.Send` / `ChannelMessage.Read.All` / `Channel.ReadBasic.All` /
-`offline_access`。テナントが要求する場合は管理者の同意を付与。
-
-#### 3. チャンネルリンクをコピー
-
-Teams でチャンネル → **チャンネルへのリンクを取得**し、リンクをコピーします。gwt は
-保存時に `groupId=<GUID>` と `/channel/` 直後の URL デコードした
-`19:...@thread.tacv2` を解析します。Teams リンクを取得できない場合は Graph Explorer
-（`GET /me/joinedTeams` → `GET /teams/{id}/channels`）で同じ値を取得し、
-`config.toml` に `[board.teams].default_channel = "team_id/channel_id"` を設定します。
-
-#### 4. gwt で設定 → サインイン
-
-**Settings → Board provider → Teams** に **Application (client) ID** と
-**Tenant ID** を入力し、**Teams channel link** にリンクを貼り付けて
-**Save** → **Sign in**。gwt は内部的には既存互換の `team_id/channel_id` 形式で
-保存します。投稿はサインインユーザー名義（Graph 委任。app-only 投稿は非対応）。
-対象 team/channel に**参加している**必要があります（未参加だと Graph が `403` を返し、
-gwt が対処メッセージを表示）。
+Slack と Teams は Board の元として選べなくなりました。以前に選んでいたプロジェクトでも、
+投稿と読み取りはこのマシンの Board で続きます。`config.toml` と `board.toml` に保存した
+Slack / Teams の設定と、`~/.gwt/credentials/` のサインインは、消さずに残します。
+Slack や Teams に投稿した内容は、それぞれのサービスで読めます。Board には取り込みません。
 
 ## PM のプロジェクト設定
 
