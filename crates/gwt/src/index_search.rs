@@ -393,9 +393,10 @@ pub(crate) fn search_project_index_attempt(
                     .and_then(Value::as_f64)
                     .and_then(|ms| Duration::try_from_secs_f64(ms / 1_000.0).ok())
                 {
-                    crate::perf::record_route_phase(
+                    crate::perf::record_route_phase_part(
                         crate::perf::PerfRoute::Search,
-                        &format!("runner.{phase}"),
+                        "runner",
+                        phase,
                         elapsed,
                     );
                 }
@@ -441,8 +442,12 @@ pub(crate) fn search_project_index_attempt(
         // then joins that repair and waits up to the deadline; without it
         // (GUI, watcher owns builds) the typed retryable error returns
         // promptly while the repair proceeds in the background.
-        let mut rebuilding =
-            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
+        let mut rebuilding = queue_scope_rebuilds(
+            project_root,
+            &broken,
+            worktree_hash_arg.as_deref(),
+            repair_host,
+        );
         if !auto_build {
             return Err(not_ready_error(&broken, 0, &rebuilding).into());
         }
@@ -508,8 +513,12 @@ pub(crate) fn search_project_index_attempt(
                 }
                 Err(error) => return Err(error),
             }
-            rebuilding =
-                queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
+            rebuilding = queue_scope_rebuilds(
+                project_root,
+                &broken,
+                worktree_hash_arg.as_deref(),
+                repair_host,
+            );
         }
     }
     let payload = payload.ok_or_else(|| {
@@ -1419,9 +1428,10 @@ fn run_batch_scope_search(
     // Issue #8112 AC-1: the same wait again under the holder that caused it,
     // only for a search that actually waited.
     if let Some(cause) = waited_behind {
-        crate::perf::record_route_phase(
+        crate::perf::record_route_phase_part(
             crate::perf::PerfRoute::Search,
-            &format!("admission.{}", cause.as_str()),
+            "admission",
+            cause.as_str(),
             admission,
         );
     }

@@ -4132,11 +4132,19 @@ pub(crate) fn prepare_owner_agent_admission(
         } else {
             None
         };
-        let member = if let Some(source) = input
+        // A conversation whose member is not registered any more goes on under
+        // the next free place (work-slots FR-021).
+        let registered_source = input
             .restore_source
             .or(saved_switch_source.as_ref())
             .or(quick_start_source.as_ref())
-        {
+            .map(|source| {
+                crate::agent_names::registered_session_member_id(source)
+                    .map(|member| member.map(|_| source))
+            })
+            .transpose()?
+            .flatten();
+        let member = if let Some(source) = registered_source {
             crate::agent_names::reserve_project_member_for_session_delivery(
                 input.project_root,
                 input.sessions_dir,

@@ -3258,12 +3258,12 @@ export function createKnowledgeKanbanSurface({
           : query ? "search" : entries.length ? "filter" : closed ? "closed" : "none";
         if (empty?.dataset.kind !== kind) { empty?.remove(); empty = null; }
         if (!kind) return;
-        const elsewhere = closed ? " Closed issues open from their theme, Search or a link." : "";
         const text = kind === "search"
-          ? state.semanticGap === "unavailable" ? `Nothing matches “${query}” here. ${SEMANTIC_UNAVAILABLE_TEXT}${elsewhere}`
-            : state.semanticGap === "waiting" ? `Searching by meaning is not ready yet, and nothing matches “${query}” exactly. This list updates by itself when it is ready.${elsewhere}`
-              : closed ? `No open issues match “${query}”.${elsewhere}` : `No issues match “${query}” here.`
-          : kind === "closed" ? `No open issues.${elsewhere}`
+          ? state.semanticGap === "unavailable" ? `Nothing matches “${query}” here. ${SEMANTIC_UNAVAILABLE_TEXT}`
+            : state.semanticGap === "waiting" ? `Searching by meaning is not ready yet, and nothing matches “${query}” exactly. This list updates by itself when it is ready.`
+              : closed ? `No open issues match “${query}”. Closed issues open from their theme, Search or a link.`
+                : `No issues match “${query}” here.`
+          : kind === "closed" ? "No open issues. Closed issues open from their theme, Search or a link."
           : kind === "filter" ? "No issues are in this state."
             : "No issues yet. Ask the Project Manager on Home for what you want done; it sorts the work into issues that appear here.";
         if (!empty) {

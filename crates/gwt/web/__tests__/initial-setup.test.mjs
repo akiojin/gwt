@@ -271,3 +271,50 @@ test("an account is added under its tool, and one left half way is finished firs
   socket.deliver({ kind: "execution_environment_error", message: "Could not open the sign-in terminal." });
   assert.match(find('[data-setup-check="codex"]').textContent, /Could not open the sign-in terminal/);
 });
+
+test("a person with only an API key adds it here, and one line says it costs money", () => {
+  const claude = (tool, rest = { state: "missing", reason: "not_signed_in" }) => checks({
+    claude: { id: "claude", ...rest, tool: { name: "Claude Code", sign_in: "terminal", runs_work: true, ...tool } },
+  });
+  const { find, press, sent, socket, document } = fixture({ found: claude({ api_key: { service: "Anthropic" } }) });
+  const row = '[data-setup-check="claude"]';
+  press(`${row} [data-setup-action="apiKey"]`);
+  assert.match(find(row).textContent, /Anthropic bills you for what gwt uses with this key/);
+  assert.equal(find(`${row} [data-setup-key]`).getAttribute("type"), "password");
+
+  const submit = () => {
+    const form = find(`${row} form`);
+    // linkedom has no named form controls.
+    Object.defineProperty(form, "elements", { configurable: true, value: { key: { value: " sk-fixture " } } });
+    form.dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  };
+  submit();
+  const saved = { kind: "save_api_key_account", tool: "claude", key: "sk-fixture" };
+  assert.deepEqual(sent("save_api_key_account"), [saved]);
+  assert.equal(find(`${row} [data-setup-key-save]`).disabled, true);
+  submit();
+  assert.equal(sent("save_api_key_account").length, 1, "one press, one request");
+  socket.deliver({ kind: "execution_environment_error", message: "The server refused this API key." });
+  assert.match(find(`${row} [role="alert"]`).textContent, /refused this API key/);
+  assert.ok(find(`${row} [data-setup-key]`), "the field stays for another try");
+
+  submit();
+  const asked = sent("get_setup_checks").length;
+  socket.deliver({ kind: "execution_environments" });
+  assert.equal(sent("get_setup_checks").length, asked + 1);
+  socket.deliver(claude({ accounts: ["Anthropic …ture"], api_key: { service: "Anthropic" } }, { state: "ready" }));
+  assert.match(find(row).textContent, /Anthropic …ture/);
+  assert.equal(find(`${row} [data-setup-key]`), null);
+  assert.equal(find("[data-setup-next]").disabled, false);
+});
+
+test("a computer that cannot keep a key says so instead of asking for one", () => {
+  const { find, press } = fixture({ found: checks({
+    codex: { id: "codex", state: "missing", reason: "not_signed_in", tool: { name: "Codex", sign_in: "terminal", runs_work: true, api_key: { service: "OpenAI", refusal: "This computer has no credential store that gwt can use." } } },
+  }) });
+  press('[data-setup-check="codex"] [data-setup-action="apiKey"]');
+  assert.match(find('[data-setup-check="codex"]').textContent, /no credential store/);
+  assert.equal(find('[data-setup-check="codex"] [data-setup-key]'), null);
+  press('[data-setup-check="codex"] [data-setup-action="cancelKey"]');
+  assert.ok(find('[data-setup-check="codex"] [data-setup-action="signIn"]'));
+});

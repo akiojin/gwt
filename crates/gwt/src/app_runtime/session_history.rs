@@ -68,6 +68,61 @@ impl AppRuntime {
         }
     }
 
+    /// Read the steps behind one folded entry of a Session's conversation.
+    pub(super) fn load_session_work_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        session_id: String,
+        work_id: String,
+        before: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let Some(state) = self.project_state(context) else {
+            return Vec::new();
+        };
+        let reply = move |work: Result<gwt::pm_conversation::SessionWorkPage, String>,
+                          session_id: String| {
+            let (work, error) = match work {
+                Ok(work) => (Some(work), None),
+                Err(error) => (None, Some(error)),
+            };
+            OutboundEvent::reply(
+                &client_id,
+                BackendEvent::SessionWork {
+                    request_id,
+                    session_id,
+                    work,
+                    error,
+                },
+            )
+        };
+        let reader = std::sync::Arc::clone(&state.session_history_reader);
+        let sessions_dir = self.sessions_dir.clone();
+        let context = context.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let worker_reply = reply.clone();
+        let worker_session = session_id.clone();
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            let work = project_session(&sessions_dir, &context, &worker_session)
+                .and_then(|session| {
+                    reader
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .read_work(&session, &work_id, before.as_deref())
+                })
+                .ok_or_else(|| "These steps could not be read.".to_owned());
+            proxy.send(UserEvent::Dispatch(vec![worker_reply(
+                work,
+                worker_session,
+            )]));
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![reply(Err(error.to_string()), session_id)],
+        }
+    }
+
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ///
     /// Every answer says where the text went, so the screen can keep it until

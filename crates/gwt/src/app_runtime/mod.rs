@@ -1284,6 +1284,7 @@ mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
 mod seat_wait;
 mod session_history;
+mod side_list;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -2095,7 +2096,9 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -2353,6 +2356,8 @@ pub struct AppRuntime {
     pub(crate) _runtime_namespace_gc: Option<gwt::runtime_gc::RuntimeNamespaceGcTask>,
     pub(crate) project_states: HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState>,
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
+    /// The navigation's list as every connected page has it.
+    pub(crate) sent_side_list: Option<side_list::SideList>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -5292,7 +5297,9 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -5627,6 +5634,7 @@ impl AppRuntime {
             active_tab_id,
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
+            sent_side_list: None,
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -6202,11 +6210,18 @@ impl AppRuntime {
         }
         cache.last_inputs = None;
         cache.measured = true;
+        let (inputs, status) = (&cache.inputs, &mut cache.status);
+        status.retain_watched(inputs);
         let (event, successful) = Self::measure_work_merge_status_scan(
             project_root,
             &mut cache.readiness,
             &targets,
             live_process_branches,
+            |target| {
+                work_branch_dirty_state(target, |path| {
+                    status.dirty(inputs, path, || worktree_is_dirty(path))
+                })
+            },
         );
         if successful && revision.is_some() && revision == cache.inputs.current_revision() {
             cache.snapshot = Some(WorkMergeScanSnapshot::from_event(&event));
@@ -6220,6 +6235,7 @@ impl AppRuntime {
         merge_cache: &mut gwt_git::branch::CleanupReadinessCache,
         targets: &[WorkBranchScanTarget],
         live_process_branches: HashSet<String>,
+        mut dirty_state: impl FnMut(&WorkBranchScanTarget) -> gwt_core::Result<bool>,
     ) -> (UserEvent, bool) {
         // One ref snapshot replaces the former per-target `rev-parse`
         // probes. Historical Work rows routinely outlive their branches;
@@ -6296,7 +6312,7 @@ impl AppRuntime {
             if !work_merge_scan_needs_dirty_check(readiness.as_ref(), target.has_merged_pr) {
                 continue;
             }
-            let dirty = work_branch_dirty_state(target).unwrap_or_else(|_| {
+            let dirty = dirty_state(target).unwrap_or_else(|_| {
                 successful = false;
                 true
             });
@@ -12280,6 +12296,7 @@ impl AppRuntime {
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
+            | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -12380,9 +12397,16 @@ impl AppRuntime {
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
                 request_id,
+                project_key,
                 history,
                 all_before,
-            } => self.load_home_conversation_events(client_id, request_id, history, all_before),
+            } => self.load_home_conversation_events(
+                client_id,
+                request_id,
+                project_key.as_deref(),
+                history,
+                all_before,
+            ),
             FrontendEvent::HomeMessageMove {
                 message_id,
                 project_keys,
@@ -12456,7 +12480,8 @@ impl AppRuntime {
             FrontendEvent::GithubApps {
                 action,
                 project_key,
-            } => self.github_apps_events(&client_id, None, project_key, action),
+                person,
+            } => self.github_apps_events(&client_id, None, project_key, person, action),
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12566,6 +12591,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -13113,10 +13139,11 @@ impl AppRuntime {
                     )]
                 }
             }
-            FrontendEvent::GithubApps { action, .. } => self.github_apps_events(
+            FrontendEvent::GithubApps { action, person, .. } => self.github_apps_events(
                 &client_id,
                 Some(context.project_root.clone()),
                 Some(context.project_key.to_string()),
+                person,
                 action,
             ),
             FrontendEvent::AgentSchedule { action } => {
@@ -13723,6 +13750,14 @@ impl AppRuntime {
                 before,
                 include_output,
             ),
+            FrontendEvent::LoadSessionWork {
+                request_id,
+                session_id,
+                work_id,
+                before,
+            } => self.load_session_work_events(
+                context, client_id, request_id, session_id, work_id, before,
+            ),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,
@@ -14096,6 +14131,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -14270,6 +14306,7 @@ impl AppRuntime {
                 hub: self.hub_state_view(),
             },
         )];
+        events.push(self.side_list_reply(client_id));
         if let Some(state) = &self.pending_update {
             events.push(OutboundEvent::reply(
                 client_id,
@@ -15805,6 +15842,7 @@ impl WorkMergeScanQueue {
 pub(crate) struct WorkMergeScanCache {
     readiness: gwt_git::branch::CleanupReadinessCache,
     inputs: work_scans::WorkScanInputs,
+    status: work_scans::WorktreeStatusCache,
     last_inputs: Option<(Vec<WorkBranchScanTarget>, u64, ProjectContext)>,
     snapshot: Option<WorkMergeScanSnapshot>,
     measured: bool,
@@ -15956,42 +15994,50 @@ fn work_merge_scan_needs_dirty_check(
 
 #[cfg(test)]
 fn work_branch_has_dirty_worktree(target: &WorkBranchScanTarget) -> bool {
-    work_branch_dirty_state(target).unwrap_or(true)
+    work_branch_dirty_state(target, worktree_is_dirty).unwrap_or(true)
 }
 
-fn work_branch_dirty_state(target: &WorkBranchScanTarget) -> gwt_core::Result<bool> {
+fn work_branch_dirty_state(
+    target: &WorkBranchScanTarget,
+    mut is_dirty: impl FnMut(&Path) -> gwt_core::Result<bool>,
+) -> gwt_core::Result<bool> {
     for path in &target.worktree_paths {
         // A projected worktree may belong to another host or be removed.
         // Its absence is a stable input and must keep cleanup conservative.
         if matches!(path.try_exists(), Ok(false)) {
             return Ok(true);
         }
-        // This scan only reads status. Refreshing/writing the index would
-        // invalidate its own inputs (including creation of an empty index).
-        let output = gwt_core::process::run_git_logged(
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-            ],
-            Some(path),
-        )
-        .map_err(|error| gwt_core::GwtError::Git(format!("status: {error}")))?;
-        if !output.status.success() {
-            return Err(gwt_core::GwtError::Git(format!(
-                "status: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        if gwt_git::diff::parse_porcelain_status(&String::from_utf8_lossy(&output.stdout))
-            .iter()
-            .any(|entry| !work_branch_status_entry_is_gwt_write(path, entry))
-        {
+        if is_dirty(path)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn worktree_is_dirty(path: &Path) -> gwt_core::Result<bool> {
+    // This scan only reads status. Refreshing/writing the index would
+    // invalidate its own inputs (including creation of an empty index).
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
+        Some(path),
+    )
+    .map_err(|error| gwt_core::GwtError::Git(format!("status: {error}")))?;
+    if !output.status.success() {
+        return Err(gwt_core::GwtError::Git(format!(
+            "status: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(
+        gwt_git::diff::parse_porcelain_status(&String::from_utf8_lossy(&output.stdout))
+            .iter()
+            .any(|entry| !work_branch_status_entry_is_gwt_write(path, entry)),
+    )
 }
 
 /// Issue #4009: gwt rewrites the merged hook configs on every materialization

@@ -20878,7 +20878,7 @@ command = "my-agent-cli"
                 .filter(|line| line.starts_with('{'))
                 .filter(|line| {
                     serde_json::from_str::<serde_json::Value>(line)
-                        .is_ok_and(|value| value["operation"] == "issue.monitor.wait")
+                        .is_ok_and(|value| value["operation"] == "scheduler.wait")
                 })
                 .collect();
             assert_eq!(examples.len(), 2, "{runtime}: declare and clear examples");

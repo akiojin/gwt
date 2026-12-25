@@ -18,6 +18,8 @@ use gwt_core::{
 use gwt_github::client::http::DiscussionComment;
 use serde::{Deserialize, Serialize};
 
+use crate::session_launch::short_session;
+
 const POST: &str = "<!-- gwt-board:v2 ";
 const TOPIC: &str = "<!-- gwt-board-topic:v2 ";
 const END: &str = " -->";
@@ -180,11 +182,16 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         (_, Some(BoardDiscussionAct::CloseQuestion { .. })) => "closing".to_string(),
         _ => "answer".to_string(),
     };
-    let author = mask(&entry.author_display_name());
+    // One App writes for everyone, so the heading says who spoke.
+    let author = heading(&mask(&entry.author_display_name()));
+    let session = entry
+        .origin_session_id
+        .as_deref()
+        .map(|id| format!(" · session {}", heading(&short_session(id))))
+        .unwrap_or_default();
     let mut comment = format!(
-        "{POST}{}{END}\n**{}** · {label}\n",
+        "{POST}{}{END}\n**{author}**{session} · {label}\n",
         hidden_json(&meta),
-        heading(&author)
     );
     if let Some(title) = &meta.title {
         comment.push_str(&format!("\n### {}\n", heading(title)));
@@ -411,6 +418,10 @@ mod tests {
         ];
         let sent = encode(&post, None, root).unwrap();
         assert!(!sent.contains("session-secret"));
+        assert!(
+            sent.contains("** · session session- · decision\n"),
+            "{sent}"
+        );
         assert!(sent.contains("`@types/node` and @\u{200b}someone"));
         assert!(sent.contains("\n@keep\n"));
         assert!(sent.contains("### A ‹!-- title --> @\u{200b}owner"));

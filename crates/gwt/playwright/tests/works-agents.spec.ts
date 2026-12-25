@@ -29,6 +29,9 @@ async function expectNoHorizontalOverflow(page: Page, selector: string) {
 }
 
 test.describe("Works and Agents approved baseline", () => {
+  // Times follow the reader's own clock, so the reader's timezone is fixed here.
+  test.use({ timezoneId: "UTC" });
+
   test.setTimeout(60_000);
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
   let managedSource: Awaited<ReturnType<typeof startWorksManagedSource>> | undefined;
