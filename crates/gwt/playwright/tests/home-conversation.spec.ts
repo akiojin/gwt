@@ -605,6 +605,26 @@ test.describe("Home conversation with the Project Manager", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a decision is answered in words while the project's PM is stopped", async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await openHome(page, themeOf(info.project.name), { ...twoProjects,
+      conversation: twoProjects.conversation.map(project => ({ ...project, pm_available: project.project_key !== alpha.project_key })) });
+    const home = page.locator("[data-home]");
+    const topics = home.locator(".gwt-home__timeline > [data-home-topic]");
+    await topics.filter({ hasText: "Approve the plan for the refresh?" }).getByRole("button", { name: "Reply to this topic" }).click();
+    await home.getByRole("textbox", { name: "Message to the Project Manager" }).fill("Start it on Monday");
+    await expect(home.locator(".gwt-home__composer-status")).not.toContainText("No Project Manager");
+    await expect(home.locator("[data-home-send]")).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("home-answer-pm-stopped.png") });
+    await home.locator("[data-home-send]").click();
+    await expect(topics).toHaveCount(2);
+    const sent = await page.evaluate(() => (window as any).__homeSent);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ kind: "home_answer_decision", project_key: alpha.project_key,
+      decision_id: "d-old", answer: "Start it on Monday" });
+    expect(errors).toEqual([]);
+  });
+
   test("AC-2: a new message names its project and a refusal keeps the message", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await openHome(page, themeOf(testInfo.project.name), { ...twoProjects, refuse: [alpha.project_key] });

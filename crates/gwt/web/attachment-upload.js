@@ -1,6 +1,6 @@
 let attachmentUploadTokenPromise = null;
 
-async function attachmentUploadToken() {
+function attachmentUploadToken() {
   if (!attachmentUploadTokenPromise) {
     attachmentUploadTokenPromise = fetch("/internal/attachment-upload-token", {
       credentials: "same-origin",
@@ -26,12 +26,25 @@ async function attachmentUploadToken() {
 // must end. A large file that keeps moving is never cut off.
 const UPLOAD_STALL_MS = 60_000;
 
-export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
+export async function uploadAttachmentFile(file, options = {}) {
   if (typeof window.__gwtAttachmentUploader === "function") {
-    return window.__gwtAttachmentUploader({ file, onProgress, signal });
+    return window.__gwtAttachmentUploader({ file, ...options });
   }
+  const usedToken = attachmentUploadToken();
+  try {
+    return await uploadOnce(file, options, usedToken);
+  } catch (error) {
+    if (error?.status !== 401) throw error;
+    // gwt makes a new token when it restarts, while this page stays open.
+    // Another attachment may already have asked for the new one.
+    if (attachmentUploadTokenPromise === usedToken) attachmentUploadTokenPromise = null;
+    return uploadOnce(file, options, attachmentUploadToken());
+  }
+}
+
+function uploadOnce(file, { onProgress, signal }, uploadToken) {
   return new Promise((resolve, reject) => {
-    void attachmentUploadToken()
+    void uploadToken
       .then((token) => {
         if (signal?.aborted) {
           reject(new Error("upload aborted"));
@@ -68,7 +81,8 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
           clearTimeout(stallTimer);
           if (xhr.status < 200 || xhr.status >= 300) {
             const detail = typeof xhr.response === "string" ? xhr.response : xhr.responseText;
-            reject(new Error(`HTTP ${xhr.status}: ${detail || xhr.statusText || "attachment upload failed"}`));
+            reject(Object.assign(new Error(`HTTP ${xhr.status}: ${detail || xhr.statusText || "attachment upload failed"}`),
+              { status: xhr.status }));
             return;
           }
           try {

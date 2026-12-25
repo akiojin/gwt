@@ -1,7 +1,7 @@
 import { TaskMark } from "../components/TaskMark.jsx";
 
 // What the Tasks screen shows of finished work: the tasks by day, and how the
-// work of each kind and level ended (issue-window-sole-work-surface FR-063, FR-064).
+// work of each kind and level ended (issue-window-sole-work-surface FR-065, FR-066).
 // What to show is decided by `finished-work.js`.
 
 function Failure({ text, onReload }) {

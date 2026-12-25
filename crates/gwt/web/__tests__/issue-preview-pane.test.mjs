@@ -530,5 +530,5 @@ test("a first load that takes long says so in the list", async t => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   t.mock.timers.tick(5_000);
-  assert.match(body.querySelector('.knowledge-empty[role="status"]').textContent, /taking longer than usual/);
+  assert.match(body.querySelector('.tasks-screen > .task-note[role="status"]').textContent, /taking longer than usual/);
 });

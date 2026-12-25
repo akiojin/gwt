@@ -4147,6 +4147,7 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         avatar: Default::default(),
                         only_projects: Default::default(),
                         left_out: false,
+                        place: false,
                     });
                 if !configured {
                     registry

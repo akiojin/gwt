@@ -3,7 +3,7 @@ id: project-data-directory
 title: プロジェクトデータディレクトリ統合 — projects/<repo-hash> 集約・PoC パス廃止・マイグレーション
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on:
   - workspace-persistence
@@ -115,7 +115,7 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 - **FR-027**: データの形式の移行で使わなくなった旧ファイルは、移行の後、2 リリースかつ最低 14 日のあいだ保持する。過ぎたら、旧い形式へ戻す必要が無いことを確かめたうえで、起動時に削除する。（期間はオーナー裁定 2026-12-11、#8541 裁定3。戻す必要が無いことの確認は、設計者議論の結論を採用した裁定31、2026-12-13）
 - **FR-028**: 移行の処理に、移行と関係の無い掃除（中断した一時ファイル、古いセッション、lock、空に見えるプロジェクトなど）を含めない。掃除は FR-020〜FR-026 の規則で別に行う。（オーナー裁定 2026-12-11、#8541 裁定4）
 
-現行の実装との差（develop b831dddb7 を読んだ範囲、2026-12-24。セッションの項は 2026-12-25 に更新）：セッションは、実装（`crates/gwt/src/session_retention.rs` の `SESSION_RETENTION_DAYS`）も `docs/troubleshooting.md` の案内も 90 日に揃えた。ログは 7 日で合計の上限は無い（`crates/gwt-core/src/logging/config.rs` の `retention_days`）。`docs/troubleshooting.md` の案内も、ログは 7 日・lock は消さない、のままである。空に見えるプロジェクトの一覧（FR-023）は `workspace.project_prune` が出し、利用者が選んだものだけを退避する。画面での一覧は無い。残りの実装と案内を本節へ揃える作業は、別に行う。
+現行の実装との差（develop b831dddb7 を読んだ範囲、2026-12-24。セッションの項は 2026-12-25 に更新）：セッションは、実装（`crates/gwt/src/session_retention.rs` の `SESSION_RETENTION_DAYS`）も `docs/troubleshooting.md` の案内も 90 日に揃えた。ログも、実装（`crates/gwt-core/src/logging/config.rs` の `retention_days`、`writer.rs` の `MAX_LOG_BYTES`）と案内を 30 日と 2 GB に揃えた。日数は起動時とプロジェクトのログへの初回書き込み時に、2 GB はログのフォルダーごとに、書くたびに見る。`docs/troubleshooting.md` の lock の案内は「消さない」のままである。空に見えるプロジェクトの一覧（FR-023）は `workspace.project_prune` が出し、利用者が選んだものだけを退避する。画面での一覧は無い。残りの実装と案内を本節へ揃える作業は、別に行う。
 
 ### 未決事項
 
@@ -188,3 +188,4 @@ project-scoped active data の owner 対応：`projects/<repo-hash>/workspace.js
 - v4 r1（2026-12-25、#8541）：FR-016 に、統合した store の作業イベントを canonical の記録へ足すことを書いた。
 - v5 r1（2026-12-25、#8541）：FR-016 に、統合の rebuild は canonical の今の一覧を土台にすることを書いた。空から作り直すと、作業場所の側だけに記録がある作業が落ち、統合が必ず巻き戻るためである。現行の実装との差から、直したセッションの保持を外した。要件の期間は変えていない。
 - v6 r1（2026-12-25、#8554）：FR-023 の使われていない日数の数え方を決め、未決事項から外した。
+- v6 r2（2026-12-25、#8554）：現行の実装との差から、ログの日数と上限を外した。実装と案内を FR-025 の 30 日と 2 GB に揃えたためである。

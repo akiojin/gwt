@@ -1612,8 +1612,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
-          clearPickerPending();
-          projectChat?.connectionLost();
+          // A clone the page has given up on must not start on the next connection.
+          pendingHubMessages.splice(0, pendingHubMessages.length,
+            ...pendingHubMessages.filter(({ kind }) => kind !== "clone_project_start"));
+          hubConnectionLost();
+            projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;
@@ -2781,7 +2784,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         counts.running_inline = Math.min(counts.running_inline, counts.running);
         const activeWorks = activeWorkItemsFromProjection();
-        if (activeWorks.length > 0) counts.branches = activeWorks.length;
+        // Zero is a count too; only an unread list leaves the cell as it is.
+        if (activeWorkProjection) counts.branches = activeWorks.length;
         applyOperatorTelemetryCounts(counts);
       }
 
@@ -3941,6 +3945,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyIssueMonitorQueueResult,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
         applyPmDecisions,
@@ -4583,7 +4588,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
         applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,
@@ -5401,6 +5406,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         };
         const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
         announceMonitorNotice(id, notice);
+      });
+      issueMonitorNotificationModel.subscribe(event => event, event => {
+        if (event) applyIssueRegistrationResult(event);
       });
 
       // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.

@@ -1228,8 +1228,8 @@ test("a workspace reply during a press keeps the pressed row, and closing the de
   await expect(select).toBeFocused();
 });
 
-// SPEC issue-window-sole-work-surface FR-057..FR-061.
-// SPEC issue-window-sole-work-surface FR-063, FR-064 (AC-058, AC-059).
+// SPEC issue-window-sole-work-surface FR-059..FR-063.
+// SPEC issue-window-sole-work-surface FR-065, FR-066 (AC-060, AC-061).
 test("finished tasks and results are read when they are chosen and fit every width", async ({ page }, info) => {
   await reportPm(page, false);
   const screen = page.locator(".tasks-screen");
