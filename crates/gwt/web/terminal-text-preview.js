@@ -1,28 +1,31 @@
-// Issue #4777 T-4: mirror the parsed screen without moving its live terminal.
-export function createTerminalTextPreview({ document, terminal, container, tailLines = null }) {
-  const preview = document.createElement("pre");
-  preview.className = "terminal-text-preview";
-  preview.setAttribute("aria-label", "Read-only terminal preview");
-  container.appendChild(preview);
+import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
 
-  function render() {
+// Issue #4777 T-4: mirror the parsed screen without moving its live terminal.
+export function createTerminalTextPreview({ terminal, container, tailLines = null }) {
+  function screenText() {
     const buffer = terminal.buffer.active;
     const lines = [];
     for (let row = 0; row < terminal.rows; row += 1) {
       lines.push(buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "");
     }
-    if (tailLines !== null) {
-      while (lines.length && !lines.at(-1).trim()) lines.pop();
-      preview.textContent = lines.slice(-tailLines).join("\n");
-    } else preview.textContent = lines.join("\n");
+    if (tailLines === null) return lines.join("\n");
+    while (lines.length && !lines.at(-1).trim()) lines.pop();
+    return lines.slice(-tailLines).join("\n");
   }
 
-  render();
-  const subscription = terminal.onWriteParsed(render);
-  const resize = terminal.onResize(render);
+  let text = screenText();
+  const host = createIslandContainer(container);
+  const island = mountIsland("terminal-text-preview", host, { text });
+  function follow() {
+    const next = screenText();
+    if (next === text) return;
+    text = next;
+    island.update({ text });
+  }
+  const subscriptions = [terminal.onWriteParsed(follow), terminal.onResize(follow)];
   return () => {
-    subscription.dispose();
-    resize.dispose();
-    preview.remove();
+    for (const subscription of subscriptions) subscription.dispose();
+    island.unmount();
+    removeIslandContainer(host);
   };
 }

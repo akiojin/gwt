@@ -83,7 +83,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     await page.evaluate(() => (window as any).__agentFocusCycleSocket().emit({
       kind: "terminal_output", id: "agent-running", data_base64: btoa("LIVE AFTER BACK\r\n"),
     }));
-    await expect(page.locator('.work-row[data-window-id="agent-running"] .work-tail > pre')).toContainText("LIVE AFTER BACK");
+    await expect(page.locator('.work-row[data-window-id="agent-running"] .work-tail .terminal-text-preview')).toContainText("LIVE AFTER BACK");
     await pressFocusCycle(page, "ArrowRight", "Control"); await expectAgentWorkFocus(page, "agent-starting-hidden");
     await pressFocusCycle(page, "ArrowLeft", "Meta"); await expectAgentWorkFocus(page, "agent-running");
     expect(await agentTile(page, "agent-running").locator(".xterm").evaluate(node => node === (window as any).__focusCycleTerminal)).toBe(true);

@@ -12,10 +12,11 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
+    app_permissions,
     engine::{proposed_names, Engine, NextStep, RegistrationForm, TokenUse},
     github::GitHubApps,
     keys::SecretStore,
-    web, worker, AppHolder, AppLedger, GithubAppsView, KeyState, RemovalStage, SetupStatus,
+    web, worker, AppLedger, GithubAppsView, Identity, KeyState, RemovalStage, SetupStatus,
     APP_NAME_MAX, REGISTRATION_LIFETIME_SECS,
 };
 
@@ -47,6 +48,13 @@ struct World {
     open_items: Vec<u64>,
     /// Answers the next matching request with this status.
     fail: Option<(&'static str, u16)>,
+    /// The owner of the App that wrote the newest comment, with its body.
+    comment: Option<(&'static str, &'static str)>,
+    /// What gwt's gist says, and whether the login may use gists.
+    gist: Option<Value>,
+    no_gists: bool,
+    /// The App's name after the person changed it on GitHub.
+    renamed: bool,
     /// GitHub no longer accepts the key.
     key_refused: bool,
     signed_commits: bool,
@@ -62,8 +70,7 @@ impl FakeGitHub {
     fn start() -> Self {
         let world = Arc::new(Mutex::new(World {
             owner: "octo".into(),
-            permissions: AppHolder::Pm
-                .permissions()
+            permissions: app_permissions()
                 .into_iter()
                 .map(|(name, level)| (name.to_string(), level.to_string()))
                 .collect(),
@@ -89,8 +96,10 @@ impl FakeGitHub {
                         length = value.trim().parse().unwrap();
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
-                let (status, body) = served.lock().unwrap().answer(&request);
+                let mut sent = vec![0; length];
+                reader.read_exact(&mut sent).unwrap();
+                let sent = serde_json::from_slice(&sent).unwrap_or(Value::Null);
+                let (status, body) = served.lock().unwrap().answer(&request, &sent);
                 let body = body.to_string();
                 write!(
                     reader.get_mut(),
@@ -117,7 +126,7 @@ impl FakeGitHub {
 }
 
 impl World {
-    fn answer(&mut self, request: &str) -> (u16, Value) {
+    fn answer(&mut self, request: &str, sent: &Value) -> (u16, Value) {
         self.seen.push(request.to_string());
         if let Some((part, status)) = self.fail {
             if request.contains(part) {
@@ -142,7 +151,30 @@ impl World {
         let installation =
             |id: &u64| json!({ "id": id, "permissions": self.permissions, "suspended_at": null });
         match (method, path) {
-            ("GET", "/users/octo") => (
+            (_, path) if path.starts_with("/gists") && self.no_gists => missing(),
+            ("GET", "/gists") => (
+                200,
+                [json!({ "id": "other", "files": { "notes.md": {} } })]
+                    .into_iter()
+                    .chain(
+                        self.gist
+                            .iter()
+                            .map(|_| json!({ "id": "g1", "files": { "gwt-github-app.json": {} } })),
+                    )
+                    .collect(),
+            ),
+            ("GET", "/gists/g1") => (200, self.gist.clone().unwrap()),
+            ("POST", "/gists") | ("PATCH", "/gists/g1") => {
+                assert_ne!(sent["public"], true);
+                self.gist = Some(sent.clone());
+                (201, Value::Null)
+            }
+            ("DELETE", "/gists/g1") => {
+                self.gist = None;
+                (204, Value::Null)
+            }
+            ("GET", "/user") => (200, json!({ "login": "octo" })),
+            ("GET", "/users/octo" | "/users/someone") => (
                 200,
                 json!({ "type": if self.organization { "Organization" } else { "User" } }),
             ),
@@ -150,7 +182,8 @@ impl World {
                 let login = path
                     .trim_start_matches("/users/")
                     .trim_end_matches("%5Bbot%5D");
-                if self.registered && login == "sage-gwt" {
+                let name = if self.renamed { "renamed" } else { "gwt-octo" };
+                if self.registered && login == name {
                     (200, json!({ "id": 4242 }))
                 } else if self.taken_names.contains(login) {
                     (200, json!({ "id": 1 }))
@@ -163,16 +196,32 @@ impl World {
                 (
                     201,
                     json!({
-                        "id": 77, "slug": "sage-gwt", "name": "Sage-gwt",
+                        "id": 77, "slug": "gwt-octo", "name": "gwt-octo",
                         "owner": { "login": self.owner }, "pem": pem(),
                         "client_secret": CLIENT_SECRET, "webhook_secret": WEBHOOK_SECRET,
                     }),
                 )
             }
-            ("GET", "/app") => (200, json!({ "id": 77 })),
+            ("GET", "/app") => (200, {
+                let name = if self.renamed { "renamed" } else { "gwt-octo" };
+                json!({ "id": 77, "slug": name, "name": name, "owner": { "login": self.owner } })
+            }),
             ("GET", "/app/installations") => {
                 (200, self.installed.iter().map(installation).collect())
             }
+            ("GET", "/repos/octo/tool/issues/comments") => (
+                200,
+                self.comment
+                    .iter()
+                    .map(|(owner, body)| {
+                        json!({ "body": body, "performed_via_github_app": {
+                            "id": 77, "slug": "gwt-octo", "name": "gwt-octo",
+                            "owner": { "login": owner },
+                        } })
+                    })
+                    .chain([json!({ "body": "hello", "performed_via_github_app": null })])
+                    .collect(),
+            ),
             ("GET", "/repos/octo/tool") => (200, json!({ "default_branch": "main" })),
             ("GET", path) if path.starts_with("/repos/octo/tool/rules/branches/") => (
                 200,
@@ -200,7 +249,7 @@ impl World {
                 200,
                 self.open_items
                     .iter()
-                    .map(|number| json!({ "number": number, "user": { "login": "sage-gwt[bot]" } }))
+                    .map(|number| json!({ "number": number, "user": { "login": "gwt-octo[bot]" } }))
                     .chain([json!({ "number": 999, "user": { "login": "someone" } })])
                     .collect(),
             ),
@@ -259,12 +308,14 @@ impl Bench {
             ledger_path: self.path.clone(),
             keys: &self.keys,
             github: GitHubApps::new(&self.github.base).unwrap(),
+            usable: |_| Ok(()),
+            login: || Some("person-login".to_string()),
             now: self.now,
         }
     }
 
     fn begin(&self) -> NextStep {
-        self.engine().begin(&sage(), "Sage", REPOSITORY).unwrap()
+        self.engine().begin(REPOSITORY, Some(PROJECT)).unwrap()
     }
 
     fn form(&self) -> RegistrationForm {
@@ -289,25 +340,21 @@ impl Bench {
     }
 
     fn view(&self) -> GithubAppsView {
-        GithubAppsView::build(
-            &self.ledger(),
-            REPOSITORY,
-            Some(PROJECT),
-            &[(sage(), "Sage".into())],
-            None,
-            self.now,
-        )
+        GithubAppsView::build(&self.ledger(), REPOSITORY, Some(PROJECT), None, self.now)
+    }
+
+    fn uses_app(&self) -> bool {
+        self.view().identity == Identity::App
     }
 
     fn status(&self) -> SetupStatus {
-        self.view().holders[0].status
+        self.view().app.unwrap().status
     }
 
-    fn delete_agent(&self) {
-        let everyone_else = BTreeSet::from(["other".to_string()]);
-        if self.engine().remove_absent(&everyone_else).unwrap() {
-            self.engine().advance_due().unwrap();
-        }
+    /// The person confirmed the warning.
+    fn remove(&self) {
+        let record_id = self.ledger().active(REPOSITORY).unwrap().record_id.clone();
+        self.engine().remove(&record_id).unwrap();
     }
 
     fn assert_no_secret(&self) {
@@ -321,12 +368,6 @@ impl Bench {
     }
 }
 
-fn sage() -> AppHolder {
-    AppHolder::Member {
-        member_id: "sage".into(),
-    }
-}
-
 fn local() -> SocketAddr {
     "127.0.0.1:50000".parse().unwrap()
 }
@@ -337,7 +378,7 @@ fn the_setup_needs_only_create_and_install() {
     let bench = Bench::new();
     let form = bench.form();
     assert_eq!(form.action, "https://github.com/settings/apps/new");
-    assert_eq!(form.manifest["name"], "sage-gwt");
+    assert_eq!(form.manifest["name"], "gwt-octo");
     assert_eq!(form.manifest["public"], false);
     assert_eq!(form.manifest["hook_attributes"]["active"], false);
     assert_eq!(form.manifest["default_events"], json!([]));
@@ -354,7 +395,7 @@ fn the_setup_needs_only_create_and_install() {
     assert_eq!(
         bench.engine().complete(&form.state, CODE).unwrap(),
         NextStep::Open {
-            url: "https://github.com/apps/sage-gwt/installations/new".into()
+            url: "https://github.com/apps/gwt-octo/installations/new".into()
         }
     );
     assert_eq!(bench.status(), SetupStatus::NotInstalled);
@@ -366,15 +407,15 @@ fn the_setup_needs_only_create_and_install() {
     assert_eq!(
         bench.begin(),
         NextStep::Open {
-            url: "https://github.com/apps/sage-gwt/installations/new".into()
+            url: "https://github.com/apps/gwt-octo/installations/new".into()
         }
     );
 
     bench.github.world().installed = vec![5];
     bench.engine().check(&form.record_id, None).unwrap();
-    let holder = &bench.view().holders[0];
-    assert_eq!(holder.status, SetupStatus::Ready);
-    assert_eq!(holder.bot_login.as_deref(), Some("sage-gwt[bot]"));
+    let app = bench.view().app.unwrap();
+    assert_eq!(app.status, SetupStatus::Ready);
+    assert_eq!(app.bot_login.as_deref(), Some("gwt-octo[bot]"));
     assert_eq!(bench.ledger().apps[0].bot_user_id, Some(4242));
     assert_eq!(bench.begin(), NextStep::Ready);
     bench.assert_no_secret();
@@ -399,7 +440,7 @@ fn a_return_is_used_once_within_the_hour() {
     refused(&bench, &form.state, CODE);
     assert_eq!(bench.status(), SetupStatus::NotReturned);
     assert_eq!(
-        bench.view().holders[0].repair_url.as_deref(),
+        bench.view().app.unwrap().repair_url.as_deref(),
         Some("https://github.com/settings/apps")
     );
 
@@ -433,19 +474,17 @@ fn every_unfinished_setup_says_what_is_missing() {
     let form = bench.form();
     assert!(bench.engine().complete(&form.state, CODE).is_err());
     assert_eq!(bench.status(), SetupStatus::KeyMissing);
-    let lost = bench.ledger().apps[0].clone();
-    assert_eq!(lost.app.as_ref().unwrap().app_id, 77);
+    assert_eq!(bench.ledger().apps[0].app.as_ref().unwrap().app_id, 77);
 
-    // Starting again clears the lost App away and makes another one.
+    // Another computer may use the App, so it gets a key and is not replaced.
     bench.keys.refuse_put_of_keys = false;
-    let form = bench.form();
-    assert_ne!(form.record_id, lost.record_id);
-    bench.engine().complete(&form.state, CODE).unwrap();
-    bench.engine().advance_due().unwrap();
-    let left = &bench.view().leftovers;
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].record_id, lost.record_id);
-    assert!(left[0].installation_may_remain && !left[0].can_keep);
+    assert_eq!(bench.begin(), NextStep::AddKey);
+    assert!(bench.view().leftovers.is_empty());
+    bench
+        .engine()
+        .add_key(REPOSITORY, Some(PROJECT), 77, &pem())
+        .unwrap();
+    assert_eq!(bench.ledger().apps.len(), 1);
 
     {
         let mut world = bench.github.world();
@@ -454,12 +493,12 @@ fn every_unfinished_setup_says_what_is_missing() {
         world.permissions.insert("issues".into(), "read".into());
     }
     bench.engine().check(&form.record_id, None).unwrap();
-    let holder = &bench.view().holders[0];
-    assert_eq!(holder.status, SetupStatus::PermissionsMissing);
-    assert_eq!(holder.missing_permissions, ["issues", "workflows"]);
+    let app = bench.view().app.unwrap();
+    assert_eq!(app.status, SetupStatus::PermissionsMissing);
+    assert_eq!(app.missing_permissions, ["issues", "workflows"]);
     assert_eq!(
-        holder.repair_url.as_deref(),
-        Some("https://github.com/settings/apps/sage-gwt/permissions")
+        app.repair_url.as_deref(),
+        Some("https://github.com/settings/apps/gwt-octo/permissions")
     );
 }
 
@@ -472,6 +511,188 @@ fn an_app_of_another_account_is_not_used() {
     assert_eq!(bench.status(), SetupStatus::WrongAccount);
     // Its key is here, so it is cleared away like any other App.
     assert_eq!(bench.ledger().apps[0].key, KeyState::Stored);
+}
+
+/// AC-024: the first setup makes the App before any project is open, and the
+/// person installs it when one is.
+#[test]
+fn the_app_is_made_before_a_project_is_open() {
+    let bench = Bench::new();
+    let mine = |bench: &Bench| {
+        let view = GithubAppsView::build(&bench.ledger(), "", None, None, bench.now);
+        assert!(view.app.is_none() && view.others.is_empty());
+        view.mine
+    };
+    bench.engine().find("").unwrap();
+    assert_eq!(mine(&bench).status, SetupStatus::NotCreated);
+    assert_eq!(
+        mine(&bench).account,
+        "octo",
+        "GitHub said whose login it is"
+    );
+    assert!(!bench.ledger().set_up());
+
+    let NextStep::Register(form) = bench.engine().begin("", None).unwrap() else {
+        panic!("the registration page opens")
+    };
+    assert_eq!(form.action, "https://github.com/settings/apps/new");
+    assert_eq!(form.repository, None);
+    assert_eq!(form.manifest["public"], false);
+    assert_eq!(mine(&bench).status, SetupStatus::Waiting);
+    let page = web::open(form.clone()).unwrap();
+    let ticket = page.split_once("ticket=").unwrap().1;
+    let web::Reply::Page { html, .. } = web::new_app(local(), Some("localhost:1"), Some(ticket))
+    else {
+        panic!("a page")
+    };
+    assert!(html.contains("Create GitHub App") && !html.contains("Install"));
+
+    let created = web::created(
+        local(),
+        Some("localhost:1"),
+        Some(form.state),
+        Some(CODE.into()),
+        |request| worker::run(&bench.engine(), request),
+    );
+    let web::Reply::Page { html, .. } = created else {
+        panic!("no repository to install it on yet")
+    };
+    assert!(html.contains("The App was created"));
+    assert_eq!(mine(&bench).status, SetupStatus::Created);
+    assert!(bench.ledger().set_up());
+    assert_eq!(bench.engine().begin("", None), Ok(NextStep::Ready));
+
+    // A project of the same account opens: the same App, only to be installed.
+    let NextStep::Open { url } = bench.begin() else {
+        panic!("the installation page opens")
+    };
+    assert_eq!(url, "https://github.com/apps/gwt-octo/installations/new");
+    bench.github.world().installed.push(5);
+    let record_id = mine(&bench).record_id.unwrap();
+    let engine = bench.engine();
+    let checked = worker::run(
+        &engine,
+        worker::Request::Check {
+            record_id,
+            repository: None,
+        },
+    );
+    assert_eq!(checked, worker::Answer::default());
+    assert_eq!(bench.status(), SetupStatus::Ready);
+    assert!(bench.uses_app());
+    let view = bench.view();
+    assert_eq!(view.mine.installed_on, [REPOSITORY]);
+    assert_eq!(view.mine.status, SetupStatus::Created);
+    assert_eq!(bench.github.requests("/app-manifests/"), 1);
+    bench.assert_no_secret();
+}
+
+/// AC-024: on a second computer the App is found and only a key is added.
+#[test]
+fn a_second_computer_uses_the_same_app_before_a_project_is_open() {
+    let first = Bench::new();
+    let NextStep::Register(form) = first.engine().begin("", None).unwrap() else {
+        panic!("the registration page opens")
+    };
+    first.engine().complete(&form.state, CODE).unwrap();
+    assert!(first.ledger().apps[0].noted);
+
+    let second = Bench {
+        github: FakeGitHub {
+            base: first.github.base.clone(),
+            world: first.github.world.clone(),
+        },
+        ..Bench::new()
+    };
+    second.engine().find("").unwrap();
+    let mine = |bench: &Bench| {
+        GithubAppsView::build(&bench.ledger(), "", None, None, bench.now)
+            .mine
+            .status
+    };
+    assert_eq!(mine(&second), SetupStatus::KeyMissing);
+    assert_eq!(second.engine().begin("", None), Ok(NextStep::AddKey));
+    // gwt's own screen sends the file, and shows the outcome itself.
+    let app = web::KnownApp {
+        app_id: 77,
+        name: "gwt-octo".into(),
+        url: "https://github.com/settings/apps/gwt-octo/".into(),
+    };
+    let path = web::open_key("octo", None, Some(app)).unwrap();
+    let ticket = path.split_once("ticket=").unwrap().1;
+    let send = |key: &str| {
+        let part = |name: &str, value: &str| {
+            format!("--mark\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        let body = [
+            part("ticket", ticket),
+            part("answer", "json"),
+            part("key", key),
+        ]
+        .concat();
+        web::key_sent(
+            local(),
+            Some("127.0.0.1:1"),
+            Some("multipart/form-data; boundary=mark"),
+            format!("{body}--mark--\r\n").as_bytes(),
+            |request| worker::run(&second.engine(), request),
+        )
+    };
+    let web::Reply::Answer { error: Some(error) } = send("hello") else {
+        panic!("a wrong file is refused")
+    };
+    assert!(error.contains("not a private key"));
+    assert!(!second.ledger().set_up());
+    assert_eq!(send(&pem()), web::Reply::Answer { error: None });
+    assert!(second.ledger().set_up());
+    assert_eq!(second.github.requests("/app-manifests/"), 1);
+
+    // The key of this computer is deleted on GitHub: only its key is missing.
+    second.github.world().key_refused = true;
+    let record_id = second.ledger().apps[0].record_id.clone();
+    second.engine().check(&record_id, Some("octo")).unwrap();
+    assert_eq!(mine(&second), SetupStatus::KeyMissing);
+    assert!(!second.ledger().set_up());
+}
+
+/// AC-025: one computer stops using the App, and the others go on.
+#[test]
+fn one_computer_stops_using_the_app() {
+    let bench = Bench::new();
+    let record_id = bench.ready();
+    bench.engine().use_app(PROJECT, REPOSITORY).unwrap();
+    bench
+        .engine()
+        .token(REPOSITORY, TokenUse::Operate)
+        .expect("a saved token");
+    bench.engine().forget_key(&record_id).unwrap();
+    assert!(
+        bench.keys.saved.borrow().is_empty(),
+        "neither key nor token"
+    );
+    assert_eq!(bench.status(), SetupStatus::KeyMissing);
+    assert!(!bench.uses_app(), "its projects use the person's login");
+    let ledger = bench.ledger();
+    assert!(ledger.apps[0].removal.is_none() && ledger.apps[0].key_fingerprint.is_none());
+    let world = bench.github.world();
+    assert!(world.registered && world.installed == [5]);
+    assert!(world.gist.is_some(), "the other computers still find it");
+}
+
+/// AC-024: without a login there is no account to make the App under.
+#[test]
+fn the_first_setup_needs_the_github_login() {
+    let bench = Bench::new();
+    let signed_out = Engine {
+        login: || None,
+        ..bench.engine()
+    };
+    assert_eq!(
+        signed_out.begin("", None),
+        Err("Sign in to GitHub first.".to_string())
+    );
+    assert_eq!(bench.ledger(), AppLedger::default());
+    assert!(bench.github.world().seen.is_empty());
 }
 
 #[test]
@@ -489,39 +710,250 @@ fn an_organization_registers_the_app_under_itself() {
 fn no_setup_starts_without_a_key_store_or_a_repository() {
     let mut bench = Bench::new();
     for repository in ["", "octo", "octo/", "octo/tool/x", "octo/..", "o?x/tool"] {
-        assert!(bench.engine().begin(&sage(), "Sage", repository).is_err());
+        assert!(bench.engine().begin(repository, Some(PROJECT)).is_err());
     }
     bench.keys.broken = true;
-    assert!(bench.engine().begin(&sage(), "Sage", REPOSITORY).is_err());
+    assert!(bench.engine().begin(REPOSITORY, Some(PROJECT)).is_err());
     assert!(!bench.path.exists());
     assert_eq!(bench.github.world().seen.len(), 0);
 }
 
 #[test]
 fn proposed_names_fit_github() {
-    assert_eq!(
-        proposed_names("Sage", "octo")[..2],
-        ["sage-gwt", "sage-gwt-octo"]
-    );
-    assert_eq!(proposed_names("律", "octo")[0], "agent-gwt");
-    assert_eq!(
-        proposed_names("Mr. Bug  Fixer", "octo")[0],
-        "mr-bug-fixer-gwt"
-    );
-    for label in ["Sage", "律", "A very long agent name that goes on and on"] {
-        for name in proposed_names(label, "an-account-with-thirty-nine-characters1") {
-            assert!(name.len() <= APP_NAME_MAX, "{name}");
-            assert!(!name.starts_with('-') && !name.ends_with('-'), "{name}");
-        }
+    let account = "an-account-with-thirty-nine-characters1";
+    for name in proposed_names(account)
+        .iter()
+        .chain(&proposed_names("octo"))
+    {
+        assert!(name.len() <= APP_NAME_MAX, "{name}");
+        assert!(name.starts_with("gwt-") && !name.ends_with('-'), "{name}");
     }
     let bench = Bench::new();
-    bench.github.world().taken_names = BTreeSet::from(["sage-gwt".to_string()]);
-    assert_eq!(bench.form().manifest["name"], "sage-gwt-octo");
+    bench.github.world().taken_names = BTreeSet::from(["gwt-octo".to_string()]);
+    let name = bench.form().manifest["name"].as_str().unwrap().to_string();
+    assert!(name.starts_with("gwt-octo-"), "{name}");
+}
+
+/// AC-020: the owner's next repository needs no second App.
+#[test]
+fn another_repository_of_the_owner_uses_the_same_app() {
+    let bench = Bench::new();
+    bench.ready();
+    let next = bench.engine().begin("octo/other", Some(PROJECT)).unwrap();
+    assert_eq!(
+        next,
+        NextStep::Open {
+            url: "https://github.com/apps/gwt-octo/installations/new".into()
+        }
+    );
+    assert_eq!(bench.ledger().apps.len(), 1);
+    // Another account's repository does.
+    assert!(matches!(
+        bench.engine().begin("someone/tool", Some(PROJECT)).unwrap(),
+        NextStep::Register(_)
+    ));
+    assert_eq!(bench.view().others.len(), 1);
+    assert_eq!(bench.view().others[0].account, "someone");
+}
+
+/// FR-048: gwt finds the App by what it wrote, and asks for a key of this
+/// computer instead of a second App.
+#[test]
+fn another_computer_finds_the_app_by_what_it_wrote() {
+    const WORK: &str = "text\n<!-- gwt-agent-work {} -->";
+    let bench = Bench::new();
+    bench.engine().find(REPOSITORY).unwrap();
+    assert_eq!(bench.status(), SetupStatus::NotCreated, "nothing to find");
+    for comment in [("someone", WORK), ("octo", "written by another App")] {
+        bench.github.world().comment = Some(comment);
+        bench.engine().find(REPOSITORY).unwrap();
+        assert_eq!(bench.status(), SetupStatus::NotCreated, "{comment:?}");
+    }
+
+    bench.github.world().comment = Some(("octo", WORK));
+    bench.engine().find(REPOSITORY).unwrap();
+    let app = bench.view().app.unwrap();
+    assert_eq!(app.status, SetupStatus::KeyMissing);
+    assert_eq!(app.name.as_deref(), Some("gwt-octo"));
+    assert_eq!(
+        app.settings_url.as_deref(),
+        Some("https://github.com/settings/apps/gwt-octo/")
+    );
+    assert_eq!(app.key_fingerprint, None);
+    assert_eq!(bench.begin(), NextStep::AddKey);
+    assert_eq!(bench.github.requests("/app-manifests/"), 0);
+
+    // Without looking first, the setup finds it too.
+    let other = Bench::new();
+    other.github.world().comment = Some(("octo", WORK));
+    assert_eq!(other.begin(), NextStep::AddKey);
+    {
+        let mut world = other.github.world();
+        world.registered = true;
+        world.installed = vec![5];
+    }
+    other
+        .engine()
+        .add_key(REPOSITORY, Some(PROJECT), 77, &pem())
+        .unwrap();
+    assert!(other.uses_app(), "the project it was set up from");
+
+    // One the person removes here does not come back by itself.
+    other.remove();
+    other.engine().find(REPOSITORY).unwrap();
+    assert_eq!(other.status(), SetupStatus::NotCreated);
+}
+
+/// FR-050: a computer that made the App leaves its number in the person's
+/// secret gist, and another one finds it before anything was written.
+#[test]
+fn another_computer_finds_the_app_in_the_persons_gist() {
+    let bench = Bench::new();
+    let form = bench.form();
+    assert!(bench.github.world().gist.is_none(), "no App, nothing noted");
+    bench.engine().complete(&form.state, CODE).unwrap();
+    let note = bench.github.world().gist.clone().unwrap().to_string();
+    assert!(note.contains("gwt-octo") && note.contains("77"), "{note}");
+    for secret in [
+        CLIENT_SECRET,
+        WEBHOOK_SECRET,
+        CODE,
+        "PRIVATE KEY",
+        REPOSITORY,
+    ] {
+        assert!(!note.contains(secret), "the gist holds {secret}");
+    }
+
+    let other = Bench {
+        github: FakeGitHub {
+            base: bench.github.base.clone(),
+            world: bench.github.world.clone(),
+        },
+        ..Bench::new()
+    };
+    other.engine().find(REPOSITORY).unwrap();
+    assert_eq!(other.status(), SetupStatus::KeyMissing);
+    assert_eq!(other.view().app.unwrap().name.as_deref(), Some("gwt-octo"));
+
+    // The person renames the App: the next check corrects the note.
+    {
+        let mut world = bench.github.world();
+        world.installed = vec![5];
+        world.renamed = true;
+    }
+    bench.engine().check(&form.record_id, None).unwrap();
+    assert_eq!(bench.view().app.unwrap().name.as_deref(), Some("renamed"));
+    let note = bench.github.world().gist.clone().unwrap().to_string();
+    assert!(
+        note.contains("renamed") && !note.contains("gwt-octo\\"),
+        "{note}"
+    );
+
+    // Removing the App takes it out, and gwt's gist goes with it.
+    bench.remove();
+    assert!(bench.github.world().gist.is_none());
+    assert_eq!(bench.github.requests("DELETE /gists/other"), 0);
+}
+
+#[test]
+fn an_old_note_or_a_login_without_gists_does_not_stop_the_setup() {
+    let bench = Bench::new();
+    bench.ready();
+    // The person deleted the App on GitHub: the note is left behind.
+    bench.github.world().registered = false;
+    let other = Bench {
+        github: FakeGitHub {
+            base: bench.github.base.clone(),
+            world: bench.github.world.clone(),
+        },
+        ..Bench::new()
+    };
+    other.engine().find(REPOSITORY).unwrap();
+    assert_eq!(other.status(), SetupStatus::NotCreated);
+    assert!(matches!(other.begin(), NextStep::Register(_)));
+
+    let without = Bench::new();
+    without.github.world().no_gists = true;
+    let record_id = without.ready();
+    assert!(!without.ledger().apps[0].noted);
+    without.github.world().no_gists = false;
+    without.engine().check(&record_id, None).unwrap();
+    assert!(without.ledger().apps[0].noted, "noted at the next check");
+}
+
+/// FR-048: deleting one key on GitHub stops one computer, which then asks for
+/// a new key of the same App.
+#[test]
+fn a_key_deleted_on_github_is_replaced_without_a_new_app() {
+    let bench = Bench::new();
+    let record_id = bench.ready();
+    bench.github.world().key_refused = true;
+    bench.engine().check(&record_id, None).unwrap();
+    assert_eq!(bench.status(), SetupStatus::KeyMissing);
+    assert_eq!(bench.begin(), NextStep::AddKey);
+    bench.github.world().key_refused = false;
+    bench
+        .engine()
+        .add_key(REPOSITORY, None, 77, &pem())
+        .unwrap();
+    assert_eq!(bench.status(), SetupStatus::Ready);
+    assert_eq!(bench.ledger().apps.len(), 1);
+}
+
+/// AC-021: another computer adds a key, and GitHub decides whether it fits.
+#[test]
+fn another_computer_adds_a_key_of_the_same_app() {
+    let bench = Bench::new();
+    {
+        let mut world = bench.github.world();
+        world.registered = true;
+        world.installed = vec![5];
+    }
+    let refused = |app_id, key: &str, reason: &str| {
+        let error = bench
+            .engine()
+            .add_key(REPOSITORY, Some(PROJECT), app_id, key)
+            .unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(!bench.path.exists() || bench.ledger().apps.is_empty());
+        assert!(bench.keys.saved.borrow().is_empty());
+    };
+    refused(78, &pem(), "names no App");
+    refused(
+        77,
+        "-----BEGIN RSA PRIVATE KEY-----\nAAAA",
+        "does not accept",
+    );
+    bench.github.world().key_refused = true;
+    refused(77, &pem(), "does not accept");
+    bench.github.world().key_refused = false;
+    bench.github.world().owner = "someone".into();
+    refused(77, &pem(), "does not belong to octo");
+    bench.github.world().owner = "octo".into();
+
+    let next = bench
+        .engine()
+        .add_key(REPOSITORY, Some(PROJECT), 77, &pem())
+        .unwrap();
+    assert_eq!(next, NextStep::Ready);
+    assert_eq!(bench.status(), SetupStatus::Ready);
+    assert_eq!(bench.github.requests("/app-manifests/"), 0);
+    bench.assert_no_secret();
+    assert_eq!(
+        bench.view().app.unwrap().key_fingerprint.as_deref(),
+        Some("SHA256:+sin9SgRJfTh3r3E6535oEb8Q11WkZQ9w93wQJxVtPY=")
+    );
+    // One App for the account: a different one does not slip in.
+    let error = bench
+        .engine()
+        .add_key(REPOSITORY, Some(PROJECT), 78, &pem())
+        .unwrap_err();
+    assert!(error.contains("already uses another App"), "{error}");
 }
 
 /// AC-015, AC-016: uninstalled first, then the key, then the person's step.
 #[test]
-fn deleting_the_agent_clears_its_app_away_in_order() {
+fn removing_the_app_clears_it_away_in_order() {
     let bench = Bench::new();
     let record_id = bench.ready();
     {
@@ -530,21 +962,18 @@ fn deleting_the_agent_clears_its_app_away_in_order() {
         world.open_items = vec![12, 34];
         world.seen.clear();
     }
-    bench.delete_agent();
+    bench.remove();
 
     assert!(bench.github.world().installed.is_empty());
     assert!(bench.keys.saved.borrow().is_empty());
-    // An agent made again under the same ID does not get the old App.
+    // A new setup does not get the old App.
     assert_eq!(bench.status(), SetupStatus::NotCreated);
     let left = bench.view().leftovers.remove(0);
     assert_eq!(left.stage, RemovalStage::DeleteRegistration);
-    assert_eq!(
-        (left.label.as_str(), left.name.as_str()),
-        ("Sage", "Sage-gwt")
-    );
+    assert_eq!(left.name, "gwt-octo");
     assert_eq!(
         left.delete_url,
-        "https://github.com/settings/apps/sage-gwt/advanced"
+        "https://github.com/settings/apps/gwt-octo/advanced"
     );
     assert!(left.can_keep && !left.installation_may_remain && !left.unconfirmed);
     assert_eq!(
@@ -555,7 +984,7 @@ fn deleting_the_agent_clears_its_app_away_in_order() {
 
     // It stays listed until the person says so, and nothing asks GitHub again.
     let asked = bench.github.world().seen.len();
-    bench.delete_agent();
+    bench.engine().advance_due().unwrap();
     assert_eq!(bench.github.world().seen.len(), asked);
     assert_eq!(bench.view().leftovers.len(), 1);
     bench.engine().confirm_deleted(&record_id).unwrap();
@@ -570,7 +999,7 @@ fn a_failed_removal_keeps_the_key_and_continues() {
     let record_id = bench.ready();
     bench.github.world().installed = vec![5, 6];
     bench.github.world().fail = Some(("DELETE /app/installations/6", 500));
-    bench.delete_agent();
+    bench.remove();
     assert_eq!(bench.github.world().installed, [6]);
     assert_eq!(bench.keys.saved.borrow().len(), 1);
     let left = &bench.view().leftovers[0];
@@ -582,10 +1011,10 @@ fn a_failed_removal_keeps_the_key_and_continues() {
     assert!(bench.engine().confirm_deleted(&record_id).is_err());
 
     // Not before its time, then by itself.
-    bench.delete_agent();
+    bench.engine().advance_due().unwrap();
     assert_eq!(bench.github.world().installed, [6]);
     bench.now += 60;
-    bench.delete_agent();
+    bench.engine().advance_due().unwrap();
     assert!(bench.github.world().installed.is_empty());
     assert!(bench.keys.saved.borrow().is_empty());
     assert_eq!(
@@ -602,7 +1031,7 @@ fn a_registration_that_is_already_gone_leaves_nothing_behind() {
     let bench = Bench::new();
     bench.ready();
     bench.github.world().registered = false;
-    bench.delete_agent();
+    bench.remove();
     assert!(bench.keys.saved.borrow().is_empty());
     assert!(bench.ledger().apps.is_empty());
 }
@@ -612,7 +1041,7 @@ fn a_refused_key_says_that_an_installation_may_remain() {
     let bench = Bench::new();
     let record_id = bench.ready();
     bench.github.world().key_refused = true;
-    bench.delete_agent();
+    bench.remove();
     let left = &bench.view().leftovers[0];
     assert_eq!(left.stage, RemovalStage::Uninstall);
     assert!(left.installation_may_remain && !left.can_keep);
@@ -623,31 +1052,28 @@ fn a_refused_key_says_that_an_installation_may_remain() {
 }
 
 #[test]
-fn an_agent_deleted_during_the_setup_leaves_an_unconfirmed_app() {
+fn an_app_removed_during_the_setup_stays_unconfirmed() {
     let bench = Bench::new();
     let form = bench.form();
-    bench.delete_agent();
+    bench.remove();
     let left = &bench.view().leftovers[0];
     assert!(left.unconfirmed);
-    assert_eq!(left.name, "sage-gwt");
+    assert_eq!(left.name, "gwt-octo");
     assert_eq!(left.delete_url, "https://github.com/settings/apps");
     assert!(bench.engine().complete(&form.state, CODE).is_err());
     assert_eq!(bench.github.requests("/app-manifests/"), 0);
 }
 
-/// The PM's and gwt's own Apps belong to no agent.
+/// FR-041: the warning names the projects that go back to the person's login.
 #[test]
-fn deleting_agents_never_touches_the_shared_apps() {
+fn removing_the_app_gives_its_projects_back_to_the_login() {
     let bench = Bench::new();
-    for holder in [AppHolder::Pm, AppHolder::Gwtd] {
-        bench.engine().begin(&holder, "pm", REPOSITORY).unwrap();
-    }
-    bench.delete_agent();
-    assert!(bench.view().leftovers.is_empty());
-    assert_eq!(AppHolder::Gwtd.permissions().get("workflows"), None);
-    for holder in [AppHolder::Pm, AppHolder::Gwtd, sage()] {
-        assert!(!holder.permissions().contains_key("administration"));
-    }
+    bench.ready();
+    bench.engine().use_app(PROJECT, REPOSITORY).unwrap();
+    assert_eq!(bench.view().app.unwrap().used_by, [REPOSITORY]);
+    bench.remove();
+    assert!(!bench.uses_app());
+    assert!(bench.ledger().projects.is_empty());
 }
 
 /// AC-018: the pages work only in a browser on this computer.
@@ -662,6 +1088,7 @@ fn the_pages_answer_only_this_computer() {
     let html = |reply: web::Reply| match reply {
         web::Reply::Page { html, .. } => html,
         web::Reply::Redirect(url) => panic!("redirected to {url}"),
+        web::Reply::Answer { .. } => panic!("a page"),
     };
     let sent = html(web::new_app(local(), host, Some(&ticket)));
     assert!(sent.contains("action=\"https://github.com/settings/apps/new?state="));
@@ -691,12 +1118,84 @@ fn the_pages_answer_only_this_computer() {
     );
     assert_eq!(
         reply,
-        web::Reply::Redirect("https://github.com/apps/sage-gwt/installations/new".into())
+        web::Reply::Redirect("https://github.com/apps/gwt-octo/installations/new".into())
     );
     let cancelled = html(web::created(local(), host, None, None, |_| {
         panic!("asked gwtd")
     }));
     assert!(cancelled.contains("Start the setup again"));
+}
+
+/// FR-048: the key goes from the form to gwtd and into no page.
+#[test]
+fn the_key_page_takes_one_key_from_this_computer() {
+    let bench = Bench::new();
+    bench.github.world().registered = true;
+    let host = Some("127.0.0.1:8080");
+    let html = |reply: web::Reply| match reply {
+        web::Reply::Page { html, .. } => html,
+        web::Reply::Redirect(url) => panic!("redirected to {url}"),
+        web::Reply::Answer { .. } => panic!("a page"),
+    };
+    // A known App needs no number, only the file.
+    let known = web::KnownApp {
+        app_id: 77,
+        name: "gwt-octo".into(),
+        url: "https://github.com/settings/apps/gwt-octo/".into(),
+    };
+    let path = web::open_key(REPOSITORY, None, Some(known)).unwrap();
+    let ticket = path.split_once("?ticket=").unwrap().1;
+    let form = html(web::key_form(local(), host, Some(ticket)));
+    assert!(form.contains("href=\"https://github.com/settings/apps/gwt-octo/\""));
+    assert!(!form.contains("app_id"), "{form}");
+
+    let path = web::open_key(REPOSITORY, Some(PROJECT), None).unwrap();
+    let ticket = path.split_once("?ticket=").unwrap().1.to_string();
+    assert!(html(web::key_form(local(), host, Some(&ticket))).contains("name=\"key\""));
+    let elsewhere: SocketAddr = "192.0.2.4:50000".parse().unwrap();
+    assert!(!html(web::key_form(elsewhere, host, Some(&ticket))).contains("<form"));
+
+    let send = |peer, ticket: &str, app_id: &str, key: &str, asked: &mut usize| {
+        let body: String = [
+            ("ticket\"", ticket),
+            ("app_id\"", app_id),
+            (
+                "key\"; filename=\"a.pem\"\r\nContent-Type: application/octet-stream",
+                key,
+            ),
+        ]
+        .iter()
+        .map(|(name, value)| {
+            format!("--mark\r\nContent-Disposition: form-data; name=\"{name}\r\n\r\n{value}\r\n")
+        })
+        .chain(["--mark--\r\n".to_string()])
+        .collect();
+        let page = html(web::key_sent(
+            peer,
+            host,
+            Some("multipart/form-data; boundary=mark"),
+            body.as_bytes(),
+            |request| {
+                *asked += 1;
+                worker::run(&bench.engine(), request)
+            },
+        ));
+        assert!(!page.contains("PRIVATE KEY"));
+        page
+    };
+    let mut asked = 0;
+    assert!(send(elsewhere, &ticket, "77", &pem(), &mut asked).contains("computer it runs on"));
+    assert!(send(local(), "other", "77", &pem(), &mut asked).contains("no longer valid"));
+    assert!(send(local(), &ticket, "x", &pem(), &mut asked).contains("not right"));
+    assert!(send(local(), &ticket, "77", "hello", &mut asked).contains("not right"));
+    assert_eq!(asked, 0);
+    assert!(send(local(), &ticket, "78", &pem(), &mut asked).contains("was not added"));
+    let done = send(local(), &ticket, "77", &pem(), &mut asked);
+    assert!(done.contains("/apps/gwt-octo/installations/new"), "{done}");
+    assert_eq!(bench.keys.saved.borrow().len(), 1);
+    // The address works once.
+    assert!(send(local(), &ticket, "77", &pem(), &mut asked).contains("no longer valid"));
+    assert_eq!(asked, 2);
 }
 
 /// AC-018: an agent's own session cannot ask for a setup or a removal, and an
@@ -726,7 +1225,7 @@ fn an_unreadable_record_is_not_replaced() {
     let bench = Bench::new();
     std::fs::create_dir_all(bench.path.parent().unwrap()).unwrap();
     std::fs::write(&bench.path, "{\"schema_version\":9}").unwrap();
-    assert!(bench.engine().begin(&sage(), "Sage", REPOSITORY).is_err());
+    assert!(bench.engine().begin(REPOSITORY, Some(PROJECT)).is_err());
     assert_eq!(
         std::fs::read_to_string(&bench.path).unwrap(),
         "{\"schema_version\":9}"
@@ -739,10 +1238,10 @@ fn an_unreadable_record_is_not_replaced() {
 fn a_token_is_reused_and_a_refusal_stops_the_write() {
     const ISSUED: &str = "POST /app/installations/5/access_tokens";
     let mut bench = Bench::new();
-    let token = |bench: &Bench, use_| bench.engine().token(&sage(), REPOSITORY, use_);
+    let token = |bench: &Bench, use_| bench.engine().token(REPOSITORY, use_);
     assert!(token(&bench, TokenUse::Operate)
         .unwrap_err()
-        .contains("no GitHub App"));
+        .contains("not set up"));
 
     bench.ready();
     let before = bench.github.requests(ISSUED);
@@ -758,7 +1257,7 @@ fn a_token_is_reused_and_a_refusal_stops_the_write() {
     bench.github.world().fail = Some(("access_tokens", 503));
     let refusal = token(&bench, TokenUse::Operate).unwrap_err();
     assert!(
-        refusal.contains("as Sage") && refusal.contains("503"),
+        refusal.contains("gwt's App") && refusal.contains("503"),
         "{refusal}"
     );
     assert_eq!(bench.status(), SetupStatus::WriteStopped);
@@ -781,89 +1280,81 @@ fn a_token_is_reused_and_a_refusal_stops_the_write() {
 fn a_removed_app_leaves_no_token() {
     let bench = Bench::new();
     bench.ready();
-    bench
-        .engine()
-        .token(&sage(), REPOSITORY, TokenUse::Operate)
-        .unwrap();
-    bench.delete_agent();
+    bench.engine().token(REPOSITORY, TokenUse::Operate).unwrap();
+    bench.remove();
     let left: Vec<_> = bench.keys.saved.borrow().keys().cloned().collect();
     assert!(left.is_empty(), "{left:?} {:?}", bench.ledger().apps);
-    assert!(bench
-        .engine()
-        .token(&sage(), REPOSITORY, TokenUse::Operate)
-        .is_err());
+    assert!(bench.engine().token(REPOSITORY, TokenUse::Operate).is_err());
 }
 
-/// FR-006 to FR-008, FR-012: each use asks for no more than it needs.
+/// AC-003, FR-006 to FR-008, FR-012: each use asks for no more than it needs,
+/// and none may change the repository's rules or pass a review.
 #[test]
 fn a_token_carries_only_the_permissions_of_its_use() {
-    let operate = TokenUse::Operate.permissions(&sage());
+    let operate = TokenUse::Operate.permissions();
     assert_eq!(operate.get("issues"), Some(&"write"));
     assert_eq!(operate.get("discussions"), None);
     assert_eq!(
-        TokenUse::Operate
-            .permissions(&AppHolder::Gwtd)
-            .get("discussions"),
+        TokenUse::Service.permissions().get("discussions"),
         Some(&"write")
     );
     assert_eq!(
-        TokenUse::Push.permissions(&sage()),
+        TokenUse::Push.permissions(),
         BTreeMap::from([
             ("contents", "write"),
             ("metadata", "read"),
             ("workflows", "write")
         ])
     );
-    assert_eq!(
-        TokenUse::Discuss.permissions(&sage()),
-        BTreeMap::from([("discussions", "write"), ("metadata", "read")])
-    );
     assert!(TokenUse::Read
-        .permissions(&sage())
+        .permissions()
         .values()
         .all(|level| *level == "read"));
+    assert!(!app_permissions().contains_key("administration"));
+    assert_eq!(app_permissions()["checks"], "read");
 }
 
 /// AC-009, FR-015, FR-029, FR-031: a project is switched only when GitHub
-/// confirms everyone, and goes back at once.
+/// confirms the App, and goes back at once.
 #[test]
-fn a_project_is_switched_only_when_everyone_is_ready() {
+fn a_project_is_switched_only_when_the_app_is_ready() {
     let mut bench = Bench::new();
-    bench.ready();
-    let everyone = [
-        (sage(), "Sage".to_string()),
-        (AppHolder::Gwtd, "gwtd".to_string()),
-    ];
-    let separate = |bench: &Bench| bench.engine().separate(PROJECT, REPOSITORY, &everyone);
-    let refusal = separate(&bench).unwrap_err();
-    assert!(refusal.ends_with(": gwtd."), "{refusal}");
-    assert!(!bench.view().separate);
-
-    let NextStep::Register(form) = bench
-        .engine()
-        .begin(&AppHolder::Gwtd, "gwtd", REPOSITORY)
-        .unwrap()
-    else {
-        panic!("gwtd has no App yet");
-    };
-    bench.engine().complete(&form.state, CODE).unwrap();
+    let use_app = |bench: &Bench| bench.engine().use_app(PROJECT, REPOSITORY);
+    assert!(use_app(&bench).unwrap_err().contains("no GitHub App"));
+    let record_id = bench.ready();
+    assert!(!bench.uses_app(), "the App alone changes nothing");
     bench.github.world().signed_commits = true;
-    assert!(separate(&bench).unwrap_err().contains("signed commits"));
+    assert!(use_app(&bench).unwrap_err().contains("signed commits"));
+    assert!(!bench.uses_app());
     bench.github.world().signed_commits = false;
-    separate(&bench).unwrap();
-    assert!(bench.view().separate);
+    use_app(&bench).unwrap();
+    assert!(bench.uses_app());
 
     // GitHub's word counts, not the last record.
-    bench.engine().rejoin(PROJECT).unwrap();
-    assert!(!bench.view().separate);
+    bench.engine().use_login(PROJECT).unwrap();
+    assert!(!bench.uses_app());
     bench.github.world().installed.clear();
-    assert!(separate(&bench).unwrap_err().contains("Sage, gwtd"));
+    assert!(use_app(&bench).unwrap_err().contains("not ready"));
+
+    // The project the setup was started from switches by itself, once.
+    bench.github.world().installed = vec![5];
+    bench.engine().check(&record_id, None).unwrap();
+    bench.github.world().signed_commits = true;
+    let start = |bench: &Bench| bench.engine().start_projects(&record_id);
+    assert!(start(&bench).unwrap_err().contains("signed commits"));
+    bench.github.world().signed_commits = false;
+    start(&bench).unwrap();
+    assert!(!bench.uses_app(), "it was said once and is not retried");
+    assert_eq!(bench.begin(), NextStep::Ready);
+    start(&bench).unwrap();
+    assert!(bench.uses_app());
+    bench.engine().use_login(PROJECT).unwrap();
 
     // Going back needs neither GitHub nor a key.
     bench.github.world().installed = vec![5];
-    separate(&bench).unwrap();
+    use_app(&bench).unwrap();
     bench.keys.broken = true;
     bench.github.world().key_refused = true;
-    bench.engine().rejoin(PROJECT).unwrap();
-    assert!(!bench.view().separate);
+    bench.engine().use_login(PROJECT).unwrap();
+    assert!(!bench.uses_app());
 }

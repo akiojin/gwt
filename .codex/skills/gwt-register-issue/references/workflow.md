@@ -121,8 +121,8 @@ Registration records verifiable criteria. The local launch queue controls unatte
     created from a merged spec file, not to the spec file itself.
   - When readiness fails, the `not_ready` exclusion reason names the missing
     element (no recognized heading, or a heading with no checklist items).
-    Fix it with `issue.edit` / `issue.spec.edit`. Check `issue.monitor.status`
-    after the next enabled scan. Use `issue.monitor.requeue` only for an
+    Fix it with `issue.edit` / `issue.spec.edit`. Check `scheduler.status`
+    after the next enabled scan. Use `scheduler.requeue` only for an
     actual hold. A new Issue without a hold returns `not_held`.
 - Leave the Issue unqueued on registration. The PM decides who takes it and in
   what order and adds it to the host's launch queue; a person can also add it in
