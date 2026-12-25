@@ -61,6 +61,9 @@ test("a session says what it used and what keeps its work open", () => {
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
     ["Still open", "User answer"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
+  const standIn = by => Object.fromEntries(taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: by } } })).sessions[0].facts).Model;
+  assert.equal(standIn({ model: "sol", substituted_for: "astra" }), "sol (instead of astra)");
+  assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
 });
 
 test("another project's agents and activity are left out", () => {

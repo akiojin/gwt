@@ -247,10 +247,6 @@
   .work-results td:nth-child(2) { grid-column: 1 / -1; }
   .work-results td[data-label]::before { display: block; color: var(--color-text-muted); font-size: var(--type-xs); content: attr(data-label); }
 }
-@media (max-width: 600px) {
-  .monitor-fact:has(button) { align-items: center; }
-  .roster-description > .monitor-link { display: block; }
-}
 @media (max-width: 480px) {
   .agents-surface { padding: var(--space-3); }
 }
