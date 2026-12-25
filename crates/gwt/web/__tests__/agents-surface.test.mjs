@@ -449,7 +449,7 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(original.textContent, "Activity unavailable");
   f.surface.sync();
   const retained = notice() === original;
-  f.surface.dispose(); assert.equal(f.frames.size, 0);
+  f.surface.dispose(); assert.equal(f.frames.size, 0); assert.equal(f.surface.element.childElementCount, 0);
   assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
