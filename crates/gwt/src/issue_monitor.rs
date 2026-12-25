@@ -406,6 +406,14 @@ pub enum IssueMonitorEffectPayload {
         merge_sha: Option<String>,
         action: MergedIssueSettlementAction,
     },
+    /// FR-174: a saved entry this version cannot read, kept exactly as it was
+    /// written. It is never executed: the driver sets it aside and stops the
+    /// Issue it names.
+    Unreadable {
+        issue_number: u64,
+        saved: serde_json::Value,
+        error: String,
+    },
 }
 
 /// Issue #3917: what a merged-Issue settlement does on GitHub.
@@ -570,6 +578,68 @@ impl PendingIssueMonitorEffect {
             attempt: self.attempt,
         }
     }
+}
+
+/// FR-174: read the journal entry by entry, so that one this version cannot
+/// read stops only the Issue it names. An entry that names no Issue still
+/// fails the whole load: nobody could tell what it may have changed.
+fn deserialize_pending_effects<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<PendingIssueMonitorEffect>, D::Error> {
+    Vec::<serde_json::Value>::deserialize(deserializer)?
+        .into_iter()
+        .map(
+            |saved| match serde_json::from_value::<PendingIssueMonitorEffect>(saved.clone()) {
+                Ok(effect) => Ok(effect),
+                Err(error) => {
+                    let Some(issue_number) = saved["payload"]["issue_number"].as_u64() else {
+                        return Err(serde::de::Error::custom(error));
+                    };
+                    let effect_id = saved["effect_id"]
+                        .as_str()
+                        .map_or_else(|| format!("unreadable:{issue_number}"), str::to_string);
+                    Ok(PendingIssueMonitorEffect {
+                        effect_id,
+                        authority_epoch: saved["authority_epoch"].as_u64().unwrap_or(0),
+                        attempt: 0,
+                        state: IssueMonitorEffectState::Prepared,
+                        payload: IssueMonitorEffectPayload::Unreadable {
+                            issue_number,
+                            saved,
+                            error: error.to_string(),
+                        },
+                    })
+                }
+            },
+        )
+        .collect()
+}
+
+/// The other half of [`deserialize_pending_effects`]: an unreadable entry goes
+/// back as it was, whoever saves the file before the driver sets it aside.
+fn serialize_pending_effects<S: serde::Serializer>(
+    effects: &[PendingIssueMonitorEffect],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Entry<'a> {
+        Saved(&'a serde_json::Value),
+        Effect(&'a PendingIssueMonitorEffect),
+    }
+    serializer.collect_seq(effects.iter().map(|effect| match &effect.payload {
+        IssueMonitorEffectPayload::Unreadable { saved, .. } => Entry::Saved(saved),
+        _ => Entry::Effect(effect),
+    }))
+}
+
+/// FR-174: a journal entry that was set aside, as it was saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueMonitorSetAsideEffect {
+    pub issue_number: u64,
+    pub set_aside_at: String,
+    pub error: String,
+    pub saved: serde_json::Value,
 }
 
 fn effect_matches_key(
@@ -747,7 +817,8 @@ fn revoke_uncommitted_effects_for_closed_issue(
             | IssueMonitorEffectPayload::RenewClaim { .. }
             | IssueMonitorEffectPayload::DisarmAutoMerge { .. }
             | IssueMonitorEffectPayload::SettleMergedIssue { .. }
-            | IssueMonitorEffectPayload::RerunFailedCi { .. } => {}
+            | IssueMonitorEffectPayload::RerunFailedCi { .. }
+            | IssueMonitorEffectPayload::Unreadable { .. } => {}
         }
     }
 }
@@ -909,7 +980,8 @@ fn advance_effect_authority(
             | IssueMonitorEffectPayload::RenewClaim { .. }
             | IssueMonitorEffectPayload::DisarmAutoMerge { .. }
             | IssueMonitorEffectPayload::SettleMergedIssue { .. }
-            | IssueMonitorEffectPayload::RerunFailedCi { .. } => continue,
+            | IssueMonitorEffectPayload::RerunFailedCi { .. }
+            | IssueMonitorEffectPayload::Unreadable { .. } => continue,
         };
         if !already_compensated {
             next_effects.push(PendingIssueMonitorEffect::prepared(
@@ -1380,8 +1452,17 @@ pub struct IssueMonitorPrefs {
     pub stop_deadline_ms: Option<i64>,
     /// Durable side-effect journal. Empty is omitted to preserve the compact
     /// shape of existing prefs files.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_pending_effects",
+        serialize_with = "serialize_pending_effects"
+    )]
     pub pending_effects: Vec<PendingIssueMonitorEffect>,
+    /// FR-174: entries of the journal no version here could read. A record
+    /// only; nothing executes or retries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside_effects: Vec<IssueMonitorSetAsideEffect>,
     /// One-shot CI submission reservations, never cleared by a new generation.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub consumed_ci_reruns: BTreeSet<String>,
@@ -1567,6 +1648,7 @@ impl Default for IssueMonitorPrefs {
             stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
+            set_aside_effects: Vec::new(),
             consumed_ci_reruns: BTreeSet::new(),
             last_control_receipt: None,
             autonomous_handoffs: Vec::new(),
@@ -6195,6 +6277,8 @@ pub struct IssueMonitorState {
     #[serde(default)]
     pending_effects: Vec<PendingIssueMonitorEffect>,
     #[serde(default)]
+    set_aside_effects: Vec<IssueMonitorSetAsideEffect>,
+    #[serde(default)]
     consumed_ci_reruns: BTreeSet<String>,
     #[serde(default)]
     last_control_receipt: Option<IssueMonitorControlReceipt>,
@@ -6853,6 +6937,21 @@ pub struct AutonomousIssueRecord {
     /// review binds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
+    /// FR-173: the review or delivery that turning unattended work off halted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_halt: Option<AutonomousSwitchHalt>,
+}
+
+/// FR-173: a review or delivery halted by the switch, not by its own outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutonomousSwitchHalt {
+    /// RFC3339 of the halt still in force. `None` once the review restarted or
+    /// someone else decided how the Issue goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted_at: Option<String>,
+    /// Reviews restarted after such a halt, without a merge since.
+    #[serde(default, skip_serializing_if = "attempt_count_is_zero")]
+    pub review_restarts: u32,
 }
 
 /// Issue #8526: an attempt that failed because of the work itself, not of the
@@ -7490,6 +7589,11 @@ pub(crate) const MEMORY_SUSPEND_REASON: &str =
 /// Resumes the PM may give an Issue that keeps spending its attempts.
 const PM_RESUME_LIMIT: u32 = 2;
 
+/// FR-173: how often turning unattended work on again restarts one Issue's
+/// review without a merge since. Each restart pays for a whole review, so an
+/// Issue that never gets through between two stops is left to a person.
+const SWITCH_REVIEW_RESTART_LIMIT: u32 = 3;
+
 /// SPEC #3200 T-042 / Issue #3944 AC-2: the routing outcome of dispatching an
 /// autonomous failure or stall. Neither outcome parks the Issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7691,6 +7795,7 @@ impl AutonomousIssueRecord {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         }
     }
@@ -8727,6 +8832,18 @@ pub(crate) fn establish_issue_monitor_authority_fence_with_lease(
     }
     with_issue_monitor_prefs_lock(prefs_path, |registry| {
         let mut prefs = load_issue_monitor_prefs_for_registry(prefs_path, registry)?;
+        // FR-174: before anything here can act on the journal.
+        if prefs
+            .pending_effects
+            .iter()
+            .any(|effect| matches!(effect.payload, IssueMonitorEffectPayload::Unreadable { .. }))
+        {
+            let mut state = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+            state.set_aside_unreadable_effects(
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            );
+            prefs = save_issue_monitor_prefs_unlocked(prefs_path, &state.prefs(), registry, true)?;
+        }
         // The caller holds the exclusive lifetime lease, so the previous
         // GUI/daemon driver has handed over authority. Its recent heartbeat
         // cannot establish concurrent scanning by this new owner.
@@ -9771,6 +9888,7 @@ impl IssueMonitorState {
             stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
+            set_aside_effects: Vec::new(),
             consumed_ci_reruns: BTreeSet::new(),
             last_control_receipt: None,
             autonomous_tuning: AutonomousTuning::default(),
@@ -9967,6 +10085,7 @@ impl IssueMonitorState {
         state.stop_deadline_ms = prefs.stop_deadline_ms;
         state.effect_authority_epoch = prefs.effect_authority_epoch;
         state.pending_effects = prefs.pending_effects;
+        state.set_aside_effects = prefs.set_aside_effects;
         state.consumed_ci_reruns = prefs.consumed_ci_reruns;
         state.last_control_receipt = prefs.last_control_receipt;
         state.autonomous_tuning = prefs.autonomous_tuning;
@@ -10147,6 +10266,7 @@ impl IssueMonitorState {
             stop_deadline_ms: self.stop_deadline_ms,
             effect_authority_epoch: self.effect_authority_epoch,
             pending_effects: self.pending_effects.clone(),
+            set_aside_effects: self.set_aside_effects.clone(),
             consumed_ci_reruns: self.consumed_ci_reruns.clone(),
             last_control_receipt: self.last_control_receipt.clone(),
             autonomous_tuning: self.autonomous_tuning.clone(),
@@ -10610,7 +10730,8 @@ impl IssueMonitorState {
                         }
                         IssueMonitorEffectPayload::ReleaseClaim { .. }
                         | IssueMonitorEffectPayload::RemoveQueueLabel { .. }
-                        | IssueMonitorEffectPayload::DisarmAutoMerge { .. } => None,
+                        | IssueMonitorEffectPayload::DisarmAutoMerge { .. }
+                        | IssueMonitorEffectPayload::Unreadable { .. } => None,
                     }),
             )
             .chain(
@@ -12135,6 +12256,9 @@ impl IssueMonitorState {
         let record = self.autonomous_record_mut(issue_number);
         record.needs_human_kind = Some(kind);
         record.steering = None;
+        if let Some(halt) = record.switch_halt.as_mut() {
+            halt.halted_at = None;
+        }
         self.failed_issues.insert(issue_number, reason.clone());
         self.released_failures.remove(&issue_number);
         if !intentional_stop {
@@ -13788,6 +13912,7 @@ impl IssueMonitorState {
         self.stop_deadline_ms = disk.stop_deadline_ms;
         self.effect_authority_epoch = disk.effect_authority_epoch;
         self.pending_effects = disk.pending_effects.clone();
+        self.set_aside_effects.clone_from(&disk.set_aside_effects);
         self.consumed_ci_reruns
             .extend(disk.consumed_ci_reruns.iter().cloned());
         // Claim mutations commit after rebase. An observer must retain the
@@ -19327,6 +19452,9 @@ impl IssueMonitorState {
     }
 
     pub fn effect_attempt_is_ready(&self, effect: &PendingIssueMonitorEffect, now: &str) -> bool {
+        if matches!(effect.payload, IssueMonitorEffectPayload::Unreadable { .. }) {
+            return false;
+        }
         // A hold that began after the claim was planned ends by itself, so it
         // is judged at this attempt and not at the time in the claim.
         if self.claim_effect_is_blocked_by_admission(&effect.payload, Some(now)) {
@@ -20297,12 +20425,18 @@ impl IssueMonitorState {
                     .filter(|record| {
                         // Eligibility marks even the unclaimed spare Implementing.
                         // Keep it in the head until a launch or runtime binds it.
-                        Self::is_in_flight_phase(record.phase)
+                        (Self::is_in_flight_phase(record.phase)
                             && (record.phase != AutonomousPhase::Implementing
                                 || record.active_launch_id.is_some()
                                 || record.pending_cancelled_claim_phase().is_some()
                                 || self.active_launches.contains(&record.issue_number)
-                                || self.has_observed_monitor_runtime(record.issue_number))
+                                || self.has_observed_monitor_runtime(record.issue_number)))
+                            // FR-173: a halted review restarts once its PR was
+                            // read again, so it has to be read.
+                            || record
+                                .switch_halt
+                                .as_ref()
+                                .is_some_and(|halt| halt.halted_at.is_some())
                     })
                     .map(|record| record.issue_number),
             )
@@ -24193,8 +24327,10 @@ impl IssueMonitorState {
 
     /// Record the outcome of a kill-switch auto-merge disarm attempt.
     ///
-    /// - **Success**: the review or delivery is halted for good — escalate to `NeedsHuman`
-    ///   (visible, never silently resumed) and emit a warn notice.
+    /// - **Success**: the review or delivery is halted — escalate to `NeedsHuman`
+    ///   and emit a warn notice. The verdict it had is spent: once the switch is on
+    ///   again, [`restart_switch_halted_reviews`](Self::restart_switch_halted_reviews)
+    ///   has the PR reviewed anew, never merged on the old one.
     /// - **Failure**: emit an error notice but keep the current phase
     ///   so [`kill_switch_disarm_targets`](Self::kill_switch_disarm_targets)
     ///   returns it again and the next scan retries the disarm (codex #3219: a
@@ -24211,7 +24347,26 @@ impl IssueMonitorState {
         if self.issue_is_closed(issue_number) {
             return;
         }
+        let halted = self.autonomous_record(issue_number).is_some_and(|record| {
+            record.pr_number == Some(pr_number)
+                && matches!(
+                    record.phase,
+                    AutonomousPhase::Reviewing | AutonomousPhase::Delivering
+                )
+        });
         if disarmed && self.config.enabled && self.autonomous_mode {
+            // The switch came back on before its own disarm finished. The
+            // delivery it interrupted has no auto-merge left to wait for.
+            if halted
+                && self
+                    .autonomous_record(issue_number)
+                    .is_some_and(|record| record.phase == AutonomousPhase::Delivering)
+            {
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+                self.halt_review_for_switch(issue_number, pr_number, &now);
+                self.restart_switch_halted_review(issue_number, &now);
+                return;
+            }
             // Issue #4726: with the mode ON this disarm compensated a
             // remediation (merge-watch exit, moved HEAD) that already
             // requeued the Issue. Parking it here would strand that retry.
@@ -24223,11 +24378,16 @@ impl IssueMonitorState {
             return;
         }
         if disarmed {
-            self.escalate_to_needs_human(
-                issue_number,
-                NeedsHumanKind::UserChoiceRequired,
-                "autonomous mode disabled — delivery halted; auto-merge disarmed",
-            );
+            if halted {
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+                self.halt_review_for_switch(issue_number, pr_number, &now);
+            } else {
+                self.escalate_to_needs_human(
+                    issue_number,
+                    NeedsHumanKind::UserChoiceRequired,
+                    "autonomous mode disabled — delivery halted; auto-merge disarmed",
+                );
+            }
             self.push_unconditional_notice(
                 "warn",
                 issue_number,
@@ -24244,6 +24404,194 @@ impl IssueMonitorState {
                 ),
             );
         }
+    }
+
+    /// FR-174: move every journal entry this version cannot read out of the
+    /// journal, keep it as a record, and stop only the Issue it names.
+    ///
+    /// Nobody can tell whether the operation reached GitHub, so a person or the
+    /// PM decides how the Issue goes on. The caller holds the prefs lock, so an
+    /// entry is set aside, and its Issue parked, exactly once.
+    pub fn set_aside_unreadable_effects(&mut self, now: &str) -> Vec<u64> {
+        let (unreadable, readable) = std::mem::take(&mut self.pending_effects)
+            .into_iter()
+            .partition::<Vec<_>, _>(|effect| {
+                matches!(effect.payload, IssueMonitorEffectPayload::Unreadable { .. })
+            });
+        self.pending_effects = readable;
+        let mut stopped = Vec::new();
+        for effect in unreadable {
+            let IssueMonitorEffectPayload::Unreadable {
+                issue_number,
+                saved,
+                error,
+            } = effect.payload
+            else {
+                continue;
+            };
+            let kind = saved["payload"]["kind"].as_str().unwrap_or("unknown");
+            // An auto-merge that may have been armed must not outlive the stop.
+            if kind == "arm_auto_merge" {
+                if let Some(pr_number) = saved["payload"]["pr_number"].as_u64() {
+                    ensure_auto_merge_disarm_effect(
+                        &mut self.pending_effects,
+                        self.effect_authority_epoch,
+                        &effect.effect_id,
+                        issue_number,
+                        pr_number,
+                    );
+                }
+            }
+            tracing::warn!(issue = issue_number, kind, %error, "Issues set an unreadable saved operation aside");
+            if !self.merged_issues.contains(&issue_number) {
+                self.escalate_to_needs_human(
+                    issue_number,
+                    NeedsHumanKind::UserChoiceRequired,
+                    format!(
+                        "a saved Issues operation for this Issue cannot be read ({kind}); \
+                         it was kept aside and nothing was run. Check the Issue and its PR on \
+                         GitHub, then requeue the Issue"
+                    ),
+                );
+                self.push_unconditional_notice(
+                    "error",
+                    issue_number,
+                    format!(
+                        "Issue #{issue_number}: a saved operation cannot be read, so only this \
+                         Issue is stopped"
+                    ),
+                );
+            }
+            self.set_aside_effects.push(IssueMonitorSetAsideEffect {
+                issue_number,
+                set_aside_at: now.to_string(),
+                error,
+                saved,
+            });
+            stopped.push(issue_number);
+        }
+        stopped
+    }
+
+    /// FR-173: park a review or delivery the switch interrupted, and drop the
+    /// verdict it had so nothing can be merged on it later.
+    fn halt_review_for_switch(&mut self, issue_number: u64, pr_number: u64, now: &str) {
+        let restarts = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.switch_halt.as_ref())
+            .map_or(0, |halt| halt.review_restarts);
+        let restartable = self.autonomous_record(issue_number).is_some_and(|record| {
+            record.reviewed_sha.is_some() && record.unresolved_merged_review().is_none()
+        });
+        let reason = if !restartable {
+            "autonomous mode disabled — delivery halted; auto-merge disarmed".to_string()
+        } else if restarts >= SWITCH_REVIEW_RESTART_LIMIT {
+            format!(
+                "autonomous mode disabled — delivery halted; auto-merge disarmed. \
+                 The review of PR #{pr_number} already restarted {restarts} times after such a stop, \
+                 so a person must requeue the Issue"
+            )
+        } else {
+            format!(
+                "autonomous mode disabled — delivery halted; auto-merge disarmed. \
+                 The review of PR #{pr_number} starts over when Issues is turned on again"
+            )
+        };
+        self.escalate_to_needs_human(issue_number, NeedsHumanKind::UserChoiceRequired, reason);
+        let record = self.autonomous_record_mut(issue_number);
+        if restartable {
+            record.review_passed = None;
+        }
+        record.switch_halt = Some(AutonomousSwitchHalt {
+            halted_at: (restartable && restarts < SWITCH_REVIEW_RESTART_LIMIT)
+                .then(|| now.to_string()),
+            review_restarts: restarts,
+        });
+    }
+
+    /// FR-173: with unattended work on again, send every PR whose review or
+    /// delivery the switch halted back to the start of its review.
+    ///
+    /// Only a PR seen open after the halt restarts: one that was merged or
+    /// closed meanwhile was decided by someone, and stays as it is. So does an
+    /// Issue someone removed from the queue or already took over.
+    pub fn restart_switch_halted_reviews(&mut self, now: &str) -> Vec<u64> {
+        if !self.config.enabled || !self.autonomous_mode {
+            return Vec::new();
+        }
+        let excluded = self
+            .terminal_queue_exclusions
+            .get(&crate::process::current_hostname());
+        let restartable = self
+            .autonomous_records
+            .values()
+            .filter(|record| record.phase == AutonomousPhase::NeedsHuman)
+            .filter(|record| {
+                let number = record.issue_number;
+                let halted_at = record
+                    .switch_halt
+                    .as_ref()
+                    .and_then(|halt| parse_rfc3339_utc(halt.halted_at.as_deref()?));
+                let observation = self.open_pr_observations.get(&number);
+                let open_since_halt = observation.is_some_and(|observation| {
+                    halted_at.is_some_and(|halted_at| {
+                        parse_rfc3339_utc(&observation.observed_at)
+                            .is_some_and(|observed_at| observed_at > halted_at)
+                    }) && observation
+                        .hold
+                        .as_ref()
+                        .is_some_and(|hold| record.pr_number == Some(hold.pr_number))
+                });
+                open_since_halt
+                    && !self.issue_is_closed(number)
+                    && self.open_autonomous_handoff(number).is_none()
+                    && !excluded.is_some_and(|excluded| excluded.contains(&number))
+            })
+            .map(|record| record.issue_number)
+            .collect::<Vec<_>>();
+        for issue_number in &restartable {
+            self.restart_switch_halted_review(*issue_number, now);
+        }
+        restartable
+    }
+
+    /// Queue the halted PR's review again. No verdict is carried over, and no
+    /// attempt is spent: the work did not fail.
+    fn restart_switch_halted_review(&mut self, issue_number: u64, now: &str) {
+        let record = self.autonomous_record_mut(issue_number);
+        let Some(halt) = record
+            .switch_halt
+            .as_mut()
+            .filter(|halt| halt.halted_at.is_some())
+        else {
+            return;
+        };
+        halt.halted_at = None;
+        halt.review_restarts = halt.review_restarts.saturating_add(1);
+        let restarts = halt.review_restarts;
+        record.phase = AutonomousPhase::Idle;
+        record.needs_human_kind = None;
+        record.review_passed = None;
+        record.last_failure_message = None;
+        record.gate_hold = None;
+        let pr = record
+            .pr_number
+            .map_or_else(|| "the PR".to_string(), |pr| format!("PR #{pr}"));
+        self.terminal_queue_push(&[issue_number], "monitor", now);
+        self.fence_relaunch_preserving_attempts(
+            issue_number,
+            "Issues was turned on again; the halted review starts over",
+            now,
+            false,
+        );
+        self.push_autonomous_notice(
+            "info",
+            issue_number,
+            format!(
+                "Issue #{issue_number}: Issues is on again, so the review of {pr} starts over \
+                 ({restarts}/{SWITCH_REVIEW_RESTART_LIMIT})"
+            ),
+        );
     }
 
     /// Apply a confirmed durable claim effect and enqueue the corresponding GUI
@@ -28241,6 +28589,24 @@ impl IssueMonitorState {
             self.launch_bindings
                 .retain(|_, owner| *owner != issue_number);
         }
+        // A review needs no launch claim, so a retry can be under review while
+        // its fence still stands. Replaying the fence ends the abandoned launch,
+        // not the review that followed it.
+        let current_review = (!revoke_claims
+            && retry_record.is_some()
+            && self
+                .autonomous_record(issue_number)
+                .is_some_and(|record| record.phase == AutonomousPhase::Reviewing))
+        .then(|| {
+            (
+                self.review_windows.get(&issue_number).cloned(),
+                self.pending_review_dispatches
+                    .iter()
+                    .filter(|dispatch| dispatch.issue_number == issue_number)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        });
         self.clear_active_tracking(issue_number);
         if revoke_claims {
             revoke_uncommitted_claims_for_issue(
@@ -28279,11 +28645,18 @@ impl IssueMonitorState {
             record.needs_human_kind = None;
             record.steering = None;
             record.review_dispatch_hold = None;
+            // Someone decided how this Issue goes on, so its count starts over.
+            record.switch_halt = None;
             // An explicit requeue is the decision to retry, so the Issue
             // returns to its member unless the PM assigns another.
             record.work_failure = None;
         }
         self.review_windows.remove(&issue_number);
+        if let Some((window, dispatches)) = current_review {
+            self.review_windows
+                .extend(window.map(|window| (issue_number, window)));
+            self.pending_review_dispatches.extend(dispatches);
+        }
         // Releasing an old launch does not waive the current candidate gate,
         // including when this fence is replayed after a prefs rebase.
         let exclusion = self
@@ -35091,6 +35464,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         let disk = IssueMonitorPrefs {
@@ -35226,6 +35600,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         save_issue_monitor_prefs(
@@ -35307,6 +35682,7 @@ mod tests {
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..IssueMonitorPrefs::default()
@@ -35388,6 +35764,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         let older_disk = IssueMonitorPrefs {
@@ -35458,6 +35835,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         let mut stale = test_monitor_with_prefs(
@@ -51854,6 +52232,141 @@ mod tests {
         ));
     }
 
+    /// A saved journal holding one operation nobody here can read, between two
+    /// ordinary ones for other Issues.
+    fn journal_with_unreadable_effect(payload: serde_json::Value) -> serde_json::Value {
+        let mut prefs = serde_json::to_value(IssueMonitorPrefs {
+            effect_authority_epoch: 7,
+            autonomous_mode: true,
+            pending_effects: [41, 43]
+                .map(|issue_number| {
+                    PendingIssueMonitorEffect::prepared(
+                        format!("queue-label:{issue_number}"),
+                        7,
+                        IssueMonitorEffectPayload::RemoveQueueLabel { issue_number },
+                    )
+                })
+                .into(),
+            ..IssueMonitorPrefs::default()
+        })
+        .unwrap();
+        prefs["pending_effects"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({
+                "effect_id": "arm:42:99:abc:7",
+                "authority_epoch": 7,
+                "attempt": 1,
+                "state": "attempting",
+                "written_by": "another version",
+                "payload": payload,
+            }),
+        );
+        prefs
+    }
+
+    /// FR-174: one saved operation this version cannot read used to
+    /// block the whole monitor. It stops only the Issue it names.
+    #[test]
+    fn an_unreadable_saved_operation_stops_only_the_issue_it_names() {
+        for payload in [
+            serde_json::json!({"kind": "arm_auto_merge", "issue_number": 42, "pr_number": 99}),
+            serde_json::json!({"kind": "from_a_newer_version", "issue_number": 42}),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let prefs_path = temp.path().join("issue-monitor.json");
+            let journal = journal_with_unreadable_effect(payload);
+            let saved = journal["pending_effects"][1].clone();
+            fs::write(&prefs_path, journal.to_string()).unwrap();
+
+            // Whoever saves first keeps the entry exactly as it was.
+            mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+                prefs.priority_order = vec![41, 42, 43];
+            })
+            .expect("one unreadable operation does not lose the settings");
+            let on_disk: serde_json::Value =
+                serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
+            assert_eq!(on_disk["pending_effects"], journal["pending_effects"]);
+
+            // The daemon starts, and sets the entry aside.
+            let (prefs, _lease) = establish_issue_monitor_authority_fence(
+                &prefs_path,
+                &IssueMonitorAuthorityFence::current_process(),
+                |_| true,
+            )
+            .expect("the other Issues keep running");
+            assert_eq!(prefs.set_aside_effects.len(), 1);
+            assert_eq!(prefs.set_aside_effects[0].issue_number, 42);
+            assert_eq!(prefs.set_aside_effects[0].saved, saved);
+            assert_eq!(prefs.priority_order, vec![41, 42, 43]);
+            assert!(prefs.autonomous_mode);
+
+            let mut monitor =
+                IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
+            let record = monitor.autonomous_record(42).expect("the Issue is parked");
+            assert_eq!(record.phase, AutonomousPhase::NeedsHuman);
+            assert!(monitor.autonomous_record(41).is_none());
+            for issue_number in [41, 43] {
+                assert!(monitor.pending_effects().iter().any(|effect| matches!(
+                    effect.payload,
+                    IssueMonitorEffectPayload::RemoveQueueLabel { issue_number: pending }
+                        if pending == issue_number
+                )));
+            }
+            // An auto-merge that may be armed on GitHub does not stay armed.
+            assert_eq!(
+                monitor.pending_effects().iter().any(|effect| matches!(
+                    effect.payload,
+                    IssueMonitorEffectPayload::DisarmAutoMerge {
+                        issue_number: 42,
+                        pr_number: 99,
+                        ..
+                    }
+                )),
+                saved["payload"]["kind"] == "arm_auto_merge"
+            );
+
+            // The record stays, and a requeue is not taken back by it.
+            assert!(matches!(
+                monitor.requeue_failed_issue(42, "checked the PR", "2026-12-25T00:00:00Z"),
+                IssueMonitorRequeueOutcome::Requeued { .. }
+            ));
+            save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+            let reloaded = load_issue_monitor_prefs(&prefs_path).unwrap();
+            monitor.rebase_daemon_driver_prefs(&reloaded);
+            assert!(monitor
+                .set_aside_unreadable_effects("2026-12-25T00:00:01Z")
+                .is_empty());
+            assert_ne!(
+                monitor.autonomous_record(42).map(|record| record.phase),
+                Some(AutonomousPhase::NeedsHuman)
+            );
+            assert_eq!(monitor.prefs().set_aside_effects, prefs.set_aside_effects);
+        }
+    }
+
+    /// FR-174: with no readable Issue number nobody knows what to stop, so
+    /// nothing runs and the file is left as it is.
+    #[test]
+    fn an_unreadable_saved_operation_that_names_no_issue_stops_everything() {
+        for payload in [
+            serde_json::json!({"kind": "arm_auto_merge", "pr_number": 99}),
+            serde_json::json!({"kind": "arm_auto_merge", "issue_number": "42"}),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let prefs_path = temp.path().join("issue-monitor.json");
+            let journal = journal_with_unreadable_effect(payload).to_string();
+            fs::write(&prefs_path, &journal).unwrap();
+            assert!(load_issue_monitor_prefs(&prefs_path).is_err());
+            assert!(establish_issue_monitor_authority_fence(
+                &prefs_path,
+                &IssueMonitorAuthorityFence::current_process(),
+                |_| true,
+            )
+            .is_err());
+            assert_eq!(fs::read_to_string(&prefs_path).unwrap(), journal);
+        }
+    }
+
     #[test]
     fn current_authority_fence_recovers_under_a_reused_live_pid_when_lifetime_lock_is_free() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -57984,6 +58497,195 @@ mod tests {
         assert!(notices
             .iter()
             .any(|n| n.level == "warn" && n.message.contains("disarmed")));
+    }
+
+    /// FR-173: a halted review as a scan sees it once the PR was read again.
+    fn halted_review(delivering: bool) -> IssueMonitorState {
+        let mut monitor = autonomous_state();
+        monitor.terminal_queue_push(&[7], "pm", "2026-07-02T00:00:00Z");
+        scan_queued_candidates(&mut monitor, &[issue(7)], "2026-07-02T00:00:00Z");
+        monitor.set_enabled(true);
+        monitor.set_autonomous_phase(7, AutonomousPhase::Implementing);
+        monitor.begin_review(7, 99, "abc123");
+        monitor.record_review_verdict(7, true);
+        if delivering {
+            monitor.begin_delivering(7);
+        }
+        monitor.set_enabled(false);
+        monitor.record_kill_switch_disarm_result(7, 99, true);
+        monitor
+    }
+
+    fn observe_open_pr(monitor: &mut IssueMonitorState, open: bool, observed_at: &str) {
+        monitor.reconcile_open_pr_holds(
+            &BTreeMap::from([(
+                7,
+                open.then(|| IssueMonitorOpenPrHold {
+                    pr_number: 99,
+                    lifecycle: "OPEN".to_string(),
+                    auto_merge_enabled: Some(false),
+                }),
+            )]),
+            observed_at,
+        );
+    }
+
+    #[test]
+    fn turning_issues_on_again_restarts_the_halted_review_from_its_beginning() {
+        for delivering in [false, true] {
+            let mut monitor = halted_review(delivering);
+            let parked = monitor.autonomous_record(7).unwrap();
+            assert_eq!(parked.phase, AutonomousPhase::NeedsHuman);
+            assert_eq!(parked.review_passed, None, "the old PASS is spent");
+            observe_open_pr(&mut monitor, true, "2099-01-01T00:00:00Z");
+            assert!(
+                monitor
+                    .restart_switch_halted_reviews("2099-01-01T00:00:01Z")
+                    .is_empty(),
+                "nothing restarts while the switch is off"
+            );
+
+            monitor.set_enabled(true);
+            assert_eq!(
+                monitor
+                    .monitor_working_set_targets(&crate::process::current_hostname())
+                    .active,
+                vec![7],
+                "a parked Issue is read only when the working set names it"
+            );
+            assert_eq!(
+                monitor.restart_switch_halted_reviews("2099-01-01T00:00:01Z"),
+                vec![7]
+            );
+            let record = monitor.autonomous_record(7).unwrap();
+            assert_eq!(record.phase, AutonomousPhase::Idle);
+            assert_eq!(record.review_passed, None);
+            assert_eq!(record.attempts, 0, "the work did not fail");
+            assert!(monitor.failed_issues.is_empty());
+            assert_eq!(
+                monitor.inbox_item(7).map(|item| item.state),
+                Some(MonitorInboxState::Queued)
+            );
+            assert_eq!(
+                monitor.autonomous_in_flight_issues(),
+                vec![7],
+                "the scan dispatches a new review, not a new implementation"
+            );
+            assert!(monitor
+                .restart_switch_halted_reviews("2099-01-01T00:00:02Z")
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn a_halted_review_restarts_only_for_a_pr_seen_open_after_the_halt() {
+        // Never read again, closed or merged by someone, or read before the halt.
+        for observation in [
+            None,
+            Some((false, "2099-01-01T00:00:00Z")),
+            Some((true, "2026-07-02T00:00:00Z")),
+        ] {
+            let mut monitor = halted_review(true);
+            if let Some((open, observed_at)) = observation {
+                observe_open_pr(&mut monitor, open, observed_at);
+            }
+            monitor.set_enabled(true);
+            assert!(monitor
+                .restart_switch_halted_reviews("2099-01-01T00:00:01Z")
+                .is_empty());
+            assert_eq!(
+                monitor.autonomous_record(7).map(|record| record.phase),
+                Some(AutonomousPhase::NeedsHuman)
+            );
+        }
+        // A park for another reason is someone else's decision.
+        let mut monitor = halted_review(true);
+        monitor.escalate_to_needs_human(
+            7,
+            NeedsHumanKind::DestructiveChangeApproval,
+            "approve the deletion",
+        );
+        observe_open_pr(&mut monitor, true, "2099-01-01T00:00:00Z");
+        monitor.set_enabled(true);
+        assert!(monitor
+            .restart_switch_halted_reviews("2099-01-01T00:00:01Z")
+            .is_empty());
+    }
+
+    #[test]
+    fn a_review_halted_again_and_again_is_left_to_a_person() {
+        let mut monitor = halted_review(true);
+        for round in 1..=SWITCH_REVIEW_RESTART_LIMIT {
+            observe_open_pr(&mut monitor, true, &format!("2099-01-0{round}T00:00:00Z"));
+            monitor.set_enabled(true);
+            assert_eq!(
+                monitor.restart_switch_halted_reviews("2099-01-09T00:00:00Z"),
+                vec![7],
+                "round {round}"
+            );
+            monitor.begin_review(7, 99, "abc123");
+            monitor.set_enabled(false);
+            monitor.record_kill_switch_disarm_result(7, 99, true);
+        }
+        observe_open_pr(&mut monitor, true, "2099-01-08T00:00:00Z");
+        monitor.set_enabled(true);
+        assert!(monitor
+            .restart_switch_halted_reviews("2099-01-09T00:00:00Z")
+            .is_empty());
+        assert!(monitor.failed_issues[&7].contains("requeue the Issue"));
+
+        // Someone took it up, so the count starts over.
+        monitor.requeue_failed_issue(7, "try again", "2099-01-09T00:00:01Z");
+        assert_eq!(monitor.autonomous_record(7).unwrap().switch_halt, None);
+    }
+
+    #[test]
+    fn a_delivery_whose_disarm_ends_after_the_switch_is_on_again_is_reviewed_anew() {
+        let mut monitor = autonomous_state();
+        monitor.terminal_queue_push(&[7], "pm", "2026-07-02T00:00:00Z");
+        scan_queued_candidates(&mut monitor, &[issue(7)], "2026-07-02T00:00:00Z");
+        monitor.set_enabled(true);
+        monitor.begin_review(7, 99, "abc123");
+        monitor.record_review_verdict(7, true);
+        monitor.begin_delivering(7);
+        monitor.set_enabled(false);
+        monitor.set_enabled(true);
+        monitor.record_kill_switch_disarm_result(7, 99, true);
+        let record = monitor.autonomous_record(7).unwrap();
+        assert_eq!(record.phase, AutonomousPhase::Idle);
+        assert_eq!(record.review_passed, None);
+        assert_eq!(record.switch_halt.as_ref().unwrap().review_restarts, 1);
+    }
+
+    #[test]
+    fn a_restarted_review_survives_the_next_rebase() {
+        let mut monitor = halted_review(true);
+        let parked = monitor.prefs();
+        observe_open_pr(&mut monitor, true, "2099-01-01T00:00:00Z");
+        monitor.set_enabled(true);
+        monitor.restart_switch_halted_reviews("2099-01-01T00:00:01Z");
+        let committed = monitor.prefs();
+
+        // Another process still holds the park and adopts the restart.
+        let mut stale = test_monitor_with_prefs(IssueMonitorConfig::default(), parked);
+        stale.rebase_daemon_driver_prefs(&committed);
+        assert_eq!(
+            stale.autonomous_record(7).map(|record| record.phase),
+            Some(AutonomousPhase::Idle)
+        );
+        assert!(stale.failed_issues.is_empty());
+
+        // The review dispatched next is not undone by replaying the release.
+        monitor
+            .dispatch_review(review_dispatch_for(7, 99), "2099-01-01T00:00:02Z")
+            .expect("the review may start");
+        monitor.rebase_daemon_driver_prefs(&committed);
+        assert_eq!(
+            monitor.autonomous_record(7).map(|record| record.phase),
+            Some(AutonomousPhase::Reviewing)
+        );
+        assert!(monitor.review_windows.contains_key(&7));
+        assert_eq!(monitor.pending_review_dispatches.len(), 1);
     }
 
     #[test]

@@ -5029,6 +5029,7 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
     #[cfg(test)]
     run_scheduled_scan_after_lease_before_commit_test_hook();
     let prepare = |latest: &mut gwt::IssueMonitorState| {
+        latest.set_aside_unreadable_effects(now);
         latest.set_source_repository(
             local_repo_identity
                 .as_ref()
