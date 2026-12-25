@@ -3377,6 +3377,7 @@ fn spawn_issue_monitor_worker(
                             crate::IssueMonitorEffectPayload::ReleaseClaim { .. }
                             | crate::IssueMonitorEffectPayload::RemoveQueueLabel { .. }
                             | crate::IssueMonitorEffectPayload::DisarmAutoMerge { .. } => true,
+                            crate::IssueMonitorEffectPayload::Unreadable { .. } => false,
                         };
                     let deadline = Instant::now() + operation_timeout;
                     in_flight_effect = Some(spawn_issue_monitor_effect(
@@ -3929,10 +3930,6 @@ enum IssueMonitorControl {
     TerminalQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    TerminalQueueAutoRefill {
-        enabled: bool,
-        limit: usize,
     },
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
@@ -5255,10 +5252,6 @@ fn apply_routine_issue_monitor_control(
             issue_number,
             position,
         } => monitor.terminal_queue_move(issue_number, position, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
-        IssueMonitorControl::TerminalQueueAutoRefill { enabled, limit } => {
-            monitor.set_terminal_queue_auto_refill(enabled, limit);
-            true
-        }
         IssueMonitorControl::ExecutionEnvironments(list) => {
             monitor.set_execution_environments(list);
             true
@@ -8458,12 +8451,6 @@ fn decode_issue_monitor_control_in_repo(
                     position: usize::try_from(move_entry.get("position")?.as_u64()?).ok()?,
                 });
             }
-            if let Some(refill) = payload.get("terminal_queue_auto_refill") {
-                return Some(IssueMonitorControl::TerminalQueueAutoRefill {
-                    enabled: refill.get("enabled")?.as_bool()?,
-                    limit: usize::try_from(refill.get("limit")?.as_u64()?).ok()?,
-                });
-            }
             if let Some(list) = payload.get("execution_environments") {
                 return serde_json::from_value(list.clone())
                     .ok()
@@ -8944,6 +8931,9 @@ fn commit_issue_monitor_scan_observed(
                 return Ok(false);
             }
             rebase_daemon_waits(&mut scanned, disk, live, retired)?;
+            scanned.set_aside_unreadable_effects(
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            );
             scanned
                 .reconcile_dead_terminal_launches(&execution_observations, &execution_observed_at);
             // A rebase can import the stale owner this scan just disproved.
@@ -9032,6 +9022,14 @@ fn commit_issue_monitor_scan_observed(
             scanned.expire_stale_unbound_launches(
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
+            // Also after rebase: the committed park is a newer decision than
+            // anything a scan proposes, so only this transaction may end it.
+            let restarted = scanned.restart_switch_halted_reviews(
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            );
+            if !restarted.is_empty() {
+                tracing::info!(issues = ?restarted, "restarting reviews halted by the switch");
+            }
             let proposal = scanned.prefs();
             *disk = proposal;
             Ok(true)
@@ -9701,6 +9699,9 @@ fn execute_issue_monitor_effect(
     use gwt_github::IssueNumber;
 
     match &effect.payload {
+        crate::IssueMonitorEffectPayload::Unreadable { .. } => {
+            IssueMonitorEffectOutcome::VolatileDenied
+        }
         crate::IssueMonitorEffectPayload::RerunFailedCi { target, .. } => {
             IssueMonitorEffectOutcome::CiRerun(crate::issue_monitor_ci::execute_ci_rerun(
                 &scope.project_root,
@@ -18107,6 +18108,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -18232,6 +18234,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -19906,20 +19909,23 @@ exit 0
 
     #[test]
     fn kanban_queue_controls_decode() {
-        for payload in [
-            serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}),
-            serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}),
-        ] {
-            assert!(
-                decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    payload,
-                    std::process::id() + 1,
-                ))
+        let decoded = |payload| {
+            decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
+                "control",
+                payload,
+                std::process::id() + 1,
+            ))
+        };
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}))
                 .is_some(),
-                "Kanban control reaches daemon"
-            );
-        }
+            "Kanban control reaches daemon"
+        );
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
+                .is_none(),
+            "an earlier window cannot turn the removed refill on"
+        );
     }
 
     #[test]
@@ -24891,6 +24897,7 @@ exit 0
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -25424,6 +25431,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -29922,8 +29930,8 @@ exit 1
                 "state": "attempting",
                 "payload": {
                     "kind": "arm_auto_merge",
-                    "issue_number": 42,
-                    "pr_number": 99
+                    "pr_number": 99,
+                    "reviewed_sha": "abc"
                 }
             }]
         }"#;
@@ -30325,6 +30333,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -30404,6 +30413,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -30535,6 +30545,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 },
                 crate::AutonomousIssueRecord {
@@ -30567,6 +30578,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 },
             ],
@@ -30649,6 +30661,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -31617,6 +31630,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -31741,6 +31755,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -31892,6 +31907,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -32326,6 +32342,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         let disk_same_key = record(42, crate::AutonomousPhase::Implementing, 1);
@@ -32580,6 +32597,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -33651,6 +33669,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -33959,6 +33978,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            switch_halt: None,
             cancelled_claim_phase: None,
         };
         crate::save_issue_monitor_prefs(

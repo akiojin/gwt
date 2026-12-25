@@ -116,20 +116,18 @@ test("Issues Settings keeps labels and values together and sends existing projec
   load("renderIssuesSettingsPanel")(panel, {
     project: { project_root: "/projects/A", name: "Project A" },
     status: { enabled: true, autonomous_mode: false, max_active_agents: 4,
-      max_active_agents_override: 4, terminal_queue_auto_refill: false,
-      terminal_queue_auto_refill_limit: 3, allowed_labels: ["auto-merge"] },
+      max_active_agents_override: 4, allowed_labels: ["auto-merge"] },
     catalog: { loaded: true, labels: [{ name: "auto-merge", color: "008800" }, { name: "bug", color: "ff0000" }] },
     send: message => sent.push(message),
     autonomyControl: { element: Object.assign(document.createElement("span"), { textContent: "Running" }) },
   });
   assert.match(panel.textContent, /Project settings.*Project A/);
-  assert.deepEqual([...panel.querySelectorAll("legend")].map(el => el.textContent), ["Launch control", "Refill", "Target"]);
+  assert.deepEqual([...panel.querySelectorAll("legend")].map(el => el.textContent), ["Launch control", "Target"]);
   assert.equal(panel.firstElementChild.tagName, "H3", "project identity precedes settings groups");
   assert.equal(panel.querySelectorAll('[aria-label="Max active"]').length, 0, "capacity is managed outside Project settings");
   assert.equal(panel.querySelector('[aria-label="Max active mode"]'), null);
   assert.equal(panel.querySelector('[aria-label="Apply Max active"]'), null);
   assert.equal(panel.querySelector(".settings-issues-capacity"), null);
-  assert.equal(panel.querySelector('[aria-label="Auto-refill"]').closest("fieldset").querySelector("legend").textContent, "Refill");
   assert.equal(panel.querySelector('[aria-label="Allowed labels"]').closest("fieldset").querySelector("legend").textContent, "Target");
   assert.deepEqual([...panel.querySelector("fieldset").querySelectorAll(".settings-field > :first-child")].map(el => el.textContent), ["Project", "Autonomous"]);
   // Issue #7728 AC-2: monitoring has no switch of its own; the project stop/start replaces it.
@@ -142,13 +140,9 @@ test("Issues Settings keeps labels and values together and sends existing projec
     else control.value = value;
     control.dispatchEvent(new Event("change"));
   };
-  change("Auto-refill", true);
-  change("Refill limit", "5");
   assert.ok(!panel.querySelector('[aria-label="auto-merge"]'));
   change("bug", true);
   assert.deepEqual(sent, [
-    { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 3 },
-    { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 5 },
     { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["bug"] },
   ]);
   change("Autonomous", true);
@@ -174,19 +168,6 @@ test("Settings launch controls retain their nodes and save once across status re
   assert.match(css, /\[data-settings-issues-controls\] \.settings-field\s*\{[^}]*grid-template-columns:\s*140px minmax\(0, 1fr\)/);
 });
 
-test("Issue #6922: Refill limit displays the saved zero and confirmed default after enabling", () => {
-  const { document } = parseHTML("<section></section>");
-  const panel = document.querySelector("section");
-  const render = load("renderIssuesSettingsPanel");
-  const options = { project: { name: "A" }, send: () => {} };
-  render(panel, { ...options, status: { terminal_queue_auto_refill:false } });
-  assert.equal(panel.querySelector('[aria-label="Refill limit"]').value, "0", "missing saved fields use the stored default");
-  render(panel, { ...options, status: { terminal_queue_auto_refill:false,terminal_queue_auto_refill_limit:0 } });
-  assert.equal(panel.querySelector('[aria-label="Refill limit"]').value, "0");
-  render(panel, { ...options, status: { terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:3 } });
-  assert.equal(panel.querySelector('[aria-label="Refill limit"]').value, "3");
-});
-
 test("Project settings never writes capacity when opened, remounted or updated", () => {
   const { document } = parseHTML("<section></section>");
   const panel = document.querySelector("section"), sent = [];
@@ -206,7 +187,7 @@ test("Project settings never writes capacity when opened, remounted or updated",
   assert.deepEqual(sent, []);
 });
 
-test("AC-6: Issues Settings exposes explanations for launch, refill and targeting", t => {
+test("AC-6: Issues Settings exposes explanations for launch and targeting", t => {
   const { document } = parseHTML("<html><body><section></section></body></html>");
   const panel = document.querySelector("section"), sent = [];
   const explanations = bindControlExplanations({ document, root: panel, id: "settings-explanation" });
@@ -215,7 +196,6 @@ test("AC-6: Issues Settings exposes explanations for launch, refill and targetin
     status: { max_active_agents: 4, max_active_agents_override: null }, send: message => sent.push(message) });
   for (const [name, meaning] of [
     ["Autonomous", /human approval.*structured gwt feedback.*without.*dialog.*free text.*capacity.*GH_TOKEN.*GitHub CLI.*unsent/i],
-    ["Auto-refill", /automatically.*queue/i], ["Refill limit", /0.*default limit of 3/i],
     ["Allowed labels", /matching issues/i],
   ]) {
     const control = panel.querySelector(`[aria-label="${name}"]`);
@@ -233,13 +213,13 @@ test("AC-6: Issues Settings exposes explanations for launch, refill and targetin
     assert.equal(explanations.visible, true);
     control.dispatchEvent(new document.defaultView.Event("mouseout", { bubbles: true }));
   }
-  const refill = panel.querySelector('[aria-label="Auto-refill"]');
-  refill.dispatchEvent(new document.defaultView.Event("focusin", { bubbles: true }));
+  const labels = panel.querySelector('[aria-label="Allowed labels"]');
+  labels.dispatchEvent(new document.defaultView.Event("focusin", { bubbles: true }));
   load("renderIssuesSettingsPanel")(panel, { project: { project_root: "/A" },
     status: { max_active_agents: 5, max_active_agents_override: null }, send: message => sent.push(message) });
   panel.dispatchEvent(new document.defaultView.Event("control-explanations:refresh"));
   assert.equal(explanations.visible, true, "a Settings redraw keeps a focused explanation readable");
-  const replacement = panel.querySelector('[aria-label="Auto-refill"]');
+  const replacement = panel.querySelector('[aria-label="Allowed labels"]');
   assert.equal(replacement.getAttribute("aria-describedby"), "settings-explanation");
   assert.equal(document.getElementById("settings-explanation").textContent, replacement.getAttribute("aria-description"));
   assert.deepEqual(sent, [], "registering explanations does not change settings");
@@ -362,7 +342,8 @@ test("Issues settings follow the server status and offer no launch candidates", 
   assert.deepEqual(sent.filter(message => /issue_monitor_profiles/.test(message.kind)), []);
 
   // A status that arrives while a field is edited waits until the field is left.
-  const input = issues.querySelector('[data-settings-issues-controls] input:not([type=checkbox])');
+  const input = document.createElement("input");
+  issues.querySelector("[data-settings-issues-controls]").append(input);
   Object.defineProperty(document, "activeElement", { value: input, configurable: true });
   surface.applyIssueSettingsStatus({ enabled: true, autonomous_mode: true }, "/A");
   assert.equal(body.dataset.issuesRenderDeferred, "true");

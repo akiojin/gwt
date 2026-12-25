@@ -3473,6 +3473,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     let events = runtime.handle_frontend_event_in_scope(
         "hub-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: Some(other_key.clone()),
             running: false,
@@ -3494,6 +3495,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "first-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: Some(other_key.clone()),
             running: true,
@@ -3506,6 +3508,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "other-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: None,
             running: true,
@@ -3539,6 +3542,7 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: None,
             running: true,
@@ -3833,7 +3837,7 @@ fn issue8903_after_owner_close(
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, recorded) = sample_runtime_with_events(root, vec![tab], Some("tab-1"));
     let context = runtime.project_context("tab-1").unwrap();
-    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, None);
+    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, false, None);
     assert_issue8903_hub_stop(&pending, 1);
     if cleanup {
         // An unrelated outstanding release makes the disabled tick run its
@@ -4048,4 +4052,69 @@ fn a_project_docker_change_keeps_the_value_it_does_not_name() {
         change(serde_json::json!({"docker_lifecycle_intent": "Restart"})),
         (None, None)
     );
+}
+
+/// Issue #3200 (issue-monitor-autonomous-mode FR-172): a project from before
+/// automatic work was the default is told once at Start, then runs with it. A
+/// mode the user set afterwards stays as it is.
+#[test]
+fn app_runtime_project_start_turns_automatic_work_on_after_one_notice() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    gwt::save_issue_monitor_prefs(
+        &path,
+        &gwt::IssueMonitorPrefs {
+            launch_auto: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let notice = |runtime: &AppRuntime| {
+        let autonomy = runtime.hub_state_view().projects.remove(0).autonomy;
+        autonomy.unwrap().start_notice
+    };
+    let mode = || {
+        let prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        (prefs.enabled, prefs.autonomous_mode)
+    };
+    let set = |runtime: &mut AppRuntime, running, automatic| {
+        runtime.handle_frontend_event(
+            "client-1".to_string(),
+            FrontendEvent::SetProjectAutonomy {
+                automatic,
+                force_stop: None,
+                project_key: None,
+                running,
+            },
+        );
+    };
+
+    assert!(notice(&runtime));
+    // A screen that does not know the notice starts the project as before.
+    set(&mut runtime, true, false);
+    assert_eq!(mode(), (true, false));
+    assert!(notice(&runtime), "still not told");
+    set(&mut runtime, false, false);
+
+    set(&mut runtime, true, true);
+    assert_eq!(mode(), (true, true));
+    assert!(!notice(&runtime));
+
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::SetIssueMonitorAutonomousMode { enabled: false },
+    );
+    set(&mut runtime, false, false);
+    assert!(!notice(&runtime), "told once per project");
+    set(&mut runtime, true, true);
+    assert_eq!(mode(), (true, false), "the user turned it off");
 }

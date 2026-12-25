@@ -8,6 +8,7 @@
 //! - block direct edits of trusted execution/evidence state files
 //! - require the Agent Workspace identity (title) before work starts
 //! - hold a pending gwt-discussion Goal Start until it is handled
+//! - refuse the direct command forms a repository bans for Codex
 //!
 //! Owner/SPEC linkage and lane membership never gate tool calls: the owner
 //! guard and the intake lane code-edit guard were removed by SPEC #3245
@@ -165,7 +166,11 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
         return Ok(HookOutput::Silent);
     };
     let root = crate::cli::hook::worktree::detect_worktree_root();
-    evaluate(&event, &root)
+    let output = evaluate(&event, &root)?;
+    if output != HookOutput::Silent {
+        return Ok(output);
+    }
+    Ok(super::direct_bans::evaluate(input, &root).unwrap_or(HookOutput::Silent))
 }
 
 fn load_session_from_env() -> Option<Session> {
@@ -850,7 +855,7 @@ fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a 
     let path = quoted_path.unwrap_or(value);
     // Accept a literal resolved path without admitting shell expansions.
     if !path.starts_with('/')
-        || !path.ends_with("/gwtd")
+        || !(path.ends_with("/gwtd") || path.ends_with("/gwtctl"))
         || !path.chars().all(|ch| {
             ch.is_alphanumeric()
                 || matches!(ch, '/' | '.' | '_' | '-')
@@ -1161,11 +1166,11 @@ pub(crate) fn normalize_command_name(token: &str) -> String {
     if matches!(token, "$GWT_BIN" | "${GWT_BIN}") {
         return "gwtd".to_string();
     }
-    Path::new(token)
+    let name = Path::new(token)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(token)
-        .to_string()
+        .unwrap_or(token);
+    super::executed_commands::canonical_gwt_command(name).to_string()
 }
 
 fn is_read_only_git_tokens(tokens: &[&str]) -> bool {
@@ -2283,6 +2288,30 @@ mod tests {
         );
     }
 
+    /// SPEC core/runtime-daemon AC-074.
+    #[test]
+    fn both_names_of_the_command_get_the_same_answer() {
+        let update = envelope_command(
+            "workspace.update",
+            r#"{"purpose":"Title","current_focus":"Fix it"}"#,
+        );
+        let incomplete = envelope_command("workspace.update", r#"{"purpose":"Title"}"#);
+        for command in [&update, &incomplete] {
+            assert!(command.contains("gwtd"), "{command}");
+            let answer = |command: &str| {
+                evaluate_title_summary_guard(&bash_event(command), true).expect("guard output")
+            };
+            for name in ["gwtctl", "/home/me/.gwt/bin/gwtctl"] {
+                assert_eq!(
+                    answer(&command.replacen("gwtd", name, 1)),
+                    answer(command),
+                    "{name}: {command}"
+                );
+            }
+        }
+        assert_eq!(normalize_command_name("gwtctl"), "gwtd");
+    }
+
     #[test]
     fn title_summary_guard_allows_workspace_ensure_with_only_purpose() {
         let command = envelope_command("workspace.ensure", r#"{"purpose":"Identity recovery"}"#);
@@ -2515,6 +2544,8 @@ JSON"#;
             ("pm.request_tasks.read", true),
             ("pm.request_tasks.apply", false),
             ("pm.request_tasks.capture", false),
+            ("pm.request_tasks.sync", false),
+            ("pm.request_tasks.request_change", false),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),

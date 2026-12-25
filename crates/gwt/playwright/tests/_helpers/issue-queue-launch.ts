@@ -218,7 +218,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
         positive: !!options.positive, resumeCondition: options.switchResumeCondition } : undefined,
       monitorPreferences: {
         enabled: true, autonomous_mode: options.autonomousMode ?? false, auto_close_merged_issues: false,
-        auto_apply_updates: false, terminal_queue_auto_refill: false,
+        auto_apply_updates: false,
         launch_profile: { agent_id: "codex", version: "installed", runtime_target: "Host", skip_permissions: true },
         ...options.monitorPreferences,
       },

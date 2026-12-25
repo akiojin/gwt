@@ -423,44 +423,6 @@ pub(super) fn run_with_data<E: CliEnv>(
             position,
             out,
         )?,
-        IssueCommand::MonitorQueueAutoRefill {
-            project_root,
-            expected_config_token,
-            enabled,
-            limit,
-        } => run_monitor_queue_auto_refill(
-            env,
-            project_root.as_deref(),
-            expected_config_token.as_deref(),
-            enabled,
-            limit,
-            out,
-        )?,
-        IssueCommand::MonitorQueueUrgentLimit {
-            project_root,
-            expected_config_token,
-            limit,
-        } => {
-            let root = issue_monitor_project_root(env, project_root.as_deref())?;
-            let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(&root),
-                |prefs| {
-                    crate::issue_monitor::check_expected_issue_monitor_config_token(
-                        prefs,
-                        expected_config_token.as_deref(),
-                    )?;
-                    prefs.urgent_queue.limit = limit;
-                    Ok(())
-                },
-            )
-            .map_err(io_as_api_error)?;
-            let mut reply = monitor_queue_reply(&prefs, None);
-            reply["saved_config"] = prefs.config_observation();
-            reply["config_token"] = prefs.config_token().into();
-            out.push_str(&reply.to_string());
-            out.push('\n');
-            0
-        }
         IssueCommand::MonitorQueueDemote {
             project_root,
             expected_urgent_queue_token,
@@ -2860,45 +2822,6 @@ fn run_monitor_queue_move<E: CliEnv>(
     })
     .map_err(io_as_api_error)?;
     out.push_str(&serde_json::to_string(&prefs.terminal_queues).expect("queue serializes"));
-    out.push('\n');
-    Ok(0)
-}
-
-fn run_monitor_queue_auto_refill<E: CliEnv>(
-    env: &E,
-    project_root: Option<&std::path::Path>,
-    expected_config_token: Option<&str>,
-    enabled: bool,
-    limit: usize,
-    out: &mut String,
-) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        crate::issue_monitor::check_expected_issue_monitor_config_token(
-            prefs,
-            expected_config_token,
-        )?;
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
-        monitor.set_terminal_queue_auto_refill(enabled, limit);
-        let updated = monitor.prefs();
-        prefs.terminal_queue_auto_refill = updated.terminal_queue_auto_refill;
-        prefs.terminal_queue_auto_refill_limit = updated.terminal_queue_auto_refill_limit;
-        Ok(())
-    })
-    .map_err(io_as_api_error)?;
-    out.push_str(
-        &serde_json::json!({
-            "enabled": prefs.terminal_queue_auto_refill,
-            "limit": prefs.terminal_queue_auto_refill_limit,
-            "saved_config": prefs.config_observation(),
-            "config_token": prefs.config_token(),
-        })
-        .to_string(),
-    );
     out.push('\n');
     Ok(0)
 }
@@ -13761,48 +13684,9 @@ mod tests {
         );
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
-        let observed_token = monitor.prefs().config_token();
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            prefs.urgent_queue.limit = 3;
-            Ok(())
-        })
-        .unwrap();
-        let before = std::fs::read(&prefs_path).unwrap();
-        let mut invoke = |token: String| {
-            let command = crate::cli::json_envelope::parse_operation(
-                "issue.monitor.queue.urgent_limit",
-                &serde_json::json!({"limit": 0, "expected_config_token": token}),
-            )
-            .unwrap();
-            let crate::cli::CliCommand::Issue(command) = command else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            let result = run(&mut env, command, &mut out);
-            (result, out)
-        };
-        let (result, out) = invoke(observed_token);
-        let error = result.expect_err("stale urgent limit must refuse");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert!(out.is_empty());
-        assert_eq!(std::fs::read(&prefs_path).unwrap(), before);
-        let fresh = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        let (result, out) = invoke(fresh.config_token());
-        assert_eq!(result.unwrap(), 0);
-        let saved = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(saved.urgent_queue.limit, 0);
-        assert_eq!(saved.urgent_queue.grants, fresh.urgent_queue.grants);
-        assert_eq!(saved.terminal_queues, fresh.terminal_queues);
-        assert_eq!(reply["urgent_limit"], 0);
+        let reply = monitor_queue_reply(&monitor.prefs(), None);
         assert_eq!(reply["queue_order"], serde_json::json!([1, 2]));
         assert_eq!(reply["entries"][1]["kind"], "issue");
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
         let demote_token = reply["urgent_queue_token"].clone();
         crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
             prefs.urgent_queue.grants.get_mut(&2).unwrap().assigned_by = Some("new-actor".into());
@@ -13846,30 +13730,14 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&out).unwrap(),
             monitor_queue_reply(&demoted, None)
         );
-        for (operation, params) in [
-            (
-                "issue.monitor.queue.urgent_limit",
-                serde_json::json!({"limit": 0}),
-            ),
-            (
-                "issue.monitor.queue.demote",
-                serde_json::json!({"number": 2}),
-            ),
-            (
-                "issue.monitor.queue.urgent_limit",
-                serde_json::json!({"limit": 2}),
-            ),
-        ] {
-            env.stdin =
-                serde_json::json!({"schema_version":1,"operation":operation,"params":params})
-                    .to_string();
-            env.stdout.clear();
-            assert_eq!(
-                crate::cli::json_envelope::dispatch(&mut env, "gwtd"),
-                0,
-                "{operation}"
-            );
-        }
+        env.stdin = serde_json::json!({
+            "schema_version": 1,
+            "operation": "issue.monitor.queue.demote",
+            "params": {"number": 2},
+        })
+        .to_string();
+        env.stdout.clear();
+        assert_eq!(crate::cli::json_envelope::dispatch(&mut env, "gwtd"), 0);
         let disk = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
         monitor.rebase_daemon_driver_prefs(&disk);
         crate::scan_issue_monitor_candidates(&mut monitor, &[candidate], "2026-10-03T00:01:00Z");
@@ -14583,9 +14451,8 @@ mod tests {
         assert_eq!(queued_numbers(&repo), vec![4812]);
     }
 
-    /// Issue #8531 AC-1/AC-2: Auto-refill had already selected these Issues, so
-    /// the push answered `accepted` while leaving them displaceable, and the
-    /// next scan replaced them with better-ranked candidates.
+    /// Issue #8531 AC-1/AC-2: a scan of better-ranked candidates replaces
+    /// nothing a push queued.
     #[test]
     fn issue_8531_accepted_pushes_survive_later_pushes_and_scans() {
         let tmp = TempDir::new().expect("tempdir");
@@ -14597,15 +14464,8 @@ mod tests {
             queue_push_issue(&mut env, number, None);
         }
         let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
-            &path,
-            &crate::IssueMonitorPrefs {
-                terminal_queue_auto_refill: true,
-                terminal_queue_auto_refill_limit: 3,
-                ..Default::default()
-            },
-        )
-        .expect("seed prefs");
+        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default())
+            .expect("seed prefs");
         let scan = |numbers: &[u64], priority: &[u64], now: &str| {
             let issues = numbers
                 .iter()
@@ -14638,7 +14498,7 @@ mod tests {
         };
 
         scan(&[10, 11, 19], &[], "2026-12-11T06:20:00Z");
-        assert_eq!(queued_numbers(&repo), vec![10, 11, 19], "auto-refilled");
+        assert!(queued_numbers(&repo).is_empty(), "a scan queues nothing");
         assert_eq!(run_queue_push(&mut env, vec![10, 11], false).0, 0);
         // A later push of other Issues, then a scan that ranks three
         // unselected candidates above everything already queued.
@@ -14652,15 +14512,14 @@ mod tests {
         assert_eq!(
             queued_numbers(&repo),
             vec![10, 11, 19, 20],
-            "a scan may displace only its own selections"
+            "a scan displaces nothing"
         );
     }
 
-    /// Issue #8531: `queued_by` is what Auto-refill reads to tell its own
-    /// selections from an explicit admission, so the push must take it over
-    /// and leave the entry's queue age alone.
+    /// Issue #8531: an entry that an earlier version queued on its own gets the
+    /// name of whoever pushes it first, and keeps its queue age.
     #[test]
-    fn issue_8531_push_takes_over_an_auto_refill_selection() {
+    fn issue_8531_push_takes_over_an_entry_nobody_chose() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -15884,7 +15743,6 @@ mod tests {
             stall_reason: None,
             gui_action: None,
             slot_occupancy: None,
-            terminal_queue_refill: None,
             idle_windows: Vec::new(),
             idle_window_counts: std::collections::BTreeMap::new(),
         };
@@ -15996,7 +15854,6 @@ mod tests {
             stall_reason: None,
             gui_action: None,
             slot_occupancy: None,
-            terminal_queue_refill: None,
             idle_windows: Vec::new(),
             idle_window_counts: std::collections::BTreeMap::new(),
         };
@@ -16160,7 +16017,6 @@ mod tests {
                 stall_reason: None,
                 gui_action: None,
                 slot_occupancy: None,
-                terminal_queue_refill: None,
                 idle_windows: Vec::new(),
                 idle_window_counts: std::collections::BTreeMap::new(),
             };
@@ -16258,7 +16114,6 @@ mod tests {
             stall_reason: None,
             gui_action: None,
             slot_occupancy: None,
-            terminal_queue_refill: None,
             idle_windows: Vec::new(),
             idle_window_counts: std::collections::BTreeMap::new(),
         };
@@ -16591,17 +16446,6 @@ mod tests {
                 "the degraded cache must explicitly report {field} as null"
             );
         }
-        // Issue #7733 AC-2: every terminal queue member is accounted for.
-        assert_eq!(
-            status
-                .as_object_mut()
-                .unwrap()
-                .remove("terminal_queue_refill"),
-            Some(serde_json::json!({
-                "enabled": false, "limit": 0, "counted": [2, 1],
-                "uncounted": [], "hold": "disabled",
-            }))
-        );
         assert_eq!(
             status.as_object_mut().unwrap().remove("event_history"),
             Some(serde_json::json!([]))
@@ -16646,7 +16490,6 @@ mod tests {
                          "priority_reason": "priority_order"},
                     ],
                     "last_seen_at": "2026-08-03T00:00:00Z",
-                    "urgent_limit": 2,
                     "urgent_count": 0,
                     "urgent_waiting_for_pm": [],
                 },
@@ -21278,7 +21121,6 @@ command = "my-agent-cli"
             stall_reason: None,
             gui_action: None,
             slot_occupancy: None,
-            terminal_queue_refill: None,
             issue_cache: None,
         };
 

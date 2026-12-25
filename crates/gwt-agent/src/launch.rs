@@ -2492,7 +2492,7 @@ mod tests {
         assert!(config.skip_permissions);
     }
 
-    /// multi-account-pool-proxy AC-022: a copy is asked for at launch, so
+    /// multi-account-pool-proxy AC-023: a copy is asked for at launch, so
     /// nothing has to answer Claude Code's question about the account.
     #[test]
     fn claude_starts_from_a_copy_of_another_conversation() {

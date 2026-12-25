@@ -3456,8 +3456,17 @@ fn list_issue_monitor_without_daemon_never_scans_remote_for_cold_or_stale_cache(
     gwt::save_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
         &gwt::IssueMonitorPrefs {
-            terminal_queue_auto_refill: true,
-            terminal_queue_auto_refill_limit: 1,
+            terminal_queues: BTreeMap::from([(
+                gwt::process::current_hostname(),
+                serde_json::from_value(serde_json::json!({
+                    "entries": [{
+                        "number": 43,
+                        "queued_at": "2026-07-21T00:00:00Z",
+                        "queued_by": "operator",
+                    }],
+                }))
+                .expect("terminal queue"),
+            )]),
             ..Default::default()
         },
     )

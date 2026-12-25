@@ -193,7 +193,7 @@ try {
   const prefs = join(checkHome, ".gwt/projects", repoHash, "project-state");
   await mkdir(prefs, { recursive: true });
   await writeFile(join(prefs, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
-  await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, max_active_agents: 4, max_active_agents_mode: "manual", auto_close_merged_issues: false, auto_apply_updates: false, terminal_queue_auto_refill: false, priority_order: [], terminal_queues: { [hostname().toLowerCase()]: { entries: issues.map(issue => ({ number: issue.number, queued_at: issue.updatedAt, queued_by: "fixture" })) } }, launched_issues: issues.map(issue => ({ issue_number: issue.number, window_id: `fixture-${issue.number}` })) }));
+  await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, max_active_agents: 4, max_active_agents_mode: "manual", auto_close_merged_issues: false, auto_apply_updates: false, priority_order: [], terminal_queues: { [hostname().toLowerCase()]: { entries: issues.map(issue => ({ number: issue.number, queued_at: issue.updatedAt, queued_by: "fixture" })) } }, launched_issues: issues.map(issue => ({ issue_number: issue.number, window_id: `fixture-${issue.number}` })) }));
   await writeFile(join(checkHome, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "closed-fixture", title: "Closed fixture", project_root: project, kind: "git" }], active_tab_id: "closed-fixture", recent_projects: [] }));
   await writeFile(join(project, ".codex/hooks.json"), "{}");
   async function assertHooks(repair) {

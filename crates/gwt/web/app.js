@@ -6122,13 +6122,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
       const worksAutonomy = projectAutonomyControl({
         projectTitle: () => activeProjectTab()?.title || "",
-        send: (running, force_stop) => send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }) }),
+        send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
       });
       function syncWorksAutonomy() {
         const { status, statusObserved } = issueMonitorModel.read();
         worksAutonomy.update(statusObserved ? {
           monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
           active_agents: status.active_count ?? 0, drain: status.drain,
+          start_notice: status.automatic_start_notice === true,
         } : null);
       }
       issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);

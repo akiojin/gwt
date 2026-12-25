@@ -638,7 +638,7 @@ test.describe("Surface rail", () => {
     await page.evaluate(() => {
       (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
         enabled: true, state: "active", active_count: 1, max_active_agents: 2, max_active_agents_override: 2,
-        max_active_agents_mode: "manual", terminal_queue_auto_refill: true, terminal_queue_auto_refill_limit: 3,
+        max_active_agents_mode: "manual", 
         allowed_labels: ["bug"], terminal_queue: [], queue_len: 0,
       } });
       (window as any).__surfaceRailSocket().emit({ kind: "pm_status", project_key: location.pathname.split("/").filter(Boolean).at(-1), available: true, paused: false,
@@ -699,7 +699,7 @@ test.describe("Surface rail", () => {
     };
     for (const [name, pattern] of [
       ["Autonomous", /human approval/i],
-      ["Auto-refill", /queue/i], ["Refill limit", /on with 0.*default limit of 3/i], ["Allowed labels", /matching issues/i],
+      ["Allowed labels", /matching issues/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");

@@ -1656,13 +1656,32 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
         drop(holder);
         drop(held_prefs_budget);
         if deferred {
-            fixture
-                .executor
-                .block_on(fixture.owner.command(OwnerCommand::Close {
-                    id: id.clone(),
-                    incarnation,
-                }))
-                .unwrap();
+            // The finite control budget exists for the refusal above. Under load
+            // the same budget can expire before this Close is acknowledged, and
+            // that outcome is unknown, not refused: replay it as production does.
+            let replays = gwt_core::deadline_budget::HANG_GUARD
+                .div_duration_f64(control_budget)
+                .ceil() as usize;
+            let mut unknown = Vec::new();
+            for _ in 0..replays {
+                match fixture
+                    .executor
+                    .block_on(fixture.owner.command(OwnerCommand::Close {
+                        id: id.clone(),
+                        incarnation,
+                    })) {
+                    Ok(_) => {
+                        unknown.clear();
+                        break;
+                    }
+                    Err(error) if error.contains("publish ack timeout") => unknown.push(error),
+                    Err(error) => panic!("{failure}: replayed Close was refused: {error}"),
+                }
+            }
+            assert!(
+                unknown.is_empty(),
+                "{failure}: Close was never acknowledged: {unknown:?}"
+            );
         }
         let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
         assert!(

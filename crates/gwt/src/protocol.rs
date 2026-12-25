@@ -1229,6 +1229,10 @@ pub enum FrontendEvent {
         #[serde(default)]
         project_key: Option<String>,
         running: bool,
+        /// With `running`: the user was told that this Start also turns
+        /// automatic work on, and went on (`ProjectAutonomyView::start_notice`).
+        #[serde(default)]
+        automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::issue_monitor::ProjectForceStop>,
     },
@@ -1409,7 +1413,7 @@ pub enum FrontendEvent {
         issue_numbers: Vec<u64>,
     },
     /// SPEC #3165 TQ-9: put Issues into this terminal's explicit queue. This is
-    /// the user's own act — the Monitor's auto-refill is a separate path — so
+    /// the user's own act, so
     /// the entries are attributed to the operator.
     IssueMonitorQueuePush {
         issue_numbers: Vec<u64>,
@@ -1422,10 +1426,6 @@ pub enum FrontendEvent {
     IssueMonitorQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    SetIssueMonitorAutoRefill {
-        enabled: bool,
-        limit: usize,
     },
     SetIssueMonitorTier {
         issue_number: u64,
@@ -1978,6 +1978,9 @@ pub struct ProjectAutonomyView {
     pub pm_paused: bool,
     /// Agents Issues launched that are still finishing their work.
     pub active_agents: u32,
+    /// The next Start also turns automatic work on; tell the user first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_notice: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drain: Option<crate::issue_monitor::ProjectDrain>,
 }

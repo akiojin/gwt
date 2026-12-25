@@ -1953,11 +1953,11 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #9052 Traits name the model each tool starts for the chosen proficiency", async ({ page }, info) => {
-    await page.setViewportSize({ width: 400, height: 1000 });
     await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
     await openRail(page, "agents");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
+    await page.setViewportSize({ width: 400, height: 1000 });
     const detail = roster(page).locator('.roster-detail');
     const proficiency = detail.locator('[data-trait="proficiency"]'), models = detail.locator("[data-level-models]");
     await expect(models).toBeHidden();

@@ -191,75 +191,6 @@ test.describe("Issue queue real backend launch", () => {
     expect(errors, "zero console/page errors including shutdown").toEqual([]);
   });
 
-  for (const savedLimit of [0, 2]) test(`Issue #6922 Start refills the queue on its first scan with saved limit ${savedLimit}`, async ({ page }, info) => {
-    const fixture = await startIssueQueueLaunchFixture(info, {
-      additionalIssueNumbers: [45, 46, 47],
-      monitorPreferences: { enabled:false, terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:savedLimit },
-    });
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    const theme = info.project.name.includes("light") ? "light" : "dark";
-    const prefs = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
-    const expectedLimit = savedLimit || 3;
-    try {
-      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-      await gotoLiveGwt(page, fixture.url, { enableTestBridge:true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
-      const controls = page.getByRole("group", { name:"Issues controls", exact:true });
-      const refill = controls.getByRole("switch", { name:"Auto-refill", exact:true });
-      await expect(refill).toHaveAttribute("aria-checked", "false");
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      const settings = page.locator('[data-settings-panel="issues"]');
-      await expect(settings.getByLabel("Refill limit", { exact:true })).toHaveValue(String(savedLimit));
-      await chooseInNavigation(page, '[data-surface="issues"]');
-      await refill.click();
-      await expect.poll(async () => (await prefs()).terminal_queue_auto_refill_limit).toBe(expectedLimit);
-      await expect(refill).toHaveAttribute("aria-checked", "true");
-      await expect(() => {
-        const envelope = fixture.fixtureOperation("issue.monitor.status");
-        expect(envelope.ok, JSON.stringify(envelope)).toBe(true);
-        expect(JSON.parse(envelope.output).saved_config).toMatchObject({
-          terminal_queue_auto_refill:true, terminal_queue_auto_refill_limit:expectedLimit,
-        });
-      }).toPass({ timeout:10_000 });
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      await expect(settings.getByLabel("Refill limit", { exact:true })).toHaveValue(String(expectedLimit));
-      await chooseInNavigation(page, '[data-surface="issues"]');
-      const beforeStart = await prefs();
-      expect(beforeStart.enabled).toBe(false);
-      expect(Object.values(beforeStart.terminal_queues ?? {}).flatMap((queue: any) => queue.entries)).toEqual([]);
-      await expect(page.locator('[data-role="monitor-refill-guidance"]')).toBeVisible();
-      await expect(page.locator('[data-queue-column="queued"] .knowledge-empty')).toContainText("Start the project to begin Auto-refill.");
-      // Issue #7728: Issues has no own Start; the project stop/start in Settings starts it.
-      await expect(controls.getByRole("button", { name:"Start", exact:true })).toHaveCount(0);
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      const projectStart = settings.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
-      await expect(projectStart).toBeVisible();
-      const cursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-      await projectStart.click();
-      await chooseInNavigation(page, '[data-surface="issues"]');
-      const firstScan = await page.waitForFunction(({ cursor, previousScan }) => {
-        return ((window as any).__gwtPlaywrightMessages ?? []).find(({ sequence, payload }: any) =>
-          sequence > cursor && payload.kind === "issue_monitor_status" && payload.status.enabled
-          && payload.status.last_scan_at && payload.status.last_scan_at !== previousScan)?.payload.status;
-      }, { cursor, previousScan:beforeStart.last_scan_at }, { timeout:90_000 }).then(handle => handle.jsonValue());
-      expect(firstScan.terminal_queue).toHaveLength(expectedLimit);
-      expect(firstScan.terminal_queue.every((entry: any) => entry.queued_by === "auto-refill")).toBe(true);
-      await expect(page.locator('[data-queue-column="queued"] .knowledge-row')).toHaveCount(expectedLimit);
-      await expect(page.locator('[data-role="monitor-refill-guidance"]')).toBeHidden();
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await info.attach(`refill-first-scan-${savedLimit}-${theme}`, {
-        body:JSON.stringify({ beforeStart, firstScan, saved:await prefs() }, null, 2), contentType:"application/json",
-      });
-      await info.attach(`refill-${savedLimit}-${theme}`, { body:await page.screenshot(), contentType:"image/png" });
-      expect(errors).toEqual([]);
-    } finally {
-      try { await page.close(); } finally { await fixture.stop(); }
-    }
-    expect(errors, "zero console/page errors including owned process cleanup").toEqual([]);
-  });
-
   test("roster Manual same-value save updates machine policy before autonomous queue launch", async ({ page }, info) => {
     const fixture = await startIssueQueueLaunchFixture(info, { page, autonomousMode: true });
     const errors: string[] = [];
@@ -3069,6 +3000,12 @@ request.catch(() => {});
         .toEqual([other.gwt_session_id]);
       expect(() => process.kill(other.pid, 0)).not.toThrow();
       const otherWindow = (await activity()).agents[0].window_id;
+      // Issue #7608: an Issue whose provider exits by itself is retried, and its retry competes
+      // for the slot it just freed. Take it out of the queue, so only the hold decides.
+      await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_remove", issue_numbers: [44] });
+      await expect.poll(async () => Object.values((await preferences()).terminal_queues)
+        .flatMap((queue: any) => queue.entries).map((entry: any) => entry.number), { timeout: 30_000 }).toEqual([43]);
+      expect(exited(other.pid), "leaving the queue does not stop the running provider").toBe(false);
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => exited(other.pid), { timeout: 60_000 }).toBe(true);
       await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);

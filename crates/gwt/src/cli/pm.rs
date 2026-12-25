@@ -48,6 +48,12 @@ pub enum PmCommand {
     RequestTasksCapture {
         request: Box<NativeCaptureRequest>,
     },
+    /// Exchange request tasks with this person's other machines now.
+    RequestTasksSync,
+    /// Ask the machine that holds a shared request to change it.
+    RequestTasksRequestChange {
+        request: Box<SharedChangeRequest>,
+    },
     ProjectExecutionStatus {
         operation_id: Option<String>,
     },
@@ -141,6 +147,8 @@ pub enum PmCommand {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestTaskSelector {
     Summary {},
+    /// What this person's other machines share. Reads only this machine.
+    Shared {},
     NativeTurns {},
     NativeTurn {
         provider: String,
@@ -178,6 +186,14 @@ pub enum RequestTaskSelector {
     Receipt {
         operation_id: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedChangeRequest {
+    pub item: String,
+    pub seen: gwt_core::sharing::Version,
+    pub action: gwt_core::pm_request_tasks::Action,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -224,7 +240,7 @@ impl NativeCaptureRequest {
 impl RequestTaskSelector {
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         let id = match self {
-            Self::Summary {} => return Ok(()),
+            Self::Summary {} | Self::Shared {} => return Ok(()),
             Self::NativeTurns {} => return Ok(()),
             Self::NativeTurn {
                 provider,
@@ -436,14 +452,20 @@ pub(super) fn run<E: CliEnv>(
             Ok(0)
         }
         PmCommand::RequestTasksRead { selector } => {
-            request_tasks(env.repo_path(), Some(selector), None, None, out)
+            request_tasks(env.repo_path(), RequestTasksCall::Read(selector), out)
         }
         PmCommand::RequestTasksApply { request } => {
-            request_tasks(env.repo_path(), None, Some(&request), None, out)
+            request_tasks(env.repo_path(), RequestTasksCall::Apply(&request), out)
         }
         PmCommand::RequestTasksCapture { request } => {
-            request_tasks(env.repo_path(), None, None, Some(&request), out)
+            request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }
+        PmCommand::RequestTasksSync => request_tasks(env.repo_path(), RequestTasksCall::Sync, out),
+        PmCommand::RequestTasksRequestChange { request } => request_tasks(
+            env.repo_path(),
+            RequestTasksCall::RequestChange(&request),
+            out,
+        ),
         PmCommand::ProjectExecutionStatus { operation_id } => {
             let status =
                 super::project_execution_policy::status(env.repo_path(), operation_id.as_deref())
@@ -1088,11 +1110,38 @@ fn add_agent_member(repo: &Path, name: String, agent_id: String) -> io::Result<A
     })
 }
 
+enum RequestTasksCall<'a> {
+    Read(RequestTaskSelector),
+    Apply(&'a gwt_core::pm_request_tasks::Request),
+    Capture(&'a NativeCaptureRequest),
+    Sync,
+    RequestChange(&'a SharedChangeRequest),
+}
+
+/// The part of `pm.request_tasks.*` that concerns other machines.
+fn shared_request_tasks(
+    repo: &Path,
+    call: &RequestTasksCall<'_>,
+) -> Option<Result<serde_json::Value, crate::request_task_sharing::SharingError>> {
+    use crate::request_task_sharing;
+    use serde_json::json;
+
+    Some(match call {
+        RequestTasksCall::Read(RequestTaskSelector::Shared {}) => request_task_sharing::view(repo)
+            .map(|view| json!({"schema_version":1,"ok":true,"shared":view})),
+        RequestTasksCall::Sync => request_task_sharing::sync_now(repo)
+            .map(|view| json!({"schema_version":1,"ok":true,"shared":view})),
+        RequestTasksCall::RequestChange(change) => {
+            request_task_sharing::request_change(repo, &change.item, change.seen, &change.action)
+                .map(|request| json!({"schema_version":1,"ok":true,"waiting":request}))
+        }
+        _ => return None,
+    })
+}
+
 fn request_tasks(
     repo: &Path,
-    selector: Option<RequestTaskSelector>,
-    request: Option<&gwt_core::pm_request_tasks::Request>,
-    capture: Option<&NativeCaptureRequest>,
+    call: RequestTasksCall<'_>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskError, TaskStore};
@@ -1117,6 +1166,21 @@ fn request_tasks(
         if !pm_registry::session_is_registered_pm(&record.prefs_path, &actor) {
             return Err(TaskError::Unauthorized);
         }
+        if let Some(result) = shared_request_tasks(repo, &call) {
+            return Ok(result.unwrap_or_else(|error| {
+                json!({"schema_version":1,"ok":false,"error":{
+                    "code":"sharing","message":error.to_string(),
+                    "recovery_operation":"pm.request_tasks.read"}})
+            }));
+        }
+        let (selector, request, capture) = match call {
+            RequestTasksCall::Read(selector) => (Some(selector), None, None),
+            RequestTasksCall::Apply(request) => (None, Some(request), None),
+            RequestTasksCall::Capture(capture) => (None, None, Some(capture)),
+            RequestTasksCall::Sync | RequestTasksCall::RequestChange(_) => {
+                unreachable!("shared calls answered above")
+            }
+        };
         if capture.is_some()
             || matches!(
                 selector,
@@ -1229,7 +1293,8 @@ fn request_tasks(
         }
         let Some(state) = state else {
             return match selector {
-                RequestTaskSelector::NativeTurns {}
+                RequestTaskSelector::Shared {}
+                | RequestTaskSelector::NativeTurns {}
                 | RequestTaskSelector::NativeTurn { .. }
                 | RequestTaskSelector::Candidates { .. }
                 | RequestTaskSelector::Candidate { .. }
@@ -1251,7 +1316,8 @@ fn request_tasks(
         };
         let mut value = json!({"schema_version":1,"ok":true,"state":"ready","project_key":state.project_key,"revision":state.revision});
         match selector {
-            RequestTaskSelector::NativeTurns {}
+            RequestTaskSelector::Shared {}
+            | RequestTaskSelector::NativeTurns {}
             | RequestTaskSelector::NativeTurn { .. }
             | RequestTaskSelector::Candidates { .. }
             | RequestTaskSelector::Candidate { .. }
@@ -2466,6 +2532,16 @@ mod tests {
                     json!({"selector":{"kind":"tasks"}}),
                 ),
                 ("pm.request_tasks.apply", apply.clone()),
+                (
+                    "pm.request_tasks.read",
+                    json!({"selector":{"kind":"shared"}}),
+                ),
+                ("pm.request_tasks.sync", json!({})),
+                (
+                    "pm.request_tasks.request_change",
+                    json!({"item":"request-task:desk:task-1","seen":{"term":1,"seq":1},
+                        "action":{"kind":"cancel","task_id":"task-1"}}),
+                ),
             ] {
                 let result = invoke(&repo, operation, params);
                 assert_eq!(result.0, 1);
@@ -2473,6 +2549,17 @@ mod tests {
                 assert!(result.1["current_revision"].is_null());
             }
         }
+        // Sharing with other machines is off until a remote is configured.
+        let shared = invoke(
+            &repo,
+            "pm.request_tasks.read",
+            json!({"selector":{"kind":"shared"}}),
+        );
+        assert_eq!(shared.0, 0);
+        assert_eq!(shared.1["shared"]["enabled"], false);
+        let off = invoke(&repo, "pm.request_tasks.sync", json!({}));
+        assert_eq!(off.0, 1);
+        assert_eq!(off.1["error"]["code"], "sharing");
         let foreign = home.path().join("foreign");
         fs::create_dir_all(&foreign).unwrap();
         assert_eq!(
