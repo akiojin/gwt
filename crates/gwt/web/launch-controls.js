@@ -176,7 +176,7 @@ export function buildSegmentedField(doc, { label, options, selectedValue, onChan
 export function unavailableOption(doc, value) {
   const option = doc.createElement("option");
   option.value = value;
-  option.textContent = `${value} (not available)`;
+  option.textContent = `${value} · unavailable`;
   option.disabled = true;
   return option;
 }

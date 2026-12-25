@@ -611,10 +611,12 @@ export function createLaunchWizardSurface({
         select.setAttribute("aria-label", label);
         if (options.length === 0) {
           select.disabled = true;
+          if (selectedValue) select.appendChild(unavailableOption(document, selectedValue));
           const option = document.createElement("option");
           option.value = "";
           option.textContent = emptyLabel;
           select.appendChild(option);
+          select.value = selectedValue || "";
         } else {
           for (const item of options) {
             const option = document.createElement("option");
@@ -2067,7 +2069,7 @@ export function createLaunchWizardSurface({
               );
             } else if ((launchWizard.model_options || []).length > 0
               || (launchWizard.selected_agent_id === "codex" && launchWizard.selected_model)) {
-              const modelField = appendSelectField(
+              appendSelectField(
                 grid,
                 "Model",
                 launchWizard.model_options || [],
@@ -2078,15 +2080,6 @@ export function createLaunchWizardSurface({
                     model: value,
                   }),
               );
-              if (launchWizard.selected_agent_id === "codex" && launchWizard.selected_model
-                && !(launchWizard.model_options || []).some(option => option.value === launchWizard.selected_model)) {
-                const select = modelField.querySelector("select");
-                const saved = createNode("option", "", `${launchWizard.selected_model} · unavailable`);
-                saved.value = launchWizard.selected_model;
-                saved.disabled = true;
-                select.prepend(saved);
-                select.value = saved.value;
-              }
             }
             // Explain restored model status beside the model field.
             if (launchWizard.model_fallback_notice) {

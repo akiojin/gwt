@@ -188,6 +188,7 @@ test("saved unavailable Codex model stays visible until an explicit new selectio
     }) });
     const select = harness.document.querySelector('select[aria-label="Model"]');
     assert.equal(select.value, "retired-model");
+    assert.equal(select.querySelectorAll('option[value="retired-model"]').length, 1, "it is listed once");
     assert.equal(select.querySelector('option[value="retired-model"]').disabled, true);
     assert.match(select.textContent, /unavailable/);
     select.value = "current-model";

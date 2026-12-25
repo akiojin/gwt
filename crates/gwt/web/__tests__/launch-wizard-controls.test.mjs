@@ -571,7 +571,7 @@ test("a saved value that is no longer offered is named, not replaced by the firs
   const options = ["a", "b", "c", "d", "e"].map(value => ({ value, label: value.toUpperCase() }));
   const field = buildChoiceOrSelectField(document, { label: "Model", options, selectedValue: "retired", onChange() {} });
   const chosen = [...field.querySelectorAll("option")].filter(option => option.hasAttribute("selected"));
-  assert.deepEqual(chosen.map(option => [option.textContent, option.disabled]), [["retired (not available)", true]]);
+  assert.deepEqual(chosen.map(option => [option.textContent, option.disabled]), [["retired · unavailable", true]]);
 
   const group = buildSegmentedField(document, { label: "Runtime", options: options.slice(0, 2), selectedValue: "retired", onChange() {} });
   assert.equal(group.querySelector('[aria-checked="true"]'), null);
