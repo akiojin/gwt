@@ -1209,17 +1209,18 @@ The `hold` label has no effect on queue admission, readiness, dependencies, or
 launches. Raw feedback and Issues from untrusted authors still require source
 triage; their rows show **Needs triage** with the exclusion reason.
 
-For maintenance, `issue.monitor.queue.remove` with `all_terminals:true` removes
+For maintenance, `scheduler.queue.remove` with `all_terminals:true` removes
 the requested `numbers` from every terminal queue saved in this machine's project
 store and records the removal. Omit the option to affect
 only this host. It does not change another machine's independent project store.
+The earlier `issue.monitor.*` names of the `scheduler.*` operations still work.
 
 On macOS, CLI and Monitor use `scutil --get LocalHostName` for the host ID,
 falling back to `whoami::hostname` when unavailable; other platforms use
 `whoami::hostname`. The ID is cached once per process, so restart gwt after
-renaming the machine. `issue.monitor.status` includes `caller_host_identity`
+renaming the machine. `scheduler.status` includes `caller_host_identity`
 with the ID, its source, and the reason when the network hostname differs.
-To recover a retired host's queued work, call `issue.monitor.queue.adopt` with
+To recover a retired host's queued work, call `scheduler.queue.adopt` with
 `{"terminal":"old-host"}`. It moves pending entries to this host and releases
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
@@ -1279,15 +1280,15 @@ after other projects' workers, while PM windows stay separate.
 See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capacity policy. Values above
 the recommendation are allowed, with a warning that verification may not finish and
 timing-dependent test failures may block unrelated PRs. In roster projects, automation uses
-`issue.monitor.config.set` with `{"max_active":4}` to grow the roster to at least four
+`scheduler.config.set` with `{"max_active":4}` to grow the roster to at least four
 registered members. To return the machine limit to Auto, use the **Auto** button beside
-**Agent limit** or `issue.monitor.config.set` with `{"max_active_mode":"auto"}`;
+**Agent limit** or `scheduler.config.set` with `{"max_active_mode":"auto"}`;
 this also works with a roster and keeps its members.
 Explicit Manual limits and roster resize requests may not exceed 256; `max_active`
 still requires a positive value. Reducing a request preserves registered members,
 and existing larger rosters remain readable.
 Without a roster,
-`{"max_active":4}` sets a Manual limit of four. `issue.monitor.status` reports the effective limit,
+`{"max_active":4}` sets a Manual limit of four. `scheduler.status` reports the effective limit,
 `max_active_agents_override` (the shared requested value), `max_active_agents_scope: "machine"`,
 and the shared `agent_capacity` measurement. Roster projects also report
 `agent_roster_capacity` and `agent_roster_revision` for the shared member setting.
@@ -1304,7 +1305,7 @@ Open GitHub Issues remain in Backlog until the PM or a person queues them. Queue
 readiness, claim, and capacity checks still apply. `Launch now` on a row opens the
 launch flow, which creates the `work/issue-N` branch/worktree at launch time and
 starts the agent with `gwt-execute #N`. Failed launches remain visible on their
-Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
+Issue rows. Operators can stop a failed launch with `scheduler.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
@@ -1319,7 +1320,7 @@ after the configured attempt limit.
 
 For a live launch, stop also asks its owning host to terminate the exact agent
 and its descendants, including when its pane is gone. `runtime_stop: requested`
-acknowledges the request; check `issue.monitor.status` for process exit.
+acknowledges the request; check `scheduler.status` for process exit.
 Its `active_sessions` lists live PIDs, worktrees, and known `launch_entrypoint`
 values independently of panes. A stopped runtime cannot run verification;
 explicitly resume its Session to continue existing work with a fresh runtime.
@@ -1330,10 +1331,10 @@ exit. Self-close reports `close requested` before the calling agent is terminate
 
 Anyone can apply `urgent`. The label neither queues an Issue nor moves it: an
 urgent Issue that is not queued yet appears in `urgent_waiting_for_pm` of
-`issue.monitor.queue.list` and `issue.monitor.status`, and the PM decides who
+`scheduler.queue.list` and `scheduler.status`, and the PM decides who
 takes it and where it goes.
-`issue.monitor.queue.demote` (`number`) takes an Issue
-off the urgent lists across scans and restarts without moving it. Before demoting, read `issue.monitor.queue.list` and pass its
+`scheduler.queue.demote` (`number`) takes an Issue
+off the urgent lists across scans and restarts without moving it. Before demoting, read `scheduler.queue.list` and pass its
 `urgent_queue_token` as `expected_urgent_queue_token`. This token covers the saved
 grants and demotions, independently of normal queue order and runtime.
 A mismatch leaves preferences unchanged: re-read the list and reconsider the change.
@@ -1341,22 +1342,21 @@ The successful reply's queue fields and new token describe the same saved snapsh
 Omitting the guard retains legacy behavior; `null`, empty strings, and other types
 are invalid. This value comparison does not detect ABA history or guard other controls.
 Queue cards and details distinguish urgent and demotion;
-`issue.monitor.queue.list` and `issue.monitor.status` include the reason and
+`scheduler.queue.list` and `scheduler.status` include the reason and
 observed GitHub label actor/time. Missing audit data is shown as unknown.
 
-The PM decides which member takes each queued Issue and in what order. Issues
-only carries the decision out: an Issue that nobody has assigned waits, and is
-listed in `assignment_waits` with the reason and the time. When no PM is running,
-assign it yourself in Agents. Read `issue.monitor.schedule.read` for the members,
-their plans and a suggestion, then call `issue.monitor.schedule.assign`, or pass
-`agent_member_id` to `issue.monitor.queue.push`. A failure of the host or a
-vanished window retries by itself with the same member; a failure of the work
-waits for the PM. After three attempts the Issue stops and waits for a person.
+The PM decides which Issues start and in what order. An Issue that the PM or a
+person queued starts, in that order, as soon as a slot is free. Nobody chooses
+who works on it. An Issue whose work failed waits for the PM, and is listed in
+`assignment_waits` with the reason and the time. Queue it again with
+`scheduler.queue.push` to start it once more. A failure of the host or a
+vanished window retries by itself. After three attempts the Issue stops and
+waits for a person.
 
-Agents and automation can inspect the queue with `issue.monitor.status` and
-change membership/order with `issue.monitor.queue.push`,
-`issue.monitor.queue.remove`, and `issue.monitor.queue.move`. The
-`issue.monitor.queue.list` reply includes the selected terminal's saved
+Agents and automation can inspect the queue with `scheduler.status` and
+change membership/order with `scheduler.queue.push`,
+`scheduler.queue.remove`, and `scheduler.queue.move`. The
+`scheduler.queue.list` reply includes the selected terminal's saved
 `queue_order`, separately from the urgent display order. Before a move or removal,
 read the current terminal's list and pass that array as `expected_queue_order`.
 A mismatch rejects the change without modifying preferences; read the list again
@@ -1364,9 +1364,9 @@ and reconsider, then read back a successful change. An explicit `[]` matches onl
 an empty saved queue, `null` is rejected, and omitting the guard keeps existing
 behavior. This compares queue order values, without tracking intervening history,
 urgent metadata, priority-only changes, or other configuration changes. 
-`issue.monitor.launch_now` explicitly adds the Issue at the front of the terminal
+`scheduler.launch_now` explicitly adds the Issue at the front of the terminal
 queue and requests a scan. Also read the current terminal's saved `queue_order`
-from `issue.monitor.queue.list` and pass it as `expected_queue_order` to
+from `scheduler.queue.list` and pass it as `expected_queue_order` to
 `launch_now` (or `launch-now`). Both order guards are compared under the same
 preferences lock before any priority, queue or hold change and before a scan
 request. On conflict, re-read the relevant status/list and reconsider the
@@ -1374,11 +1374,11 @@ instruction; read back status and the queue list after success. Each guard is
 optional; `[]` requires its saved order to be empty, and `null` is invalid.
 Arrays retain existing decimal u64 string compatibility. Queue comparison does
 not cover urgent metadata, other settings or intervening history.
-Existing `issue.monitor.priority.move` and
-`issue.monitor.priority.set` operations remain available. To prevent overwriting
+Existing `scheduler.priority.move` and
+`scheduler.priority.set` operations remain available. To prevent overwriting
 an intervening priority change, read the full `priority_order` from
-`issue.monitor.status` and pass that array as `expected_priority_order` to either
-priority operation or `issue.monitor.launch_now`. A mismatch rejects the update
+`scheduler.status` and pass that array as `expected_priority_order` to either
+priority operation or `scheduler.launch_now`. A mismatch rejects the update
 before queue admission, hold clearing, or a scan request; read status again and reconsider
 the order, then confirm a successful update by reading it back. An explicit `[]`
 matches only an empty saved order; `null` is rejected. Omitting the parameter keeps
@@ -1390,9 +1390,9 @@ recorded_at). Omitting reason preserves this latest reasoned decision as history
 `priority_reason_matches_order` compares its saved order with the current order;
 it does not prove freshness or continued applicability and is null without a note.
 Null, blank and non-string reasons are rejected. The
-`issue.monitor.config.set` operation can stop processing, disable autonomous
+`scheduler.config.set` operation can stop processing, disable autonomous
 mode, or set a positive `max_active` limit. For a conditional settings change,
-read `saved_config` and `config_token` from `issue.monitor.status`, then pass that
+read `saved_config` and `config_token` from `scheduler.status`, then pass that
 token as `expected_config_token` to `config.set`. A mismatch leaves preferences
 unchanged and requests no scan; read status again and reconsider the change.
 Read back a successful change. The token compares saved configuration values;
@@ -1404,17 +1404,17 @@ to enable them. Idle agent windows free their slot on
 their own: each scan classifies every launched window as
 `review_verdict_published`, `execution_settled`, `binding_dead`, or
 `stuck_unknown` (visible per row and in `idle_windows` in
-`issue.monitor.status`), releases the first three and closes their panes. A
+`scheduler.status`), releases the first three and closes their panes. A
 released Issue stays out of the queue, except when its window died before the
 agent settled its execution — an app restart that took the pane with it, for
 example — in which case the Issue is requeued so the next scan relaunches it
 on its existing branch. Only `stuck_unknown` — a window that is idle while its
 execution record is still active — stays for a human, and it asks for a
 decision once it has been idle for twice the stuck timeout.
-`issue.monitor.release_idle` runs the same release by hand for one Issue or
+`scheduler.release_idle` runs the same release by hand for one Issue or
 every idle row, and `dry_run: true` reports the targets without touching
-anything. `issue.monitor.profiles` reads the launch
-candidate pool and `issue.monitor.profiles.set` replaces it. Both replies include
+anything. `scheduler.profiles` reads the launch
+candidate pool and `scheduler.profiles.set` replaces it. Both replies include
 an opaque `profiles_token`. Pass a fresh read's token as `expected_profiles_token`
 when updating the pool; a conflict leaves preferences unchanged. Re-read profiles,
 reconsider the change, and read back the successful result. The token covers the
@@ -1426,7 +1426,7 @@ candidates the Monitor launches each Issue with the first eligible candidate
 leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
-provider no longer stops the queue. `issue.monitor.status` reports each
+provider no longer stops the queue. `scheduler.status` reports each
 provider's latest usage reading under `provider_usage`, one row per account, or
 why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
@@ -1450,12 +1450,12 @@ if the attempt fails; manually launched sessions are left for their operator.
 gwt does not raise the model or the reasoning effort after a failure. The PM
 decides each Issue's level, and what to do after a failure. The earlier automatic
 tiers (`issue.monitor.tiers`) are gone; a project's saved values for them stay in
-its settings file and change nothing. `issue.monitor.status` exposes total
+its settings file and change nothing. `scheduler.status` exposes total
 `attempts` and, of those, `non_agent_attempts` (infrastructure failures and
 terminations without exit evidence) on each observed Issue row. Both count toward
 the retry budget and backoff.
 
-`issue.monitor.status` also exposes `event_history`: the newest 100 Monitor
+`scheduler.status` also exposes `event_history`: the newest 100 Monitor
 notifications, ordered oldest first, with an `id`, RFC3339 `recorded_at`,
 an emission `sequence` that preserves order when timestamps coincide,
 `issue_number`, notification kind `level` (`info`/`warn`/`error`/`done`), and
@@ -1465,7 +1465,7 @@ restarts. New entries evict the oldest; display fields such as `last_error`
 continue to report the latest error separately.
 
 Host free space is part of the same snapshot: `disk_space` in
-`issue.monitor.status` lists the volumes the worktrees and the verification
+`scheduler.status` lists the volumes the worktrees and the verification
 coordinator live on and carries a `warning` once one of them falls below
 20 GiB or 5% free, so a filling host is visible before `verify.run` fails with
 `No space left on device`. The `worktree.gc_build_artifacts` operation
@@ -1508,7 +1508,7 @@ mode = "auto" # "off" (default), "propose" (report only) or "auto"
 
 It applies to tasks that complete after it is switched on, needs Issues
 running, waits ten minutes after the close, and keeps a worktree for the same
-reasons as `worktree.remove_merged`. `issue.monitor.status` lists the latest
+reasons as `worktree.remove_merged`. `scheduler.status` lists the latest
 results under `worktree_cleanup`. The exact conditions are in the
 [worktree cleanup spec](specs/workspace/worktree-cleanup.md).
 
@@ -1529,7 +1529,7 @@ falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
 idle unmerged caches, checking disk space before each one. Live processes and
 launches remain protected in both stages. A sweep that reclaims zero bytes
 reports `build_artifact_gc.outcome: no_reclaim`, a `warning`, and
-`kept_by_reason` in `issue.monitor.status`; successful enumeration alone is
+`kept_by_reason` in `scheduler.status`; successful enumeration alone is
 not reported as successful reclaim. If every cache is in use, GC cannot
 guarantee that the disk will not fill.
 
@@ -1656,16 +1656,16 @@ those checks and optional measurement criteria remaining puts the delivered
 Issue in **Awaiting verification** (`awaiting_verification`), outside active
 slots and NeedsHuman. Record who will verify in each criterion. After the
 release or host becomes available, choose **Return to queue** (or
-`issue.monitor.requeue` with a reason) to request verification. Untagged
+`scheduler.requeue` with a reason) to request verification. Untagged
 implementation criteria continue through the normal queue.
 After the external-check-only delivery is settled, assign every remaining
-criterion a verifier with `issue.monitor.verification.declare`:
+criterion a verifier with `scheduler.verification.declare`:
 
 ```json
-{"schema_version":1,"operation":"issue.monitor.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
+{"schema_version":1,"operation":"scheduler.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
 ```
 
-`issue.monitor.status` retains `verification_declaration` with the original
+`scheduler.status` retains `verification_declaration` with the original
 criterion text, verifier, and declaration time. Every remaining AC must appear
 exactly once. Missing delivery or settlement, implementation criteria, and empty
 verifiers are refused; declaring verification does not change Autonomous mode.
@@ -1673,7 +1673,7 @@ With Autonomous off, unchecked criteria retain the `NeedsHuman` state with a
 `merge 済み・未達 AC あり` comment. A `gwt-spec` Issue
 is closed only after every task phase is complete. Delegating remaining criteria
 does not bypass the unchecked checklist. Auto-close follows the
-`Autonomous` toggle by default; `issue.monitor.config.set` with
+`Autonomous` toggle by default; `scheduler.config.set` with
 `auto_close_merged_issues=true|false` overrides it, and when it is off the
 monitor only records a `merge 済み・close 待ち` comment. An Issue a human
 reopened is never closed again by the same merge.
@@ -1933,6 +1933,15 @@ Stopped work can be handed to one person. Push its branch, then offer it with
 For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
+
+The PMs of two people can also ask each other questions while the Board is
+shared on GitHub Discussions (`[board.discussions] enabled = true`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
@@ -2758,8 +2767,8 @@ an entry removes its copied policy on the next refresh.
 - **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is recommended to the PM first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Proficiency** chooses the model: Level 1 / 2 / 3 start Sonnet / Opus / Fable on Claude Code, and the newest Terra / Sol / Astra that Codex lists. A model saved on an execution environment is used instead. An environment that lists no model of the level is passed over, unless the agent's own list allows a downgrade there, and other tools use the model set in the tool. A higher level uses up the plan's limits faster, so choose a lower level for the agents that do not need it. When another model stands in for the requested one, **Works** and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation; its Proficiency chooses the model when that profile names none. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
-- A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.
 - **Open a shell** in **Monitor** opens a shell, or returns to the one that is running. Shells remain auxiliary terminals and do not count as members or live agents.
 
 The project browser tab title, status bar, agent terminal list, and Agents show the same **Running**
@@ -2793,7 +2802,7 @@ observation is available; otherwise it shows **—**. Cost is omitted until its 
 is connected.
 
 Monitor shows how many host-wide verification slots are running, out of the capacity.
-`issue.monitor.status` exposes the same observation as `verification_capacity`.
+`scheduler.status` exposes the same observation as `verification_capacity`.
 An unavailable observation is left out rather than shown as zero.
 
 The Issues status strip displays **Needs human** from the Monitor's
@@ -3019,7 +3028,7 @@ observation, not proof that a particular worktree caused the load; inspect
 active filesystem consumers and Spotlight privacy settings before attributing it.
 
 Spotlight's own indexing daemon is reported from the Issues snapshot
-instead: `spotlight` in `issue.monitor.status` lists every `mds_stores`
+instead: `spotlight` in `scheduler.status` lists every `mds_stores`
 process with its CPU percentage and carries a `warning` once one of them
 exceeds 100%. On a host with hundreds of worktrees the daemon can outrank the
 agents themselves, which otherwise only reads as a slow host. The block is

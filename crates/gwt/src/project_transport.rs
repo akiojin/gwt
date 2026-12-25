@@ -63,6 +63,8 @@ pub enum DispatchTarget {
 #[derive(Debug, Clone)]
 pub enum KnowledgeWireMetadata {
     SemanticRetry(crate::KnowledgeSemanticRetry),
+    /// The search completed without its semantic rows and no retry helps.
+    SemanticUnavailable,
     NonSemanticError,
 }
 
@@ -208,6 +210,30 @@ impl OutboundEvent {
         event: BackendEvent,
         semantic_retry: Option<crate::KnowledgeSemanticRetry>,
     ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+        )
+    }
+
+    /// A search completion that says its semantic rows are missing for good.
+    pub fn reply_with_knowledge_semantic_unavailable(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+    ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            Some(KnowledgeWireMetadata::SemanticUnavailable),
+        )
+    }
+
+    fn reply_with_knowledge_search(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+        knowledge_wire_metadata: Option<KnowledgeWireMetadata>,
+    ) -> Self {
         assert!(
             matches!(event, BackendEvent::KnowledgeSearchResults { .. }),
             "knowledge semantic retry metadata requires KnowledgeSearchResults"
@@ -215,7 +241,7 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::Client(client_id.into()),
             event,
-            knowledge_wire_metadata: semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+            knowledge_wire_metadata,
             terminal_stream_seq: None,
             terminal_project: None,
             error_origin: None,
@@ -682,6 +708,18 @@ pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
                 serde_json::to_value(semantic_retry).expect("knowledge semantic retry value"),
             );
         }
+        KnowledgeWireMetadata::SemanticUnavailable => {
+            if !matches!(
+                outbound.event,
+                crate::BackendEvent::KnowledgeSearchResults { .. }
+            ) {
+                return prepared;
+            }
+            object.insert(
+                "semantic_unavailable".to_string(),
+                serde_json::Value::Bool(true),
+            );
+        }
         KnowledgeWireMetadata::NonSemanticError => {
             if !matches!(
                 outbound.event,
@@ -765,6 +803,8 @@ pub enum DrainStep<Payload = String> {
     Message {
         payload: Payload,
         kind: &'static str,
+        /// What the message replaces an older one of, when it replaces any.
+        target: Option<String>,
         /// Host-supplied Project of a Project-targeted terminal event. Consumers
         /// still check the payload and current client authorization.
         source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
@@ -782,11 +822,13 @@ impl DrainStep<Arc<str>> {
             Self::Message {
                 payload,
                 kind,
+                target,
                 source_project,
                 repair_panes,
             } => DrainStep::Message {
                 payload: payload.to_string(),
                 kind,
+                target,
                 source_project,
                 repair_panes,
             },
@@ -1052,6 +1094,17 @@ impl ClientQueue {
         self.try_next_shared().map(DrainStep::into_owned)
     }
 
+    /// For Developer Mode, just before a taken message goes to the socket.
+    fn record_sent(
+        &self,
+        kind: &'static str,
+        target: Option<&str>,
+        content: &str,
+        wire_bytes: usize,
+    ) {
+        crate::perf::developer::record_sent(&self.sent, kind, target, content, wire_bytes);
+    }
+
     fn try_next_shared(&self) -> Option<DrainStep<Arc<str>>> {
         let mut state = self
             .state
@@ -1071,16 +1124,11 @@ impl ClientQueue {
         // client's shared encoding. Never hold the producer's queue mutex.
         drop(state);
         let payload = Arc::clone(entry.payload.serialized());
-        crate::perf::developer::record_sent(
-            &self.sent,
-            entry.kind,
-            entry.coalesce_key.as_deref(),
-            &payload,
-        );
         Some(DrainStep::Message {
             payload,
             source_project: entry.source_project,
             kind: entry.kind,
+            target: entry.coalesce_key,
             repair_panes,
         })
     }
@@ -3265,7 +3313,7 @@ async fn client_session_with_scope(
             }
             step = outbound.next_shared() => {
                 match step {
-                    DrainStep::Message { payload, kind, repair_panes, .. } => {
+                    DrainStep::Message { payload, kind, target, repair_panes, .. } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
@@ -3283,6 +3331,8 @@ async fn client_session_with_scope(
                             let Some((seq, delta)) = splices.prepare(channel, &payload) else {
                                 break;
                             };
+                            let wire_bytes = delta.as_ref().map_or(payload.len(), |delta| delta.len());
+                            outbound.record_sent(kind, target.as_deref(), &payload, wire_bytes);
                             let message = match delta {
                                 Some(delta) => Message::Binary(delta.into()),
                                 None => Message::Text(payload.to_string().into()),
@@ -3292,6 +3342,7 @@ async fn client_session_with_scope(
                             let Some(payload) = scope.filter_outbound(payload.to_string()) else {
                                 continue;
                             };
+                            outbound.record_sent(kind, target.as_deref(), &payload, payload.len());
                             let name_result = if pending_names.is_empty() { None } else {
                                 pane_name_correlation(&payload, "pane_name_result")
                             };
@@ -3956,6 +4007,11 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+        // SPEC developer-mode AC-002: recording changes nothing in what arrives,
+        // and every record has the size that went over the wire.
+        crate::perf::developer::start_capture(crate::perf::developer::CaptureScope::Sent, 60)
+            .unwrap();
+        let mut arrived = Vec::new();
         for mode in ["text", "1", "2", "2"] {
             let (mut socket, _) =
                 tokio_tungstenite::connect_async(format!("ws://{address}/{mode}"))
@@ -3999,6 +4055,7 @@ mod tests {
                         .unwrap()
                         .unwrap()
                         .unwrap();
+                    arrived.push(received.len() as u64);
                     if mode != "text" && seq == 2 {
                         let WireMessage::Binary(bytes) = received else {
                             panic!("expected splice frame");
@@ -4020,6 +4077,8 @@ mod tests {
                     roster: crate::AgentRosterView {
                         tuning_choices: None,
                         project_key: project_a().to_string(),
+                        project_name: "project".into(),
+                        repository: None,
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
@@ -4032,6 +4091,7 @@ mod tests {
                             name: "日本語🫧".repeat(64),
                             kind: "implementation".into(),
                             issue_numbers: vec![42],
+                            other_repository_issue_numbers: Vec::new(),
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
@@ -4050,6 +4110,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 if mode == "2" && seq == 2 {
                     let WireMessage::Binary(bytes) = received else {
                         panic!("expected a v2 roster splice");
@@ -4080,11 +4141,17 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 assert!(matches!(received, WireMessage::Text(text) if text.as_str() == raw_usage));
             }
             socket.close(None).await.unwrap();
         }
         server.abort();
+        let recorded: Vec<_> = crate::perf::developer::stop_and_list()
+            .into_iter()
+            .filter_map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(recorded, arrived);
     }
 
     fn project_a() -> ProjectKey {
@@ -5241,28 +5308,6 @@ mod tests {
         }
     }
 
-    // SPEC developer-mode AC-002: recording what was sent changes nothing in it.
-    #[test]
-    fn a_client_receives_the_same_messages_with_and_without_developer_mode() {
-        let events: Vec<_> = (0..(LOSSY_HIGH_WATER + 5))
-            .map(|index| prepare_outbound(&log_appended(&format!("entry-{}", index % 3))))
-            .collect();
-        let received = || {
-            let queue = ClientQueue::default();
-            for event in &events {
-                queue.enqueue(event);
-            }
-            drain_all(&queue)
-        };
-
-        let plain = received();
-        crate::perf::developer::start_capture(crate::perf::developer::CaptureScope::Sent, 60)
-            .unwrap();
-        assert_eq!(received(), plain);
-        let recorded = crate::perf::developer::stop_and_count();
-        assert_eq!(recorded, plain.0.len());
-    }
-
     // Issue #5016 AC-14: a live Logs append dropped under queue pressure is a
     // hole the receiver cannot see. The queue must hand the client exactly one
     // gap notice, after every append that survived, so it re-reads the slice.
@@ -5830,6 +5875,37 @@ mod tests {
         assert!(
             value.get("semantic_retry").is_none(),
             "None metadata must be absent from the wire: {value}"
+        );
+    }
+
+    #[test]
+    fn a_search_without_its_semantic_rows_says_so_on_the_wire() {
+        let hub = ClientHub::default();
+        let queue = hub.register("knowledge-client".to_string());
+        hub.dispatch(vec![
+            OutboundEvent::reply_with_knowledge_semantic_unavailable(
+                "knowledge-client",
+                knowledge_search_results(),
+            ),
+            OutboundEvent::reply_with_knowledge_semantic_retry(
+                "knowledge-client",
+                knowledge_search_results(),
+                None,
+            ),
+        ]);
+
+        let (payloads, _) = drain_all(&queue);
+        let values: Vec<serde_json::Value> = payloads
+            .iter()
+            .map(|payload| serde_json::from_str(payload).expect("knowledge search wire payload"))
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0]["semantic_unavailable"], true);
+        assert!(values[0].get("semantic_retry").is_none(), "{}", values[0]);
+        assert!(
+            values[1].get("semantic_unavailable").is_none(),
+            "a complete search says nothing: {}",
+            values[1]
         );
     }
 

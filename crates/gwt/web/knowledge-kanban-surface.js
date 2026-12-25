@@ -1982,6 +1982,9 @@ export function createKnowledgeKanbanSurface({
             semanticRetryGeneration: 0,
             semanticRetryActive: false,
             semanticRetryTyped: false,
+            // Why the shown search result lacks its rows found by meaning:
+            // "" (it has them), "waiting" (a retry runs) or "unavailable".
+            semanticGap: "",
             searchGeneration: 0,
             searchIntentKind: normalizeKnowledgeKind(knowledgeKind),
             searchIntentQuery: "",
@@ -2527,6 +2530,7 @@ export function createKnowledgeKanbanSurface({
           state.pendingSearchTimer = null;
         }
         invalidateKnowledgeSemanticRetry(state);
+        state.semanticGap = "";
         state.searchGeneration = (state.searchGeneration || 0) + 1;
         state.searchIntentKind = normalizeKnowledgeKind(nextKind);
         state.searchIntentQuery = String(nextQuery || "").trim();
@@ -3482,9 +3486,6 @@ export function createKnowledgeKanbanSurface({
 
       // FR-048: what can be done with the selected rows. Every selected issue
       // goes in one message, and nothing moves until the server confirms it.
-
-
-      // One message for a list that shows nothing, with the way out of it.
 
 
       function kanbanEmptyMessage(state, phase) {
@@ -5303,7 +5304,7 @@ export function createKnowledgeKanbanSurface({
         const split = state.viewMode === "split";
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
-          ready: !state.loading && !state.error });
+          ready: !state.loading && !state.error, searchGap: state.semanticGap });
         return { ...list, split, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
@@ -6029,6 +6030,8 @@ export function createKnowledgeKanbanSurface({
           const transientDirective =
             isSilentSemanticKind(activeIntent.kind) &&
             isKnowledgeSemanticRetryDirective(directive);
+          state.semanticGap = transientDirective ? "waiting"
+            : event.semantic_unavailable === true ? "unavailable" : "";
           if (transientDirective) {
             state.semanticRetryTyped = true;
             scheduleKnowledgeSemanticRetry(

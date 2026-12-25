@@ -141,3 +141,23 @@ test("Issue #8526: queued issues without a member show why they wait and can be 
   await update(state => ({ ...state, schedule: { snapshot } }));
   assert.equal(rows().length, 0);
 });
+
+test("Issue #4777 AC-HO1: the history names its project and repository, and never guesses one", async () => {
+  const state = { members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot }, projectName: "Alpha", repository: "acme/alpha" };
+  const { document, update } = await mount(state);
+  const scope = () => document.querySelector(".agent-history [data-history-scope]").textContent;
+  assert.equal(scope(), "Project Alpha · acme/alpha");
+  await update(current => ({ ...current, repository: null }));
+  assert.equal(scope(), "Project Alpha");
+});
+
+test("Issue #4777 AC-HO2: another repository's issue is named as such and never opens this one's", async () => {
+  const [pm, oda] = members;
+  const moved = { ...oda, history: [oda.history[0], { ...oda.history[1], issue_number: 7048, other_repository: true }] };
+  const opened = [];
+  const { document, cells } = await mount({ members: [pm, moved], pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot },
+    projectName: "Alpha", repository: "acme/alpha" }, { onOpenIssue: number => opened.push(number) });
+  assert.deepEqual(cells().map(row => row[1]),
+    ["#7048 Shared state model", "Project Manager", "#7048 (another repository)"]);
+  assert.equal(document.querySelectorAll('.agent-history [data-open-issue="7048"]').length, 1);
+});

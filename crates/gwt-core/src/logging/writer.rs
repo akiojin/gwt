@@ -15,6 +15,7 @@ use std::{
 use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
+use tracing_subscriber::layer::SubscriberExt;
 
 /// Basename prefix used for the rolling log files. The full name is
 /// `gwt.log.YYYY-MM-DD` (no bare `gwt.log` file exists at any point).
@@ -81,6 +82,21 @@ pub fn build(log_dir: &Path) -> std::io::Result<(NonBlocking, WorkerGuard)> {
     let file_appender = BoundedDailyWriter::new(log_dir, MAX_LOG_BYTES)?;
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
     Ok((non_blocking, guard))
+}
+
+/// Send what `emit` logs on this thread to the canonical log of today, if a
+/// longer-lived gwt process already keeps one in `log_dir`. Never creates one:
+/// a command that runs once must leave a home without gwt as it found it.
+pub fn with_established_log(log_dir: &Path, emit: impl FnOnce()) {
+    if !current_log_file(log_dir).is_file() {
+        return;
+    }
+    let Ok(writer) = BoundedDailyWriter::new(log_dir, MAX_LOG_BYTES) else {
+        return;
+    };
+    let subscriber =
+        tracing_subscriber::registry().with(super::fmt_layer::build(std::sync::Mutex::new(writer)));
+    tracing::subscriber::with_default(subscriber, emit);
 }
 
 struct BoundedDailyWriter {

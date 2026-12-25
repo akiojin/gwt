@@ -110,7 +110,6 @@ body {
 :root[data-theme] .workspace-overview-row,
 :root[data-theme] .workspace-detail-agent,
 :root[data-theme] .workspace-detail-event,
-:root[data-theme] .terminal-overlay,
 :root[data-theme] .board-panel,
 :root[data-theme] .logs-panel,
 :root[data-theme] .knowledge-panel {
@@ -472,10 +471,6 @@ body {
   background: var(--color-surface-elevated);
   box-shadow: var(--shadow-2);
   z-index: var(--z-system-context-menu);
-}
-
-.terminal-context-menu[hidden] {
-  display: none;
 }
 
 .terminal-context-menu__item {
@@ -4731,10 +4726,6 @@ button.workspace-board-ref:focus-visible {
   border: 2px solid var(--color-accent);
   border-top-color: transparent;
   animation: kanban-card-spin 0.9s linear infinite;
-}
-
-@keyframes kanban-card-spin {
-  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {

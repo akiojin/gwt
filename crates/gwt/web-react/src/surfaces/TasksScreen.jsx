@@ -3,7 +3,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
-// The Tasks tab of a project (issue-window-sole-work-surface FR-056 to FR-061):
+// The Tasks tab of a project (issue-window-sole-work-surface FR-057 to FR-062):
 // the switch that runs the project, the search, and every open task under its
 // theme. What to show is decided by `tasks-view.js`; one press on a row opens
 // that task.
@@ -215,6 +215,7 @@ function List({ view, selected, actions }) {
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}
       {view.failure ? <button type="button" className="task-link" data-action="load-failure" data-tone="blocked" aria-haspopup="dialog" onClick={actions.openFailure}>{view.failure}</button> : null}
       {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}
+      {view.searchNote ? <p className="task-note issue-search-gap" role="status">{view.searchNote}</p> : null}
       {view.themeNote ? <p className="task-note">{view.themeNote}</p> : null}
       {view.empty ? (
         <div className="task-empty issue-list-empty" data-kind={view.empty.kind}>

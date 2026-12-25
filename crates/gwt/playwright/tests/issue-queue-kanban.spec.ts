@@ -1225,7 +1225,7 @@ test("a workspace reply during a press keeps the pressed row, and closing the de
   await expect(select).toBeFocused();
 });
 
-// SPEC issue-window-sole-work-surface FR-056..FR-060.
+// SPEC issue-window-sole-work-surface FR-057..FR-061.
 test("the Tasks screen shows every open task under its theme and fits every width", async ({ page }, info) => {
   await page.evaluate(() => {
     const fixture = window as any;

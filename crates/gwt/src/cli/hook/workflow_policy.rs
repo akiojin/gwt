@@ -285,7 +285,7 @@ While the gate is closed you may also run execution.adopt, execution.repair, exe
 ///
 /// With the title gate lifted, the review session must not inherit a producing
 /// session's write surface. It may publish its verdict
-/// (`issue.monitor.review_verdict`), explain it on the Board, and read whatever
+/// (`scheduler.review_verdict`), explain it on the Board, and read whatever
 /// it needs; it must not rewrite what the implementer produced. The denial is
 /// keyed on the canonical JSON envelope operation, which is how every skill
 /// invokes gwtd.
@@ -324,7 +324,7 @@ fn review_dispatch_denial(subject: &str) -> HookOutput {
 Editing files, and the operations that rewrite the implementer's artifacts or authority — `pr.*`, `issue.spec.*`, `execution.*`, `workspace.*`, `build.*`, `verify.*` — belong to the implementing session and are refused here.\n\n\
 Publish the verdict instead, then report it on the Board:\n\
   gwtd <<'JSON'\n\
-  {\"schema_version\":1,\"operation\":\"issue.monitor.review_verdict\",\"params\":{\"issue_number\":<n>,\"reviewed_sha\":\"<sha>\",\"verdict\":\"<verdict json>\"}}\n\
+  {\"schema_version\":1,\"operation\":\"scheduler.review_verdict\",\"params\":{\"issue_number\":<n>,\"reviewed_sha\":\"<sha>\",\"verdict\":\"<verdict json>\"}}\n\
   JSON\n\n\
 Read-only inspection (`git log`, `git diff`, the target test run, `issue.view`, `pr.view`, `execution.status`, `verify.lease.status`) stays available.",
     )
@@ -765,7 +765,7 @@ pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
             | "execution.blocked"
             // Issue #4363: waiting must remain reportable before identity
             // recovery; the operation still checks for a live owner itself.
-            | "issue.monitor.wait"
+            | "scheduler.wait"
             | "memory.add"
             // Feedback retains its own source identity and native consent.
             // A broken Work assignment must not prevent reporting that fault.
@@ -970,7 +970,12 @@ pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
         return None;
     }
     let json = extract_json_object(command)?;
-    serde_json::from_str::<serde_json::Value>(json).ok()
+    let mut envelope = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let operation = envelope.get("operation").and_then(|name| name.as_str());
+    if let Some(name) = operation.map(crate::cli::operation_catalog::present_name) {
+        envelope["operation"] = name.into_owned().into();
+    }
+    Some(envelope)
 }
 
 /// Whether `operation` is a reading one, by the operation catalog. Decide about
@@ -1464,7 +1469,7 @@ mod tests {
         let worktree = worktree_dir.path();
         for command in [
             envelope_command(
-                "issue.monitor.review_verdict",
+                "scheduler.review_verdict",
                 r#"{"issue_number":3984,"reviewed_sha":"abc123","verdict":"{}"}"#,
             ),
             envelope_command("board.post", r#"{"kind":"status","body":"verdict: fail"}"#),
@@ -1510,7 +1515,7 @@ mod tests {
             };
             assert!(summary.contains(operation), "{summary}");
             assert!(
-                detail.contains("issue.monitor.review_verdict"),
+                detail.contains("scheduler.review_verdict"),
                 "the denial must route to the verdict publish: {detail}"
             );
         }
@@ -2119,30 +2124,46 @@ mod tests {
         );
     }
 
+    /// scheduler AC-055: a gate decides about the operation, not about which
+    /// of its names the Session used.
+    #[test]
+    fn the_earlier_scheduler_names_pass_the_same_gates() {
+        let command = |operation: &str| {
+            format!("gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON")
+        };
+        for earlier in ["issue.monitor.wait", "issue.monitor.status"] {
+            let operation = json_envelope_operation(&command(earlier)).expect(earlier);
+            assert_eq!(operation, earlier.replace("issue.monitor.", "scheduler."));
+        }
+        assert!(is_identity_gate_exempt_operation(
+            &json_envelope_operation(&command("issue.monitor.wait")).unwrap()
+        ));
+        assert!(is_read_only_json_envelope_operation("issue.monitor.status"));
+        assert!(!is_read_only_json_envelope_operation("issue.monitor.stop"));
+    }
+
     #[test]
     fn issue_monitor_json_operations_have_the_expected_policy_classification() {
-        assert!(is_read_only_json_envelope_operation("issue.monitor.status"));
+        assert!(is_read_only_json_envelope_operation("scheduler.status"));
         // SPEC #3914 FR-011: reading the candidate pool mutates nothing.
-        assert!(is_read_only_json_envelope_operation(
-            "issue.monitor.profiles"
-        ));
+        assert!(is_read_only_json_envelope_operation("scheduler.profiles"));
         for operation in [
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
             // SPEC #3914 FR-011: replacing the pool is a config write.
-            "issue.monitor.profiles.set",
+            "scheduler.profiles.set",
             // SPEC-3431 FR-006: launch_now mutates priority order, so it is
             // not read-only — but it must stay ownerless-safe like its siblings.
-            "issue.monitor.launch_now",
+            "scheduler.launch_now",
             // SPEC-3431 FR-033: stop revokes a launch's authority and slot.
-            "issue.monitor.stop",
+            "scheduler.stop",
             // SPEC-3431 FR-029〜031: failover revokes it and requeues.
-            "issue.monitor.failover",
+            "scheduler.failover",
             // Issue #3645 / #3628: requeue releases a dead failure hold.
-            "issue.monitor.requeue",
+            "scheduler.requeue",
             // Issue #3844: a wait declaration mutates the driver's liveness view.
-            "issue.monitor.wait",
+            "scheduler.wait",
         ] {
             assert!(!is_read_only_json_envelope_operation(operation));
         }
@@ -2150,16 +2171,16 @@ mod tests {
         let repo = tempfile::tempdir().expect("repo");
         let context = WorkflowContext::unknown();
         for operation in [
-            "issue.monitor.status",
-            "issue.monitor.priority.move",
-            "issue.monitor.priority.set",
-            "issue.monitor.config.set",
-            "issue.monitor.profiles",
-            "issue.monitor.profiles.set",
-            "issue.monitor.launch_now",
-            "issue.monitor.stop",
-            "issue.monitor.failover",
-            "issue.monitor.requeue",
+            "scheduler.status",
+            "scheduler.priority.move",
+            "scheduler.priority.set",
+            "scheduler.config.set",
+            "scheduler.profiles",
+            "scheduler.profiles.set",
+            "scheduler.launch_now",
+            "scheduler.stop",
+            "scheduler.failover",
+            "scheduler.requeue",
         ] {
             let command = format!(
                 "gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON"
@@ -2503,6 +2524,8 @@ JSON"#;
             ("pm.request_tasks.sync", false),
             ("pm.request_tasks.request_change", false),
             ("pm.shared_work.change", false),
+            ("pm.team_question", true),
+            ("pm.team_question.change", false),
             ("pm.team_work", true),
             ("pm.team_work.change", false),
         ] {

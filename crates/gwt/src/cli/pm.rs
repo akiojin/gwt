@@ -62,6 +62,12 @@ pub enum PmCommand {
         issue: u64,
         action: crate::request_task_sharing::issue_work::WorkAction,
     },
+    /// Open questions between this person and others of the repository.
+    TeamQuestion,
+    /// Ask another person, answer them, or close such a question.
+    TeamQuestionChange {
+        action: crate::request_task_sharing::questions::QuestionAction,
+    },
     /// Who works on which Issue of the repository, on any machine.
     TeamWork,
     /// Offer the work on an Issue to another person, or answer such an offer.
@@ -539,6 +545,36 @@ pub(super) fn run<E: CliEnv>(
             RequestTasksCall::RequestChange(&request),
             out,
         ),
+        PmCommand::TeamQuestion => {
+            let view = crate::request_task_sharing::questions::read(env.repo_path(), || {
+                crate::request_task_sharing::questions::person(env.client())
+            })
+            .map_err(|error| refusal(format!("pm.team_question: {error}")))?;
+            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::TeamQuestionChange { action } => {
+            let refused = |error: &str| refusal(format!("pm.team_question.change: {error}"));
+            let Some(writer) = team_question_writer(env.repo_path()) else {
+                return Err(refused(
+                    "requires this project's registered PM session; inspect pm.status",
+                ));
+            };
+            let me = crate::request_task_sharing::questions::person(env.client());
+            let question = crate::request_task_sharing::questions::act(
+                env.repo_path(),
+                writer,
+                &action,
+                me.as_deref(),
+            )
+            .map_err(|error| refused(&error))?;
+            out.push_str(
+                &serde_json::json!({"schema_version":1,"ok":true,"question":question}).to_string(),
+            );
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::TeamWork => team_work(env, out),
         PmCommand::TeamWorkChange { issue, action } => {
             let refused =
@@ -1239,6 +1275,27 @@ pub(super) fn run<E: CliEnv>(
             Ok(0)
         }
     }
+}
+
+/// The registered PM as the author of a post, or `None` for any other caller.
+fn team_question_writer(
+    repo_path: &Path,
+) -> Option<crate::request_task_sharing::questions::Writer> {
+    if !caller_is_registered_pm(repo_path) {
+        return None;
+    }
+    let id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+    let session = gwt_agent::Session::load_and_migrate(&path).ok()?;
+    Some(crate::request_task_sharing::questions::Writer {
+        name: session.display_name.clone(),
+        origin: gwt_core::coordination::BoardOrigin::new(
+            session.branch.clone(),
+            session.id.clone(),
+            session.display_name.clone(),
+        )
+        .with_agent_name(session.agent_name.clone()),
+    })
 }
 
 fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
@@ -3478,7 +3535,7 @@ mod tests {
             assert_eq!(row.permission_stage.as_deref(), stage, "{operation}");
         }
 
-        for operation in ["issue.monitor.config.set", "workspace.close"] {
+        for operation in ["scheduler.config.set", "workspace.close"] {
             let rows = report
                 .capabilities
                 .iter()

@@ -1,4 +1,4 @@
-// The Tasks screen (issue-window-sole-work-surface FR-056 to FR-061): what it
+// The Tasks screen (issue-window-sole-work-surface FR-057 to FR-062): what it
 // shows, from the rows the Issues surface already derived and the project's
 // themes. Nothing here reads or draws anything.
 
@@ -66,9 +66,15 @@ function sections({ tasks, themes, filter, folds, shown }) {
     .map(([{ rank, ...section }]) => section);
 }
 
-function emptyView({ query, filter, total, closed }) {
-  if (query) return { kind: "search", title: "No tasks match",
-    text: `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.`, action: "Clear search" };
+// Rows found by exact words alone must not pass for the whole answer.
+const SEARCH_UNAVAILABLE = "Searching by meaning is not working, so only an exact number, title or label is found. " +
+  "Ask the Project Manager on Home to check the search index.";
+
+function emptyView({ query, filter, total, closed, searchGap }) {
+  if (query) return { kind: "search", title: "No tasks match", action: "Clear search",
+    text: searchGap === "unavailable" ? SEARCH_UNAVAILABLE
+      : searchGap === "waiting" ? "Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready."
+        : `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.` };
   if (total) return { kind: "filter", title: filter === "active" ? "No task is active" : "No tasks here",
     text: filter === "active" ? "Queued tasks start as places open." : "No tasks are in this state.", action: "Show all tasks" };
   if (closed) return { kind: "closed", title: "No open tasks", text: "Closed tasks open from their theme, Search or a link.", action: "Go to Home" };
@@ -77,7 +83,7 @@ function emptyView({ query, filter, total, closed }) {
 }
 
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
-  folds = {}, shown = {}, closed = 0, ready = true }) {
+  folds = {}, shown = {}, closed = 0, ready = true, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
   const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
   const count = key => listed.filter(task => FILTERS.find(item => item.key === key).groups.includes(task.group)).length;
@@ -101,7 +107,8 @@ export function tasksView({ tasks, themes = [], filter = "open", query = "", pic
   }
   const nothing = flat ? !inFilter.length : !groups.length;
   return { filters, list: nothing ? null : list, sections: groups,
-    empty: nothing && ready ? emptyView({ query: text, filter, total: listed.length, closed }) : null };
+    searchNote: text && !nothing && searchGap === "unavailable" ? SEARCH_UNAVAILABLE : "",
+    empty: nothing && ready ? emptyView({ query: text, filter, total: listed.length, closed, searchGap }) : null };
 }
 
 // The buttons for the selected tasks (FR-048): each sends one message that
