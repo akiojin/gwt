@@ -23,16 +23,18 @@ import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
 import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
+export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { focusPage, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
+import { WindowHeader } from "../surfaces/WindowHeader.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
@@ -52,9 +54,16 @@ import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
-import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { IssueWindow } from "../surfaces/IssueWindow.jsx";
+import { IssueWindowHeader } from "../surfaces/IssueWindowHeader.jsx";
+import { NewIssue } from "../surfaces/NewIssue.jsx";
+import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
+import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
+import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
+import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
@@ -67,7 +76,6 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
-import { TasksScreen } from "../surfaces/TasksScreen.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { TaskConversation } from "../surfaces/TaskConversation.jsx";
@@ -92,8 +100,17 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
-  "issue-detail": IssueDetail,
+  "issue-window": IssueWindow,
+  "issue-window-header": IssueWindowHeader,
+  "new-issue": NewIssue,
+  "hotkey-reference": HotkeyReference,
+  "window-header": WindowHeader,
+  "status-strip": StatusStrip,
+  "hub-notices": HubNotices,
+  "hub-projects": HubProjects,
   "issue-other": IssueOther,
+  "open-project-path-dialog": OpenProjectPathDialog,
+  "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,
@@ -139,7 +156,6 @@ const islands = Object.freeze({
   "registration-notice": RegistrationNotice,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
-  "tasks-screen": TasksScreen,
   "phone-connection": PhoneConnection,
   "github-app-dialogs": GithubAppDialogs,
   "github-app-setup": GithubAppSetup,

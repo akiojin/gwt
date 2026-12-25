@@ -9,11 +9,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // moved to /project-shell-surface.js with the project shell chrome.
       import {
         initOperatorShell,
-        applyTelemetryCounts,
-        subscribeIssueMonitorStatus,
-        subscribeWorkAttentionSummary,
-        subscribeRuntimeHealth,
-        subscribeProjectOwnerHealth,
+        mountStatusStrip,
       } from "/operator-shell.js";
       import { createFocusTrap } from "/focus-trap.js";
       import {
@@ -126,7 +122,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // own badge/action vocabulary so both faces read identically.
         issueWaitingReason,
         issueWindowHeaderModel,
-        renderIssueWindowHeader,
       } from "/knowledge-kanban-surface.js";
       // SPEC-3064 Phase 3 (E6e): the Profile window surface moved to
       // /profile-window-surface.js.
@@ -196,12 +191,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         windowRuntimeDescription,
       } from "/window-runtime-state.js";
       import {
-        applyWindowWorktreeData,
-        renderWindowWorktreeBadge,
         shouldShowWindowWorktreeBadge,
         windowWorktreeBadgeView,
+        windowWorktreeData,
         windowWorktreeForm,
       } from "/window-worktree-form.js";
+      import { createWindowHeader } from "/window-header.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
@@ -215,18 +210,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         __op = {
           themeManager: null,
           hotkey: null,
+          toggleHotkeys() {},
         };
       }
       const projectOwnerHealthModel = createUiStateStore(null);
-      subscribeProjectOwnerHealth(document, projectOwnerHealthModel, { send, createFocusTrap });
       const runtimeHealthModel = createUiStateStore(null);
-      subscribeRuntimeHealth(document, runtimeHealthModel, {
-        focusWindow: (windowId) => requestWindowFrame(windowId),
+      const statusStrip = mountStatusStrip({ document, view: window,
+        onFocusWindow: windowId => requestWindowFrame(windowId),
+        sendRestart: message => send(message),
       });
+      statusStrip.watchOwnerHealth(projectOwnerHealthModel);
+      statusStrip.watchRuntimeHealth(runtimeHealthModel);
       window.__operatorShell = {
         themeManager: __op.themeManager,
         hotkey: __op.hotkey,
-        applyTelemetryCounts: (counts) => applyTelemetryCounts(document, counts),
+        applyTelemetryCounts: (counts) => statusStrip.applyTelemetryCounts(counts),
         applyIssueMonitorStatus: (status) => applyKnowledgeIssueMonitorStatus(status),
         applyRuntimeHealth: (snapshot) => runtimeHealthModel.update(() => snapshot || {}),
       };
@@ -366,6 +364,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       });
       const windowMap = new Map();
+      const windowHeaders = new Map();
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let readIssueThemes;
@@ -388,6 +387,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const renderedIssuePreviewBodyKeys = new Map();
       const settingsNavigationModel = createUiStateStore({});
       const renderedIssueWindowHeaderKeys = new Map();
+      // The Issue header above an agent's terminal, by window id.
+      const issueWindowHeaders = new Map();
       // SPEC-3064 Phase 3 (E6d): knowledgeBridgeStateMap and the knowledge
       // request-id state moved to /knowledge-kanban-surface.js.
       let startupAutoResumeReadySent = false;
@@ -1208,18 +1209,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         connectionOverlay.setConnected(connected);
         chatNotices.setConnected(connected);
         // SPEC-3038 US-4: the Status Strip (plus the SPEC-2359 W-17 full-
-        // screen overlay above) is the home for connection state. The class
-        // is set on the strip element and consumed via CSS.
-        const strip = document.getElementById("op-status-strip");
-        const connectionStatusLabel = strip?.querySelector(
-          "[data-role='connection-label']",
-        );
-        if (connectionStatusLabel) {
-          connectionStatusLabel.textContent = connected ? "Connected" : "Disconnected";
-        }
-        if (strip) {
-          strip.classList.toggle("op-status-strip--offline", !connected);
-        }
+        // screen overlay above) is the home for connection state.
+        statusStrip.setConnected(connected);
       }
 
       function setConnectionState(connected, recoverSnapshots = false) {
@@ -1885,13 +1876,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!label) return "";
         if (!isAgentWindow && label === displayTitle) return "";
         return label;
-      }
-
-      function setWindowRoleBadge(badgeElement, windowData) {
-        if (!badgeElement) return;
-        const label = windowRoleBadgeLabel(windowData);
-        badgeElement.textContent = label;
-        badgeElement.hidden = !label;
       }
 
       function shouldShowRuntimeStatus(windowData) {
@@ -2910,42 +2894,20 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             if (!element) {
               return;
             }
-            const chip = element.querySelector(".status-chip");
-            const label = element.querySelector(".status-label");
-            const runtimeChip = chip;
-            runtimeChip.hidden = !shouldShowRuntimeStatus(windowData);
-            chip.classList.remove(
-              "starting",
-              "running",
-              "not_started",
-              "ready",
-              "idle",
-              "waiting",
-              "stopped",
-              "exited",
-              "error",
-              "interrupted",
-            );
-            chip.classList.add(runtimeState);
             // SPEC-2356 — Living Telemetry: project the runtime state onto a stable
             // `data-agent-state` attribute the components.css layer animates.
             element.dataset.agentState = mapAgentTelemetryState(runtimeState);
-            // SPEC-2356 Anshin Addendum (FR-041/FR-044): toggle the kill-switch
-            // chrome. STOP shows for a live agent runtime; RESTART replaces it
-            // once the runtime is stopped or errored. Non-agent windows never
-            // expose either control.
-            updateWindowKillSwitchControls(element, windowData, runtimeState);
             recomputeOperatorTelemetry();
-            label.textContent = windowRuntimeLabel(runtimeState);
+            const label = windowRuntimeLabel(runtimeState);
             const runtimeDescription = windowRuntimeDescription(runtimeState, windowData?.preset);
             const statusTitle = effectiveDetail
               ? `${runtimeDescription}: ${effectiveDetail}`
               : runtimeDescription;
-            chip.title = statusTitle;
-            chip.setAttribute("aria-label", statusTitle === windowRuntimeLabel(runtimeState)
-              ? statusTitle
-              : `${windowRuntimeLabel(runtimeState)}: ${statusTitle}`);
-            label.title = statusTitle;
+            windowHeaders.get(windowId)?.set({
+              ...windowKillSwitchControls(windowData, runtimeState),
+              status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
+                name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
+            });
           },
         );
       }
@@ -2954,23 +2916,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // shows RESTART; a live one shows STOP. Non-agent windows hide both.
       const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error"]);
 
-      function updateWindowKillSwitchControls(element, windowData, runtimeState) {
-        const restartButton = element.querySelector("[data-action='restart']");
-        const openIssueButton = element.querySelector("[data-action='open-issue']");
-        if (!restartButton || !openIssueButton) {
-          return;
-        }
+      function windowKillSwitchControls(windowData, runtimeState) {
         // SPEC #3885 FR-015: the Issue controls exist exactly when the window is
         // the Agents view of an Issue — the same condition that gives it an
         // Issue header. FR-013's bare terminal shows neither.
-        const isIssueWindow = Boolean(issueWindowHeaderModelFor(windowData));
-        openIssueButton.hidden = !isIssueWindow;
-        const isAgentWindow = shouldShowRuntimeStatus(windowData);
-        if (!isAgentWindow || windowData.is_pm || windowData.preset === "shell") {
-          restartButton.hidden = true;
-          return;
-        }
-        restartButton.hidden = !STOPPED_RUNTIME_STATES.has(runtimeState);
+        const isAgentWindow = shouldShowRuntimeStatus(windowData) && !windowData.is_pm && windowData.preset !== "shell";
+        return { openIssue: Boolean(issueWindowHeaderModelFor(windowData)), restart: isAgentWindow && STOPPED_RUNTIME_STATES.has(runtimeState) };
       }
 
       function focusWindowLocally(windowId) {
@@ -3927,7 +3878,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
         sendKnowledgeSemanticSearchNow,
-        createNode,
         windowMap,
         workspaceWindowById,
         isKnowledgeWindowVisible: (id) => !document.hidden &&
@@ -4541,7 +4491,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         sendOpenProjectDialog,
         closeCloneProjectModal,
         resyncCloneProjectSearch,
-        renderRecentProjects,
         renderProjectPicker,
         renderProjectOnboarding,
         applyCloneProjectReceiveEvent,
@@ -4556,21 +4505,19 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         dispose: disposeProjectShellSurface,
       } = createProjectShellSurface({
         send,
-        createNode,
         // appState / projectError are reassigned in app.js, so the surface
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
         activeProjectTab,
-        appendRenderKeyPart,
-
         cloneProjectModal,
         cloneProjectDialog,
         migrationModal,
         migrationDialog,
         isModalOpen: () =>
           wizardModal.classList.contains("open") ||
-          branchCleanupModal?.classList.contains("open"),
+          branchCleanupModal?.classList.contains("open") ||
+          document.getElementById("close-project-modal")?.classList.contains("open"),
       });
 
       // SPEC #3885 FR-011 / AC-11: a Windowized agent is an Issue window — Issue
@@ -4605,24 +4552,28 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // SPEC #3885 FR-015: the titlebar's Issue controls appear on exactly the
         // windows that carry the header, so they follow placement changes
         // (Windowize / return to list) and not just runtime status events.
-        const openIssueButton = element.querySelector("[data-action='open-issue']");
-        if (openIssueButton) openIssueButton.hidden = !model;
-        const existing = body.querySelector(".issue-window-header");
+        windowHeaders.get(windowData.id)?.set({ openIssue: Boolean(model) });
         // The terminal fills the body absolutely; the class tells the stylesheet to
         // leave the header's band free rather than letting the two overlap.
         element.classList.toggle("has-issue-header", Boolean(model));
-        if (!model) {
-          existing?.remove();
+        const shown = issueWindowHeaders.get(windowData.id);
+        const props = { view: model, onAction: action => runIssueWindowHeaderAction(action, windowData) };
+        if (model && shown?.container.parentElement === body) {
+          shown.island.update(props);
           return;
         }
-        const header = renderIssueWindowHeader(document, model, (action) =>
-          runIssueWindowHeaderAction(action, windowData),
-        );
-        if (existing) {
-          existing.replaceWith(header);
-        } else {
-          body.insertBefore(header, body.firstChild);
-        }
+        removeIssueWindowHeader(windowData.id);
+        if (!model) return;
+        const container = createIslandContainer(body, body.firstChild);
+        issueWindowHeaders.set(windowData.id, { container, island: mountIsland("issue-window-header", container, props) });
+      }
+
+      function removeIssueWindowHeader(windowId) {
+        const shown = issueWindowHeaders.get(windowId);
+        if (!shown) return;
+        issueWindowHeaders.delete(windowId);
+        shown.island.unmount();
+        removeIslandContainer(shown.container);
       }
 
       function issueWindowHeaderRenderKey(windowData) {
@@ -4906,60 +4857,27 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           element = document.createElement("div");
           element.className = "workspace-window";
           element.dataset.id = windowData.id;
-          element.innerHTML = `
-            <div class="titlebar">
-              <button class="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden>⌂</button>
-
-              <div class="title">
-                <span class="title-text"></span>
-                <span class="window-worktree-badge"></span>
-                <span class="window-role-badge"></span>
-                <span class="status-chip running">
-                  <span class="status-dot"></span>
-                  <span class="status-label">Running</span>
-                </span>
-              </div>
-              <div class="window-actions">
-                <button class="icon-button" data-action="restart" aria-label="Restart agent" title="Restart agent" hidden>↻</button>
-                <button class="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden>⧉</button>
-              </div>
-            </div>
-            <div class="window-body"></div>
-          `;
+          element.innerHTML = '<div class="window-body"></div>';
           splitSurfaces.park(element);
           windowMap.set(windowData.id, element);
-
-          const titlebar = element.querySelector(".titlebar");
-
-          element.querySelector("[data-action='pm-home']").addEventListener("click", () => window.location.assign(HUB_URL_PATH));
-          const restartButton = element.querySelector("[data-action='restart']");
-          const openIssueButton = element.querySelector("[data-action='open-issue']");
-
-          // SPEC-2356 Anshin Addendum (FR-044): RESTART relaunches the same
-          // preset in place. The agent-stop button that used to sit beside it
-          // was removed by SPEC #3885 FR-015 (user ruling 2026-09-03): stopping
-          // an agent is offered only from the Issue row's ⋯ menu, so the window
-          // chrome cannot halt a run with one stray click. Visibility is driven
-          // per render from the runtime state by the status-apply path.
-          restartButton.addEventListener("click", (event) => {
-            event.stopPropagation();
-            const current = workspaceWindowById(windowData.id);
-            if (current && !current.is_pm && current.preset !== "shell") {
-              send({ kind: "restart_window", id: windowData.id });
-            }
-          });
-
-          openIssueButton.addEventListener("click", (event) => {
-            event.stopPropagation();
-            runIssueWindowHeaderAction(
+          windowHeaders.set(windowData.id, createWindowHeader({ element,
+            onHome: () => window.location.assign(HUB_URL_PATH),
+            // SPEC-2356 Anshin Addendum (FR-044): RESTART relaunches the same
+            // preset in place. Stopping an agent is offered only from the Issue
+            // row's ⋯ menu (SPEC #3885 FR-015, user ruling 2026-09-03), so one
+            // stray click here cannot halt a run.
+            onRestart: () => {
+              const current = workspaceWindowById(windowData.id);
+              if (current && !current.is_pm && current.preset !== "shell") {
+                send({ kind: "restart_window", id: windowData.id });
+              }
+            },
+            onOpenIssue: () => runIssueWindowHeaderAction(
               "open-issue",
               workspaceWindowById(windowData.id) || windowData,
-            );
-          });
-
-          titlebar.addEventListener("pointerdown", (event) => {
-            if (!event.target.closest("button")) focusWindowRemotely(windowData.id);
-          });
+            ),
+            onPress: () => focusWindowRemotely(windowData.id),
+          }));
         }
 
         const surface = presetSurface(windowData.preset);
@@ -5018,21 +4936,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
         }
 
-        element.querySelector("[data-action='pm-home']").hidden = !windowData.is_pm;
         const nextWindowElementKey = windowElementRenderKey(windowData);
         if (renderedWindowElementKeys.get(windowData.id) === nextWindowElementKey) {
           return;
         }
 
-        element.querySelector(".title-text").textContent = windowDisplayTitle(windowData);
-        const titleText = element.querySelector(".title-text");
-        titleText.title = windowTitleTooltip(windowData);
-        applyWindowWorktreeData(element, windowData);
-        renderWindowWorktreeBadge(
-          element.querySelector(".window-worktree-badge"),
-          windowData,
-        );
-        setWindowRoleBadge(element.querySelector(".window-role-badge"), windowData);
+        Object.assign(element.dataset, windowWorktreeData(windowData));
+        windowHeaders.get(windowData.id).set({
+          title: windowDisplayTitle(windowData), tooltip: windowTitleTooltip(windowData), role: windowRoleBadgeLabel(windowData),
+          worktree: shouldShowWindowWorktreeBadge(windowData) ? windowWorktreeBadgeView(windowData) : null, home: Boolean(windowData.is_pm),
+        });
         // SPEC-3431 FR-020: the resident PM gets its own chrome (left accent
         // bar + filled role badge) so it never reads as just another agent.
         if (windowData.is_pm) {
@@ -5151,6 +5064,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                       return next;
                     });
                     renderedIssueWindowHeaderKeys.delete(windowId);
+                    removeIssueWindowHeader(windowId);
                     disposeProfileWindow(windowId);
                     boardStateMap.get(windowId)?.toolbarIsland?.unmount();
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
@@ -5170,6 +5084,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                     disposeSettingsBody(element.querySelector(".window-body"));
                     element.remove();
                     windowMap.delete(windowId);
+                    windowHeaders.get(windowId)?.dispose();
+                    windowHeaders.delete(windowId);
                   });
 
                   // Detect project-window reveal transitions so the visible terminal
@@ -5225,7 +5141,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workspaceWindowById,
         sendOpenProjectDialog,
         windowDisplayTitle,
-        renderRecentProjects,
         renderProjectPicker,
         renderProjectOnboarding,
         renderAppState,
@@ -5249,8 +5164,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
-      subscribeIssueMonitorStatus(document, projectAgentSummaryModel);
-      subscribeWorkAttentionSummary(document, projectAgentSummaryModel);
+      statusStrip.watchSummary(projectAgentSummaryModel);
       projectAgentSummaryModel.subscribe(summary => summary, () => recomputeOperatorTelemetry());
 
       const agentCompletionNotifier = createAgentCompletionNotifier({
@@ -6579,6 +6493,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           syncSurfaceRail();
           resumeKnowledgeEventRefresh();
           refreshVisibleKnowledgeWindows();
+          // A terminal that another screen showed goes back to its place in the list.
+          renderAllKnowledgeBridgeWindows();
         },
         onLayout: (ids) => {
           for (const id of ids) {
@@ -6873,17 +6789,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             tm.setTheme(cycle[tm.getPreference()] ?? "auto");
             return;
           }
-          case "open-help": {
-            const overlay = document.getElementById("op-hotkey-overlay");
-            if (overlay) {
-              overlay.dataset.open = overlay.dataset.open === "true" ? "" : "true";
-              overlay.setAttribute(
-                "aria-hidden",
-                overlay.dataset.open === "true" ? "false" : "true",
-              );
-            }
+          case "open-help":
+            __op.toggleHotkeys();
             return;
-          }
           default:
             console.debug("op:command unknown id", id);
         }

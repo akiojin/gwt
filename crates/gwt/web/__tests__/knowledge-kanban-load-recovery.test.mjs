@@ -51,6 +51,7 @@ function createSurface(mod, sent, preset = "issue", options = {}) {
     focusOrSpawnPreset() {},
     openIssueLaunchWizard() {},
     launchPending: {},
+    issueThemes: options.issueThemes,
   });
 }
 
@@ -1414,12 +1415,7 @@ test("a new query filters baseEntries locally before semantic results arrive (T-
 test("unchanged entry revisions retain rows while completing loads and preserving selection/search", async () => {
   const mod = await importSurfaceModule();
   const { document } = parseHTML(`
-    <section id="knowledge-window"><div class="issue-bridge-root">
-      <button data-action="refresh-knowledge"></button>
-      <input class="knowledge-search" />
-      <div class="knowledge-status"></div><div class="tasks-screen"></div><div class="knowledge-list"></div>
-      <div class="knowledge-detail-pane"></div>
-    </div></section>
+    <section id="knowledge-window"></section>
   `);
   const originalDocument = globalThis.document;
   globalThis.document = document;
@@ -1443,7 +1439,7 @@ test("unchanged entry revisions retain rows while completing loads and preservin
         request_id: state.loadRequestId, revision, entries,
         selected_number: ROW_A.number, refresh_enabled: true,
       });
-      surface.requestKnowledgeBridge("win-1", "issue");
+      surface.mountKnowledgeWindow({ id: "win-1", preset: "issue" }, element);
       receive("rows-v1");
       surface.requestKnowledgeDetail("win-1", "issue", ROW_B.number);
       const originalRow = element.querySelector('[data-issue-number="2"]');
@@ -1572,9 +1568,7 @@ test("unchanged entry revisions retain rows while completing loads and preservin
 test("opening one of 1500 tasks keeps every row's node and never works out the list again", async () => {
   const mod = await importSurfaceModule();
   const { document } = parseHTML(`
-    <section id="knowledge-window"><div class="issue-bridge-root">
-      <div class="tasks-screen"></div><div class="knowledge-list"></div><div class="knowledge-detail-pane"></div>
-    </div></section>
+    <section id="knowledge-window"></section>
   `);
   const originalDocument = globalThis.document;
   globalThis.document = document;
@@ -1596,7 +1590,7 @@ test("opening one of 1500 tasks keeps every row's node and never works out the l
     state.entries = Array.from({ length: 1500 }, (_, index) => ({ number: index + 1, title: `Issue ${index + 1}`, state: "open", labels: [] }));
     state.baseEntries = state.entries.slice();
     state.issueListFilter = "unqueued";
-    surface.renderKnowledgeBridge("win-1");
+    surface.mountKnowledgeWindow({ id: "win-1", preset: "issue" }, element);
 
     const rows = () => [...element.querySelectorAll(".knowledge-row")];
     const original = rows();
@@ -1619,6 +1613,7 @@ test("opening one of 1500 tasks keeps every row's node and never works out the l
     samples.sort((left, right) => left - right);
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
     assert.ok(p95 < 50, `selection p95 ${p95.toFixed(2)}ms must stay below 50ms`);
+    surface.clearKnowledgeBridgeState("win-1");
   } finally {
     globalThis.document = originalDocument;
   }

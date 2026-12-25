@@ -338,7 +338,7 @@ test("AC-4: the project page moves the old top-bar entries into the shared heade
 
   const footer = document.querySelector("footer.app-foot");
   assert.equal(document.querySelectorAll(".project-shell > footer").length, 1);
-  assert.equal(footer.firstElementChild.id, "op-status-strip");
+  assert.equal(footer.firstElementChild.id, "app-foot-strip");
   assert.deepEqual([...footer.querySelector(".app-foot__info").children].map(node => node.id), ["app-version", "update-check", "app-foot-pm"]);
   assert.equal(header.querySelector("#app-version"), null, "the version lives in the footer only");
 });

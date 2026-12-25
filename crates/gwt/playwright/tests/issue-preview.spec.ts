@@ -483,7 +483,7 @@ test.describe("Issue preview placement", () => {
   // SPEC #3885 AC-14 / US-7 (Issue #4082 T-018): list ⇄ split without losing the PTY.
   test("Issue #4082: the Issue window switches between list and split views on the same PTY", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     page.on("console", (message) => {
@@ -518,6 +518,7 @@ test.describe("Issue preview placement", () => {
     // The scrollback moved with the runtime.
     const pairTerminal = pairs.nth(0).locator(".issue-split-terminal .terminal-root");
     await expect(pairTerminal).toContainText("split-view keeps this line");
+    await page.screenshot({ path: testInfo.outputPath("terminals-side-by-side.png") });
     // Refreshing Issue details must not steal the split view's interactive terminal.
     await expect(page.getByRole("button", {name:"Output",exact:true})).toHaveCount(0);
     await pairs.nth(0).locator(".issue-split-title").click();

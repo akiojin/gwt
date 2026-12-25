@@ -7,12 +7,15 @@ import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
+import { shownPage } from "./operator-page.mjs";
+import { createWindowHeader } from "../window-header.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
 const html = readFileSync(indexPath, "utf8");
-const { document } = parseHTML(html);
+const { document } = shownPage();
 const operatorShellSource = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
+const statusStripSource = readFileSync(resolve(here, "../../web-react/src/surfaces/StatusStrip.jsx"), "utf8");
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
@@ -536,17 +539,12 @@ test("workspace windows expose role badges and hide panel runtime chips", () => 
   );
   assert.match(
     appSource,
-    /class="window-role-badge"/,
-    "expected titlebar template to include a role badge surface",
-  );
-  assert.match(
-    appSource,
     /function\s+shouldShowRuntimeStatus\(windowData\)/,
     "expected runtime chip visibility to be centralized",
   );
   assert.match(
     appSource,
-    /runtimeChip\.hidden\s*=\s*!shouldShowRuntimeStatus\(windowData\)/,
+    /shown: shouldShowRuntimeStatus\(windowData\)/,
     "expected non-terminal panels to hide the runtime status chip",
   );
   assert.match(
@@ -568,28 +566,13 @@ test("workspace windows expose semantic worktree badges separately from agent co
   );
   assert.match(
     appSource,
-    /class="window-worktree-badge"/,
-    "titlebar template must include a worktree badge separate from the role badge",
-  );
-  assert.match(
-    appSource,
-    /applyWindowWorktreeData\(element,\s*windowData\)/,
+    /Object\.assign\(element\.dataset, windowWorktreeData\(windowData\)\)/,
     "window root must carry data-worktree-form",
   );
   assert.match(
     appSource,
     /appendRenderKeyPart\(parts,\s*windowWorktreeForm\(windowData\)\)/,
     "workspace window render keys must use the same worktree-form adapter as the badge",
-  );
-  assert.match(
-    windowWorktreeFormSource,
-    /badgeElement\.setAttribute\("role",\s*"img"\)/,
-    "visible titlebar worktree badges must expose an image role",
-  );
-  assert.match(
-    windowWorktreeFormSource,
-    /badgeElement\.removeAttribute\("role"\)/,
-    "hidden titlebar worktree badges must remove their image role",
   );
   assert.match(
     inlineStyle,
@@ -664,11 +647,6 @@ test("Non-Agent duplicate title role badges are omitted", () => {
     "expected duplicate role badges such as Branches / Branches to be suppressed",
   );
   assert.match(
-    appSource,
-    /function\s+setWindowRoleBadge\(badgeElement,\s*windowData\)[\s\S]+badgeElement\.hidden\s*=\s*!label/,
-    "expected titlebar role badge updates to hide empty labels",
-  );
-  assert.match(
     inlineStyle,
     /\.window-role-badge\[hidden\]\s*\{[\s\S]*display:\s*none/,
     "hidden role badges must stay hidden even though .window-role-badge uses inline-flex",
@@ -719,7 +697,7 @@ test("Agent window titles are truncated with long focus detail kept as tooltip",
   );
   assert.match(
     appSource,
-    /titleText\.title\s*=\s*windowTitleTooltip\(windowData\)/,
+    /tooltip: windowTitleTooltip\(windowData\)/,
     "expected titlebar to keep long focus detail in a tooltip",
   );
   assert.match(
@@ -931,7 +909,7 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
   );
   assert.match(
     appSource,
-    /title-text"\)\.textContent\s*=\s*windowDisplayTitle\(windowData\)/,
+    /title: windowDisplayTitle\(windowData\)/,
     "expected window titlebars to use the shared display-title helper",
   );
 });
@@ -1073,36 +1051,10 @@ test("Status Strip exposes a compact PERF cell for runtime health", () => {
   assert.match(cell.getAttribute("aria-label") ?? "", /Runtime performance/);
   assert.match(cell.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
   assert.match(cell.getAttribute("title") ?? "", runtimeCpuUnitsPattern);
-  assert.match(operatorShellSource, /applyRuntimeHealth/);
 });
 
 test("Runtime health PERF detail uses structured diagnostic classes", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  for (const token of [
-    "formatRuntimeAggregateCpu",
-    "runtimeHealthStateLabel",
-    "op-runtime-health-detail__summary",
-    "op-runtime-health-detail__units",
-    "op-runtime-health-detail__chip",
-    "op-runtime-health-detail__queue",
-    "op-runtime-health-detail__process-list",
-    "op-runtime-health-detail__process--focusable",
-    "op-runtime-health-detail__process-role",
-    "op-runtime-health-detail__process-name",
-    "op-runtime-health-detail__process-metric",
-  ]) {
-    assert.match(operatorShellSource, new RegExp(token), `expected renderer token: ${token}`);
-  }
-  assert.match(
-    operatorShellSource,
-    /const cpuLabel\s*=\s*formatRuntimeAggregateCpu\(snapshot\.cpu_percent\)/,
-    "compact PERF value must derive its CPU label from the aggregate-only formatter",
-  );
-  assert.match(
-    operatorShellSource,
-    /const readings = \[runtimeHealthStateLabel\(state, true\)\][\s\S]*readings\.push\(`CPU \$\{cpuLabel\}`\)[\s\S]*value\.textContent = readings\.join\(" · "\)/,
-    "compact PERF value must remain severity-first and render the aggregate CPU label",
-  );
   assert.match(
     css,
     /\.op-status-strip__cell--runtime-health\s+\.op-status-strip__value\s*\{[\s\S]*min-width:/,
@@ -1113,14 +1065,9 @@ test("Runtime health PERF detail uses structured diagnostic classes", () => {
     /\.op-runtime-health-detail__process\s*\{[\s\S]*display:\s*grid;[\s\S]*grid-template-columns:/,
     "process rows must use columns instead of a raw text line",
   );
-  assert.match(
-    operatorShellSource,
-    /focusWindow/,
-    "focusable runtime rows must call the injected focus callback",
-  );
   assert.doesNotMatch(
-    operatorShellSource,
-    /op-runtime-health-detail[\s\S]{0,8000}(kill|terminate|stop_process|close_window)/i,
+    statusStripSource.slice(statusStripSource.indexOf("function Process("), statusStripSource.indexOf("function RestartDialog(")),
+    /kill|terminate|stop_process|close_window/i,
     "runtime health detail must not expose destructive process controls",
   );
 });
@@ -1139,7 +1086,12 @@ test("Status Strip labels the WebSocket connection state as Connected/Disconnect
   assert.ok(connectionLabel, "expected a connection label in the status strip");
   assert.equal(connectionLabel.textContent?.trim(), "Connected");
   assert.doesNotMatch(html, />\s*LIVE\s*</);
-  assert.match(appSource, /connectionStatusLabel\.textContent\s*=\s*connected\s*\?\s*"Connected"\s*:\s*"Disconnected"/);
+  const page = shownPage();
+  page.strip.setConnected(false);
+  const offline = page.document.getElementById("op-status-strip");
+  assert.equal(offline.querySelector("[data-role='connection-label']").textContent, "Disconnected");
+  assert.ok(offline.classList.contains("op-status-strip--offline"));
+  assert.match(appSource, /statusStrip\.setConnected\(connected\)/);
 });
 
 test("Issues, Board and Logs keep their shortcuts (#4777)", () => {
@@ -1727,20 +1679,6 @@ test("Selected list rows mark active item with aria-current", () => {
 });
 
 
-test("Error regions declare role=\"alert\" so screen readers announce them", () => {
-  // Without role="alert" (or aria-live="assertive"), errors that appear
-  // in project-picker-error are silent for screen reader
-  // users — they only see them after manually navigating to the error
-  // element. role="alert" implies aria-live="assertive" + aria-atomic so
-  // the full message is announced immediately when the element becomes
-  // non-hidden.
-  for (const id of ["project-picker-error"]) {
-    const el = document.getElementById(id);
-    assert.ok(el, `expected error region #${id}`);
-    assert.equal(el.getAttribute("role"), "alert", `${id} must have role="alert"`);
-  }
-});
-
 test("Dynamically-created form fields without surrounding <label> have aria-label", () => {
   // Form fields that aren't wrapped in a <label> element need aria-label
   // so screen readers announce their purpose instead of just "edit text"
@@ -1813,12 +1751,12 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   // project shell surface, which owns the migration modal state.
   assert.doesNotMatch(
     projectShellSurfaceSource,
-    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]{0,400}skip_migration/,
+    /migrationModel\.read\(\)\.open\)\s*\{[\s\S]{0,400}skip_migration/,
     "Esc must not send skip_migration when the Accept-only migration modal is open",
   );
   assert.match(
     projectShellSurfaceSource,
-    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]*migrationModel\.read\(\)\.stage\s*===\s*"error"[\s\S]*migrationModel\.update\([\s\S]*open:\s*false/,
+    /migrationModel\.read\(\)\.open\)\s*\{[\s\S]*migrationModel\.read\(\)\.stage\s*===\s*"error"[\s\S]*migrationModel\.update\([\s\S]*open:\s*false/,
     "expected Esc on the migration modal error stage to dismiss the dialog without backend skip",
   );
   assert.match(
@@ -1837,18 +1775,25 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
 });
 
 test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
-  // The dialog must be focusable so we can move focus inside on open and
-  // return it to the trigger on close — without this, screen readers don't
-  // announce the dialog and keyboard users get stranded after Esc.
-  const card = document.querySelector("#op-hotkey-overlay .op-hotkey-card");
-  assert.ok(card, "expected hotkey overlay card");
+  // The focus moves inside on open and back to the trigger on close; without
+  // this, screen readers don't announce the dialog and Esc strands the keyboard.
+  const { document, window, toggleHotkeys } = shownPage();
+  const overlay = document.getElementById("op-hotkey-overlay"), card = overlay.querySelector(".op-hotkey-card");
   assert.equal(card.getAttribute("tabindex"), "-1");
   assert.equal(card.getAttribute("role"), "dialog");
   assert.equal(card.getAttribute("aria-modal"), "true");
-  // operator-shell.js wires the dynamic focus pieces.
-  assert.match(operatorShellSource, /returnFocusTo\s*=\s*doc\.activeElement/);
-  assert.match(operatorShellSource, /card\.focus\(\{\s*preventScroll:\s*true\s*\}\)/);
-  assert.match(operatorShellSource, /returnFocusTo\.focus/);
+  const trigger = document.body.appendChild(document.createElement("button")), focused = [];
+  trigger.focus = () => focused.push("trigger");
+  card.focus = () => focused.push("card");
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => trigger });
+  toggleHotkeys();
+  assert.deepEqual([overlay.getAttribute("data-open"), overlay.hasAttribute("aria-hidden"), focused.at(-1)], ["true", false, "card"]);
+  const escape = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+  card.dispatchEvent(escape);
+  assert.deepEqual([overlay.hasAttribute("data-open"), overlay.getAttribute("aria-hidden"), focused.at(-1)], [false, "true", "trigger"]);
+  toggleHotkeys();
+  overlay.dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(overlay.hasAttribute("data-open"), false, "a press beside the card closes it");
 });
 
 test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-drawer modal)", () => {
@@ -1913,7 +1858,7 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.match(css, /\.op-status-strip__cell--waiting\s+\.op-status-strip__value\s*\{[^}]*--color-state-needs-input/);
   assert.match(css, /\.op-status-strip__cell--error\s+\.op-status-strip__value\s*\{[^}]*--color-state-blocked/);
   // Markup also needs the modifiers wired so the CSS selectors actually match.
-  const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
+  const indexHtml = document.getElementById("op-status-strip").outerHTML;
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--running/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--idle/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--waiting/);
@@ -1922,7 +1867,8 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--blocked/);
   assert.match(indexHtml, /<span class="op-status-strip__label">Running<\/span>/);
   // Issue #8516: the strip counts agent runtime errors, not error notifications.
-  assert.match(indexHtml, /<span class="op-status-strip__label" title="Agents with runtime errors\. Error notifications are counted on the notification bell\.">Agent errors<\/span>/);
+  const errors = document.querySelector(".op-status-strip__cell--error .op-status-strip__label");
+  assert.deepEqual([errors.textContent, errors.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });
@@ -1939,8 +1885,9 @@ test("FR-039 (安心): WAITING cell drives a LOUD waiting alert pulse like ERROR
   // The window rim must render the waiting telemetry state.
   assert.match(css, /\[data-agent-state="waiting"\]\s*\{/);
   // applyTelemetryCounts must route the waiting count into the WAITING cell.
-  assert.match(operatorShellSource, /op-strip-waiting/);
-  assert.match(operatorShellSource, /counts\.waiting/);
+  const page = shownPage();
+  page.strip.applyTelemetryCounts({ waiting: 2 });
+  assert.ok(page.document.getElementById("op-strip-waiting").closest(".op-status-strip__cell--waiting.op-status-strip__cell--alert"));
 });
 
 test("active work projection cannot upgrade absent agents to RUNNING telemetry", () => {
@@ -1971,11 +1918,9 @@ test("active work projection cannot upgrade absent agents to RUNNING telemetry",
 
 test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent RESTART and Issue navigation without canvas minimize", () => {
   assert.doesNotMatch(appSource, /data-action="(?:stop|minimize-to-issue)"/);
-  assert.match(appSource, /data-action="open-issue"[^>]*aria-label="Open Issue"[^>]*hidden/);
-  assert.match(appSource, /data-action="restart"[^>]*aria-label="Restart agent"/);
   assert.match(
     appSource,
-    /openIssueButton\.addEventListener\("click"[\s\S]{0,320}runIssueWindowHeaderAction\(\s*"open-issue"/,
+    /onOpenIssue: \(\) => runIssueWindowHeaderAction\(\s*"open-issue"/,
   );
   // The titlebar never sends stop_window itself; RESTART still sends
   // restart_window (relaunch in place).
@@ -1985,7 +1930,7 @@ test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent R
   );
   assert.match(appSource, /kind:\s*"restart_window",\s*id:\s*windowData\.id/);
   // The render path toggles the controls based on runtime state.
-  assert.match(appSource, /updateWindowKillSwitchControls/);
+  assert.match(appSource, /\.\.\.windowKillSwitchControls\(windowData, runtimeState\)/);
 });
 
 test("#7882: retired palette-only operations leave no internal route behind", () => {
@@ -2506,56 +2451,6 @@ test("Board workspace id sync avoids stringify and reuses active Work id cache",
 
 
 
-test("hidden project picker does not rebuild Recent Projects on workspace_state", () => {
-  // SPEC-3064 Phase 3 (E7): the picker / recent-projects renderers and
-  // their render keys live in the project shell surface.
-  const renderProjectPickerBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectPicker",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedRecentProjectsKey\s*=/,
-    "the project shell surface must track the visible picker Recent Projects render key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /function\s+recentProjectsRenderKey\s*\(/,
-    "the project shell surface must define a Recent Projects render key helper",
-  );
-  assert.match(
-    renderProjectPickerBody,
-    /if\s*\(\s*shouldShow\s*\)[\s\S]*renderRecentProjects\(\)/,
-    "renderProjectPicker must render Recent Projects only when the picker is visible",
-  );
-  assert.doesNotMatch(
-    renderProjectPickerBody.replace(/if\s*\(\s*shouldShow\s*\)[\s\S]*?renderRecentProjects\(\)\s*;?/, ""),
-    /renderRecentProjects\(\)/,
-    "renderProjectPicker must not also call renderRecentProjects unconditionally",
-  );
-});
-
-test("Recent Projects render key ignores workspace state", () => {
-  const keyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "recentProjectsRenderKey",
-  );
-  for (const field of ["title", "kind", "path"]) {
-    assert.match(
-      keyBody,
-      new RegExp(`\\b${field}\\b`),
-      `Recent Projects key must include ${field}`,
-    );
-  }
-  for (const workspaceField of ["workspace", "windows", "geometry", "viewport"]) {
-    assert.doesNotMatch(
-      keyBody,
-      new RegExp(`\\b${workspaceField}\\b`),
-      `Recent Projects key must ignore ${workspaceField}`,
-    );
-  }
-});
-
 test("unchanged workspace_state skips window reconciliation without applying a camera", () => {
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   // Issue #3365: the rendered-key slot lives inside workspaceRenderSync so an
@@ -2732,24 +2627,6 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
     /let\s+renderedAppVersionLabel\s*=/,
     "app.js must track the last rendered app version label",
   );
-  // SPEC-3064 Phase 3 (E7): the static project chrome renderers and their
-  // rendered-key slots live in the project shell surface.
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectPickerKey\s*=/,
-    "the project shell surface must track the last rendered Project Picker key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectOnboardingKey\s*=/,
-    "the project shell surface must track the last rendered Project Onboarding key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectPickerKey\s*=/,
-    "the project shell surface must track the last rendered picker key",
-  );
-
   const renderAppVersionBody = extractFunctionBody(appSource, "renderAppVersion");
   const versionGuardIndex = renderAppVersionBody.indexOf(
     "if (renderedAppVersionLabel === label)",
@@ -2759,48 +2636,6 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
     versionGuardIndex !== -1 && versionGuardIndex < versionHiddenIndex,
     "renderAppVersion must return before unchanged label DOM writes",
   );
-
-  const renderProjectPickerBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectPicker",
-  );
-  const pickerKeyIndex = renderProjectPickerBody.indexOf(
-    "const nextProjectPickerKey = projectPickerRenderKey(activeTab);",
-  );
-  const pickerGuardIndex = renderProjectPickerBody.indexOf(
-    "if (renderedProjectPickerKey === nextProjectPickerKey)",
-  );
-  const pickerClassIndex = renderProjectPickerBody.indexOf(
-    "projectPicker.classList.toggle",
-  );
-  assert.ok(
-    pickerKeyIndex !== -1 &&
-      pickerGuardIndex > pickerKeyIndex &&
-      pickerGuardIndex < pickerClassIndex,
-    "renderProjectPicker must return before unchanged picker DOM writes",
-  );
-
-  const renderProjectOnboardingBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectOnboarding",
-  );
-  const onboardingKeyIndex = renderProjectOnboardingBody.indexOf(
-    "const nextProjectOnboardingKey = projectOnboardingRenderKey(tab);",
-  );
-  const onboardingGuardIndex = renderProjectOnboardingBody.indexOf(
-    "if (renderedProjectOnboardingKey === nextProjectOnboardingKey)",
-  );
-  const onboardingClassIndex = renderProjectOnboardingBody.indexOf(
-    "projectOnboarding.classList",
-  );
-  assert.ok(
-    onboardingKeyIndex !== -1 &&
-      onboardingGuardIndex > onboardingKeyIndex &&
-      onboardingGuardIndex < onboardingClassIndex,
-    "renderProjectOnboarding must return before unchanged onboarding DOM writes",
-  );
-
-
 });
 
 test("App version label opens latest release notes when an update is available", () => {
@@ -2809,66 +2644,6 @@ test("App version label opens latest release notes when an update is available",
     /const\s+openReleaseNotesFromLabel\s*=\s*\(\)\s*=>\s*{\s*releaseNotesWindow\.open\(versionState\.latest\s*\|\|\s*versionState\.current\s*\|\|\s*null\);\s*};/s,
     "#app-version should focus the latest available release notes before falling back to the running version",
   );
-});
-
-test("Static project chrome keys ignore workspace geometry and include visible transition state", () => {
-  const pickerKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectPickerRenderKey",
-  );
-  assert.match(
-    pickerKeyBody,
-    /activeTab/,
-    "Project Picker key must include visible active-tab state",
-  );
-  assert.match(
-    pickerKeyBody,
-    /projectError/,
-    "Project Picker key must include picker error text",
-  );
-  assert.match(
-    pickerKeyBody,
-    /recentProjectsRenderKey\s*\(/,
-    "Project Picker key must include Recent Projects only when visible",
-  );
-
-  const onboardingKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectOnboardingRenderKey",
-  );
-  for (const field of ["kind", "project_root"]) {
-    assert.match(
-      onboardingKeyBody,
-      new RegExp(`\\b${field}\\b`),
-      `Project Onboarding key must include ${field}`,
-    );
-  }
-
-  for (const keyBody of [pickerKeyBody, onboardingKeyBody]) {
-    for (const workspaceField of ["viewport", "windows", "geometry"]) {
-      assert.doesNotMatch(
-        keyBody,
-        new RegExp(`\\b${workspaceField}\\b`),
-        `Static project chrome keys must ignore ${workspaceField}`,
-      );
-    }
-  }
-});
-
-test("Static project chrome keys avoid JSON stringify allocation", () => {
-  for (const name of ["projectPickerRenderKey", "projectOnboardingRenderKey"]) {
-    const keyBody = extractFunctionBody(projectShellSurfaceSource, name);
-    assert.match(
-      keyBody,
-      /appendRenderKeyPart\s*\(/,
-      `${name} must append primitive fields directly`,
-    );
-    assert.doesNotMatch(
-      keyBody,
-      /JSON\.stringify\s*\(/,
-      `${name} must not serialize an object graph on every workspace_state`,
-    );
-  }
 });
 
 test("Static project chrome reuses the renderAppState active tab lookup", () => {
@@ -2886,18 +2661,6 @@ test("Static project chrome reuses the renderAppState active tab lookup", () => 
       workspaceCallIndex > tabLookupIndex,
     "renderAppState must resolve the active tab once and pass it through static chrome and workspace renderers",
   );
-
-  const pickerKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectPickerRenderKey",
-  );
-  for (const keyBody of [pickerKeyBody]) {
-    assert.doesNotMatch(
-      keyBody,
-      /activeProjectTab\s*\(\s*\)/,
-      "static chrome key helpers must not rescan activeProjectTab on the workspace_state hot path",
-    );
-  }
 });
 
 test("Per-window renderer guards unchanged DOM writes after mount and preset sync", () => {
@@ -2926,8 +2689,8 @@ test("Per-window renderer guards unchanged DOM writes after mount and preset syn
   const renderKeyCalls = [
     ...ensureWindowBody.matchAll(/windowElementRenderKey\(windowData\)/g),
   ];
-  const titleIndex = ensureWindowBody.indexOf(".title-text");
-  const roleBadgeIndex = ensureWindowBody.indexOf("setWindowRoleBadge");
+  const titleIndex = ensureWindowBody.indexOf("title: windowDisplayTitle(windowData)");
+  const roleBadgeIndex = ensureWindowBody.indexOf("role: windowRoleBadgeLabel(windowData)");
   const agentColorIndex = ensureWindowBody.indexOf("agentColor");
   const statusIndex = ensureWindowBody.indexOf("applyStatus");
   const fitIndex = ensureWindowBody.indexOf("scheduleTerminalFit");
@@ -3073,39 +2836,17 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
 
 test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
-  const { document } = parseHTML(source.match(/<div class="titlebar">[\s\S]*?(?=<div class="window-body">)/)[0]);
+  const { document } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
+  createWindowHeader({ element: document.querySelector(".workspace-window") });
   const bar = document.querySelector(".titlebar");
-  assert.deepEqual([...bar.children].slice(0, 2).map(child => child.dataset.action || child.className),
-    ["pm-home", "title"]);
-  assert.match(source, /pm-home.*window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
+    ["pm-home", "title", "window-actions"]);
+  assert.match(source, /onHome: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
+  // SPEC-2008 retired maximize and minimize, SPEC #3885 FR-015 moved the agent's
+  // stop to the Issue row's menu, and a fixed surface has nothing to close.
+  assert.deepEqual([...bar.querySelectorAll(".window-actions button")].map(button => button.dataset.action), ["restart", "open-issue"]);
+  assert.doesNotMatch(source, /resize-handle|resizeHandle/);
 });
-
-test("fixed window template keeps actions without a resize handle", () => {
-  const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
-  assert.doesNotMatch(ensureWindowBody, /resize-handle|resizeHandle/);
-  // SPEC-2008 retired maximize/minimize; SPEC-2356 Anshin (FR-044) kept RESTART
-  // beside close, and SPEC #3885 FR-015 replaced the agent-STOP button with the
-  // Issue controls (minimize back to the row, open the Issue). Window-actions
-  // may carry those, but never maximize/minimize.
-  const windowActions = ensureWindowBody.match(
-    /<div class="window-actions">[\s\S]*?<\/div>/,
-  );
-  assert.ok(windowActions, "window-actions block must exist");
-  assert.doesNotMatch(windowActions[0], /data-action="(?:close|minimize-to-issue)"/, "fixed surfaces have no canvas close or minimize");
-  assert.doesNotMatch(
-    windowActions[0],
-    /data-action="stop"/,
-    "the agent-STOP button moved to the Issue row menu (SPEC #3885 FR-015)",
-  );
-  assert.match(windowActions[0], /data-action="open-issue"/, "the Issue popup must be present");
-  assert.match(windowActions[0], /data-action="restart"/, "RESTART must be present");
-  assert.doesNotMatch(
-    windowActions[0],
-    /data-action="(maximize|minimize)"/,
-    "window-actions must never reintroduce maximize/minimize buttons",
-  );
-});
-
 
 test("body and terminal single click focus the window without moving the camera", () => {
   // focusWindowRemotely is highlight + z-order only and never moves the
@@ -3232,13 +2973,13 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
   const guardIndex = statusBody.indexOf(
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
-  const chipIndex = statusBody.indexOf("chip.classList.remove(");
+  const chipIndex = statusBody.indexOf("windowHeaders.get(windowId)?.set(");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
   assert.notEqual(guardIndex, -1, "applyStatus must guard unchanged runtime status");
   for (const [label, index] of [
-    ["status chip class writes", chipIndex],
+    ["window header update", chipIndex],
     ["telemetry recompute", telemetryIndex],
   ]) {
     assert.notEqual(index, -1, `applyStatus must still contain ${label}`);
@@ -3608,14 +3349,12 @@ test("window navigation publishes the selected pane without changing layout", ()
 // ellipsis (full text in title) and low-priority cells give way on narrow widths.
 test("Status strip stays on one line, ellipsizes long values and hides secondary cells when narrow", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
   const rule = selector => css.match(new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[2] || "";
   assert.match(rule(".op-status-strip"), /overflow:\s*hidden/);
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
   assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
-  const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }

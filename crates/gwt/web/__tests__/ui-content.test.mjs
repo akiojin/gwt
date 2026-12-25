@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
 import { readFileSync } from 'node:fs';
-import { markdownContent, renderUiContent } from '../ui-content.js';
+import { renderUiContent } from '../react/islands.js';
 
 test('views render model-typed content without selecting Markdown or injecting a renderer', () => {
   for (const file of ['board-logs-surface.js', 'knowledge-kanban-surface.js']) {
@@ -32,32 +32,20 @@ test('views render model-typed content without selecting Markdown or injecting a
 test('the model type selects the shared renderer and never injects host HTML', () => {
   const { document } = parseHTML('<html><body></body></html>');
   // SPEC #5016 AC-019: a stale body_html is ignored; markdown without a tree is text.
-  const content = { ...markdownContent({body:'**Answer**'}), body_html: '<p><strong>Answer</strong></p>' };
+  const content = { type: 'markdown', body: '**Answer**', body_html: '<p><strong>Answer</strong></p>' };
   const knowledge = renderUiContent(document, content, 'knowledge-section-body');
   const board = renderUiContent(document, content, 'board-body');
   assert.equal(knowledge.innerHTML, board.innerHTML);
   assert.equal(knowledge.querySelector('strong'), null);
   assert.equal(knowledge.textContent, '**Answer**');
   assert.ok(knowledge.classList.contains('knowledge-markdown-body'));
-  const fallback = renderUiContent(document, markdownContent({body:'<script>literal</script>'}));
+  const fallback = renderUiContent(document, { type: 'markdown', body: '<script>literal</script>' });
   assert.equal(fallback.querySelector('script'), null);
   assert.equal(fallback.textContent, '<script>literal</script>');
   assert.ok(fallback.classList.contains('is-plaintext'));
   assert.throws(() => renderUiContent(document, {type:'unregistered',body:'answer'}), /Unsupported UI content/);
 });
 
-
-test('repository label chips validate external color and keep names as text', async () => {
-  const ui = await import('../ui-content.js');
-  assert.equal(typeof ui.createRepositoryLabelChip, 'function');
-  const { document } = parseHTML('<html></html>');
-  const chip = ui.createRepositoryLabelChip(document, '<bug>', 'D73A4A');
-  assert.equal(chip.textContent, '<bug>');
-  assert.equal(chip.title, '<bug>');
-  assert.equal(chip.style.getPropertyValue('--github-label-color'), '#D73A4A');
-  assert.equal(chip.querySelector('bug'), null);
-  assert.equal(ui.createRepositoryLabelChip(document, 'bad', 'red;display:none').getAttribute('style'), null);
-});
 
 // SPEC #5016 AC-019 (T-HTML-3): Knowledge sends a typed Markdown tree that the
 // shared renderer maps to elements without parsing any HTML string.
@@ -106,7 +94,7 @@ test('markdown_tree content without nodes falls back to the plaintext body', () 
 });
 
 test('Knowledge and Board carry the host tree, never host HTML', () => {
-  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js', 'ui-content.js']) {
+  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /body_html/, file);
   }

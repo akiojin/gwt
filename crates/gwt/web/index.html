@@ -122,114 +122,10 @@
         <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
         <div class="surface-area">
           <div class="split-surfaces" id="split-surfaces" hidden></div>
-          <div class="project-picker" id="project-picker">
-            <div class="project-picker-card">
-              <h2 class="project-picker-title">Open a project</h2>
-              <p class="project-picker-copy">
-                Restore previous work or choose a new folder.
-              </p>
-              <div class="project-picker-error" id="project-picker-error" role="alert" hidden></div>
-              <button class="wizard-button primary" id="picker-open-project">
-                Open Folder…
-              </button>
-              <button class="wizard-button" id="picker-clone-project">
-                Clone from GitHub…
-              </button>
-              <div class="picker-section-label">Recent</div>
-              <div class="project-recent-list" id="recent-project-list"></div>
-            </div>
-          </div>
-          <div class="project-onboarding" id="project-onboarding">
-            <div class="project-onboarding-card">
-              <h2 class="project-onboarding-title" id="project-onboarding-title">
-                Project setup required
-              </h2>
-              <p class="project-onboarding-copy" id="project-onboarding-copy"></p>
-              <button class="wizard-button primary" id="onboarding-open-project">
-                Open Another Project...
-              </button>
-            </div>
-          </div>
+          <div id="project-entry"></div>
         </div>
         <footer class="app-foot" id="app-foot">
-        <div
-          class="op-status-strip"
-          id="op-status-strip"
-          role="status"
-          aria-live="polite"
-          aria-label="Operator status strip"
-        >
-          <div class="op-status-strip__cell">
-            <span class="op-status-strip__live-dot" aria-hidden="true"></span>
-            <span class="op-status-strip__label" data-role="connection-label">Connected</span>
-          </div>
-          <div class="op-status-strip__cell project-owner-health" data-project-owner-health hidden>
-            <span class="op-status-strip__label">Project</span>
-            <span class="op-status-strip__value" data-project-owner-health-value>Connecting</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--running">
-            <span class="op-status-strip__label">Running</span>
-            <span class="op-status-strip__value" id="op-strip-running" aria-label="Running agents">0</span>
-            <!-- Issue #3884 AC-3: how many of the running agents live as inline
-                 terminals in the Issue window instead of on the canvas. -->
-            <span
-              class="op-status-strip__sub"
-              id="op-strip-running-inline"
-              aria-label="Running agents shown as inline terminals in the Issue window"
-              hidden
-            >0 in Issues</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--idle op-status-strip__cell--secondary">
-            <span class="op-status-strip__label">Idle</span>
-            <span class="op-status-strip__value" id="op-strip-idle" aria-label="Idle agents">0</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--waiting">
-            <span class="op-status-strip__label">Blocked</span>
-            <span class="op-status-strip__value" id="op-strip-waiting" aria-label="Agents that need you, including stopped and errored agents">0</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--error">
-            <span class="op-status-strip__label" title="Agents with runtime errors. Error notifications are counted on the notification bell.">Agent errors</span>
-            <span class="op-status-strip__value" id="op-strip-error" aria-label="Agents with runtime errors">0</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--secondary">
-            <span class="op-status-strip__label">Work</span>
-            <span class="op-status-strip__value" id="op-strip-branches" aria-label="Work">—</span>
-          </div>
-          <button
-            type="button"
-            class="op-status-strip__cell op-status-strip__cell--issue-monitor"
-            id="op-strip-issue-monitor"
-            data-state="disabled"
-            aria-label="Open Issues: Off"
-            title="Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically."
-          >
-            <span class="op-status-strip__label">Auto-run</span>
-            <span
-              class="op-status-strip__value"
-              id="op-strip-issue-monitor-value"
-              aria-label="Auto-run status"
-            >Off</span>
-            <span class="op-status-strip__sub" id="op-strip-needs-human" hidden></span>
-          </button>
-          <div
-            class="op-status-strip__cell op-status-strip__cell--runtime-health"
-            id="op-strip-runtime-health"
-            tabindex="0"
-            data-state="warming"
-            aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-            title="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-          >
-            <span class="op-status-strip__label">Load</span>
-            <span
-              class="op-status-strip__value"
-              id="op-strip-runtime-health-value"
-              aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-            >Warming up</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--secondary" aria-hidden="true">
-            <span class="op-status-strip__value" id="op-strip-clock">--:--:--</span>
-          </div>
-        </div>
+        <div class="react-island" id="app-foot-strip"></div>
         <div class="app-foot__info">
           <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
           <span class="update-check" id="update-check"></span>
@@ -237,43 +133,7 @@
         </div>
         </footer>
       </div>
-      <div class="op-hotkey-overlay" id="op-hotkey-overlay" aria-hidden="true">
-        <div
-          class="op-hotkey-card"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Hotkey reference"
-          tabindex="-1"
-        >
-          <h2 class="op-hotkey-card__title">Operator Hotkeys</h2>
-          <div class="op-hotkey-card__group">
-            <h3 class="op-hotkey-card__group-title">Navigation</h3>
-            <div class="op-hotkey-card__row">
-              <span>Board surface</span>
-              <kbd class="op-kbd">⌘ B</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Issue surface</span>
-              <kbd class="op-kbd">⌘ G</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Logs surface</span>
-              <kbd class="op-kbd">⌘ L</kbd>
-            </div>
-          </div>
-          <div class="op-hotkey-card__group">
-            <h3 class="op-hotkey-card__group-title">Help</h3>
-            <div class="op-hotkey-card__row">
-              <span>This card</span>
-              <kbd class="op-kbd">⌘ ?</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Close overlay</span>
-              <kbd class="op-kbd">Esc</kbd>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="react-island" id="op-hotkeys"></div>
       <div class="modal-backdrop" id="wizard-modal" aria-hidden="true">
         <div
           class="modal-shell is-wizard"
