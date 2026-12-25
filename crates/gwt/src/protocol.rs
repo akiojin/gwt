@@ -840,6 +840,11 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// The tasks of this project that finished and how work ended, for the
+    /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
+    LoadFinishedWork {
+        request_id: u64,
+    },
     /// SPEC #7007: the Branches screen reads the project's repository. Cleaning
     /// up goes through [`FrontendEvent::RunBranchCleanup`].
     Repository {
@@ -2200,6 +2205,42 @@ pub struct SideTaskView {
     pub window_id: Option<String>,
 }
 
+/// One message between agents, as the Logs screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogMessageView {
+    pub id: String,
+    pub created_at: gwt_core::timestamp::UtcTimestamp,
+    pub author: String,
+    pub kind: gwt_core::coordination::BoardEntryKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub body: String,
+    /// The task it is about, when the message names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+}
+
+impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
+    fn from(entry: &gwt_core::coordination::BoardEntry) -> Self {
+        let author = match &entry.origin_agent_name {
+            Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), entry.author),
+            _ => entry.author.clone(),
+        };
+        Self {
+            id: entry.id.clone(),
+            created_at: entry.created_at,
+            author,
+            kind: entry.kind.clone(),
+            title: entry.title.clone(),
+            body: entry.body.clone(),
+            issue: entry
+                .related_owners
+                .iter()
+                .find_map(|owner| owner.trim().trim_start_matches('#').parse().ok()),
+        }
+    }
+}
+
 /// Issue #7654: one open project's waiting decisions, as its queue counts
 /// them. `None` when the queue could not be read: unknown, never zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2236,6 +2277,9 @@ pub struct HomeProjectConversationView {
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// The latest answers. Only a project's own page reads the two lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2303,6 +2347,7 @@ impl HomeProjectConversationView {
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             withdrawn: queue.withdrawn,
+            answered: queue.answered,
             conversation: None,
             error,
         }
@@ -3824,6 +3869,15 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
+    /// why nothing could be read.
+    FinishedWork {
+        request_id: u64,
+        #[serde(flatten)]
+        work: Box<crate::work_results::FinishedWork>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped replies to [`FrontendEvent::Repository`].
     Repository {
         request_id: u64,
@@ -4030,6 +4084,15 @@ pub enum BackendEvent {
     },
     LogEntryAppended {
         entry: LogEvent,
+    },
+    /// What the agents of this project wrote to each other, shown among its
+    /// log records (logs-window FR-025). `error` says that the
+    /// messages could not be read; the ones already shown stay.
+    LogMessages {
+        id: String,
+        messages: Vec<LogMessageView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Issue #5016 AC-14: this client's queue dropped one or more
     /// `log_entry_appended` under pressure. The live Logs slice now has a hole,
@@ -4539,6 +4602,10 @@ pub enum BackendEvent {
         measurement_enabled: bool,
         /// Zero keeps every record.
         measurement_retention_days: u32,
+        /// How many tasks run at once, once gwt has decided the first number.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worker_count: Option<usize>,
+        lower_when_busy: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4783,6 +4850,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "themes",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "finished_work",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -5156,6 +5228,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "log_entries",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "log_messages",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -5597,6 +5674,7 @@ impl BackendEvent {
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
             BackendEvent::Specs { .. } => "specs",
@@ -5632,6 +5710,7 @@ impl BackendEvent {
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
+            BackendEvent::LogMessages { .. } => "log_messages",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
@@ -7205,6 +7284,7 @@ mod tests {
                 waiting_count: 1,
                 items: vec![item],
                 withdrawn: Vec::new(),
+                answered: Vec::new(),
             }),
         );
         let event = BackendEvent::HomeConversation {

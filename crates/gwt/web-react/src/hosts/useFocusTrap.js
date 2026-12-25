@@ -3,15 +3,23 @@ import { createFocusTrap } from "./createFocusTrap.js";
 
 export function useFocusTrap(active, container = null) {
   const ref = useRef(null);
+  const previous = useRef(null);
+  const giveBack = () => { previous.current?.focus?.(); previous.current = null; };
   useLayoutEffect(() => {
     const dialog = container ?? ref.current;
-    if (!active || !dialog) return undefined;
+    if (!active || !dialog) {
+      // Not in a cleanup: while React changes the page it puts the focus back
+      // where it was, which is the dialog that is closing.
+      giveBack();
+      return undefined;
+    }
     const doc = dialog.ownerDocument;
-    const previous = doc.activeElement;
+    previous.current ??= doc.activeElement;
     const release = createFocusTrap(dialog, { document: doc });
     if (container) dialog.focus({ preventScroll: true });
     else dialog.querySelector("button")?.focus();
-    return () => { release(); previous?.focus?.(); };
+    return release;
   }, [active, container]);
+  useLayoutEffect(() => giveBack, []);
   return ref;
 }

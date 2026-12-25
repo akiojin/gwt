@@ -36,6 +36,7 @@ import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
+import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
@@ -51,6 +52,8 @@ import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
+import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
@@ -66,7 +69,10 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { TasksScreen } from "../surfaces/TasksScreen.jsx";
+export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { TaskConversation } from "../surfaces/TaskConversation.jsx";
 import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 import { OwnComputers } from "../surfaces/OwnComputers.jsx";
@@ -88,6 +94,8 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
+  "issue-detail": IssueDetail,
+  "issue-other": IssueOther,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,
@@ -136,18 +144,21 @@ const islands = Object.freeze({
   "projects-folder": ProjectsFolder,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
+  "tasks-screen": TasksScreen,
   "phone-connection": PhoneConnection,
   "github-app-dialogs": GithubAppDialogs,
   "github-app-setup": GithubAppSetup,
   "github-apps": GithubApps,
   "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,
+  "task-conversation": TaskConversation,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
+  "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,
 });
 

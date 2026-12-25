@@ -136,8 +136,9 @@ fn launch_wizard_surface_js() -> &'static str {
     root_js_module_source("/launch-wizard-surface.js")
 }
 
-fn workspace_kanban_surface_js() -> &'static str {
-    root_js_module_source("/issue-other-surface.js")
+// The list and the detail of work without an Issue, as React draws them.
+fn work_detail_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/IssueOther.jsx")
 }
 
 fn styles_components_css() -> &'static str {
@@ -361,8 +362,10 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
             && settings_js.contains("set_project_autonomy")
             && !surface_js.contains("set_issue_monitor_enabled")
             && !settings_js.contains("set_issue_monitor_enabled")
-            && settings_js.contains("set_issue_monitor_max_active_agents")
-            && !surface_js.contains("set_issue_monitor_max_active_agents"),
+            && settings_js.contains("saveMachineSettings({ worker_count: count })")
+            && !settings_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("update_machine_settings"),
         "Issues must delegate project controls to Settings without duplicate capacity editing"
     );
     assert!(
@@ -381,10 +384,8 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings")
-            && surface_js.contains("Project Agent settings")
-            && surface_js.contains("issue_monitor_configure_profile"),
-        "Issue surface must retain row Agent settings and shortcut configuration"
+        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
+        "Issue surface must retain the Agent settings of one task"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
@@ -1129,6 +1130,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
         ("/styles/typography.css", CSS, MUTABLE),
         ("/styles/components.css", CSS, MUTABLE),
         ("/styles/works-agents.css", CSS, MUTABLE),
+        ("/styles/task-conversation.css", CSS, MUTABLE),
         ("/styles/app.css", CSS, MUTABLE),
         ("/assets/fonts/MonaSans.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Regular.woff2", FONT, IMMUTABLE),
@@ -1488,8 +1490,8 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
         "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
-        html.contains("if (option.color)")
-            && html.contains("button.dataset.agentColor = option.color"),
+        include_str!("../web-react/src/surfaces/LaunchWizard.jsx")
+            .contains("data-agent-color={option.color || undefined}"),
         "expected embedded bundle to bind launch wizard agent colors from option.color",
     );
 }
@@ -2074,8 +2076,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected issue launch wizard event in embedded html",
     );
     assert!(
-        html.contains("Refresh cached knowledge"),
-        "expected knowledge bridge refresh affordance to describe cache-backed reloads",
+        html.contains("Refreshing cached work items"),
+        "expected a reload of the tasks to describe cache-backed reads",
     );
     assert!(
         !html.contains("data-knowledge-scope="),
@@ -2086,11 +2088,11 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed data"),
+        html.contains("Loading cache-backed work items"),
         "expected knowledge bridge loading copy to describe cache-backed reads",
     );
     assert!(
-        html.contains("No cached items"),
+        html.contains("No cached work items"),
         "expected knowledge bridge empty copy to stay cache-backed",
     );
     assert!(
@@ -2121,15 +2123,9 @@ fn embedded_web_knowledge_bridge_surface_uses_semantic_search_contract() {
         html.contains("request_id"),
         "expected semantic search requests to carry request ids for stale-response guards",
     );
-    let knowledge_status_block = html
-        .split("function renderKnowledgeStatusOnly")
-        .nth(1)
-        .and_then(|tail| tail.split("function renderIssueRow").next())
-        .expect("knowledge status renderer");
     assert!(
-        knowledge_status_block.contains("!issueSurface && state.searching")
-            && knowledge_status_block.contains("Searching semantic index"),
-        "expected semantic progress to stay invisible on the Issue/SPEC surface",
+        !html.contains("Searching semantic index"),
+        "expected semantic progress to stay invisible on the Issue surface",
     );
     let direct_send_block = js_braced_block_after(html, "function sendKnowledgeSemanticSearchNow(")
         .expect("semantic direct-send helper");
@@ -2452,17 +2448,18 @@ fn embedded_web_active_work_sidebar_css_is_removed() {
 /// / Discarded).
 #[test]
 fn embedded_web_work_surface_renders_lifecycle_state_badge() {
-    let html = frontend_bundle_source();
+    let badge = "<Lifecycle lifecycle={row.lifecycle} />";
 
     assert!(
-        html.contains("workspace-overview-lifecycle") && html.contains("formatLifecycleStateLabel"),
+        work_detail_jsx().contains("workspace-overview-lifecycle")
+            && work_detail_jsx().contains(badge),
         "Work surface must render a lifecycle_state badge on each Work card",
     );
 }
 
 #[test]
 fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
@@ -2473,8 +2470,8 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
         "embedded Work detail must keep producing continuation on Work while historical sessions reopen with input enabled",
     );
     assert!(
-        js.contains("createNode(\"button\", \"wizard-button\", \"Launch Agent\")")
-            && !js.contains("createNode(\"button\", \"wizard-button primary\", \"Launch Agent\")"),
+        js.contains("className=\"wizard-button\" data-action=\"launch-workspace\"")
+            && js.matches("wizard-button primary").count() == 1,
         "Continue work must remain the sole producing primary action",
     );
     assert!(
@@ -2487,13 +2484,13 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
 
 #[test]
 fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operator_tokens() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
-        js.contains("section.dataset.section = \"execution-diagnosis\"")
-            && js.contains("settlement_severity")
-            && js.contains("available_recoveries"),
+        js.contains("name=\"execution-diagnosis\"")
+            && root_js_module_source("/issue-other-surface.js").contains("settlement_severity")
+            && root_js_module_source("/issue-other-surface.js").contains("available_recoveries"),
         "execution diagnosis must render from the backend contract in the existing Work detail",
     );
     assert!(
@@ -2522,16 +2519,16 @@ fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operat
 
 #[test]
 fn embedded_web_board_entry_ids_are_diagnostics_only() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
 
     assert!(
-        js.contains("details.dataset.section = \"board-diagnostics\"")
-            && js.contains("appendBoardDiagnostics(body, boardDiagnosticRefs(workspace))"),
+        js.contains("data-section=\"board-diagnostics\"")
+            && js.contains("<BoardRefs refs={linked.refs}"),
         "raw Board entry ids must be routed through the collapsed Diagnostics disclosure",
     );
     assert!(
-        !js.contains("event?.kind || event?.board_entry_id")
-            && !js.contains("appendMetaText(meta, event.board_entry_id)"),
+        !root_js_module_source("/issue-other-surface.js")
+            .contains("said(event.kind, event.updated_at, event.board_entry_id"),
         "raw Board entry ids must not leak into lifecycle titles or metadata",
     );
 }
@@ -2745,34 +2742,6 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
             r#"function sendWizardAction\(action,\s*\{\s*queueIfDisconnected\s*=\s*true\s*\}\s*=\s*\{\}\)\s*\{\s*const message\s*=\s*\{\s*kind:\s*"launch_wizard_action",\s*action,\s*\};"#,
         )
         .expect("valid regex");
-    let footer_close_control = regex::Regex::new(
-        r#"wizardCancelButton\.addEventListener\("click",\s*closeLaunchWizardFromChrome\);"#,
-    )
-    .expect("valid regex");
-    let submit_button = regex::Regex::new(
-            r#"function\s+handleLaunchWizardSubmitFromChrome\(\)\s*\{[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?launchWizardOpenError[\s\S]*?(?:flushWizardBranchDraft|frontendUnits\.launchWizardSurface\.flushBranchDraft)\(\);[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{\s*kind:\s*"submit"\s*\}\);\s*\}"#,
-        )
-        .expect("valid regex");
-    let chrome_guard_release = regex::Regex::new(
-            r#"function\s+releaseWizardInteractionGuardForChromeAction\(\)\s*\{[\s\S]*?wizardInteractionGuard\.isActive\(\)[\s\S]*?wizardInteractionGuard\.release\(\)[\s\S]*?return\s+Boolean\(launchWizard\s*\|\|\s*launchWizardOpenError\);"#,
-        )
-        .expect("valid regex");
-    let guarded_submit_button = regex::Regex::new(
-            r#"function\s+handleLaunchWizardSubmitFromChrome\(\)[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?(?:flushWizardBranchDraft|frontendUnits\.launchWizardSurface\.flushBranchDraft)\(\);[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{\s*kind:\s*"submit"\s*\}\);"#,
-        )
-        .expect("valid regex");
-    let guarded_start_method_button = regex::Regex::new(
-            r#"const\s+handleStartMethodLaunchAction\s*=\s*\(\)\s*=>\s*\{[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?setLaunchWizardPendingAction\(\{[\s\S]*?kind:\s*"use_start_method"[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{[\s\S]*?kind:\s*"use_start_method""#,
-        )
-        .expect("valid regex");
-    let submit_pointer_fallback = regex::Regex::new(
-            r#"wizardSubmitButton\.addEventListener\("pointerup"[\s\S]*?handleLaunchWizardSubmitFromChrome\(\)"#,
-        )
-        .expect("valid regex");
-    let start_method_pointer_fallback = regex::Regex::new(
-        r#"button\.addEventListener\("pointerup"[\s\S]*?handleStartMethodLaunchAction\(\)"#,
-    )
-    .expect("valid regex");
 
     assert!(
         html.contains("function openIssueLaunchWizard(windowId, issueNumber)"),
@@ -2787,87 +2756,36 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
             submit_action.is_match(html),
             "expected wizard actions to be normalized through launch_wizard_action without layout coordinates",
         );
+}
+
+// The page keeps an empty dialog and React draws everything in it. What the
+// wizard shows and sends is tested on the drawn dialog, in
+// web/__tests__/launch-wizard-*.test.mjs.
+#[test]
+fn embedded_web_launch_wizard_is_drawn_by_react_into_an_empty_dialog() {
+    let html = index_html();
+    let dialog = html
+        .split_once("id=\"wizard-modal\"")
+        .expect("wizard modal")
+        .1;
+    let shell = dialog.split_once("></div>").expect("empty wizard dialog").0;
     assert!(
-        !html.contains(r#"id="wizard-close-button""#) && !html.contains("wizardCloseButton"),
-        "expected Launch Wizard to avoid a duplicate header Close control",
+        shell.contains("class=\"modal-shell is-wizard\"")
+            && shell.contains("aria-labelledby=\"wizard-title\"")
+            && shell.matches('<').count() == 1,
+        "expected the wizard dialog to hold nothing before React draws it, got: {shell}",
     );
     assert!(
-        footer_close_control.is_match(html),
-        "expected footer dismiss control to own the wizard close helper",
-    );
-    assert!(
-        html.contains(r#"id="wizard-back-button""#)
-            && html.contains("show_back_button")
-            && html.contains("wizardBackButton.addEventListener(\"click\"")
-            && html.contains("kind: \"back\""),
-        "expected footer Back control to be backend-gated and dispatch the canonical back action",
-    );
-    assert!(
-            // SPEC-3064 Phase 3 (E5): the close helper lives in the launch
-            // wizard surface module and calls the injected transport
-            // directly instead of going through the frontendUnits registry.
-            html.contains("function closeLaunchWizardFromChrome()")
-                && html.contains("closeLaunchWizardLocal();")
-                && html.contains("sendWizardAction({ kind: \"cancel\" });"),
-            "expected close helper to local-close error-only state and send cancel for normal wizard state",
-        );
-    assert!(
-            submit_button.is_match(html),
-            "expected submit control to ignore error-only state and flush branch draft before dispatching submit",
-        );
-    assert!(
-            chrome_guard_release.is_match(html)
-                && html.contains("if (!releaseWizardInteractionGuardForChromeAction())")
-                && guarded_submit_button.is_match(html),
-            "expected Launch Wizard chrome actions to release pending interaction guard state before dispatch",
-        );
-    assert!(
-            html.contains("launchWizardPendingAction")
-                && html.contains("launch_materialization_pending")
-                && html.contains("is-launch-pending")
-                && html.contains("Preparing worktree...")
-                && guarded_start_method_button.is_match(html)
-                && submit_pointer_fallback.is_match(html)
-                && start_method_pointer_fallback.is_match(html),
-            "expected Launch Wizard launch actions to expose local pending feedback and pointer-safe Start method dispatch",
-        );
-    assert!(
-        !html.contains("event.target === wizardModal")
-            || !html.contains("closeLaunchWizardFromChrome();"),
-        "expected wizard backdrop clicks to stop dismissing the wizard",
-    );
-    // Issue #2698 PR 1 (B7) — the launch_wizard_state flow defers via
-    // `wizardInteractionGuard.defer(...)` before mutating launchWizard.
-    // SPEC-3064 Phase 3 (E5): the guarded mutation lives in the launch
-    // wizard surface applier; app.js keeps the case arm as a thin
-    // delegate. A null tombstone must not clear an open-error modal
-    // during reconnect.
-    let wizard_state = regex::Regex::new(
-        r#"function applyLaunchWizardStateEvent\(event\)\s*\{[\s\S]*?wizardInteractionGuard\.defer\([\s\S]*?if\s*\(shouldClearLaunchWizardPendingAction\(event\.wizard\)\)\s*\{\s*clearLaunchWizardPendingAction\(\);\s*\}\s*clearLaunchWizardOpening\(\);\s*if\s*\(event\.wizard\)\s*\{[\s\S]*?launchWizardOpenError\s*=\s*null;[\s\S]*?\}\s*launchWizard\s*=\s*event\.wizard;\s*publishLaunchWizardVisibility\(\);\s*renderLaunchWizard\(\);"#,
-    )
-    .expect("valid regex");
-    let wizard_state_delegate = regex::Regex::new(
-            r#"case\s*"launch_wizard_state":[\s\S]{0,300}?launchWizardStateModel\.update\([\s\S]{0,120}?\);\s*break;"#,
-        )
-        .expect("valid regex");
-    assert!(
-        wizard_state.is_match(html)
-            && wizard_state_delegate.is_match(html)
-            && html.contains("const launchWizardStateModel = createUiStateStore(null);")
-            && js_braced_block_after(
-                html,
-                "launchWizardStateModel.subscribe(state => state, state => "
-            )
-            .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
-        "expected launch wizard state updates to hydrate the shared wizard renderer",
+        launch_wizard_surface_js().contains("mountIsland(\"launch-wizard\"")
+            && include_str!("../web-react/src/islands/index.js")
+                .contains("\"launch-wizard\": LaunchWizard"),
+        "expected the launch wizard to be a React island",
     );
 }
 
-// SPEC-3245 Stage E: the Intake-only command route is retired while the shared
-// Launch Wizard renderer and its generic controls remain available.
+// SPEC-3245 Stage E: the Intake-only command route is retired.
 #[test]
-fn embedded_web_has_no_legacy_intake_route_and_keeps_shared_wizard_renderer() {
+fn embedded_web_has_no_legacy_intake_route() {
     let html = frontend_bundle_source();
 
     assert!(
@@ -2878,106 +2796,6 @@ fn embedded_web_has_no_legacy_intake_route_and_keeps_shared_wizard_renderer() {
     assert!(
         !html.contains(r#"case "start-work":"#) && !html.contains(r#"kind: "open_start_work""#),
         "Start Work command wiring must be removed",
-    );
-    assert!(
-        html.contains("launchWizard.show_branch_controls !== false")
-            && html.contains("Plan Agent launch"),
-        "expected the wizard renderer to suppress branch controls and use Plan Agent meta copy",
-    );
-    assert!(
-        !html.contains("isStartWorkMode")
-            && !html.contains(r#"wizardModal.classList.toggle("is-drawer""#),
-        "expected the wizard mode to share the centered Launch Wizard modal",
-    );
-    assert!(
-        html.contains("launchWizard.show_agent_settings") && html.contains("\"Agent\""),
-        "expected the existing Agent settings renderer to stay available",
-    );
-}
-
-#[test]
-fn embedded_web_launch_wizard_start_methods_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("wizard-progress-rail")
-            && html.contains("wizard-main")
-            && html.contains("wizard-content-pane"),
-        "expected Launch Wizard to render a split progress/content layout",
-    );
-    assert!(
-            html.contains("progress_steps")
-                && html.contains("start_methods")
-                && html.contains("show_start_methods")
-                && html.contains("primary_action_label"),
-            "expected Launch Wizard renderer to follow backend progress, start methods, and footer label",
-        );
-    assert!(
-            html.contains("\"Start methods\"")
-                && html.contains("start_methods")
-                && html.contains(r#"kind: "use_start_method""#)
-                && !html.contains("\"Quick start\"")
-                && !html.contains(r#"kind: "select_quick_start""#)
-                && !html.contains("quick-start-actions"),
-            "expected Start methods to render direct actions instead of the old Quick Start selection model",
-        );
-}
-
-#[test]
-fn embedded_web_launch_wizard_runtime_confirmation_summary_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("const isRuntimeConfirmation = Boolean(")
-            && html.contains("launchWizard.runtime_context_resolved")
-            && html.contains("launchWizard.show_runtime_confirmation"),
-        "expected Launch Wizard to derive a dedicated Runtime confirmation state",
-    );
-    assert!(
-        html.contains(
-            "const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;"
-        ),
-        "expected setup form rendering to be disabled during Runtime confirmation and the stages of an Issue launch (Issue #7771)",
-    );
-    assert!(
-            html.contains("renderWizardSummary();")
-                && html.contains("const showStartMethods = Boolean(")
-                && html.contains("if (showStartMethods)"),
-            "expected Runtime confirmation to keep the read-only summary while hiding selection/setup rows",
-        );
-    assert!(
-        html.contains("(showSetupForms || planStage === \"plan\")")
-            && html.contains("&& launchWizard.show_branch_controls !== false")
-            && html.contains("showSetupForms && launchWizard.show_linked_issue"),
-        "expected branch and linked issue controls to be gated to setup forms \
-             (linked issue uses dedicated show_linked_issue flag per SPEC-2014 FR-057)",
-    );
-}
-
-// SPEC-2014 Amendment 2026-05-20 (US-25 / FR-057-059 / SC-032)
-// The Launch Wizard "Linked issue" section must render through the
-// `show_linked_issue` gate and must not contain an editable input that
-// dispatches `set_linked_issue` / `clear_linked_issue` from the UI. The
-// value is rendered as static read-only text.
-#[test]
-fn embedded_web_launch_wizard_linked_issue_is_readonly_for_issue_bridge() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("showSetupForms && launchWizard.show_linked_issue"),
-        "expected Linked issue section to be gated by show_linked_issue (FR-057)",
-    );
-    assert!(
-        !html.contains(r#"kind: "set_linked_issue""#),
-        "expected the frontend to stop dispatching set_linked_issue from the wizard UI (FR-058)",
-    );
-    assert!(
-        !html.contains(r#"kind: "clear_linked_issue""#),
-        "expected the frontend to stop dispatching clear_linked_issue from the wizard UI (FR-058)",
-    );
-    assert!(
-        html.contains("launchWizard.linked_issue_number") && html.contains("Issue number"),
-        "expected the Linked issue section to render the issue number as static read-only text",
     );
 }
 
@@ -3023,7 +2841,6 @@ fn embedded_web_frontend_units_group_stateful_surfaces() {
                 && html.contains("projectWorkspaceShell,")
                 && html.contains("workspaceWindowManager,")
                 && html.contains("terminalHost,")
-                && html.contains("launchWizardSurface,")
                 && html.contains("boardSurface,")
                 && html.contains("logsSurface,")
                 && html.contains("knowledgeSettingsSurface,"),
@@ -3056,23 +2873,8 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
         r#"case\s*"profile_snapshot":[\s\S]{0,300}?applyProfileReceiveEvent\(event\);\s*break;"#,
     )
     .expect("valid regex");
-    // Issue #2698 PR 1 (B7) — wizard_state / wizard_open_error
-    // defer through `wizardInteractionGuard.defer(...)` before
-    // mutating module state. SPEC-3064 Phase 3 (E5): the guarded
-    // mutation lives in the launch wizard surface appliers; the
-    // receive() updates the state/error models, whose subscribers delegate to
-    // the same guarded surface applier. A null
-    // tombstone must not clear an open-error modal during reconnect.
-    let wizard_event = regex::Regex::new(
-        r#"function applyLaunchWizardStateEvent\(event\)[\s\S]*?if\s*\(shouldClearLaunchWizardPendingAction\(event\.wizard\)\)\s*\{\s*clearLaunchWizardPendingAction\(\);\s*\}\s*clearLaunchWizardOpening\(\);\s*if\s*\(event\.wizard\)\s*\{[\s\S]*?launchWizardOpenError\s*=\s*null;[\s\S]*?\}\s*launchWizard\s*=\s*event\.wizard;\s*publishLaunchWizardVisibility\(\);\s*renderLaunchWizard\(\);"#,
-    )
-    .expect("valid regex");
     let wizard_event_delegate = regex::Regex::new(
             r#"case\s*"launch_wizard_state":[\s\S]{0,300}?launchWizardStateModel\.update\([\s\S]{0,120}?\);\s*break;"#,
-        )
-        .expect("valid regex");
-    let wizard_open_error_event = regex::Regex::new(
-            r#"function applyLaunchWizardOpenErrorEvent\(event\)[\s\S]*?launchWizard\s*=\s*null;[\s\S]*?launchWizardOpenError\s*=\s*\{[\s\S]*?renderLaunchWizard\(\);"#,
         )
         .expect("valid regex");
     let wizard_open_error_delegate = regex::Regex::new(
@@ -3121,8 +2923,7 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
         "expected profile snapshot events to flow through the shared model of the dedicated surface",
     );
     assert!(
-        wizard_event.is_match(html)
-            && wizard_event_delegate.is_match(html)
+        wizard_event_delegate.is_match(html)
             && html.contains("const launchWizardStateModel = createUiStateStore(null);")
             && js_braced_block_after(
                 html,
@@ -3133,8 +2934,7 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
         "expected launch wizard state events to render through the wizard surface unit",
     );
     assert!(
-        wizard_open_error_event.is_match(html)
-            && wizard_open_error_delegate.is_match(html)
+        wizard_open_error_delegate.is_match(html)
             && html.contains("const launchWizardOpenErrorModel = createUiStateStore(null);")
             && wizard_open_error_subscription
                 .contains("if (error) applyLaunchWizardOpenErrorEvent(error);"),
@@ -3219,26 +3019,15 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 }
 
 /// SPEC-2008 FR-034: shared layout primitives must exist in CSS so panel
-/// surfaces stop reinventing their own toolbar/scroll/split/empty-state
-/// blocks. The four primitives below carry only the shared properties;
+/// surfaces stop reinventing their own scroll/split/empty-state
+/// blocks. The three primitives below carry only the shared properties;
 /// surface-specific deltas (grid template columns, padding) layer on top
 /// through the surface's own class.
 #[test]
 fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
     let html = frontend_styles_bundle();
 
-    let primitives: [(&str, &[&str]); 4] = [
-        (
-            ".workspace-toolbar {",
-            &[
-                "display: flex",
-                "align-items: center",
-                "justify-content: space-between",
-                "gap: 12px",
-                "padding: 10px 12px",
-                "border-bottom: 1px solid",
-            ],
-        ),
+    let primitives: [(&str, &[&str]); 3] = [
         (
             ".workspace-scroll {",
             &["flex: 1", "min-height: 0", "overflow: auto"],
@@ -3306,43 +3095,14 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 
 /// SPEC-2008 FR-034: every panel surface must adopt the shared layout
 /// primitives in its rendered HTML so paddings, scrollbars, and splits
-/// stay in lockstep. The toolbar misnomer `.knowledge-toolbar` (which was
-/// reused by Profile/Logs/Board as the generic toolbar block) is
-/// retired in favour of `.workspace-toolbar`. Stacked toolbars (multi-row
-/// content with search and filter chips) opt into the
-/// `.workspace-toolbar.is-stacked` modifier rather than carrying a
-/// surface-specific override.
+/// stay in lockstep. Each screen draws its own controls, so there is no
+/// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    let html = frontend_styles_bundle();
     // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
     // modules, so the layout-primitive adoption contract checks the full
     // shipped JS bundle instead of app.js alone.
     let js = frontend_bundle_source();
-
-    assert!(
-            !js.contains("knowledge-toolbar"),
-            "expected `.knowledge-toolbar` misnomer to be replaced by `.workspace-toolbar` everywhere it was used as a generic toolbar",
-        );
-    assert!(
-        !html.contains(".knowledge-toolbar"),
-        "expected `.knowledge-toolbar` CSS rules to be migrated to `.workspace-toolbar`",
-    );
-
-    // Each panel surface must reference the `.workspace-toolbar` primitive
-    // through its window-mount output. Surface-specific deltas may be
-    // layered alongside (e.g. `.kanban-toolbar`).
-    let toolbar_count = js.matches("class=\"workspace-toolbar").count();
-    assert!(
-            toolbar_count >= 6,
-            "expected at least 6 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
-        );
-
-    // Stacked modifier replaces the old `.knowledge-toolbar` override.
-    assert!(
-            html.contains(".workspace-toolbar.is-stacked"),
-            "expected the stacked toolbar modifier `.workspace-toolbar.is-stacked` to be defined for multi-row toolbars",
-        );
 
     let split_adopters = ["knowledge-split workspace-split"];
     for needle in split_adopters {
@@ -3353,13 +3113,18 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     }
 
     let scroll_adopters = [
-        "knowledge-detail-scroll workspace-scroll",
-        "board-timeline-scroll board-scroll-surface workspace-scroll",
+        (
+            include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
+            "knowledge-detail-scroll workspace-scroll",
+        ),
+        (
+            include_str!("../web-react/src/surfaces/BoardFrame.jsx"),
+            "board-timeline-scroll board-scroll-surface workspace-scroll",
+        ),
     ];
-    let board_frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
-    for needle in scroll_adopters {
+    for (source, needle) in scroll_adopters {
         assert!(
-                js.contains(needle) || board_frame.contains(needle),
+                source.contains(needle),
                 "expected window-mount output to compose `{needle}` so scroll regions share the primitive",
             );
     }
@@ -3780,10 +3545,11 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
             && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\":\"resume\""),
         "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
     );
+    let start_methods = include_str!("../web-react/src/surfaces/LaunchWizard.jsx");
     assert!(
-        wizard.contains("function launchWizardStartMethodIntent")
-            && wizard.contains("button.dataset.executionIntent = startMethodIntent")
-            && !wizard.contains("History only"),
+        wizard.contains("open_session_picker: \"resume\"")
+            && start_methods.contains("data-execution-intent={method.intent}")
+            && !start_methods.contains("History only"),
         "expected legacy conversation methods in the Launch Wizard to reopen conversations without an observation-only notice",
     );
     assert!(

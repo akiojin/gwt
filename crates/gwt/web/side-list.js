@@ -62,7 +62,7 @@ function sideView({ list, waiting, currentKey }) {
       const title = task.issue_number == null ? task.title : `#${task.issue_number} ${task.title}`;
       return {
         id: task.id, projectKey: task.project_key, project: project?.name ?? "", initial: project?.initial ?? "",
-        issue: task.issue_number ?? null, windowId: task.window_id ?? null, title,
+        issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
         state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
       };

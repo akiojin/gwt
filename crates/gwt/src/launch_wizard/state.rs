@@ -84,6 +84,7 @@ impl LaunchWizardState {
             runtime_resolution_pending: false,
             runtime_resolution_message: None,
             launch_materialization_pending: false,
+            answered_actions: 0,
             launch_materialization_message: None,
             hydration_error: None,
             linked_issue_number: context.linked_issue_number,

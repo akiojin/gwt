@@ -17,24 +17,14 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createAgentActivityModel } from "../agent-activity-model.js";
+import { openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const typographyCss = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8")
-    .replace(
-      'from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-    )
-    .replace(
-      'from "./launch-pending-controller.js"',
-      'from "data:text/javascript,export function createLaunchOperationId(){return%20%22split-test%22}"',
-    );
-  return import(`data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`);
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number, overrides = {}) {
   return {
@@ -172,24 +162,24 @@ function viewButton(body, mode) {
   return body.querySelector(`[data-issue-view="${mode}"]`);
 }
 
+const openSplit = body => openTasksMenu(body, '[data-issue-view="split"]');
+
 function pairs(body) {
   return [...body.querySelectorAll(".issue-split-pair")];
 }
 
-test("FR-014: the Issue window opens in list mode and offers a list / split switch", async (t) => {
+test("FR-014: the Issue window opens as the list and offers the terminals side by side", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)],
   });
   applyEntries(fx.surface, fx.load, [knowledgeEntry(3671), knowledgeEntry(3672)], 3671);
-
   const root = fx.body.querySelector(".issue-bridge-root");
   assert.equal(root.dataset.viewMode, "list", "list is the default view mode (AC-14)");
-  const group = fx.body.querySelector('[role="group"][aria-label="Issue view mode"]');
-  assert.ok(Boolean(group), "the toolbar carries the view mode switch");
-  assert.equal(viewButton(fx.body, "list").getAttribute("aria-pressed"), "true");
-  assert.equal(viewButton(fx.body, "split").getAttribute("aria-pressed"), "false");
-  assert.equal(fx.body.querySelectorAll(".issue-agent-status").length, 2);
   assert.equal(pairs(fx.body).length, 0, "no pairs in list mode");
+  await openSplit(fx.body);
+  assert.equal(root.dataset.viewMode, "split");
+  assert.equal(fx.body.querySelectorAll(".tasks-screen .knowledge-row").length, 0);
+  assert.ok(viewButton(fx.body, "list"), "the way back to the tasks stands above the pairs");
 });
 
 test("T-018: split mode lays out one detail + interactive terminal pair per running Issue", async (t) => {
@@ -207,11 +197,10 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
   );
   fx.terminalMounts.length = 0;
 
-  click(viewButton(fx.body, "split"));
+  await openSplit(fx.body);
 
   const root = fx.body.querySelector(".issue-bridge-root");
   assert.equal(root.dataset.viewMode, "split");
-  assert.equal(viewButton(fx.body, "split").getAttribute("aria-pressed"), "true");
   const list = pairs(fx.body);
   assert.deepEqual(
     list.map((pair) => pair.dataset.issueNumber),
@@ -222,7 +211,6 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
     list.map((pair) => pair.dataset.windowId),
     ["agent-1", "agent-2"],
   );
-  assert.equal(fx.body.querySelectorAll(".issue-agent-status").length, 0);
   assert.equal(fx.body.querySelectorAll(".issue-preview").length, 0, "no second face");
 
   const first = list[0];
@@ -252,13 +240,13 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
   assert.equal(select?.number, 3672, "clicking a pair header selects its Issue");
 });
 
-test("T-018: switching back to list restores the status rows and the read-only mirror on the same runtime", async (t) => {
+test("T-018: switching back to list restores the tasks and the read-only mirror on the same runtime", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)],
   });
   applyEntries(fx.surface, fx.load, [knowledgeEntry(3671), knowledgeEntry(3672)], 3671);
   click(fx.body.querySelector('[data-issue-detail-view="output"]'));
-  click(viewButton(fx.body, "split"));
+  await openSplit(fx.body);
   fx.body.querySelector('.issue-split-header').click();
   assert.equal(fx.body.querySelectorAll(".issue-preview").length, 0,
     "detail-only selection must not steal the interactive Split terminal");
@@ -272,11 +260,11 @@ test("T-018: switching back to list restores the status rows and the read-only m
 
   assert.equal(fx.body.querySelector(".issue-bridge-root").dataset.viewMode, "list");
   assert.equal(pairs(fx.body).length, 0);
-  assert.equal(fx.body.querySelectorAll(".issue-agent-status").length, 2);
+  assert.equal(fx.body.querySelectorAll(".knowledge-row").length, 2);
   const preview = fx.body.querySelector(".issue-preview");
   assert.equal(preview?.dataset.windowId, "agent-1", "the selected Issue's mirror is back");
   assert.equal(
-    fx.body.querySelector(".knowledge-row.selected")?.dataset.issueNumber,
+    fx.body.querySelector(".knowledge-row[data-selected]")?.dataset.issueNumber,
     "3671",
     "the selection survives the round trip",
   );
@@ -323,7 +311,7 @@ test("US-4 / FR-003a: a Windowized agent's pair shows the canvas face, not a sec
   assert.equal(detail.querySelectorAll(".terminal-root").length, 0);
   fx.terminalMounts.length = 0;
 
-  click(viewButton(fx.body, "split"));
+  await openSplit(fx.body);
 
   const list = pairs(fx.body);
   assert.deepEqual(list.map((pair) => pair.dataset.issueNumber), ["3671", "3672"]);
@@ -367,7 +355,7 @@ test("T-005: a split pair expands and shrinks in place without remounting its te
   });
   const entries = [knowledgeEntry(3671), knowledgeEntry(3672)];
   applyEntries(fx.surface, fx.load, entries, 3671);
-  click(viewButton(fx.body, "split"));
+  await openSplit(fx.body);
 
   let first = pairs(fx.body)[0];
   assert.equal(first.dataset.size, "normal");
@@ -394,7 +382,7 @@ test("T-005: a split pair expands and shrinks in place without remounting its te
   assert.equal(pairs(fx.body)[0].dataset.size, "normal");
 });
 
-test("FR-015: stopping an agent is offered only in the row's ⋯ menu", async (t) => {
+test("FR-015: stopping an agent is offered only in the ⋯ menu", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [
       previewWindow("agent-1", 3671),
@@ -403,14 +391,9 @@ test("FR-015: stopping an agent is offered only in the row's ⋯ menu", async (t
   });
   applyEntries(fx.surface, fx.load, [knowledgeEntry(3671), knowledgeEntry(3672)], 3671);
 
-  const row = fx.body.querySelector('.knowledge-row[data-issue-number="3671"]');
-  const stop = row.querySelector('.knowledge-row-menu [data-action="stop-agent"]');
-  assert.ok(Boolean(stop), "the live agent's row menu offers Stop agent");
-  assert.equal(stop.getAttribute("role"), "menuitem");
-  assert.equal(Boolean(row.querySelector('.knowledge-row-actions > [data-action="stop-agent"]')), false,
-    "Stop never becomes a visible row button",
-  );
-  assert.equal(Boolean(row.querySelector('.issue-agent-status [data-action="stop-agent"]')), false);
+  const detail = fx.body.querySelector(".knowledge-detail-pane");
+  const stop = detail.querySelector('[data-action="stop-agent"]');
+  assert.equal(stop?.getAttribute("role"), "menuitem", "the task's ⋯ menu offers Stop agent, never a visible button");
 
   click(stop);
   assert.deepEqual(
@@ -418,18 +401,18 @@ test("FR-015: stopping an agent is offered only in the row's ⋯ menu", async (t
     [{ kind: "stop_window", id: "agent-1" }],
   );
 
-  const stoppedRow = fx.body.querySelector('.knowledge-row[data-issue-number="3672"]');
-  assert.equal(Boolean(stoppedRow.querySelector('[data-action="stop-agent"]')), false,
+  fx.surface.requestKnowledgeDetail("win-1", "issue", 3672);
+  assert.equal(Boolean(detail.querySelector('[data-action="stop-agent"]')), false,
     "a stopped agent has nothing to stop",
   );
 
   // The same offer exists in split mode, in the pair's menu.
-  click(viewButton(fx.body, "split"));
+  await openSplit(fx.body);
   const pair = pairs(fx.body)[0];
   assert.ok(Boolean(pair.querySelector('.knowledge-row-menu [data-action="stop-agent"]')));
 });
 
-test("T-020: the status row's elapsed time prefers the backend agent start time", async (t) => {
+test("T-020: a pair's elapsed time prefers the backend agent start time", async (t) => {
   const now = Date.now();
   const fx = await makeFixture(t, {
     workspaceWindows: [
@@ -440,23 +423,9 @@ test("T-020: the status row's elapsed time prefers the backend agent start time"
   fx.stateSince.set("agent-1", now - 60_000);
   fx.stateSince.set("agent-2", now - 3 * 60_000);
   applyEntries(fx.surface, fx.load, [knowledgeEntry(3671), knowledgeEntry(3672)], 3671);
-
-  const elapsedFor = (issue) =>
-    fx.body.querySelector(`[data-issue-number="${issue}"] .issue-agent-status-elapsed`);
-  assert.equal(elapsedFor(3671).textContent, "2h 05m", "backend start time wins");
-  assert.match(elapsedFor(3671).title, /2h 05m/);
-  assert.equal(
-    elapsedFor(3672).textContent,
-    "3m",
-    "without a backend start time the observed state change remains the fallback",
-  );
-
-  click(viewButton(fx.body, "split"));
-  assert.equal(
-    pairs(fx.body)[0].querySelector(".issue-split-elapsed").textContent,
-    "2h 05m",
-    "the pair header shows the same elapsed time",
-  );
+  await openSplit(fx.body);
+  assert.deepEqual(pairs(fx.body).map(pair => pair.querySelector(".issue-split-elapsed").textContent), ["2h 05m", "3m"],
+    "without a backend start time the observed state change remains the fallback");
 });
 
 test("AC-6: the split view CSS is Operator-token only", () => {

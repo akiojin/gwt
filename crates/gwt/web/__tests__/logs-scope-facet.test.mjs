@@ -119,7 +119,7 @@ test("Logs process selector reflects the model and changes the visible entries",
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const selector = body.querySelector(".logs-process-kind-select");
   assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
-    ["", "All processes"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+    ["", "All processes"], ["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
   ]);
   assert.equal(selector.value, "git");
   assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
@@ -770,4 +770,42 @@ test("no records, no match and a failed read say different things", async () => 
   receive("log_error", { message: "The file cannot be read" });
   assert.ok(!body.querySelector(".logs-empty"));
   assert.equal(body.querySelector('.logs-status[role="alert"]').textContent, "The file cannot be read");
+});
+
+test("messages between agents stand among the project's records, never unread and never in gwt logs", async () => {
+  const opened = [];
+  const { receive, record, click, body, rows, state, surface } = await recordsFixture({ openIssue: (number) => opened.push(number) });
+  receive("log_entries", { entries: [record(1, "info"), record(3, "info")] });
+  const message = (id, second, extra) => ({ id, created_at: `2026-12-23T00:00:0${second}Z`, author: "Aster (Codex)", kind: "question", body: "Which file\n\nowns the list?", ...extra });
+  receive("log_messages", { messages: [message("a", 2, { title: "Ownership", issue: 42 }), message("b", 4, { kind: "status", body: "The build is green." })] });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(rows(), ["message-b", "3", "message-a", "1"], "in their place in time");
+  const row = body.querySelector('[data-log-id="message-a"]');
+  assert.match(row.textContent, /Aster \(Codex\).*Question: Ownership\. Which file owns the list\?/);
+  assert.equal(state.unreadAlerts, 0);
+  assert.ok(!body.querySelector('[data-log-id="message-b"] .logs-open-task'), "it is about no task");
+  click('[data-log-id="message-a"] .logs-open-task');
+  assert.deepEqual(opened, [42]);
+  click('[data-log-id="message-a"] .logs-entry-main');
+  assert.equal(body.querySelector('[data-log-id="message-a"] pre').textContent, "Which file\n\nowns the list?");
+  // A repeated message changes its row instead of adding one.
+  receive("log_messages", { messages: [message("b", 4, { kind: "status", body: "The build is red." })] });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(rows().length, 4);
+  assert.match(body.querySelector('[data-log-id="message-b"]').textContent, /Report: The build is red\./);
+  state.processKind = "messages";
+  surface.renderLogs("logs-1");
+  assert.deepEqual(rows(), ["message-b", "message-a"]);
+  state.processKind = "git";
+  surface.renderLogs("logs-1");
+  assert.deepEqual(rows(), []);
+  state.processKind = "";
+  receive("log_messages", { messages: [], error: "locked" });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.match(body.querySelector('.logs-status[role="alert"]').textContent, /messages between agents could not be read: locked/);
+  assert.equal(rows().length, 4, "what was read stays");
+  click('[data-log-scope="global"]');
+  receive("log_entries", { entries: [] });
+  assert.deepEqual(rows(), []);
+  assert.ok(!body.querySelector('.logs-process-kind-select option[value="messages"]'));
 });

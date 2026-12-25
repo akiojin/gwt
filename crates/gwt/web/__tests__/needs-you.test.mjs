@@ -1,0 +1,154 @@
+/* pm-conversation-home FR-032 to FR-034 — the Needs you tab: every waiting
+ * question answered where it stands, what the PM changed first, and what was
+ * answered or taken back. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+
+import { createProjectChat } from "../project-chat.js";
+
+const KEY = "aaaaaaaaaaaaaaaa";
+const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+const at = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+
+const question = (id, extra = {}) => ({
+  id, issue: 42, kind: "product", target: id, question: `Question ${id}?`, materials: `What led to ${id}.`,
+  options: ["Keep it", "Change it"], option_effects: [], recommendation: "Keep it", reason: "Nothing breaks.",
+  impact: "Only the list changes.", status: "open", created_at: at(5), deferred_seq: null, ...extra,
+});
+const undoCard = question("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config",
+  question: "Keep or undo the PM's `scheduler.config` changes?", materials: "Max active 6 → 5",
+  options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" });
+
+async function page(queue) {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div><div id="needs"></div></body></html>');
+  Object.assign(window, { location: new URL(`http://localhost/p/${KEY}`),
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  globalThis.document = document;
+  globalThis.window = window;
+  const sent = [], opened = [], host = name => document.getElementById(name);
+  const chat = createProjectChat({ document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; },
+    onOpenThemes() {}, onDecisionsChange() {}, onOpenTask: (key, issue) => opened.push([key, issue]),
+    onAskPm() { chat.setHost("needs", null); chat.setHost("chat", host("chat")); } });
+  const last = kind => sent.filter(message => message.kind === kind).at(-1);
+  const deliver = async decisions => {
+    chat.receive({ kind: "home_conversation", request_id: last("load_home_conversation").request_id, pm: null,
+      projects: [{ project_key: KEY, title: "Alpha", pm_available: true, waiting_count: decisions.decisions.length, ...decisions }] });
+    await settle();
+  };
+  chat.connected();
+  chat.setHost("needs", host("needs"));
+  await deliver(queue);
+  const find = selector => document.querySelector(selector);
+  const card = id => find(`[data-home-topic="${KEY}:${id}"]`);
+  const press = async node => { node.click(); await settle(); };
+  const type = async (node, text) => {
+    node.value = text;
+    node.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await settle();
+  };
+  return { chat, document, find, card, press, type, last, opened, deliver, host };
+}
+
+test("a waiting question shows why, its choices and what each one changes, and is answered in place", async () => {
+  const { card, press, last, opened } = await page({ decisions: [question("list", { option_effects: ["The list stays.", "The list moves left."] })] });
+  const shown = card("list");
+  assert.match(shown.querySelector(".need-head").textContent, /Question list\?.*Decision · #42/);
+  assert.equal(shown.querySelector(".need-card__lead").textContent, "Nothing breaks.", "the reason behind the recommendation comes first");
+  const [keep, change] = shown.querySelectorAll("[data-home-option]");
+  assert.equal(keep.getAttribute("aria-label"), "Keep it");
+  assert.match(keep.textContent, /Recommended.*The list stays\./);
+  assert.doesNotMatch(change.textContent, /Recommended/);
+  await press(shown.querySelector(".need-head"));
+  assert.deepEqual(opened, [[KEY, 42]], "one press opens the task");
+  await press(change);
+  assert.deepEqual([last("home_answer_decision").decision_id, last("home_answer_decision").answer], ["list", "2. Change it"]);
+});
+
+test("a question is answered in the person's own words, without leaving the card", async () => {
+  const { card, press, type, last } = await page({ decisions: [question("name")] });
+  await press(card("name").querySelector("[data-need-own]"));
+  const send = () => card("name").querySelector('.need-own button[type="submit"]');
+  assert.equal(send().disabled, true);
+  await type(card("name").querySelector("textarea"), "Call it Tasks");
+  assert.equal(send().disabled, false);
+  card("name").querySelector(".need-own").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(last("home_answer_decision").answer, "Call it Tasks", "sent as written, with no option number");
+});
+
+test("the details hold what the card leaves out, and a card without a recommendation says what happened", async () => {
+  const { card, press } = await page({ decisions: [question("a"), question("b", { recommendation: null, reason: null })] });
+  assert.equal(card("a").querySelector(".need-facts"), null);
+  await press(card("a").querySelector("[data-need-details]"));
+  const labels = id => [...card(id).querySelectorAll(".need-facts dt")].map(node => node.textContent);
+  assert.deepEqual(labels("a"), ["What happened", "Recommended", "Impact", "Waiting"]);
+  assert.equal(card("b").querySelector(".need-card__lead").textContent, "What led to b.");
+  await press(card("b").querySelector("[data-need-details]"));
+  assert.deepEqual(labels("b"), ["Impact", "Waiting"]);
+});
+
+test("a change the PM already made stands apart, with keep and undo", async () => {
+  const { find, press, last } = await page({ decisions: [question("list"), undoCard] });
+  const changed = find('[data-needs="changed"]');
+  assert.match(changed.querySelector("h2").textContent, /The PM changed these first1 to check/);
+  assert.equal(changed.querySelectorAll(".need-card").length, 1);
+  assert.equal(changed.querySelector(".need-card__lead").textContent, "Max active 6 → 5");
+  const options = [...changed.querySelectorAll("[data-home-option]")];
+  assert.deepEqual(options.map(option => option.getAttribute("aria-label")), ["Keep", "Undo"]);
+  assert.ok(!changed.querySelector("button.need-head"), "there is no task to open");
+  await press(options[1]);
+  assert.equal(last("home_answer_decision").answer, "2. Undo — the PM rolls the change back", "the queue gets the whole option");
+});
+
+test("what was answered and what the PM took back stay readable", async () => {
+  const answered = [{ id: "old", issue: 7, question: "Which storage?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(30) } }];
+  const withdrawn = [question("gone", { withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(60) } })];
+  const { find, press } = await page({ decisions: [], answered, withdrawn });
+  assert.match(find("[data-needs-empty]").textContent, /Nothing needs you/);
+  assert.match(find('[data-needs="answered"]').textContent, /Which storage\?.*Answer: Keep JSON · #7/);
+  const back = find('[data-need-taken-back="gone"]');
+  assert.match(back.textContent, /It went in as it was\./);
+  assert.ok(!back.querySelector(".need-facts"));
+  await press(back.querySelector(".need-head"));
+  assert.match(back.textContent, /PR #9 was merged.*What led to gone\..*Keep it \/ Change it/s);
+});
+
+test("an answer moves to Answered with the queue's own reply, and a refused one says so on its card", async () => {
+  const { chat, card, find, press, last } = await page({ decisions: [question("a"), question("b")] });
+  await press(card("a").querySelector('[data-home-option="0"]'));
+  assert.equal(card("b").querySelector('[data-home-option="0"]').disabled, true, "one answer at a time");
+  const reply = (ok, decisions, error = null) => chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok, error,
+    request_id: last("home_answer_decision").request_id, decisions });
+  reply(false, { waiting_count: 2, items: [question("a"), question("b")] }, "refused");
+  await settle();
+  assert.match(card("a").querySelector('[role="alert"]').textContent, /rejected the answer/);
+  await press(card("a").querySelector('[data-home-option="0"]'));
+  reply(true, { waiting_count: 1, items: [question("b")],
+    answered: [{ id: "a", issue: 42, question: "Question a?", answer: { text: "1. Keep it", by: "user", answered_at: at(0) } }] });
+  await settle();
+  assert.ok(!card("a"));
+  assert.match(find('[data-needs="answered"]').textContent, /Question a\?/);
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
+});
+
+test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {
+  const { chat, card, press, type, host } = await page({ decisions: [question("a")] });
+  const draft = () => host("chat").querySelector(".gwt-home__draft");
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  // This DOM hides a typed value from React's onChange, so call it as React does.
+  draft()[Object.keys(draft()).find(key => key.startsWith("__reactProps$"))].onChange({ target: { value: "Half a message" } });
+  await settle();
+  chat.setHost("chat", null);
+  chat.setHost("needs", host("needs"));
+  await settle();
+  await press(card("a").querySelector("[data-need-ask]"));
+  assert.equal(draft().value, "Half a message\n\nAbout “Question a?” (#42): ");
+});
+
+test("an unreadable queue is not taken for an empty one", async () => {
+  const { find } = await page({ decisions: [], waiting_count: null, error: "unreadable" });
+  assert.match(find("[data-needs-empty]").textContent, /could not be read/);
+});

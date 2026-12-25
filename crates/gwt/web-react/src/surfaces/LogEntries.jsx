@@ -2,7 +2,7 @@ import { memo } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
-const KINDS = ["gh", "git", "docker", "agent", "runner"];
+const KINDS = [["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind])];
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -16,7 +16,9 @@ function logTimeLabel(value, now = new Date()) {
 }
 
 const severityLabel = entry => String(entry.severity || "info").toUpperCase();
-const hasFields = entry => Object.keys(entry.fields || {}).length > 0;
+// A message between agents carries its kind and nothing else of a record.
+const isMessage = entry => entry.fields?.kind === "messages";
+const hasFields = entry => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
 const exitCode = entry => Number(entry.fields?.exit_code) || null;
 
 // FR-018: only what this screen already shows.
@@ -46,7 +48,7 @@ function LogDetail({ entry }) {
   </div>;
 }
 
-const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, onCopy }) {
+const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, onCopy, onOpenIssue }) {
   const code = exitCode(entry);
   const command = commandLabel(entry);
   const exit = code !== null && <span className="logs-exit-code">{`Exit code ${code}`}</span>;
@@ -63,9 +65,10 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
         </span>
       </button>
       {open && <LogDetail entry={entry} />}
-      {(open || severity === "error") && <div className="logs-entry-actions">
+      {(open || severity === "error" || entry.issue) && <div className="logs-entry-actions">
         {severity === "error" && exit}
-        {onCopy && <CopyButton entry={entry} copied={copied} onCopy={onCopy} />}
+        {entry.issue && onOpenIssue && <button type="button" className="text-button logs-open-task" onClick={() => onOpenIssue(entry.issue)}>{`Open task #${entry.issue}`}</button>}
+        {(open || severity === "error") && onCopy && <CopyButton entry={entry} copied={copied} onCopy={onCopy} />}
       </div>}
     </div>
   );
@@ -90,7 +93,7 @@ function Empty({ filtered, onClearFilters }) {
 
 export function LogsWindow({
   entries, total, loading, error, unreadAlerts, scope, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy,
+  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, messagesError,
 }) {
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
@@ -100,7 +103,7 @@ export function LogsWindow({
         <select className="logs-process-kind-select settings-select" aria-label="Process" value={processKind}
           onChange={event => onProcessKind(event.target.value)}>
           <option value="">All processes</option>
-          {KINDS.map(kind => <option key={kind} value={kind}>{kind}</option>)}
+          {KINDS.map(([kind, label]) => scope === "global" && kind === "messages" ? null : <option key={kind} value={kind}>{label}</option>)}
         </select>
         <input className="logs-search-input" type="search" value={query} aria-label="Filter by text"
           onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
@@ -113,12 +116,13 @@ export function LogsWindow({
         </div>
       </div>
       {error && <div className="logs-status error" role="alert">{error}</div>}
+      {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
         {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} onClearFilters={onClearFilters} />}
         {entries.map(entry => (
           <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
             severity={normalizeSeverity(entry.severity)}
-            copied={copyResult?.id === entry.id ? copyResult.done : undefined} onSelect={onSelect} onCopy={onCopy} />
+            copied={copyResult?.id === entry.id ? copyResult.done : undefined} onSelect={onSelect} onCopy={onCopy} onOpenIssue={onOpenIssue} />
         ))}
       </section>
       <footer className="logs-foot">

@@ -79,7 +79,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       const openIssuesSettings = async () => {
         const savedPolicy = await readFile(machinePreferences, "utf8"), writes = capacityWrites.length;
         await showIssues();
-        await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
+        await surface.locator('[data-action="monitor-settings"]').click();
         await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
         await expect(issues).toBeVisible();
         await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
@@ -93,6 +93,8 @@ test.describe("Issues machine capacity (live backend)", () => {
       const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');
       const budget = notice.locator(".notification-center__details");
       const warning = surface.locator(".knowledge-monitor-capacity-badge");
+      // A limit that needs no action is in the menu of the Tasks screen.
+      const showLimit = async () => { if (!await warning.isVisible()) await surface.locator('[data-action="task-views"]').click(); };
       // Initial target measurement advances in bounded background ticks; this
       // checkout took 419s cold. Keep UI action deadlines separate at 75s.
       await expect.poll(async () => {
@@ -112,6 +114,7 @@ test.describe("Issues machine capacity (live backend)", () => {
           body: await issues.screenshot(), contentType: "image/png",
         });
         await showIssues();
+        await showLimit();
         await warning.evaluate(element => element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }));
         await expect(warning).toBeInViewport({ ratio: 1 });
         await warning.click();
@@ -124,7 +127,9 @@ test.describe("Issues machine capacity (live backend)", () => {
             .filter(({ payload }: any) => payload.kind === "issue_monitor_status").at(-1)?.payload.status;
           const current = status?.agent_capacity;
           // Healthy details are an explicitly requested snapshot, not a passive notification.
-          (document.querySelector(`.workspace-window[data-id="${id}"] .knowledge-monitor-capacity-badge`) as HTMLButtonElement)?.click();
+          const badge = () => document.querySelector(`.workspace-window[data-id="${id}"] .knowledge-monitor-capacity-badge`) as HTMLButtonElement | null;
+          if (!badge()) (document.querySelector(`.workspace-window[data-id="${id}"] [data-action="task-views"]`) as HTMLButtonElement)?.click();
+          badge()?.click();
           const text = document.querySelector('.notification-center__item[data-error-key="issue-monitor:capacity"]')?.textContent ?? "";
           if (!current) return false;
           const expected = [
@@ -216,11 +221,14 @@ test.describe("Issues machine capacity (live backend)", () => {
           constraints: [{ resource: "disk", capacity: null, binding: true, reason: "disk measurement pending" }] } };
       await apply(status);
       const summary = surface.locator(".knowledge-monitor-capacity-badge");
+      // A limit that needs no action is in the menu of the Tasks screen.
+      const showLimit = async () => { if (!await summary.isVisible()) await surface.locator('[data-action="task-views"]').click(); };
       const drawer = page.locator("#notification-center");
       const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');
       const details = notice.locator(".notification-center__details");
       const diagnostic = details.locator(".notification-center__details-content");
       const failure = surface.locator('[data-action="monitor-diagnostics"]');
+      await showLimit();
       await expect(summary).toHaveText("Capacity pending · Details");
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(surface).not.toContainText(/inventory_complete|own_pm|\/Users\//);
@@ -269,7 +277,6 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(notice.locator(".notification-center__message")).toContainText("Manual limit 6");
       await expect(notice.locator(".notification-center__count")).toHaveCount(0);
       await page.locator("#op-notifications-button").click();
-      await expect(summary).toBeFocused();
       const bell = page.getByRole("button", { name: "Notifications", exact: true });
       await expect(bell).toHaveAttribute("data-unread", "0");
       await apply({ ...status, max_active_agents: 6, max_active_agents_override: 6,
@@ -293,6 +300,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(notice.locator(".notification-center__message")).toHaveText("4 over recommended. Lower Max active if slow.");
       await assertSingleLine();
       await apply({ ...status, max_active_agents: 5, max_active_agents_override: null });
+      await showLimit();
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(notice).toHaveAttribute("data-level", "info");
       await expect(notice.locator(".notification-center__message")).toContainText("Auto limit 5 retained");

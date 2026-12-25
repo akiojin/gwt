@@ -1778,8 +1778,14 @@ fn app_runtime_board_projection_change_broadcasts_to_matching_board_windows_only
     let events = runtime.handle_board_projection_changed_events(&repo);
 
     // Issue #4406: a post that is no Work milestone changes no Work row, so the
-    // refresh emits only the two Board windows and rebuilds no Active Work.
-    assert_eq!(events.len(), 2);
+    // refresh emits only the two Board windows and the messages of the Logs
+    // window, and rebuilds no Active Work.
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::LogMessages { id, messages, .. }
+            if *id == combined_window_id("tab-1", "logs-1") && messages.len() == 1
+    )));
     assert_eq!(
         super::super::workspace_views::full_active_work_projection_builds(),
         0

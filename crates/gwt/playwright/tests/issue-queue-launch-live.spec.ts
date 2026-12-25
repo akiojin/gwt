@@ -8,6 +8,7 @@ import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/liv
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
 import { openWorks } from "./_helpers/works-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
 
 let rosterReadSequence = 0;
 async function readCanonicalRoster(page: Page): Promise<any> {
@@ -162,8 +163,7 @@ test.describe("Issue queue real backend launch", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await chooseInNavigation(page, '[data-surface="issues"]');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: issueNumbers });
-      await page.getByRole("group", { name: "Issues controls", exact: true })
-        .getByRole("button", { name: "Start", exact: true }).click();
+      await setRunAutomatically(page, true);
       await expect.poll(async () => (await fixture.launchIssues()).sort((a, b) => a - b),
         { timeout: 180_000, message: "all five real provider handoffs after restart" }).toEqual(issueNumbers);
       await expect.poll(async () => {
@@ -2400,12 +2400,13 @@ request.catch(() => {});
       const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
-      const running = issues.locator('[data-queue-column="active"] .knowledge-row');
+      const running = issues.locator('.knowledge-row[data-group="active"]');
       const row = issues.locator(`[data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
       await expect(running).toHaveCount(0);
+      await showTasks(issues, "unqueued");
       await row.getByRole("checkbox").check();
-      await issues.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: "Add to queue" }).click();
+      await issues.getByRole("toolbar", { name: "Selected tasks" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
       const activity = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -2497,8 +2498,8 @@ request.catch(() => {});
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [43, 44] });
       await expect.poll(() => fixture.launchIssues(), { timeout: 90_000 }).toEqual([43]);
       const source = (await fixture.launches())[0];
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="43"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="44"]')).toBeVisible();
+      await expect(issues.locator('[data-group="active"][data-issue-number="43"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="44"]')).toBeVisible();
       expect(source.gwt_session_id).toBeTruthy();
       await expect.poll(() => nativeSession(source.gwt_session_id!), { timeout: 45_000 }).toBe(source.provider_session_id);
       await expect.poll(() => sourceActivity(source.gwt_session_id!)).toMatchObject({ issue_number: 43 });
@@ -2508,11 +2509,9 @@ request.catch(() => {});
       expect(() => process.kill(source.pid, 0)).not.toThrow();
       expect(await fixture.launchIssues(), "the occupied slot keeps the successor queued").toEqual([43]);
 
-      const controls = page.getByRole("group", { name: "Issues controls", exact: true });
       if (stopBeforeExit) {
-        await controls.getByRole("button", { name: "Stop", exact: true }).click();
+        await setRunAutomatically(page, false);
         await expect.poll(preferences).toMatchObject({ enabled: false, autonomous_mode: true });
-        await expect(controls.getByRole("button", { name: "Start", exact: true })).toBeVisible();
         expect(() => process.kill(source.pid, 0), "Stop preserves the running provider").not.toThrow();
       }
 
@@ -2524,8 +2523,8 @@ request.catch(() => {});
       if (stopBeforeExit) {
         // OFF clears Monitor bindings itself, so also require physical exit and live-census removal.
         await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);
-        await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
-        await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="44"]')).toBeVisible();
+        await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
+        await expect(issues.locator('[data-group="queued"][data-issue-number="44"]')).toBeVisible();
         expect((await preferences()).enabled).toBe(false);
         expect(await fixture.launchIssues(), "explicit Stop prevents successor launch").toEqual([43]);
         const successorClaims = fixture.requests.filter(request => request.method === "POST"
@@ -2534,7 +2533,7 @@ request.catch(() => {});
         await info.attach(`stopped-after-exit-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
         await info.attach("stopped-after-exit", { body: JSON.stringify({ enabled: false,
           source, launches: await fixture.launches(), successorClaims }), contentType: "application/json" });
-        await controls.getByRole("button", { name: "Start", exact: true }).click();
+        await setRunAutomatically(page, true);
         await expect.poll(preferences).toMatchObject({ enabled: true, autonomous_mode: true });
       }
       await expect.poll(() => fixture.launchIssues(), { timeout: 90_000,
@@ -2546,8 +2545,8 @@ request.catch(() => {});
       expect(target.provider_session_id).not.toBe(source.provider_session_id);
       await expect.poll(() => nativeSession(target.gwt_session_id!), { timeout: 45_000 }).toBe(target.provider_session_id);
       expect(() => process.kill(target.pid, 0)).not.toThrow();
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="44"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="44"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       const sourceRow = issues.locator('[data-issue-number="43"]');
       await expect(sourceRow).toBeVisible();
       await expect(sourceRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
@@ -2620,8 +2619,7 @@ request.catch(() => {});
       await chooseInNavigation(page, '[data-surface="issues"]');
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [43, 44] });
-      await page.getByRole("group", { name: "Issues controls", exact: true })
-        .getByRole("button", { name: "Start", exact: true }).click();
+      await setRunAutomatically(page, true);
       await expect.poll(async () => (await fixture.launchIssues()).sort(), { timeout: 90_000 }).toEqual([43, 44]);
       const launches = await fixture.launches();
       for (const launch of launches) {
@@ -2634,7 +2632,7 @@ request.catch(() => {});
       await expect.poll(async () => (await readCanonicalRoster(page)).members
         .filter((member: any) => launches.some(launch => launch.gwt_session_id === member.assignment?.session_id)).length).toBe(2);
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       const reply = fixture.scheduleOperation("issue.monitor.schedule.read");
       expect(reply.ok, JSON.stringify(reply)).toBe(true);
       const schedule = JSON.parse(reply.output);
@@ -2677,7 +2675,7 @@ request.catch(() => {});
       expect((await readCanonicalRoster(page)).members.find((member: any) =>
         member.agent_member_id === selected.agent_member_id).assignment).toEqual(selected.assignment);
       expect(() => process.kill(selectedLaunch.pid, 0)).not.toThrow();
-      const queued = issues.locator('[data-queue-column="queued"] [data-issue-number="45"]');
+      const queued = issues.locator('[data-group="queued"][data-issue-number="45"]');
       await expect(queued).toBeVisible();
       expect(await fixture.launchIssues()).toHaveLength(2);
       const fixedClaims = fixture.requests.filter(request => request.method === "POST"
@@ -2698,8 +2696,8 @@ request.catch(() => {});
       expect(() => process.kill(successor.pid, 0)).not.toThrow();
       await expect.poll(async () => (await activity())?.agents?.map((agent: any) => agent.session_id))
         .toEqual([successor.gwt_session_id]);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       await info.attach("fixed-assignment-exit-admission", { body: JSON.stringify({
         fixed, selected, otherLaunch, selectedLaunch, successor, fixedClaims,
       }, null, 2), contentType: "application/json" });
@@ -2763,7 +2761,7 @@ request.catch(() => {});
       expect(originalComments).toEqual([expect.objectContaining({ body: foreignBody })]);
       const foreignComment = originalComments[0];
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [44, 45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       const previousScan = (await preferences()).last_scan_at;
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: sourceWindow, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => {
@@ -2792,8 +2790,8 @@ request.catch(() => {});
       const foreignRow = issues.locator('[data-issue-number="44"]');
       await expect(foreignRow).toContainText("Claimed elsewhere");
       await expect(foreignRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -2853,7 +2851,7 @@ request.catch(() => {});
       expect(() => process.kill(source.pid, 0)).not.toThrow();
       const sourceWindow = (await activity()).agents[0].window_id;
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [44, 45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       await expect.poll(dependent, { timeout: 90_000 }).toMatchObject({
         state: "blocked_by_dependency", dependency: { blocked_by: [{ number: 43 }] },
       });
@@ -2884,12 +2882,12 @@ request.catch(() => {});
       expect(await preferences()).toMatchObject({ enabled: true, autonomous_mode: true });
       await expect.poll(async () => (await inbox())?.find((row: any) => row.issue.number === 43)?.issue.state)
         .toBe("open");
-      const dependentRow = issues.locator('[data-queue-column="queued"] [data-issue-number="44"]');
+      const dependentRow = issues.locator('[data-group="queued"][data-issue-number="44"]');
       await expect(dependentRow).toContainText("Blocked by dependency");
       await expect(dependentRow).toContainText("Blocked by #43");
       await expect(dependentRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -3020,7 +3018,7 @@ request.catch(() => {});
         .some((entry: any) => entry.number === 43)).toBe(true);
       expect(sourceClaims(), "ordinary exit and rescan must not claim the held Issue").toBe(beforeClaims);
       expect(await fixture.launchIssues()).toEqual([43, 44]);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       await info.attach(`operator-hold-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
 
@@ -3040,8 +3038,8 @@ request.catch(() => {});
       await expect.poll(async () => (await activity())?.agents?.map((agent: any) => agent.session_id))
         .toEqual([resumed.gwt_session_id]);
       expect(await hold()).toBeUndefined();
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="43"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="43"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       await info.attach("operator-hold-exit-requeue", { body: JSON.stringify({
         source, other, stopped, held, beforeClaims, resumed, launches: await fixture.launches(),
       }, null, 2), contentType: "application/json" });
@@ -3576,12 +3574,12 @@ request.catch(() => {});
       const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
-      const backlog = issues.locator('[data-queue-column="backlog"]');
-      const row = backlog.locator(`[data-issue-number="${fixture.issueNumber}"]`);
+      const row = issues.locator(`.knowledge-row[data-group="backlog"][data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
       expect(await fixture.launches(), "Backlog alone must not admit a launch").toEqual([]);
+      await showTasks(issues, "unqueued");
       await row.getByRole("checkbox").check();
-      await issues.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: "Add to queue" }).click();
+      await issues.getByRole("toolbar", { name: "Selected tasks" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length,
         { timeout: 90_000, message: "real provider process launched by queue admission" }).toBe(1);
       const launch = (await fixture.launches())[0];
@@ -3747,7 +3745,7 @@ request.catch(() => {});
       // The restored orphan must have a guarded close action even though its
       // Issue-linked branch is intentionally absent from Other.
       await chooseInNavigation(restored, '[data-surface="issues"]');
-      await restored.locator(`.knowledge-row[data-issue-number="${fixture.issueNumber}"]`).click();
+      await restored.locator(`.knowledge-row[data-issue-number="${fixture.issueNumber}"] .knowledge-row-select`).click();
       const orphanCard = restored.locator(`.knowledge-related-work[data-work-id="${seed.successorId}"]`);
       await expect(orphanCard).toBeVisible();
       await expect(orphanCard.locator('[data-action="close-work-done"]')).toBeEnabled();

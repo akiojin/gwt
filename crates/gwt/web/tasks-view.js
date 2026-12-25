@@ -1,0 +1,142 @@
+// The Tasks screen (issue-window-sole-work-surface FR-059 to FR-064): what it
+// shows, from the rows the Issues surface already derived and the project's
+// themes. Nothing here reads or draws anything.
+
+// `rank` puts what needs a person first. A queued task adds its position.
+export const TASK_GROUPS = Object.freeze({
+  needs: { label: "Needs you", mark: "waiting", rank: 0,
+    help: "Work that waits for a person: a decision, or an agent that asked for input." },
+  error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
+  active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
+  stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
+  done: { label: "Done", mark: "done", rank: 4, help: "The work has landed and the issue is still open on GitHub." },
+  queued: { label: "Queued", mark: "queued", rank: 1e3, help: "This task starts by itself when its turn comes." },
+  backlog: { label: "Not queued", mark: "idle", rank: 2e5, help: "This task is open and does not start until it is in the queue." },
+});
+
+const FILTERS = [
+  { key: "open", label: "All", groups: Object.keys(TASK_GROUPS) },
+  { key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] },
+  { key: "waiting", label: "Queued", groups: ["queued"] },
+  { key: "unqueued", label: "Not queued", groups: ["backlog"], optional: true },
+  // Read from the records when it is chosen, so it has no count.
+  { key: "finished", label: "Finished", groups: null },
+];
+
+const NO_THEME = "none";
+const WAITING_SHOWN = 4;
+const PAGE = 50;
+
+const isWaiting = task => task.group === "queued" || task.group === "backlog";
+const rankOf = task => TASK_GROUPS[task.group].rank + (task.group === "queued" ? task.position || 0 : 0);
+const byRank = (a, b) => rankOf(a) - rankOf(b) || b.number - a.number;
+
+function taskRow(task, { theme = "", selectable = false, checked = false }) {
+  const group = TASK_GROUPS[task.group];
+  return {
+    number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: group.help,
+    state: task.idle ? "Idle" : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
+    who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
+    pills: task.pills, selectable, checked,
+  };
+}
+
+// Each theme with its tasks: what moves first, then the first few that wait.
+function sections({ tasks, themes, filter, folds, shown }) {
+  const owner = new Map(themes.flatMap(theme => theme.issues.filter(issue => issue.inRepository).map(issue => [issue.number, theme.number])));
+  const build = (id, theme) => {
+    const own = tasks.filter(task => (owner.get(task.number) ?? NO_THEME) === id);
+    const moving = own.filter(task => !isWaiting(task)), waiting = own.filter(isWaiting);
+    const finished = theme?.status === "almost_done";
+    const limit = shown[id] ?? WAITING_SHOWN;
+    const rest = Math.max(0, waiting.length - limit);
+    const folded = folds[id] ?? finished;
+    return {
+      id: String(id), title: theme?.title ?? (themes.length ? "No theme" : "Tasks"), number: theme?.number ?? null,
+      progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
+      finished, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
+      empty: own.length ? "" : finished ? "All of its tasks are done." : "No tasks are left here.",
+      more: folded || !rest ? null : { rest, next: limit + PAGE },
+      less: !folded && !rest && waiting.length > WAITING_SHOWN,
+      rank: finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
+    };
+  };
+  const all = [...themes.map(theme => build(theme.number, theme)), build(NO_THEME, null)];
+  return all.filter(section => section.count || (section.number !== null && filter === "open"))
+    .map((section, index) => [section, index])
+    .sort(([a, i], [b, j]) => (a.number === null) - (b.number === null) || a.rank - b.rank || i - j)
+    .map(([{ rank, ...section }]) => section);
+}
+
+// Rows found by exact words alone must not pass for the whole answer.
+const SEARCH_UNAVAILABLE = "Searching by meaning is not working, so only an exact number, title or label is found. " +
+  "Ask the Project Manager on Home to check the search index.";
+
+function emptyView({ query, filter, total, closed, searchGap }) {
+  if (query) return { kind: "search", title: "No tasks match", action: "Clear search",
+    text: searchGap === "unavailable" ? SEARCH_UNAVAILABLE
+      : searchGap === "waiting" ? "Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready."
+        : `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.` };
+  if (total) return { kind: "filter", title: filter === "active" ? "No task is active" : "No tasks here",
+    text: filter === "active" ? "Queued tasks start as places open." : "No tasks are in this state.", action: "Show all tasks" };
+  if (closed) return { kind: "closed", title: "No open tasks", text: "Closed tasks open from their theme, Search or a link.", action: "Go to Home" };
+  return { kind: "none", title: "No tasks yet",
+    text: "Tell the Project Manager what you want done. It sorts the work into themes and tasks that appear here.", action: "Talk to the PM" };
+}
+
+export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
+  folds = {}, shown = {}, closed = 0, ready = true, searchGap = "" }) {
+  const themeNumbers = new Set(themes.map(theme => theme.number));
+  const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
+  const count = key => {
+    const { groups } = FILTERS.find(item => item.key === key);
+    return groups && listed.filter(task => groups.includes(task.group)).length;
+  };
+  const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
+    .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
+  if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
+  const text = query.trim();
+  const inFilter = listed.filter(task => FILTERS.find(item => item.key === filter).groups.includes(task.group));
+  // A search and one state are each one list, where rows can be selected.
+  const flat = Boolean(text) || filter === "waiting" || filter === "unqueued";
+  let list = null, groups = [];
+  if (flat) {
+    const titles = new Map(themes.flatMap(theme => theme.issues.map(issue => [issue.number, theme.title])));
+    const limit = shown.list ?? PAGE;
+    list = {
+      rows: inFilter.slice(0, limit).map(task => taskRow(task, { theme: titles.get(task.number),
+        selectable: task.movable, checked: picked.has(task.number) })),
+      more: inFilter.length > limit ? { rest: inFilter.length - limit, next: limit + PAGE } : null,
+    };
+  } else {
+    groups = sections({ tasks: inFilter, themes, filter, folds, shown });
+  }
+  const nothing = flat ? !inFilter.length : !groups.length;
+  return { filters, list: nothing ? null : list, sections: groups,
+    searchNote: text && !nothing && searchGap === "unavailable" ? SEARCH_UNAVAILABLE : "",
+    empty: nothing && ready ? emptyView({ query: text, filter, total: listed.length, closed, searchGap }) : null };
+}
+
+// The buttons for the selected tasks (FR-048): each sends one message that
+// carries every task it changes.
+export function selectionView({ tasks, picked, queue }) {
+  const chosen = tasks.filter(task => task.movable && picked.has(task.number)).map(task => task.number);
+  if (!chosen.length) return null;
+  const inside = chosen.filter(number => queue.includes(number)), outside = chosen.filter(number => !queue.includes(number));
+  const front = [...queue.filter(number => inside.includes(number)), ...queue.filter(number => !inside.includes(number))];
+  return { count: chosen.length, actions: [
+    { id: "bulk-queue-push", label: "Add to queue", enabled: outside.length > 0, message: { kind: "issue_monitor_queue_push", issue_numbers: outside } },
+    { id: "bulk-queue-front", label: "Move to front", enabled: front.some((number, index) => number !== queue[index]),
+      message: { kind: "reorder_issue_monitor_issues", issue_numbers: front } },
+    { id: "bulk-queue-remove", label: "Remove from queue", enabled: inside.length > 0, message: { kind: "issue_monitor_queue_remove", issue_numbers: inside } },
+  ] };
+}
+
+// The one line under "Run automatically".
+export function runNote({ state, agents = 0, queued = 0, held = "" }) {
+  if (state === "unknown") return "Waiting for the state of this project.";
+  if (state === "stop_pending") return `Stopping. ${agents} ${agents === 1 ? "agent finishes its" : "agents finish their"} work first.`;
+  if (state === "partial") return "Only a part of it runs. Turn it on to start the rest.";
+  if (state === "stopped") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
+  return held || (queued ? "Tasks start in the PM's order as places open." : "Tasks start in the PM's order. Nothing is queued now.");
+}

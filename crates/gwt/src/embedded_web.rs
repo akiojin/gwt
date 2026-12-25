@@ -141,7 +141,7 @@ root_js_modules! {
     // write.
     "terminal-output-buffer.js" => "createTerminalOutputBatcher",
     // Issue #2698 PR 1 (B7) — interaction-guard primitive that defers
-    // destructive wizard re-renders while the user has a native <select>
+    // destructive settings re-renders while the user has a native <select>
     // dropdown open.
     "interaction-guard.js" => "createInteractionGuard",
     // Issue #2704 — terminal-focus guard that lets
@@ -163,7 +163,7 @@ root_js_modules! {
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
-    "launch-controls.js" => "buildReasoningField",
+    "launch-controls.js" => "ultrafastUnavailableReason",
     // SPEC-2359 W-17 (FR-398) — shared pending state for Resume/Launch
     // requests (double-click guard + deterministic settle on backend ack).
     "launch-pending-controller.js" => "createLaunchPendingController",
@@ -221,8 +221,15 @@ root_js_modules! {
     // hub-app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
+    "task-conversation.js" => "createTaskConversation",
+    "task-screen.js" => "createTaskScreen",
+    "task-sessions.js" => "taskOf",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "needs-you.js" => "needsYou",
+    "chat-notices.js" => "createChatNotices",
+    "tasks-view.js" => "tasksView",
+    "finished-work.js" => "createFinishedWork",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
     "home-tasks.js" => "createHomeTasks",
@@ -404,6 +411,12 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         content_type: CSS_CONTENT_TYPE,
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/styles/works-agents.css")),
+    },
+    StaticAsset {
+        route: "/styles/task-conversation.css",
+        content_type: CSS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(include_str!("../web/styles/task-conversation.css")),
     },
     // Issue #2694 Phase D — extracted from the formerly-inline index.html
     // <style> block (~91KB) so initial HTML parse stays fast.

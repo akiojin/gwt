@@ -495,6 +495,82 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
     );
 }
 
+/// logs-window FR-025: the Logs screen of a project lists what its
+/// agents wrote to each other, and a new message reaches it alone.
+#[test]
+fn the_logs_screen_lists_the_messages_between_agents() {
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let entry = |body: &str, owners: Vec<String>| {
+        BoardEntry::new(
+            AuthorKind::Agent,
+            "Codex",
+            BoardEntryKind::Question,
+            body,
+            None,
+            None,
+            vec![],
+            owners,
+        )
+    };
+    let mut first = entry("Which file owns the list?", vec!["#42".into()]);
+    first.origin_agent_name = Some("Aster".into());
+    post_entry(&repo, first.clone()).unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "logs-1",
+        repo.clone(),
+        WindowPreset::Logs,
+        WindowProcessStatus::Ready,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let id = combined_window_id("tab-1", "logs-1");
+    let load = |scope| {
+        runtime.load_logs_scoped_events("client-1", &id, scope);
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        std::mem::take(&mut *recorded.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|event| match event.event {
+                BackendEvent::LogMessages { messages, .. } => Some(messages),
+                _ => None,
+            })
+    };
+    let shown = load(gwt::LogScopeSelection::Project).expect("a project's own logs");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].author, "Aster (Codex)");
+    assert_eq!(shown[0].body, "Which file owns the list?");
+    assert_eq!(shown[0].issue, Some(42));
+    assert!(load(gwt::LogScopeSelection::Global).is_none());
+
+    let (_, views) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        Default::default(),
+    );
+    post_entry(&repo, entry("Everyone: the build is green.", vec![])).unwrap();
+    let (next, _) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        views,
+    );
+    assert!(
+        matches!(&next.events[..], [OutboundEvent {
+        event: BackendEvent::LogMessages { messages, .. }, ..
+    }] if messages.len() == 1 && messages[0].issue.is_none()),
+        "one message, and no Board payload: {:?}",
+        next.events
+    );
+}
+
 #[test]
 fn board_refresh_catches_up_burst_beyond_hot_projection_and_resets_scope() {
     use super::super::board::run_board_projection_refresh;
