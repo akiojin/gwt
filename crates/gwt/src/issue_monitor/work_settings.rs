@@ -37,6 +37,15 @@ impl IssueWorkSettingsChange {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Whether every given value can be saved. A caller that writes elsewhere
+    /// first asks this before it does.
+    pub fn check(&self) -> Result<(), String> {
+        match self.tool.as_deref() {
+            None | Some(ANY_TOOL) => Ok(()),
+            Some(tool) => crate::agent_names::validate_registration_tool(tool),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,14 +116,12 @@ impl IssueMonitorPrefs {
         if change.is_empty() {
             return Err("Give at least one of kind, level, reasoning or tool".into());
         }
-        let tool = match change.tool.as_deref() {
-            Some(ANY_TOOL) => Some(None),
-            Some(tool) => {
-                crate::agent_names::validate_registration_tool(tool)?;
-                Some(normalize_issue_monitor_provider(tool))
-            }
-            None => None,
-        };
+        change.check()?;
+        let tool = change.tool.as_deref().map(|tool| {
+            (tool != ANY_TOOL)
+                .then(|| normalize_issue_monitor_provider(tool))
+                .flatten()
+        });
         let before = self.work_settings.get(&issue_number);
         let record = IssueWorkSettingsRecord {
             kind: change.kind.or(before.and_then(|record| record.kind)),

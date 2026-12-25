@@ -92,6 +92,7 @@ impl PoolSwitchAttempt {
 
 pub(crate) fn pool_account_for_launch(
     config: &mut LaunchConfig,
+    project_root: Option<&Path>,
     predecessor: Option<&Session>,
     cwd: &Path,
     mut report: impl FnMut(String),
@@ -164,6 +165,19 @@ pub(crate) fn pool_account_for_launch(
         }
         Err(error) => return Err(format!("Could not restore the execution account: {error}")),
     };
+    let mut store = store;
+    if let Some(root) = project_root {
+        let holds_conversation = |store: &Store| {
+            resume_account.is_some_and(|saved| store.account(&saved.account_id).is_some())
+        };
+        let registered = holds_conversation(&store);
+        store = store
+            .for_project(root)
+            .map_err(|error| format!("Could not read which sign-ins this project uses: {error}"))?;
+        if registered && !holds_conversation(&store) {
+            return Err("This project does not use the sign-in this conversation belongs to. Turn it on in the project's settings to continue it.".into());
+        }
+    }
     let preferred = resume_account
         .map(|account| account.account_id.as_str())
         .or(config.execution_account_id.as_deref());
@@ -428,7 +442,7 @@ mod tests {
         let resume = |session: &Session, target: Option<&str>| {
             let mut config = crate::session_launch::launch_config_from_persisted_session(session);
             config.execution_account_id = target.map(str::to_owned);
-            pool_account_for_launch(&mut config, Some(session), home.path(), |_| {})?;
+            pool_account_for_launch(&mut config, None, Some(session), home.path(), |_| {})?;
             Ok::<_, String>(config)
         };
         let config = resume(&previous, None).unwrap();
@@ -487,7 +501,7 @@ mod tests {
 
         // A conversation started by account A records A as its owner.
         let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
-        let launch = pool_account_for_launch(&mut config, None, home.path(), |_| {})
+        let launch = pool_account_for_launch(&mut config, None, None, home.path(), |_| {})
             .unwrap()
             .unwrap();
         let mut previous = Session::new(home.path(), "develop", AgentId::ClaudeCode);
@@ -505,7 +519,7 @@ mod tests {
 
         let resume = |session: &Session| {
             let mut config = crate::session_launch::launch_config_from_persisted_session(session);
-            pool_account_for_launch(&mut config, Some(session), home.path(), |_| {})
+            pool_account_for_launch(&mut config, None, Some(session), home.path(), |_| {})
                 .map(|launch| launch.map(|launch| launch.account))
         };
         use crate::project_runtime::continuation::{
@@ -607,16 +621,17 @@ mod tests {
         previous.agent_session_id = Some("existing-conversation".into());
         let mut config = fresh();
         config.execution_account_id = Some("second".into());
-        let launch = pool_account_for_launch(&mut config, None, home.path(), |_| {})
+        let launch = pool_account_for_launch(&mut config, None, None, home.path(), |_| {})
             .unwrap()
             .unwrap();
         record_launch_account(&mut previous, None, Some(launch.account), None);
         assert_eq!(config.env_vars["GROK_HOME"], second.to_str().unwrap());
 
         let mut config = crate::session_launch::launch_config_from_persisted_session(&previous);
-        let launch = pool_account_for_launch(&mut config, Some(&previous), home.path(), |_| {})
-            .unwrap()
-            .unwrap();
+        let launch =
+            pool_account_for_launch(&mut config, None, Some(&previous), home.path(), |_| {})
+                .unwrap()
+                .unwrap();
         assert_eq!(launch.account.account_id, "first");
         assert_eq!(config.env_vars["GROK_HOME"], first.to_str().unwrap());
 
@@ -624,9 +639,10 @@ mod tests {
         let mut config = crate::session_launch::launch_config_from_persisted_session(&previous);
         config.execution_account_id = Some("first".into());
         config.execution_account_switch_reason = Some(AccountSwitchReason::RateLimit);
-        let launch = pool_account_for_launch(&mut config, Some(&previous), home.path(), |_| {})
-            .unwrap()
-            .unwrap();
+        let launch =
+            pool_account_for_launch(&mut config, None, Some(&previous), home.path(), |_| {})
+                .unwrap()
+                .unwrap();
         assert_eq!(config.env_vars["GROK_HOME"], first.to_str().unwrap());
         let mut resumed =
             crate::session_launch::initialize_launch_session(home.path(), home.path(), &config);
@@ -651,7 +667,8 @@ mod tests {
         config.execution_account_id = Some("second".into());
         config.execution_account_switch_reason = Some(AccountSwitchReason::RateLimit);
         assert!(
-            pool_account_for_launch(&mut config, Some(&previous), home.path(), |_| {}).is_err()
+            pool_account_for_launch(&mut config, None, Some(&previous), home.path(), |_| {})
+                .is_err()
         );
     }
 
@@ -666,10 +683,11 @@ mod tests {
                 .build();
             config.execution_account_id = Some("otherwise-missing-account".into());
             let mut reports = Vec::new();
-            let selected = pool_account_for_launch(&mut config, None, Path::new("."), |message| {
-                reports.push(message)
-            })
-            .unwrap();
+            let selected =
+                pool_account_for_launch(&mut config, None, None, Path::new("."), |message| {
+                    reports.push(message)
+                })
+                .unwrap();
             assert!(selected.is_none());
             assert_eq!(config.env_vars[key], "configured-home");
             assert_eq!(reports.len(), 1);

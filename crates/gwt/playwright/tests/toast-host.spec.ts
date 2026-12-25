@@ -45,7 +45,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   await page.locator('#app-tools [data-surface="settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   await expect(settings).toBeVisible();
-  await settings.getByRole("tab", { name: "Issues execution settings", exact: true }).click();
+  await settings.getByRole("tab", { name: "This project", exact: true }).click();
   await expect(settings.locator('[data-settings-panel="issues"]')).toBeVisible();
   await capture("settings");
 

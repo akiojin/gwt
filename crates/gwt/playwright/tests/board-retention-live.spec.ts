@@ -171,7 +171,7 @@ test("Board destination updates and runtime hook refresh preserve controls and f
     const originalCancel = window.cancelAnimationFrame;
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
-    const chip = root.querySelector("[data-action='board-destination']")!;
+    const chip = root.querySelector(".board-destination-chip")!;
     const changes = new MutationObserver(() => {});
     changes.observe(chip, { childList: true, subtree: true, characterData: true });
     const renders = () => changes.takeRecords().filter(record =>
@@ -231,11 +231,8 @@ test("Board destination updates and runtime hook refresh preserve controls and f
     ignored: 0, loading: expect.stringContaining("Loading"), whileLoading: 1,
     loads: [id, id], sameCard: true, sameInput: true, focused: true,
     draft: "Unsent draft", selection: [2, 5] });
-  await board.locator("[data-action='board-destination']").click();
-  const popover = page.locator(".board-destination-popover");
-  await expect(popover.locator("select")).toHaveValue("slack");
-  await expect(popover.locator("input").first()).toHaveValue("#shared-49");
-  await popover.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Slack is no longer offered; a project still kept there can be brought back.
+  await expect(board.getByRole("button", { name: "Keep the Board on this computer" })).toBeVisible();
   const restoreRaf = await page.evaluate(({ projectRoot }) => {
     (window as any).__boardConfigRaf = window.requestAnimationFrame;
     window.requestAnimationFrame = () => 0;
@@ -247,6 +244,7 @@ test("Board destination updates and runtime hook refresh preserve controls and f
   }, { projectRoot: process.env.GWT_PLAYWRIGHT_PROJECT_ROOT! });
   try {
     await expect(board.locator(".board-destination-text")).toHaveText("Local", { timeout: 1000 });
+    await expect(board.getByRole("button", { name: "Keep the Board on this computer" })).toHaveCount(0);
   } finally {
     if (restoreRaf) await page.evaluate(() => {
       window.requestAnimationFrame = (window as any).__boardConfigRaf;

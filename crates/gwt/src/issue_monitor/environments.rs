@@ -26,9 +26,8 @@ pub struct ProjectExecutionEnvironment {
     pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
-/// Keep the first entry per tool: a project's launch candidates are unique
-/// per tool, so a second environment through the same tool could never be
-/// told apart from the first.
+/// Keep the first entry per environment. Several environments may start
+/// sessions with the same tool; a launch then takes the first of them.
 pub fn normalize_project_execution_environments(
     list: Vec<ProjectExecutionEnvironment>,
 ) -> Vec<ProjectExecutionEnvironment> {
@@ -41,7 +40,7 @@ pub fn normalize_project_execution_environments(
                 .docker_service
                 .map(|service| service.trim().to_string())
                 .filter(|service| !service.is_empty());
-            (!environment_id.is_empty() && seen.insert(tool.clone())).then_some(
+            (!environment_id.is_empty() && seen.insert(environment_id.clone())).then_some(
                 ProjectExecutionEnvironment {
                     environment_id,
                     tool,
@@ -75,9 +74,7 @@ pub(super) fn agent_environment_tools(
                 .environments
                 .iter()
                 .filter(|environment| {
-                    gwt_agent::resolve_agent_id(&environment.via_tool)
-                        .is_some_and(|tool| tool.supports_monitor_initial_prompt())
-                        && seen.insert(environment.via_tool.clone())
+                    takes_work(&environment.via_tool) && seen.insert(environment.via_tool.clone())
                 })
                 .map(|environment| ProjectExecutionEnvironment {
                     environment_id: environment.id.clone(),
@@ -88,14 +85,21 @@ pub(super) fn agent_environment_tools(
         }
         store.order_environments(&mut list);
     }
+    let mut seen = BTreeSet::new();
     (!list.is_empty()).then(|| {
         list.into_iter()
             .filter(|entry| {
                 store.is_none_or(|store| !store.environment_was_deleted(&entry.environment_id))
             })
             .map(|entry| entry.tool)
+            .filter(|tool| seen.insert(tool.clone()))
             .collect()
     })
+}
+
+/// Whether work can be handed to this tool.
+fn takes_work(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
 }
 
 impl IssueMonitorLaunchProfile {
@@ -121,12 +125,63 @@ impl IssueMonitorLaunchProfile {
     }
 }
 
-fn is_fast(member: &crate::agent_names::AgentMember) -> bool {
+fn is_fast(traits: &crate::agent_names::AgentTraits) -> bool {
     use crate::agent_names::TraitSpeed;
-    member
-        .traits
+    traits
         .speed
         .is_some_and(|speed| speed != TraitSpeed::Normal)
+}
+
+/// What a project uses of this computer's execution environments and sign-ins
+/// (runtime-environment-model FR-015 and FR-020).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectEnvironmentChoice {
+    /// See [`IssueMonitorPrefs::environments_off`].
+    pub off: Option<BTreeSet<String>>,
+    /// See [`IssueMonitorPrefs::sign_ins_off`].
+    pub sign_ins_off: BTreeSet<String>,
+    /// See [`IssueMonitorPrefs::environments_known`].
+    pub known: Option<BTreeSet<String>>,
+}
+
+impl ProjectEnvironmentChoice {
+    /// Use the environments of this computer without `off`. An environment
+    /// the project uses from now on is one it knows.
+    pub fn leave_out_environments(&mut self, store: &Store, off: BTreeSet<String>) {
+        if let Some(known) = &mut self.known {
+            known.extend(
+                store
+                    .environments
+                    .iter()
+                    .map(|environment| &environment.id)
+                    .filter(|id| !off.contains(*id))
+                    .cloned(),
+            );
+        }
+        self.off = Some(off);
+    }
+
+    /// Take what is added to this computer later, or not. What the project
+    /// uses now stays the same.
+    pub fn take_later(&mut self, store: &Store, later: bool) {
+        let environments = || store.environments.iter().map(|item| item.id.clone());
+        let accounts = || store.accounts.iter().map(|item| item.id.clone());
+        match (&self.known, later) {
+            (Some(known), true) => {
+                let unknown = |id: &String| !known.contains(id);
+                self.off
+                    .get_or_insert_with(BTreeSet::new)
+                    .extend(environments().filter(unknown));
+                self.sign_ins_off.extend(accounts().filter(unknown));
+                self.known = None;
+            }
+            (None, false) => {
+                self.off.get_or_insert_with(BTreeSet::new);
+                self.known = Some(environments().chain(accounts()).collect());
+            }
+            _ => {}
+        }
+    }
 }
 
 impl IssueMonitorPrefs {
@@ -137,15 +192,100 @@ impl IssueMonitorPrefs {
     }
 
     fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
-        agent_environment_tools(&self.execution_environments, store)
+        if self.environments_off.is_none() {
+            return agent_environment_tools(&self.execution_environments, store);
+        }
+        // A project that uses none of this computer's environments waits; it
+        // never goes back to one it leaves out.
+        let used = store
+            .and_then(|store| self.followed_environments(store))
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        Some(
+            used.into_iter()
+                .map(|entry| entry.tool)
+                .filter(|tool| takes_work(tool) && seen.insert(tool.clone()))
+                .collect(),
+        )
     }
 
     /// The saved list's tools, or `None` when the list was never saved and a
     /// pool that names no agent chooses as it always did.
     fn saved_environment_tools(&self, store: Option<&Store>) -> Option<Vec<String>> {
-        (!self.execution_environments.is_empty())
+        (!self.execution_environments.is_empty() || self.environments_off.is_some())
             .then(|| self.environment_tools_in(store))
             .flatten()
+    }
+
+    fn knows(&self, id: &str) -> bool {
+        self.environments_known
+            .as_ref()
+            .is_none_or(|known| known.contains(id))
+    }
+
+    pub(crate) fn uses_environment(&self, id: &str) -> bool {
+        self.knows(id)
+            && self
+                .environments_off
+                .as_ref()
+                .is_none_or(|off| !off.contains(id))
+    }
+
+    /// Whether the project uses a sign-in of this computer.
+    pub fn uses_sign_in(&self, account_id: &str) -> bool {
+        self.knows(account_id) && !self.sign_ins_off.contains(account_id)
+    }
+
+    /// The sign-ins of this computer that the project does not use, also ones
+    /// added since it chose.
+    pub fn sign_ins_left_out(&self, store: &Store) -> BTreeSet<String> {
+        store
+            .accounts
+            .iter()
+            .filter(|account| !self.uses_sign_in(&account.id))
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    /// Whether what is added to this computer later is used here too.
+    pub fn takes_later_environments(&self) -> bool {
+        self.environments_known.is_none()
+            && (self.environments_off.is_some() || self.execution_environments.is_empty())
+    }
+
+    pub fn environment_choice(&self) -> ProjectEnvironmentChoice {
+        ProjectEnvironmentChoice {
+            off: self.environments_off.clone(),
+            sign_ins_off: self.sign_ins_off.clone(),
+            known: self.environments_known.clone(),
+        }
+    }
+
+    /// This computer's environments in its order, without the ones the project
+    /// leaves out. `None` while the project keeps a list of its own.
+    pub(crate) fn followed_environments(
+        &self,
+        store: &Store,
+    ) -> Option<Vec<ProjectExecutionEnvironment>> {
+        self.environments_off.as_ref()?;
+        let mut list: Vec<_> = store
+            .environments
+            .iter()
+            .filter(|environment| self.uses_environment(&environment.id))
+            .map(|environment| {
+                let kept = self
+                    .execution_environments
+                    .iter()
+                    .find(|entry| entry.environment_id == environment.id);
+                ProjectExecutionEnvironment {
+                    environment_id: environment.id.clone(),
+                    tool: environment.via_tool.clone(),
+                    ..kept.cloned().unwrap_or_default()
+                }
+            })
+            .collect();
+        store.order_environments(&mut list);
+        Some(list)
     }
 
     /// The tools launches use today, in the order they are tried. This is the
@@ -252,6 +392,7 @@ impl IssueMonitorPrefs {
         mut usable: impl FnMut(&str) -> bool,
     ) -> Vec<Place> {
         let now = gwt_core::timestamp::UtcTimestamp::now();
+        let store = &store.used_by(self);
         let limits = crate::usage_reading::accounts();
         let model_at = |tool: &str, level| match model_for(tool, level) {
             RankedModel::Model(model) => Some(model),
@@ -405,6 +546,10 @@ impl IssueMonitorPrefs {
 
     pub(crate) fn environment_allows_tool(&self, tool: &str) -> bool {
         execution_environments::load().is_ok_and(|store| {
+            if self.environments_off.is_some() {
+                let used = self.environment_tools_in(Some(&store));
+                return used.is_some_and(|tools| tools.iter().any(|used| used == tool));
+            }
             let id = self
                 .execution_environments
                 .iter()
@@ -433,7 +578,7 @@ impl IssueMonitorPrefs {
             self.agent_roster.iter().any(|roster| {
                 roster.members.iter().any(|member| {
                     Some(&member.agent_member_id) == candidate.agent_member_id.as_ref()
-                        && is_fast(member)
+                        && is_fast(&self.project_crew.traits(member))
                 })
             })
         };
@@ -494,7 +639,7 @@ impl IssueMonitorPrefs {
         work: Option<IssueWorkSettings>,
         usable: impl FnMut(&str) -> bool,
     ) -> Option<IssueMonitorLaunchProfile> {
-        let fast = is_fast(member);
+        let fast = is_fast(&self.project_crew.traits(member));
         if let Some(tool) = self.agent_environment_tool(store, work.clone(), fast, usable) {
             return Some(self.member_candidate_on_environment(
                 pool,
@@ -719,6 +864,13 @@ impl IssueMonitorState {
         }
         self.execution_environments = list;
         true
+    }
+
+    /// Replace what the project uses of this computer. Its Docker values stay.
+    pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
+        self.environments_off = choice.off;
+        self.sign_ins_off = choice.sign_ins_off;
+        self.environments_known = choice.known;
     }
 }
 
@@ -1389,6 +1541,95 @@ mod tests {
         assert!(!prefs.environment_allows_tool("hermes"));
     }
 
+    /// runtime-environment-model FR-015: a project that uses this computer's
+    /// environments follows their order and what is added later, and waits
+    /// rather than use one it leaves out.
+    #[test]
+    fn a_project_that_follows_the_computer_uses_its_order_and_what_is_added() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let register = |tool: &str| {
+            execution_environments::mutate(|store| {
+                store.register_account(tool);
+                Ok(())
+            })
+            .unwrap();
+        };
+        register("claude");
+        register("codex");
+        execution_environments::mutate(|store| {
+            Ok(store.set_pm_list(&["codex".into(), "claude".into()])?)
+        })
+        .unwrap();
+        let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), {
+            let mut prefs = roster_prefs();
+            prefs.execution_environments = listed(&[("claude", "claude")]);
+            prefs.execution_environments[0].docker_service = Some("app".into());
+            prefs
+        });
+        let tools = |monitor: &IssueMonitorState| monitor.prefs().environment_tools().unwrap();
+        assert_eq!(tools(&monitor), ["claude"]);
+
+        let use_all_but = |monitor: &mut IssueMonitorState, off: BTreeSet<String>| {
+            let mut choice = monitor.prefs().environment_choice();
+            choice.leave_out_environments(&execution_environments::load().unwrap(), off);
+            monitor.set_environment_choice(choice);
+        };
+        use_all_but(&mut monitor, BTreeSet::new());
+        assert_eq!(tools(&monitor), ["codex", "claude"]);
+        assert_eq!(pick(&monitor.prefs(), 42).as_deref(), Some("codex"));
+        register("grok");
+        assert_eq!(tools(&monitor), ["codex", "claude", "grok"]);
+        let docker = monitor
+            .prefs()
+            .followed_environments(&execution_environments::load().unwrap())
+            .unwrap()[1]
+            .docker_service
+            .clone();
+        assert_eq!(docker.as_deref(), Some("app"), "Docker values stay");
+
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+        use_all_but(&mut monitor, ids(&["codex"]));
+        assert_eq!(tools(&monitor), ["claude", "grok"]);
+        use_all_but(&mut monitor, ids(&["codex", "claude", "grok"]));
+        assert_eq!(pick(&monitor.prefs(), 42), None);
+        let saved = serde_json::to_string(&monitor.prefs()).unwrap();
+        let restored: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.environments_off, monitor.prefs().environments_off);
+
+        // FR-015: a project that takes nothing new keeps what it uses now.
+        use_all_but(&mut monitor, ids(&["codex"]));
+        let turn = |monitor: &mut IssueMonitorState, later: bool| {
+            let mut choice = monitor.prefs().environment_choice();
+            choice.take_later(&execution_environments::load().unwrap(), later);
+            monitor.set_environment_choice(choice);
+        };
+        turn(&mut monitor, false);
+        assert!(!monitor.prefs().takes_later_environments());
+        register("gh");
+        let used = |monitor: &IssueMonitorState| -> Vec<String> {
+            let store = execution_environments::load().unwrap();
+            let list = monitor.prefs().followed_environments(&store).unwrap();
+            list.into_iter().map(|entry| entry.tool).collect()
+        };
+        assert_eq!(used(&monitor), ["claude", "grok"]);
+        assert!(!monitor.prefs().uses_sign_in("gh"));
+        assert!(monitor.prefs().uses_sign_in("claude"));
+        // Turning a new one on by hand is enough to use it.
+        let mut chosen = monitor.clone();
+        use_all_but(&mut chosen, ids(&["codex"]));
+        assert_eq!(used(&chosen), ["claude", "grok", "gh"]);
+        assert!(chosen.prefs().uses_sign_in("gh"));
+        // Taking new ones again does not bring in the ones it missed.
+        turn(&mut monitor, true);
+        assert_eq!(used(&monitor), ["claude", "grok"]);
+        assert!(monitor.prefs().takes_later_environments());
+        assert!(!monitor.prefs().uses_sign_in("gh"));
+    }
+
     #[test]
     fn an_issue_planned_for_an_agent_starts_it_with_the_environment() {
         let mut prefs = roster_prefs();
@@ -1487,7 +1728,16 @@ mod tests {
         let prefs = monitor.prefs();
         assert_eq!(
             prefs.execution_environments,
-            listed(&[("claude", "claude"), ("claude:hermes", "hermes")])
+            listed(&[
+                ("claude", "claude"),
+                ("claude:hermes", "hermes"),
+                ("other", "claude"),
+            ])
+        );
+        assert_eq!(
+            prefs.environment_tools_in(None).unwrap(),
+            ["claude", "hermes"],
+            "a tool is tried once"
         );
         assert!(!monitor.set_execution_environments(prefs.execution_environments.clone()));
 

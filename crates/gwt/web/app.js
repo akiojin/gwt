@@ -23,6 +23,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
+        projectSessionUrlPath,
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
@@ -50,6 +51,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createProjectThemes } from "/project-themes.js";
+      import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
@@ -68,7 +70,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice } from "/update-cta.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
       // SPEC-2356 Anshin Addendum (FR-040): the in-app attention toaster ships
       // alongside the server-intent desktop notifier in the same module.
       import {
@@ -102,6 +104,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
+      import { createProjectAgents } from "/project-agents.js";
       // SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved
       // to /branches-cleanup-surface.js.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -356,6 +359,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let updateThemeConnection = () => {};
+      let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let worksSurface = null;
       let agentsSurface = null;
@@ -517,6 +521,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             request_id: request.request_id, message: "Name could not be sent. Retry when connected." });
         },
       });
+      const projectAgents = createProjectAgents({ projectKey: routeProjectKey, rosterModel, send,
+        createCanvas: () => document.createElement("canvas"), onOpenAgents: () => openAgents("ledger") });
+      const projectCrewReplyModel = createUiStateStore(null);
+      projectCrewReplyModel.subscribe(reply => reply, reply => projectAgents.answered(reply));
       const tuningController = createMemberTuningModel(routeProjectKey, { onSave: request => {
         if (send(request) !== "sent") throw new Error("Profile could not be sent");
       } });
@@ -532,6 +540,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const repositoryRepliesModel = createUiStateStore({ reply: null });
       // SPEC specs-screen: the last answer to a Specs screen request.
       const specRepliesModel = createUiStateStore({ reply: null });
       let routeProjectMissing = false;
@@ -587,7 +596,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const catalogAppState = {
           active_tab_id: appState.active_tab_id,
           tabs: (appState.tabs || []).map(tab => ({ ...tab,
-            workspace: { windows: tab.workspace?.windows || [] },
+            // The project list names a tab before its windows arrive.
+            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [] },
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
@@ -887,6 +897,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // These live in surfaces whose factories run after this one, so close
         // over the bindings instead of passing consts that are not set yet.
         focusBoardEntry: (entryId) => focusBoardEntry(entryId),
+        openSpec: (id) => {
+          projectSpecs.openSpec(id);
+          openSurface("specs");
+        },
+        showFile: (target) => {
+          repositoryScreen.showFile(target);
+          openSurface("branches");
+        },
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
         notify: (notice) => alertsToasts.push(notice),
         storage: () => window.localStorage,
@@ -1019,7 +1037,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1222,6 +1240,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         else if (worksHost) landedMetric.request();
         showConnectionStatus(connected);
         updateThemeConnection(connected);
+        updateRepositoryConnection(connected);
         handleLaunchWizardTransportChange(connected);
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
@@ -1306,7 +1325,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!socketProjectKey) return;
         const ids = (activeWorkspace()?.windows || []).map((entry) => entry.id);
         resyncBoardLogs(ids);
-        resyncBranches(ids);
+        resyncBranches([...ids, REPOSITORY_SCREEN_ID]);
         resyncKnowledge(ids);
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
@@ -1516,6 +1535,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         closeProjectController.connectionLost();
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
+        projectAgents.connectionLost();
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcher = null;
@@ -4386,6 +4406,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         syncRunningBranchCleanups,
         failLoadingBranchesOnConnectionLoss,
         openWorkspaceCleanup,
+        openCheckedCleanup,
         mountBranchesWindow,
         clearBranchCleanupForWindow,
         applyBranchCleanupReceiveEvent,
@@ -4940,7 +4961,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const toolActions = {
         agents: () => openAgents("ledger"),
         tools: () => openToolSettings("supported-agents"),
-        accounts: () => openExecutionEnvironments("accounts"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
       };
@@ -4950,6 +4970,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
+        applyUpdateCheckLabel,
+        applyMachineSettings,
+        applySetupChecks,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
@@ -4958,7 +4981,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyAgentBackendsReceiveEvent,
         systemSettingsInteractionGuard,
         applySystemSettingsEvent,
-        applyBoardAuthStatus,
         applyAutostartStatus,
         applyAutostartError,
         applyCustomAgentsReceiveEvent,
@@ -4990,6 +5012,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenAgents: () => pmSettingsPanel.openAgents(),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
+        mountEnvironmentSets: mountProfileWindow,
+        mountNotificationSettings: host => notificationSettings.mount(host),
+        mountProjectAgents: host => {
+          requestAgentRoster();
+          return projectAgents.mount(host);
+        },
+        getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
@@ -5730,9 +5759,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "agent_roster_error":
             tuningController.applyRosterTuningError(event);
             applyAgentRosterError(event);
+            projectCrewReplyModel.update(() => event);
             break;
           case "agent_roster": {
             const accepted = applyAgentRosterSnapshot(event.roster, event.request_id);
+            projectCrewReplyModel.update(() => event);
             tuningController.applyRosterTuningSnapshot(event.roster, event.request_id, { accepted });
             break;
           }
@@ -5889,6 +5920,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "branch_cleanup_progress":
           case "branch_error":
             applyBranchCleanupReceiveEvent(event);
+            repositoryRepliesModel.update(() => ({ reply: event }));
+            break;
+          case "repository":
+            repositoryRepliesModel.update(() => ({ reply: event }));
             break;
           // SPEC-3064 Phase 3 (E6e): profile state and rendering live in
           // the profile window surface.
@@ -6005,6 +6040,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "update_check_result":
             updateCheckResultModel.update(() => event);
+            applyUpdateCheckLabel(updateCheckLabel(event));
             break;
           case "update_progress":
             applyUpdateProgress({
@@ -6076,9 +6112,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "agent_backend_error":
             applyAgentBackendsReceiveEvent(event);
             break;
-          case "board_auth_status":
-            applyBoardAuthStatus(event);
-            break;
           case "update_settings":
             applyGlobalUpdateSettings(event);
             applyUpdateSettings(event.status);
@@ -6097,6 +6130,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "system_settings_error":
             applyGlobalUpdateSettings(event);
             applySystemSettingsEvent(event);
+            break;
+          case "machine_settings":
+            applyMachineSettings(event);
+            break;
+          case "setup_checks":
+          case "first_run_setup_error":
+            applySetupChecks(event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);
@@ -6516,7 +6556,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
+        onNavigateProject: (projectKey, work) => window.location.assign(projectSessionUrlPath(projectKey, work)),
         onRenameMember: editAgentMemberName,
         onRetryName: retryAgentMemberName,
         onAddMember: name => {
@@ -6548,7 +6588,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, usageModel, supportedAgentsModel, getAccountUsage, send,
+        document, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {
@@ -6625,6 +6665,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (updatesElement.parentElement !== targetHost) targetHost.appendChild(updatesElement);
         releaseNotesWindow.setVisible(Boolean(host));
       }
+      // SPEC #7007: the Branches screen reads the repository each time it opens
+      // and after a cleanup, never on a timer.
+      const repositoryScreen = createRepositoryScreen({
+        document, send, repliesModel: repositoryRepliesModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onOpenWindow: requestWindowFrame,
+        onStart: branch => send({ kind: "open_launch_wizard", id: REPOSITORY_SCREEN_ID, branch_name: branch }),
+        onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
+        copyText: text => navigator.clipboard.writeText(text),
+      });
+      updateRepositoryConnection = repositoryScreen.updateConnection;
+      repositoryScreen.element.hidden = true;
+      document.querySelector(".surface-area").appendChild(repositoryScreen.element);
+      function setBranchesHost(host) {
+        const { element } = repositoryScreen;
+        const changed = element.hidden === Boolean(host);
+        element.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (element.parentElement !== targetHost) targetHost.appendChild(element);
+        if (host && changed) repositoryScreen.reload();
+      }
       // SPEC specs-screen: the project's spec files, read-only.
       projectSpecs = createProjectSpecs({
         document, send, repliesModel: specRepliesModel,
@@ -6660,6 +6721,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
         onUpdatesHost: setUpdatesHost,
+        onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
 
@@ -6729,15 +6791,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           else openSurface("settings");
         }
       }
-      // A session opened from Home names its window and its Issue: the window
-      // when it is here, else the Issue. Both leave the address once used.
+      // A session opened from Home or from another project's Agents names its
+      // window or its Session, and its Issue: the window when it is here, else
+      // the Issue. All leave the address once used.
       {
         const url = new URL(window.location.href);
         const windowId = url.searchParams.get("window");
+        const sessionId = url.searchParams.get("session");
         const issue = Number(url.searchParams.get("issue"));
-        if (windowId || issue > 0) {
-          requestedSession = { windowId, issue };
+        if (windowId || sessionId || issue > 0) {
+          requestedSession = { windowId, sessionId, issue };
           url.searchParams.delete("window");
+          url.searchParams.delete("session");
           url.searchParams.delete("issue");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
         }
@@ -6764,8 +6829,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
         if (requestedSession) {
-          const { windowId, issue } = requestedSession;
-          const target = windows.find(data => data.id === windowId);
+          if (!catalog.appState.tabs.find(tab => tab.id === tabId)?.workspace.loaded) return;
+          const { windowId, sessionId, issue } = requestedSession;
+          const target = windows.find(data => data.id === windowId || (sessionId && data.session_id === sessionId));
           if (target && !windowMap.has(target.id)) return;
           requestedSession = null;
           if (target || issue > 0) {
@@ -6945,7 +7011,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             focusOrSpawnPreset("logs");
             return;
           case "open-branches":
-            focusOrSpawnPreset("work");
+            openSurface("branches");
             return;
           case "open-profile":
             focusOrSpawnPreset("profile");

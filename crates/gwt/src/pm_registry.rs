@@ -337,12 +337,12 @@ fn project_manager_choice(
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
     let store = crate::execution_environments::load().ok()?;
-    let holds = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
         project_root,
     ))
-    .map(|prefs| prefs.provider_quota_holds)
     .unwrap_or_default();
-    let mut places = project_manager_places(&store, saved, &holds);
+    let store = store.used_by(&prefs);
+    let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
     loop {
         let chosen =
             crate::environment_choice::choose_for_project_manager(&places, running)?.clone();

@@ -323,7 +323,10 @@ impl AppRuntime {
         let Some(window) = tab.workspace.window(&address.raw_id) else {
             return Err("Window not found".to_string());
         };
-        if window.preset != WindowPreset::Profile {
+        if !matches!(
+            window.preset,
+            WindowPreset::Profile | WindowPreset::Settings
+        ) {
             return Err("Window is not a Profile surface".to_string());
         }
 
@@ -338,8 +341,15 @@ impl AppRuntime {
             .persisted()
             .windows
             .iter()
-            .filter(|window| window.preset == WindowPreset::Profile)
-            .map(|window| combined_window_id(tab_id, &window.id))
+            .filter_map(|window| {
+                let id = combined_window_id(tab_id, &window.id);
+                // Settings shows the sets in one of its tabs, and is sent
+                // variable values only after that tab was opened.
+                let shown = window.preset == WindowPreset::Profile
+                    || (window.preset == WindowPreset::Settings
+                        && self.profile_selections.contains_key(&id));
+                shown.then_some(id)
+            })
             .collect()
     }
 

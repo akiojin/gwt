@@ -270,7 +270,9 @@ fn handle_session_start(
     let output = append_additional_context(
         output,
         IntentBoundaryEvent::SessionStart,
-        run_value(event, "agent-personality", agent_personality_context),
+        run_value(event, "agent-personality", || {
+            agent_personality_context(worktree_root)
+        }),
     );
     let pending_goal = run_value(event, "discussion-goal-start", || {
         load_pending_goal_for_hook_worktree(worktree_root)
@@ -285,15 +287,16 @@ fn handle_session_start(
 /// The personality of the registered agent this session runs as, passed
 /// through as its owner wrote it (item 180). An unreadable ledger delivers
 /// nothing rather than stopping the session from starting.
-fn agent_personality_context() -> Option<String> {
+fn agent_personality_context(worktree_root: &Path) -> Option<String> {
     let member_id = gwt_core::env::var("GWT_AGENT_MEMBER_ID").ok()?;
-    let personality = match crate::agent_registry::member_personality(member_id.trim()) {
-        Ok(personality) => personality?,
-        Err(error) => {
-            tracing::warn!(%error, "agent personality is unreadable; none is delivered");
-            return None;
-        }
-    };
+    let personality =
+        match crate::issue_monitor::project_member_personality(worktree_root, member_id.trim()) {
+            Ok(personality) => personality?,
+            Err(error) => {
+                tracing::warn!(%error, "agent personality is unreadable; none is delivered");
+                return None;
+            }
+        };
     Some(format!(
         "# Agent personality\n\nThe owner set this as how you work, whichever tool you run on. Follow it for the whole session.\n\n{personality}"
     ))

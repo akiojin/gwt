@@ -63,10 +63,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   a session, or launch without an Issue. An Issue is delivered when it is closed
   and no undelivered changes are found for it; one that is still open is not,
   even if all its changes are merged. Tools that read their own
-  settings file show those values read-only. In Settings → Issues execution
-  settings, and on the Environments screen of an open project,
-  **Available execution environments** lists the ones a project
-  uses in priority order: a session starts on the first one that can be used,
+  settings file show those values read-only. In Settings → This project,
+  and on the Environments screen of an open project,
+  **Available execution environments** switches on the ones a project
+  uses, in this computer's order: a session starts on the first one that can be used,
   skipping one that is held by a limit or signed out. Once a project has saved
   the list, a registered agent also starts on the environment chosen this way,
   whatever tool it was registered with.
@@ -316,7 +316,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Session** | One run of an agent on an issue in a terminal. |
 | **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
 | **Notifications** | Events that need your attention, opened from the header. |
-| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Issues execution settings**. |
+| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Settings → This project**. |
 | **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
 
 ## Usage
@@ -1113,8 +1113,8 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, and allowed
-  labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
+  `This project` for Autonomous, Start / Stop, allowed labels, the
+  execution environments the project uses, and its environment variables. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1166,7 +1166,7 @@ choose `Back to latest entries` to resume the latest updates.
 
 Implementation Agents are persistent members shared by projects on this computer, with memorable names in the output language.
 The same member can work in different projects at the same time, with one assignment per project and the shared machine budget still enforced.
-Agents lists those project assignments together; selecting another project's assignment opens that project.
+Agents lists those project assignments together; selecting another project's assignment opens that session in its project, or the Issue when the session is no longer open.
 Registered members become available for new work under the project’s launch settings when their assignment ends.
 If a new name is already registered, the message identifies its member and tool;
 **Show member** opens that member's row.
@@ -1233,9 +1233,10 @@ Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue cou
 a linked capacity notice, Autonomous, Start / Stop, and
 **Issues settings**. The switches show the server-confirmed On / Off state.
 Only current failures appear red; error details and history stay in the notification center.
-Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring) and **Target** (Allowed labels). The PM decides who takes
-a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
+Use **Issues settings** to open **Settings → Project → This project**.
+**How work runs** holds Start / Stop, Autonomous,
+and the allowed labels. The PM decides who takes a new Issue; the order of members
+in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
@@ -1294,7 +1295,7 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → Issues execution settings offers checkboxes for the
+**Allowed labels** in Settings → This project offers checkboxes for the
 repository's GitHub labels, with their colors. Select one or more; an Issue needs
 any label in the saved list. The label catalog is cached; **Refresh labels** fetches
 the current list. A failed refresh displays an error and keeps the saved selection.
