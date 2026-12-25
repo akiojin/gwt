@@ -91,9 +91,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // index-settings-panel / custom-agent-env-editor imports) moved to
       // /settings-surface.js.
       import { createSettingsSurface } from "/settings-surface.js";
-      // SPEC-3064 Phase 3 (E5): the Launch Wizard surface (and its
-      // launch-controls / interaction-guard imports) moved to
-      // /launch-wizard-surface.js.
+      // SPEC-3064 Phase 3 (E5): the launch wizard lives in
+      // /launch-wizard-surface.js; React draws it.
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
@@ -443,19 +442,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         wizardState: Object.freeze({
           owner: "launch-wizard-surface",
           state: Object.freeze([
-            "launchWizard",
-            "launchWizardOpenError",
-            "wizardWasOpen",
-            "wizardBranchDraft",
-            "wizardBranchBackendValue",
+            "wizard",
+            "openError",
+            "pending",
+            "branch",
+            "request",
           ]),
           mutatedBy: Object.freeze([
             "openIssueLaunchWizard",
-            "closeLaunchWizardLocal",
             "sendWizardAction",
-            "renderLaunchWizard",
-            "flushWizardBranchDraft",
-            "syncWizardDraftState",
+            "applyLaunchWizardStateEvent",
+            "applyLaunchWizardOpenErrorEvent",
           ]),
         }),
         projectState: Object.freeze({
@@ -4330,17 +4327,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         continueWork: (workId) =>
           continueWorkDispatcher.dispatch(workId),
       });
-      // SPEC-3064 Phase 3 (E5): the Launch Wizard surface (wizard state,
-      // interaction guard, field builders, state transitions,
-      // renderLaunchWizard, chrome listeners, Esc-close path) moved to
-      // /launch-wizard-surface.js. app.js keeps openIssueLaunchWizard /
-      // sendWizardAction (transport helpers), the receive() case arms, and
-      // the frontendUnits registry entries, wired through this factory.
+      // The Launch Wizard keeps its own state and draws itself; app.js keeps the
+      // transport helpers and the receive() case arms.
       const {
         visibilityModel: launchWizardVisibilityModel,
-        syncWizardDraftState,
-        flushWizardBranchDraft,
-        renderLaunchWizard,
         openLaunchAgentPendingWizard,
         applyLaunchWizardStateEvent,
         applyLaunchWizardOpenErrorEvent,
@@ -4348,9 +4338,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         resyncWorkAdvisory,
         handleLaunchWizardTransportChange,
         handleWizardEscapeKeydown,
-        installWizardChrome,
       } = createLaunchWizardSurface({
-        createNode,
+        document,
         sendWizardAction,
         requestWorkAdvisory,
       });
@@ -5389,14 +5378,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         replaceTerminalSnapshot,
       });
 
-      const launchWizardSurface = Object.freeze({
-        openIssueLaunchWizard,
-        sendAction: sendWizardAction,
-        syncDraftState: syncWizardDraftState,
-        flushBranchDraft: flushWizardBranchDraft,
-        render: renderLaunchWizard,
-      });
-
       const boardSurface = Object.freeze({
         ensureBoardState,
         requestBoard,
@@ -5435,7 +5416,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectWorkspaceShell,
         workspaceWindowManager,
         terminalHost,
-        launchWizardSurface,
         boardSurface,
         logsSurface,
         agentKanbanSurface,
@@ -6006,10 +5986,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Installed here so the menu Esc listener keeps registering before the
       // global Esc handler below.
       installProjectShellChrome();
-      // SPEC-3064 Phase 3 (E5): the wizard chrome listeners (footer
-      // Cancel/Back/Submit + the wizardBody/wizardModal interaction-guard
-      // wiring) moved into the launch wizard surface.
-      installWizardChrome();
       // Issue #2698 PR 4 — apply the same interaction-guard pattern
       // to the System Settings Output Language `<select>`. Settings
       // windows can stack and reflow, so we delegate from the

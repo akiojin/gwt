@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -717,10 +717,10 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-083**: Runtime confirmation の Docker context は、既存 target worktree があればそれを使い、無ければ current project root / develop root を参照 path として使う
 - **FR-084**: Final Launch は既存の `resolve_launch_worktree` / launch preparation path を維持し、target branch の worktree 作成・再利用・移動を担当する
 - **FR-085**: Runtime confirmation の progress copy は worktree 作成を示唆せず、runtime context preparation を示す表現にする
-- **FR-086**: Launch Wizard footer chrome actions は backend action を送る前に wizard interaction guard を解除し、pending state を flush しなければならない
-- **FR-087**: Guard release の結果 `launchWizard` と `launchWizardOpenError` がどちらも無い場合、frontend は stale chrome action を backend に送ってはならない
-- **FR-088**: `<select>` dropdown 保護の既存 contract は維持し、state update の destructive re-render は dropdown interaction 中だけ defer する
-- **FR-089**: Start methods の direct action は frontend の wizard interaction guard を解除してから backend action を送信しなければならない
+- **FR-086**: Launch Wizard footer chrome actions は backend action を送る前に wizard interaction guard を解除し、pending state を flush しなければならない（v8 で置き換え：描き直しで欄が作り直されなくなったので、待たせる仕組みは無い。FR-187・FR-188）
+- **FR-087**: Guard release の結果 `launchWizard` と `launchWizardOpenError` がどちらも無い場合、frontend は stale chrome action を backend に送ってはならない（v8 で置き換え：描き直しで欄が作り直されなくなったので、待たせる仕組みは無い。FR-187・FR-188）
+- **FR-088**: `<select>` dropdown 保護の既存 contract は維持し、state update の destructive re-render は dropdown interaction 中だけ defer する（v8 で置き換え：描き直しで欄が作り直されなくなったので、待たせる仕組みは無い。FR-187・FR-188）
+- **FR-089**: Start methods の direct action は frontend の wizard interaction guard を解除してから backend action を送信しなければならない（v8 で置き換え：描き直しで欄が作り直されなくなったので、待たせる仕組みは無い。FR-187・FR-188）
 - **FR-090**: `use_start_method` / `submit` 送信中、frontend は modal busy state、disabled controls、progress cursor、英語の progress copy を即時表示しなければならない
 - **FR-091**: Agent launch window が作成された場合、既存 `workspace_state` / `terminal_status` / `launch_progress` 経路で新規 Agent window の launch overlay が見えなければならない
 - **FR-092**: async launch completion が tracked window を見つけられない場合、runtime は起動元 client に visible `LaunchWizardOpenError` を返さなければならない
@@ -802,6 +802,8 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-184**: 追加の支払いになる速さは、設定で許可するまで、起動画面に出さず、保存済みの値でも使わない。
 - **FR-185**: 起動画面から行う道具の導入、サインイン、更新は、選んでいる branch の名前を起動に渡さない。branch、worktree、リモートの branch は作らない。道具の更新は導入と同じ期限で止め、期限で止めたことを画面に返す。
 - **FR-186**: FR-139 の準備出力は、その起動のために動かしたコマンドの行だけを、その window の terminal に書く。同時に準備している別の起動の行を混ぜない。
+- **FR-187**: 起動画面の状態は1つの store に置き、React がその状態を描く。更新が届いても、選んでいる途中や書いている途中の欄は同じ要素のまま残り、開いた一覧は閉じず、フォーカスも動かない。更新を後回しにする仕組みは持たない。
+- **FR-188**: 選んだ値は、gwt が返事をするまで画面に残る。先に出ていた返事が後から届いても、前の値に戻さない。返事がそろった後は、gwt の値を表示する。書いている文は、つながりが切れて戻った後も残る。
 
 ## 受け入れ基準
 
@@ -853,10 +855,10 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-046**: regression test で Runtime confirmation が branch-only / missing-worktree target に対して worktree directory を作成しないことを確認する（原典 SC-046）
 - **AC-047**: regression test で Runtime confirmation が repo-root Docker context を worktree materialization なしで表示できることを確認する（原典 SC-047）
 - **AC-048**: existing launch tests で final Launch の worktree materialization behavior が維持されることを確認する（原典 SC-048）
-- **AC-049**: frontend contract test で Cancel / Back / Submit / Esc が guard release helper を経由することを確認する（原典 SC-049）
-- **AC-050**: embedded-web contract test で配布 bundle の Launch Wizard chrome action wiring が guard release helper を含むことを確認する（原典 SC-050）
+- **AC-049**: frontend contract test で Cancel / Back / Submit / Esc が guard release helper を経由することを確認する（原典 SC-049）（v8 で置き換え：AC-122・AC-123）
+- **AC-050**: embedded-web contract test で配布 bundle の Launch Wizard chrome action wiring が guard release helper を含むことを確認する（原典 SC-050）（v8 で置き換え：AC-122・AC-123）
 - **AC-051**: frontend contract test で Start methods direct button と final submit が busy state を表示し、二重送信を防ぐことを確認する（原典 SC-051）
-- **AC-052**: frontend / embedded-web contract test で Start methods direct button が guard release helper を経由することを確認する（原典 SC-052）
+- **AC-052**: frontend / embedded-web contract test で Start methods direct button が guard release helper を経由することを確認する（原典 SC-052）（v8 で置き換え：AC-122・AC-123）
 - **AC-053**: runtime regression test で wizard submit が Agent placeholder window と `Launching...` status を返すことを確認する（原典 SC-053）
 - **AC-054**: runtime regression test で missing tracked window の launch completion が起動元 client の `LaunchWizardOpenError` として surfaced されることを確認する（原典 SC-054）
 - **AC-055**: core regression test で drive / UNC / PowerShell provider-qualified path の正規化と通常 path の no-op を確認する（原典 SC-055）
@@ -926,6 +928,8 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-119**: Claude Code を選ぶと、モデルと推論の欄が無く、gwt が選んだ値が出る。前回に別のモデル、推論、Fast を保存していても、熟練度 2 のモデルと標準の推論で、Fast 無しで始まる。（検証方法：自動テスト）（FR-183・FR-184）
 - **AC-120**: branch 名を入れた起動画面で道具の導入を選んだ時の起動要求に、branch も base branch も入らない。終わらない更新は、期限を過ぎると理由つきの失敗になる（FR-185）。
 - **AC-121**: 2つの Docker 起動が同時に準備している時、それぞれの window に自分の起動の行だけが出る（FR-186）。
+- **AC-122**: 一覧とスライダーで続けて選ぶ間に、前の値を持つ更新が届いても、選んだ値と欄の要素とフォーカスが変わらない。全部の返事が届いた後は、gwt の値が出る（FR-187、FR-188）。
+- **AC-123**: branch 名を書いている途中で更新が届いても、つながりが切れて戻っても、書いた文が残り、起動した時にその名前が送られる（FR-188）。
 
 ## 非機能要件
 
@@ -947,6 +951,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 
 ## 変更履歴
 
+- v8 r1（2026-12-25、#9181）：意味変更。起動画面を React に移し、描き直しを後回しにする仕組みをなくした。FR-187・FR-188・AC-122・AC-123 を加え、FR-086〜FR-089 と AC-049・AC-050・AC-052 に「置き換え」を明記した。
 - v7 r1（2026-12-25、#8153）：道具の導入で branch と worktree を作らないこと、更新の期限（FR-185・AC-120）、同時の Docker 起動の出力を分けること（FR-186・AC-121）を定めた。
 - v6 r1（2026-12-25、#9052）：意味変更。人がモデル、熟練度、推論を選ばないオーナー決定を反映し、FR-183・FR-184・AC-119 を加え、食い違う要件に「置き換え」を明記した。
 - v5 r2（2026-12-24、#9052）：FR-029 に、Issue に担当を割り当てる起動では使わないことと、参照先を加えた。

@@ -141,7 +141,7 @@ root_js_modules! {
     // write.
     "terminal-output-buffer.js" => "createTerminalOutputBatcher",
     // Issue #2698 PR 1 (B7) — interaction-guard primitive that defers
-    // destructive wizard re-renders while the user has a native <select>
+    // destructive settings re-renders while the user has a native <select>
     // dropdown open.
     "interaction-guard.js" => "createInteractionGuard",
     // Issue #2704 — terminal-focus guard that lets
@@ -161,7 +161,7 @@ root_js_modules! {
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
-    "launch-controls.js" => "buildReasoningField",
+    "launch-controls.js" => "ultrafastUnavailableReason",
     // SPEC-2359 W-17 (FR-398) — shared pending state for Resume/Launch
     // requests (double-click guard + deterministic settle on backend ack).
     "launch-pending-controller.js" => "createLaunchPendingController",

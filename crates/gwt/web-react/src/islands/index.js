@@ -36,6 +36,7 @@ import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
+import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
@@ -141,6 +142,7 @@ const islands = Object.freeze({
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
+  "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,
 });
 
