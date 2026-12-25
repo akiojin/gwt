@@ -253,8 +253,9 @@ test.describe("Surface rail", () => {
     await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
+    await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
-    const notice = page.locator(".toast-alerts__item").filter({ hasText: "is waiting for your input." });
+    const notice = page.locator(".toast-alerts__item").filter({ hasText: "Split the report is waiting for your input." });
     await expect(notice).toBeVisible();
     await expect(notice).not.toContainText("agent-one");
     await notice.click();

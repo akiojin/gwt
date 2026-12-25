@@ -44,7 +44,11 @@ test.describe("Agent window navigation without tabs", () => {
     const target = agentTerminal(page, "agent-2");
     const source = page.locator(".workspace-window[data-id='agent-2']");
     await expect(target).toBeHidden();
+    // A terminal is made when its agent is first shown, and kept from then on.
+    await openAgent(page, "agent-2");
     await target.locator(".xterm").evaluate(node => { (window as any).__legacyGroupedTerminal = node; });
+    await openAgent(page, "agent-1");
+    await expect(target).toBeHidden();
     await openAgent(page, "agent-2");
     await expect(target).toBeVisible();
     expect(await target.locator(".xterm").evaluate(node => node === (window as any).__legacyGroupedTerminal)).toBe(true);

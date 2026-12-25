@@ -55,7 +55,7 @@ test.describe("Browser file drop attachments", () => {
     await openAgentWork(page);
     const tile = agentTerminal(page, "agent-1");
     await expect(tile).toBeVisible();
-    const tileNode = await tile.elementHandle();
+    const tileNode = await tile.locator(".xterm").elementHandle();
     const agent = page.locator(".workspace-window[data-id='agent-1']");
     const chip = agent.locator(".status-chip");
     const chipNode = await chip.elementHandle();
@@ -84,7 +84,7 @@ test.describe("Browser file drop attachments", () => {
     await expect(chip).toHaveClass(/\brunning\b/);
     await expect(shellChip).toHaveAttribute("class", shellBefore!);
     expect(await chip.evaluate((node, original) => node === original, chipNode)).toBe(true);
-    expect(await tile.evaluate((node, original) => node === original, tileNode)).toBe(true);
+    expect(await tile.locator(".xterm").evaluate((node, original) => node === original, tileNode)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("terminal-status.png") });
   });
 
