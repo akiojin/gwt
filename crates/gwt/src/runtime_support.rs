@@ -1250,6 +1250,7 @@ mod tests {
     #[test]
     fn prune_missing_recent_projects_keeps_projects_on_an_unplugged_disk() {
         let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let work = temp.path().join("work");
         std::fs::create_dir_all(work.join("alive")).expect("alive project");
         let mount = temp.path().join("mount");

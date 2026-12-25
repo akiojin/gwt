@@ -158,6 +158,7 @@ mod tests {
     #[test]
     fn an_upload_nobody_attached_goes_after_a_day() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let store = AttachmentUploadStore::new(temp.path().join("store"));
         let (cancelled, cancelled_path) = upload(&store, UNCLAIMED_UPLOAD_LIFETIME);
         let (draft, draft_path) = upload(&store, UNCLAIMED_UPLOAD_LIFETIME / 2);
@@ -172,6 +173,7 @@ mod tests {
     #[test]
     fn uploads_of_an_earlier_process_go_after_a_day() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let old = AttachmentUploadStore::new(temp.path().join("old"));
         let running = AttachmentUploadStore::new(temp.path().join("running"));
         upload(&old, UNCLAIMED_UPLOAD_LIFETIME);

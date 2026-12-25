@@ -192,6 +192,7 @@ fn stop_answers_for_a_window_nothing_runs_behind() {
 #[test]
 fn pasted_image_that_arrived_short_is_refused() {
     let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
     let store = AttachmentUploadStore::new(temp.path().join("uploads"));
     for (declared, accepted) in [(9, false), (4, true)] {
         let (upload_id, path) = store.allocate_path();
