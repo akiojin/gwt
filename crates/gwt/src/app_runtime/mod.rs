@@ -2355,7 +2355,7 @@ pub struct AppRuntime {
     pub(crate) project_states: HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState>,
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
-    sent_side_list: Option<side_list::SideList>,
+    pub(crate) sent_side_list: Option<side_list::SideList>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,

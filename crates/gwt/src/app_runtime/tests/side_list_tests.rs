@@ -135,7 +135,7 @@ fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
     let mut runtime = aggregate_test_runtime(temp.path());
     let before = change(&mut runtime).unwrap();
     // This is not sent yet when the page connects.
-    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Waiting, None);
+    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
     let events = runtime.handle_frontend_event_in_scope(
         "later".into(),
         serde_json::from_value(serde_json::json!({"kind": "frontend_ready"})).unwrap(),

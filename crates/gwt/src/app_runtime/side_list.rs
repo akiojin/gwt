@@ -9,7 +9,7 @@ use gwt::{
 use super::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct SideList {
+pub(crate) struct SideList {
     projects: Vec<SideProjectView>,
     tasks: Vec<SideTaskView>,
 }
