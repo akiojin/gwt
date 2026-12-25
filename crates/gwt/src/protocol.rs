@@ -479,17 +479,18 @@ pub enum PmRequestTaskResult {
     },
 }
 
+/// A secret the person typed. It never shows in a log.
 #[derive(Clone, Deserialize)]
 #[serde(transparent)]
-pub struct CopilotAccountToken(String);
+pub struct SecretInput(String);
 
-impl CopilotAccountToken {
+impl SecretInput {
     pub fn expose(&self) -> &str {
         &self.0
     }
 }
 
-impl std::fmt::Debug for CopilotAccountToken {
+impl std::fmt::Debug for SecretInput {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("[redacted]")
     }
@@ -1409,7 +1410,12 @@ pub enum FrontendEvent {
         #[serde(default)]
         account_id: Option<String>,
         login: String,
-        token: CopilotAccountToken,
+        token: SecretInput,
+    },
+    /// Add an account of `tool` that pays by use with this API key.
+    SaveApiKeyAccount {
+        tool: String,
+        key: SecretInput,
     },
     MovePoolAccount {
         account_id: String,
