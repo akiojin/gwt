@@ -1057,7 +1057,11 @@ fn left_at_its_limit(
     tool: &str,
 ) -> bool {
     let before = session.agent_id.command();
-    session.linked_issue_number == Some(issue_number)
+    // What was said on the user's own model server is told to no one else.
+    let private =
+        (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server());
+    !private
+        && session.linked_issue_number == Some(issue_number)
         && !before.eq_ignore_ascii_case(tool.trim())
         && prefs
             .launch_admission_provider_quota_holds()
@@ -2880,6 +2884,7 @@ impl AppRuntime {
         }
 
         let mut config = builder.build();
+        gwt::session_launch::stay_on_model_server(&mut config, &session);
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
             config.display_name = session.display_name.clone();
@@ -9189,6 +9194,9 @@ mod limit_handover_tests {
         assert!(left_at_its_limit(&prefs, &session, 42, "codex"));
         assert!(!left_at_its_limit(&prefs, &session, 42, "claude"));
         assert!(!left_at_its_limit(&prefs, &session, 7, "codex"));
+        let mut private = session.clone();
+        private.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
+        assert!(!left_at_its_limit(&prefs, &private, 42, "codex"));
 
         assert_eq!(append_limit_handover("Do it.".into(), None), "Do it.");
         let prompt = append_limit_handover("Do it.".into(), Some(&session));
@@ -9817,6 +9825,15 @@ fn prepare_issue_monitor_resume(
         else {
             return Ok(PreparedIssueMonitorResumeAttempt::default());
         };
+        // The conversation's own slot went on with another Issue. The work
+        // starts now in a free one, in a new conversation.
+        if session.agent_member_id.as_deref().is_some_and(|slot| {
+            prefs
+                .as_ref()
+                .is_ok_and(|prefs| prefs.slot_works_on_another_issue(slot, issue_number))
+        }) {
+            return Ok(PreparedIssueMonitorResumeAttempt::default());
+        }
         session
     };
     let session_record = std::fs::read(sessions_dir.join(format!("{}.toml", session.id)))

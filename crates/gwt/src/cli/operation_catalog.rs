@@ -316,6 +316,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("pm.request_tasks.request_change", &[], Change, Project, &["item", "seen", "action"]),
     op("pm.shared_work.change", &[], Change, Project, &["issue", "action"]),
     op("pm.status", &[], Read, Project, &[]),
+    op("pm.team_question", &[], Read, Project, &[]),
+    op("pm.team_question.change", &[], Change, Project, &["action"]),
     op("pm.team_work", &[], Read, Project, &[]),
     op("pm.team_work.change", &[], Change, Project, &["issue", "action"]),
     op("pm.branch_freshness.refresh", &[], Change, Project, &[]),

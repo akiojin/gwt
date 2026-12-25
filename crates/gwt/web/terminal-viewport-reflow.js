@@ -5,6 +5,7 @@
 // source-string contracts).
 
 import { scheduleTerminalTask } from "./terminal-output-buffer.js";
+import { focusTerminal, setPaneHidden, writeTerminal } from "./react/islands.js";
 
 const DEFAULT_MAX_TERMINAL_FITS_PER_FRAME = 4;
 const DEFAULT_MAX_TERMINAL_REFRESHES_PER_FRAME = 4;
@@ -147,7 +148,7 @@ export function createTerminalSnapshotWriteCoordinator({
       return;
     }
     try {
-      terminal.write(snapshotText, () => {
+      writeTerminal(terminal, snapshotText, () => {
         if (!isRuntimeCurrent()) {
           return;
         }
@@ -186,7 +187,7 @@ export function createTerminalSnapshotWriteCoordinator({
     }
     writeInFlight = true;
     try {
-      terminal.write("", () => {
+      writeTerminal(terminal, "", () => {
         if (!isRuntimeCurrent()) {
           return;
         }
@@ -515,7 +516,7 @@ export function applyVisibilityTransition({
 }) {
   if (!element) return false;
   const wasHidden = element.hidden === true;
-  element.hidden = !!shouldHide;
+  setPaneHidden(element, !!shouldHide);
   const becameVisible = wasHidden && !shouldHide;
   if (becameVisible && hasTerminal && typeof onReveal === "function") {
     onReveal();
@@ -966,8 +967,8 @@ export function runTerminalActivationSequence({
       hasPendingRefresh,
     });
     if (fastPath.eligible) {
-      if (shouldFocus && typeof terminal.focus === "function") {
-        terminal.focus();
+      if (shouldFocus) {
+        focusTerminal(terminal);
       }
       return activationResult({
         ran: true,
@@ -1018,8 +1019,8 @@ export function runTerminalActivationSequence({
     sendGeometry(windowId, fittedGrid.cols, fittedGrid.rows);
     geometrySent = true;
   }
-  if (shouldFocus && typeof terminal.focus === "function") {
-    terminal.focus();
+  if (shouldFocus) {
+    focusTerminal(terminal);
   }
   const snapshot = terminalActivationLayoutSnapshot(runtime);
   if (snapshot) {

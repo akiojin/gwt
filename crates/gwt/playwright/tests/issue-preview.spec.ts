@@ -75,7 +75,7 @@ test.describe("Issue preview placement", () => {
     await page.screenshot({ path: info.outputPath("active-agents.png") });
     await openWorks(page);
     await page.evaluate(() => window.__emitAgentOutput("OUTPUT FOR THE MONITOR"));
-    await expect(page.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre'))
+    await expect(page.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview'))
       .toContainText("OUTPUT FOR THE MONITOR");
   });
 
@@ -94,7 +94,7 @@ test.describe("Issue preview placement", () => {
     await openWorks(page);
     const works = page.locator(".works-surface");
     await expect(works.locator(".work-row")).toHaveCount(3);
-    await expect(works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre')).toContainText("ISSUE LIVE OUTPUT");
+    await expect(works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview')).toContainText("ISSUE LIVE OUTPUT");
     await works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-open').click();
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").isReady)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").readOnly)).toBe(false);

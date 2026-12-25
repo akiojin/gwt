@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { createProjectPageMetadata } from "../project-page-metadata.js";
+import { setPageIcon } from "../react/islands.js";
 
 function setup(project = true, permissions = null) {
   const frames = [];
@@ -20,7 +21,8 @@ function setup(project = true, permissions = null) {
   window.Notification = { permission: "default", requestPermission() { throw new Error("must not prompt"); } };
   document.hasFocus = () => false;
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event) }) };
+  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event),
+    showIcon: (href, data) => setPageIcon(document, href, data) }) };
 }
 test("server aggregate renders exact project counts, unread, and semantic favicon state", () => {
   const { document, sent, controller, frames, flush } = setup();

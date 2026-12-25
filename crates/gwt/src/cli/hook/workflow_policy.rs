@@ -2503,6 +2503,8 @@ JSON"#;
             ("pm.request_tasks.sync", false),
             ("pm.request_tasks.request_change", false),
             ("pm.shared_work.change", false),
+            ("pm.team_question", true),
+            ("pm.team_question.change", false),
             ("pm.team_work", true),
             ("pm.team_work.change", false),
         ] {

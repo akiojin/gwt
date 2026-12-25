@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 30
+version: 31
 revision: 1
 status: current
 depends_on:
@@ -210,7 +210,7 @@ supersedes_issues:
 - **AC-067**（T-27）: 人数/登録の操作は共通Agentsに集約され、Project settingsの重複Auto/Manual・数値・APPLYはT-26どおり撤去される。Autonomous/Monitoringはprojectごとの既存状態を維持する。（検証方法：原典 AC-67。原典では未チェック）。
 - **AC-068**（T-27）: （2026-11-10 改訂）二つのproject/GUI/Monitorから同時にadmissionしても端末共通上限を超えない。同じ名前のmemberが複数projectで同時に担当を持つことは許可し、二重割当を理由に起動を止めない。busy/live/unknownの既存identity・安全判定とPM/review予約を維持し、project closeや古いreceiptが他projectのactive割当を解放しない。（旧文: 同じmemberの二重割当を防ぐ）（検証方法：原典 AC-68、2026-11-10 改訂後の文面。旧文は「同じ member の二重割当を防ぐ」）。
 - **AC-069**（T-27）: 共通Agentsの担当project/owner/作業状態と、各projectの担当Agents表示が同じ確定assignmentを表し、開始・終了・移動時に一致して更新される。リンクはexact project/work/Sessionへ到達する。（検証方法：原典 AC-69。原典では未チェック）。（#4777、2026-12-25 補足：他プロジェクトの担当を選ぶと、そのプロジェクトの画面で、Session ID が一致する端末を開く。その Session がもう開いていなければ Issue を開き、別の端末を代わりに開かない）
-- **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。（#4777、2026-12-25 改訂：担当履歴は台帳に置かず、プロジェクトごとの Agent history に置く（agent-registry FR-005）。このため、共通一覧と絞り込みの往復は対象外とする。モデルは、セッションに記録された値だけを示す。記録が無ければ「Tool default」とし、今の実行環境に保存されているモデルで補わない）
+- **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。（#4777、2026-12-25 改訂：担当履歴は台帳に置かず、プロジェクトごとの Agent history に置く（agent-registry FR-005）。このため、共通一覧と絞り込みの往復は対象外とする。モデルは、セッションに記録された値だけを示す。記録が無ければ「Tool default」とし、今の実行環境に保存されているモデルで補わない）（#4777、2026-12-25 補足：Agent history と Past は、プロジェクト名と GitHub のリポジトリ〔`owner/repo`〕を見出しの説明に示す。リポジトリが分からなければプロジェクト名だけを示す。別のリポジトリを記録したセッションの Issue には「another repository」と付け、今のリポジトリの同じ番号の Issue を開かず、件数も別に数える）
 - **AC-071**（T-27）: 既存project名簿の移行は冪等・再開可能で、登録/保存profile/履歴/旧identity対応を失わない。同名/UUID衝突、途中失敗、live/unknown割当を含む回帰で誤統合・強制再bind・他owner解放が起きないことを示す。（検証方法：原典 AC-71。原典では未チェック）。
 - **AC-072**（T-27）: 共通登録・二project同時admission・共通上限・両向き担当表示・project切替/閉じる/再起動・移行を既存unit/native回帰と実headed dark/light・約400pxで検証し、console/page error0と実画像比較を記録する。現在は全て未実装とし、旧project-local PASSを新契約の証明に転用しない。（検証方法：原典 AC-72。原典では未チェック）。
 - **AC-073**（T-27 追補）: Agents explicitly shows the PM role and assigned project, and edits PM and implementation tool/model/reasoning through the same editor component/shared view model while preserving different per-Agent values.（検証方法：原典 AC-73、2026-10-31。原典では未チェック）。（2026-12-25 のオーナー決定で置き換え：担当と PM に、ツール、モデル、推論を設定する欄は置かない。担当が持つのは名前、アイコン、速さ、性格で、PM はいつも熟練度 3 で動く。保存済みの値は消さない。後継は specs/monitor/agent-presets.md の FR-032 と specs/monitor/launch-resolver.md の FR-025。削除せず明記して残す）
@@ -382,6 +382,7 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v25 r1（2026-12-25、#8526）：意味変更。AC-045（T-24）と AC-055（T-25）のうち、自動補充に関わる部分に置き換えを明記した。
 - v26 r1（2026-12-25、#4777）AC-069 に、他プロジェクトの担当を選んだときの行き先と、Session がもう開いていないときの扱いを補足した。
 - v27 r1（2026-12-25、#7007、モック v4 の反映）：AC-006 に、詳細を閉じて元の行にフォーカスを戻した時は説明を出さないことを加えた。
-- v28 r1（2026-12-25、#7007、オーナー決定）：意味変更。AC-124 に、検証の枠を順番の有無に関係なく出すことを加えた。
-- v29 r1（2026-12-25、#7007、オーナー決定）：Monitor の行に出す端末の行数の設定をやめ、3 行に決めた（AC-057、AS-T25-WORKS-LINES に置き換えを明記）。
-- v30 r1（2026-12-25、#7007、オーナー決定）：意味変更。画面の 2 分割をやめた（AC-004 と前提に置き換えを明記）。Monitor の「Open a shell」は、動いている Shell があればその画面に戻る（AC-134）。 AC-122 に、長い題名の出し方を足した。
+- v28 r1（2026-12-25、#4777）AC-070 に、履歴のプロジェクト名とリポジトリの示し方と、別のリポジトリで記録されたセッションの扱いを補足した。
+- v29 r1（2026-12-25、#7007、オーナー決定）：意味変更。AC-124 に、検証の枠を順番の有無に関係なく出すことを加えた。
+- v30 r1（2026-12-25、#7007、オーナー決定）：Monitor の行に出す端末の行数の設定をやめ、3 行に決めた（AC-057、AS-T25-WORKS-LINES に置き換えを明記）。
+- v31 r1（2026-12-25、#7007、オーナー決定）：意味変更。画面の 2 分割をやめた（AC-004 と前提に置き換えを明記）。Monitor の「Open a shell」は、動いている Shell があればその画面に戻る（AC-134）。 AC-122 に、長い題名の出し方を足した。

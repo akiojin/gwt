@@ -556,6 +556,70 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
+// Issue #9188 (AC-1): React keeps the element the terminal lives in, so what
+// the person is doing in it survives every update around it.
+test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed text while the state around it updates", async ({ page }, info) => {
+  const errors: string[] = [];
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto(appUrl);
+  await openPmTerminal(page);
+  const pm = page.locator(`.workspace-window[data-id="${PM}"]`);
+  const screen = pm.locator(".xterm-screen");
+  await emit(page, "terminal_snapshot", "\x1b[H\x1b[2J" + Array.from({ length: 200 }, (_, line) => `kept line ${line}`).join("\r\n"));
+  await expect.poll(() => text(page)).toContain("kept line 199");
+  await expectGridConverged(page);
+
+  await screen.hover();
+  // One notch moves a few lines, however far its delta reaches.
+  for (let notch = 0; notch < 8; notch++) await page.mouse.wheel(0, -600);
+  await expect.poll(async () => { const { baseY, viewportY } = await metrics(page); return baseY - viewportY; }).toBeGreaterThan(5);
+  const box = (await screen.boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + box.height / 2 + 40, { steps: 6 });
+  await page.mouse.up();
+  await expect(pm.locator(".xterm-selection div").first()).toBeVisible();
+  await expect(pm.locator(".xterm-helper-textarea")).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  for (const draft of ["に", "にほ", "にほん"]) {
+    await cdp.send("Input.imeSetComposition", { text: draft, selectionStart: draft.length, selectionEnd: draft.length });
+  }
+  await expect(pm.locator(".composition-view.active")).toHaveText("にほん");
+  await settle(page);
+
+  const state = () => page.evaluate(id => {
+    const root = document.querySelector(`.workspace-window[data-id="${id}"] .terminal-root`)!;
+    const { cols, rows, baseY, viewportY, bufferLength } = (window as any).__gwtTerminalTestApi.metrics(id);
+    return { cols, rows, baseY, viewportY, bufferLength,
+      kept: (root as any).__kept === true && (root.querySelector(".xterm") as any).__kept === true,
+      selection: [...root.querySelectorAll(".xterm-selection div")].map(node => (node as HTMLElement).style.cssText),
+      composing: root.querySelector(".composition-view.active")?.textContent,
+      focused: document.activeElement === root.querySelector(".xterm-helper-textarea") };
+  }, PM);
+  await pm.locator(".terminal-root").evaluate(root => { (root as any).__kept = true; (root.querySelector(".xterm") as any).__kept = true; });
+  const before = await state();
+  expect(before).toMatchObject({ kept: true, composing: "にほん", focused: true });
+  expect(before.selection.length).toBeGreaterThan(0);
+  for (let round = 0; round < 40; round++) {
+    await page.evaluate(({ id, round }) => {
+      const fixture = (window as any).__pmTerminalFixture;
+      fixture.emitWorkspace();
+      fixture.emit({ kind: "terminal_status", id, status: round % 2 ? "running" : "waiting", detail: `round ${round}` });
+    }, { id: PM, round });
+    if (round % 10 === 9) await settle(page);
+  }
+  await settle(page);
+  expect(await state()).toEqual(before);
+  await page.screenshot({ path: info.outputPath(`terminal-kept-${theme}.png`) });
+  expect(errors, "console and page errors").toEqual([]);
+});
+
 async function metrics(page: Page): Promise<any> {
   return page.evaluate(id => {
     const host = document.querySelector(`.workspace-window[data-id="${id}"] .terminal-root`)!;

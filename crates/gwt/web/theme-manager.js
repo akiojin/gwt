@@ -2,13 +2,14 @@
 // Owns the `Theme Preference` and `Effective Theme` entities defined in data-model.md.
 // Plain ESM module; no DOM access at top level so it stays unit-testable under Node.
 
+import { setDocumentTheme } from "./react/islands.js";
+
 const STORAGE_KEY = "gwt:ui:theme";
 const VALID = new Set(["dark", "light", "auto"]);
 
 export function createThemeManager(env) {
   const storage = env.storage;
   const matchMedia = env.matchMedia;
-  const setDocumentTheme = env.setDocumentTheme;
 
   let preference = normalize(storage.get(STORAGE_KEY));
   const subscribers = new Set();
@@ -28,7 +29,7 @@ export function createThemeManager(env) {
   mql?.addEventListener?.("change", onSchemeChange);
 
   function applyDocument(eff) {
-    setDocumentTheme?.(eff);
+    env.setDocumentTheme?.(eff);
   }
 
   function notify(eff) {
@@ -78,7 +79,6 @@ function computeEffective(preference, mql) {
 // can stub the env. The HTML bootstrap script and `app.js` create the manager
 // using `createBrowserEnv()` below.
 export function createBrowserEnv(doc, win) {
-  const root = doc.documentElement;
   return {
     storage: {
       get(k) { try { return win.localStorage.getItem(k); } catch { return null; } },
@@ -86,6 +86,6 @@ export function createBrowserEnv(doc, win) {
       delete(k) { try { win.localStorage.removeItem(k); } catch { /* ignore */ } },
     },
     matchMedia: (q) => win.matchMedia?.(q) ?? null,
-    setDocumentTheme: (t) => { root.setAttribute("data-theme", t); },
+    setDocumentTheme: (theme) => setDocumentTheme(doc, theme),
   };
 }

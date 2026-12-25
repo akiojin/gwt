@@ -130,6 +130,15 @@ pub struct Store {
     /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// Every account in the order of use, the user's model servers among them.
+    /// Empty until the user moves one: until then the order is made from the
+    /// Project Manager's list and the order of the accounts, which are kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    account_order: Vec<String>,
+    /// Accounts the user turned off on this computer. No project and no
+    /// Project Manager starts on one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub accounts_off: BTreeSet<String>,
     /// The user allowed a speed that is paid on top of the plan (Issue #9052,
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -153,6 +162,8 @@ impl Default for Store {
             accounts: Vec::new(),
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
+            account_order: Vec::new(),
+            accounts_off: BTreeSet::new(),
             paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
@@ -398,6 +409,7 @@ impl Store {
         };
         if let Some(neighbor) = neighbor {
             self.accounts.swap(index, neighbor);
+            self.reorder_within_tools();
         }
         Ok(())
     }
@@ -414,7 +426,167 @@ impl Store {
             self.accounts.swap(index, previous);
             index = previous;
         }
+        self.reorder_within_tools();
         Ok(())
+    }
+
+    /// Every account in the order of use, with the model servers `servers`.
+    /// One that was added since the order was saved comes last.
+    pub fn account_order(&self, servers: &[String]) -> Vec<String> {
+        let mut known: Vec<&String> = self.accounts.iter().map(|account| &account.id).collect();
+        known.extend(servers);
+        let mut order: Vec<&String> = self.account_order.iter().collect();
+        if order.is_empty() {
+            for environment in self.pm_list().1 {
+                order.extend(
+                    self.accounts
+                        .iter()
+                        .filter(|account| self.runs_in(account, environment))
+                        .map(|account| &account.id),
+                );
+            }
+        }
+        order.extend(&known);
+        let mut seen = BTreeSet::new();
+        order
+            .into_iter()
+            .filter(|id| known.contains(id) && seen.insert(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Save the order of use. It names every account, so one that was added or
+    /// deleted elsewhere meanwhile is not lost unseen.
+    pub fn set_account_order(
+        &mut self,
+        account_ids: &[String],
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+        if sorted(account_ids.to_vec()) != sorted(self.account_order(servers)) {
+            return Err(Refusal(
+                "The accounts changed meanwhile. Look at the list again, then move the account."
+                    .into(),
+            ));
+        }
+        self.account_order = account_ids.to_vec();
+        self.sort_accounts();
+        Ok(())
+    }
+
+    /// Use an account on this computer, or stop using it. It stays signed in,
+    /// and what runs on it goes on. Turning the last one off is refused:
+    /// nothing could start any more.
+    pub fn set_account_used(
+        &mut self,
+        account_id: &str,
+        on: bool,
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let is_server = servers.iter().any(|id| id == account_id);
+        if self.account(account_id).is_none() && !is_server {
+            return Err(Refusal("This account is no longer registered.".into()));
+        }
+        if on {
+            self.accounts_off.remove(account_id);
+            return Ok(());
+        }
+        // Work starts on a model server only where the user says so.
+        let another = self
+            .accounts
+            .iter()
+            .any(|other| other.id != account_id && !self.accounts_off.contains(&other.id));
+        if !is_server && !another {
+            return Err(Refusal(
+                "Keep at least one account on. Nothing could start without it.".into(),
+            ));
+        }
+        self.accounts_off.insert(account_id.to_owned());
+        Ok(())
+    }
+
+    /// Whether every account of `tool` is turned off, so that it starts
+    /// nothing, not even with the tool's own sign-in.
+    pub(crate) fn tool_is_off(&self, tool: &str) -> bool {
+        let mut pool = self
+            .accounts
+            .iter()
+            .filter(|account| account.tool == tool)
+            .peekable();
+        pool.peek().is_some() && pool.all(|account| self.accounts_off.contains(&account.id))
+    }
+
+    /// What starts something: nothing here is turned off.
+    pub(crate) fn without_accounts_off(mut self) -> Self {
+        if self.accounts_off.is_empty() {
+            return self;
+        }
+        let off_tools: Vec<String> = self
+            .environments
+            .iter()
+            .map(|environment| environment.via_tool.clone())
+            .filter(|tool| self.tool_is_off(tool))
+            .collect();
+        self.environments
+            .retain(|environment| !off_tools.contains(&environment.via_tool));
+        let off = std::mem::take(&mut self.accounts_off);
+        self.accounts.retain(|account| !off.contains(&account.id));
+        self
+    }
+
+    /// Whether a session of `environment` may sign in with `account`.
+    fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
+        account.tool == environment.via_tool || account.id == environment.account_id
+    }
+
+    /// The accounts of one tool are tried in the order they are kept in.
+    fn sort_accounts(&mut self) {
+        if self.account_order.is_empty() {
+            return;
+        }
+        let order = &self.account_order;
+        self.accounts.sort_by_key(|account| {
+            let place = order.iter().position(|id| *id == account.id);
+            place.unwrap_or(usize::MAX)
+        });
+    }
+
+    /// Carry a new order of one tool's accounts over to the saved order: the
+    /// tool keeps its places there.
+    fn reorder_within_tools(&mut self) {
+        let accounts = &self.accounts;
+        let mut taken = BTreeSet::new();
+        for place in &mut self.account_order {
+            let Some(tool) = accounts.iter().find(|a| a.id == *place).map(|a| &a.tool) else {
+                continue;
+            };
+            let next = accounts
+                .iter()
+                .find(|account| account.tool == *tool && !taken.contains(&account.id));
+            if let Some(next) = next {
+                taken.insert(next.id.clone());
+                place.clone_from(&next.id);
+            }
+        }
+    }
+
+    /// Where the accounts of `tool`, or one of them, stand in the saved order.
+    /// `None` while none was saved.
+    pub(crate) fn place_in_order(&self, tool: &str, account_id: Option<&str>) -> Option<usize> {
+        if self.account_order.is_empty() {
+            return None;
+        }
+        let through = self
+            .environment_for_tool(tool)
+            .map(|environment| &environment.account_id);
+        let place = self.accounts.iter().position(|account| match account_id {
+            Some(id) => account.id == id,
+            None => account.tool == tool || Some(&account.id) == through,
+        });
+        Some(place.unwrap_or(usize::MAX))
     }
 
     pub fn pool_delete_refusal(&self, account_id: &str) -> Option<Refusal> {
@@ -510,7 +682,7 @@ impl Store {
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
         self.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
-        Ok(self)
+        Ok(self.without_accounts_off())
     }
 
     /// What a project uses of this computer: nothing starts on the rest.
@@ -520,7 +692,7 @@ impl Store {
             .retain(|account| prefs.uses_sign_in(&account.id));
         used.environments
             .retain(|environment| prefs.uses_environment(&environment.id));
-        used
+        used.without_accounts_off()
     }
 
     /// Why a project cannot turn `account_id` off, if it cannot: its tool
@@ -560,6 +732,8 @@ impl Store {
             return Vec::new();
         };
         let removed = self.accounts.remove(index);
+        self.account_order.retain(|id| id != account_id);
+        self.accounts_off.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -716,7 +890,9 @@ impl Store {
         list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
     ) {
         let registered = self.environments.iter().map(|environment| &environment.id);
-        let order: Vec<_> = self.pm_environment_ids.iter().chain(registered).collect();
+        let listed = self.pm_list();
+        let first = listed.0.then_some(listed.1).into_iter().flatten();
+        let order: Vec<_> = first.map(|e| &e.id).chain(registered).collect();
         list.sort_by_key(|entry| {
             order
                 .iter()
@@ -742,7 +918,15 @@ impl Store {
     /// The Project Manager's execution environments in priority order, and
     /// whether that list was saved (item 194). A machine that never saved
     /// one shows each account's own environment, in the order registered.
+    ///
+    /// Once the accounts have one order, the list is made from it and leaves
+    /// none out.
     pub fn pm_list(&self) -> (bool, Vec<&ExecutionEnvironment>) {
+        if !self.account_order.is_empty() {
+            let mut all: Vec<_> = self.environments.iter().collect();
+            all.sort_by_key(|environment| self.place_in_order(&environment.via_tool, None));
+            return (true, all);
+        }
         let saved: Vec<_> = self
             .pm_environment_ids
             .iter()
@@ -771,6 +955,17 @@ impl Store {
         }
         self.validate_priority_ids(environment_ids)?;
         self.pm_environment_ids = environment_ids.to_vec();
+        let place = |id: &String| {
+            let account = self.account(id)?;
+            environment_ids.iter().position(|environment| {
+                self.environment(environment)
+                    .is_some_and(|environment| self.runs_in(account, environment))
+            })
+        };
+        let mut order = self.account_order.clone();
+        order.sort_by_key(|id| place(id).unwrap_or(usize::MAX));
+        self.account_order = order;
+        self.sort_accounts();
         Ok(())
     }
 
@@ -870,7 +1065,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
         Err(error) => return Err(error),
     };
-    let store: Store = serde_json::from_str(&content)
+    let mut store: Store = serde_json::from_str(&content)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if store.schema_version > SCHEMA_VERSION {
         return Err(io::Error::new(
@@ -878,6 +1073,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
             "execution environments were saved by a newer gwt",
         ));
     }
+    store.sort_accounts();
     Ok(store)
 }
 
@@ -902,6 +1098,30 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
         crate::issue_monitor::durable_atomic_write(&path(), &bytes)?;
     }
     Ok((store, result))
+}
+
+fn model_server_ids() -> io::Result<Vec<String>> {
+    let servers = model_servers::list().map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(servers.into_iter().map(|server| server.id).collect())
+}
+
+/// Every account of this computer in the order of use.
+pub fn account_order(store: &Store) -> Vec<String> {
+    let servers = model_server_ids().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved model servers could not be read");
+        Vec::new()
+    });
+    store.account_order(&servers)
+}
+
+/// Save the order the accounts of this computer are used in.
+pub fn set_account_order(account_ids: &[String]) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_order(account_ids, &model_server_ids()?)?)).map(|_| ())
+}
+
+/// Use an account on this computer, or stop using it.
+pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_used(account_id, on, &model_server_ids()?)?)).map(|_| ())
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -1658,6 +1878,167 @@ mod tests {
             .unwrap()
             .pm_environment_ids
             .is_empty());
+    }
+
+    fn with_accounts(store: &mut Store, added: &[(&str, &str)]) {
+        for (id, tool) in added {
+            store.accounts.push(Account {
+                id: id.to_string(),
+                tool: tool.to_string(),
+                name: id.to_string(),
+                credential_home: Some(format!("/accounts/{id}")),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+            });
+        }
+    }
+
+    /// tools-and-accounts FR-020 and AC-015.
+    #[test]
+    fn the_accounts_have_one_order_made_from_the_two_saved_before() {
+        let mut store = store_with(&["claude", "codex", "grok"]);
+        with_accounts(&mut store, &[("claude-2", "claude"), ("codex-2", "codex")]);
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        let servers = ids(&["model-server-1"]);
+        let before = store.clone();
+        assert_eq!(
+            store.account_order(&servers),
+            ids(&[
+                "codex",
+                "codex-2",
+                "claude",
+                "claude-2",
+                "grok",
+                "model-server-1"
+            ])
+        );
+        assert_eq!(store, before, "looking at the order saves nothing");
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
+
+        // Accounts of different tools can stand between each other.
+        let moved = ids(&[
+            "claude-2",
+            "codex",
+            "model-server-1",
+            "claude",
+            "grok",
+            "codex-2",
+        ]);
+        store.set_account_order(&moved, &servers).unwrap();
+        assert_eq!(store.account_order(&servers), moved);
+        assert_eq!(
+            store.pm_environment_ids, before.pm_environment_ids,
+            "what was saved before stays"
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["claude", "codex", "grok"]));
+        assert_eq!(
+            store.accounts_without_extra_charge("claude"),
+            ["claude-2", "claude"]
+        );
+        let content = serde_json::to_string(&store).unwrap();
+        assert_eq!(serde_json::from_str::<Store>(&content).unwrap(), store);
+
+        // One added later comes last, and one deleted leaves no hole.
+        with_accounts(&mut store, &[("grok-2", "grok")]);
+        store.delete_account("codex");
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "claude", "grok", "codex-2", "grok-2"])
+        );
+    }
+
+    #[test]
+    fn the_project_manager_uses_the_accounts_from_the_top_across_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let places = |store: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        assert_eq!(places(&store), ["claude", "claude-2", "codex"]);
+        let moved = ids(&["claude-2", "codex", "claude"]);
+        store.set_account_order(&moved, &[]).unwrap();
+        assert_eq!(places(&store), moved);
+    }
+
+    /// tools-and-accounts FR-021 and AC-016.
+    #[test]
+    fn an_account_that_is_turned_off_starts_nothing_and_keeps_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let servers = ids(&["model-server-1"]);
+        let order = ids(&["codex", "claude", "claude-2", "model-server-1"]);
+        store.set_account_order(&order, &servers).unwrap();
+        let places = |store: &Store| -> Vec<String> {
+            let used = store.used_by(&Default::default());
+            crate::pm_registry::project_manager_places(&used, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+
+        store.set_account_used("claude", false, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude-2"]);
+        assert!(!store.tool_is_off("claude"));
+        store.set_account_used("claude-2", false, &servers).unwrap();
+        assert!(store.tool_is_off("claude") && !store.tool_is_off("codex"));
+        assert_eq!(places(&store), ["codex"]);
+        let last = store.set_account_used("codex", false, &servers);
+        assert!(last.unwrap_err().0.contains("Keep at least one"));
+        store
+            .set_account_used("model-server-1", false, &servers)
+            .unwrap();
+        assert!(store.set_account_used("gone", false, &servers).is_err());
+
+        let content = serde_json::to_string(&store).unwrap();
+        let mut store = serde_json::from_str::<Store>(&content).unwrap();
+        assert_eq!(store.accounts_off.len(), 3);
+        store.set_account_used("claude", true, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude"]);
+        assert_eq!(store.account_order(&servers), order);
+    }
+
+    #[test]
+    fn an_order_that_misses_or_invents_an_account_is_refused() {
+        let mut store = store_with(&["claude", "codex"]);
+        let before = store.clone();
+        for order in [
+            ids(&["codex"]),
+            ids(&["codex", "claude", "gone"]),
+            ids(&["codex", "codex"]),
+            ids(&[]),
+        ] {
+            let refused = store.set_account_order(&order, &[]).unwrap_err();
+            assert!(refused.0.contains("changed meanwhile"), "{refused}");
+        }
+        assert_eq!(store, before);
+    }
+
+    #[test]
+    fn the_screens_of_before_move_the_same_one_order() {
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        store
+            .set_account_order(&ids(&["claude", "codex", "claude-2"]), &[])
+            .unwrap();
+        store.move_pool_account("claude-2", true).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "codex", "claude"])
+        );
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["codex", "claude-2", "claude"])
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
     }
 
     #[test]

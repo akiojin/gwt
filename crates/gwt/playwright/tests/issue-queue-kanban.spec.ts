@@ -136,6 +136,10 @@ test.describe("Issues touch navigation", () => {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
         "the page does not scroll sideways").toBe(true);
+      expect(await root.locator(".knowledge-monitor-bar").evaluate(bar => bar.scrollWidth - bar.clientWidth),
+        `the monitor row fits at ${width}px`).toBeLessThanOrEqual(0);
+      expect(await root.locator('[data-role="agent-consumption"]').evaluate(usage => usage.getBoundingClientRect().height / parseFloat(getComputedStyle(usage).fontSize)),
+        `the usage line is not squeezed into a narrow column at ${width}px`).toBeLessThan(4);
       await page.screenshot({ path: info.outputPath(`issues-controls-${width}.png`) });
     }
     const toggle = root.getByRole("switch", { name: "Autonomous mode", exact: true });
