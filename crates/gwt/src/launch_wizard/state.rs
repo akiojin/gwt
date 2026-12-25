@@ -340,6 +340,9 @@ impl LaunchWizardState {
         if refreshed_previous_profiles && self.launch_path != LaunchWizardLaunchPath::QuickStart {
             self.save_current_agent_draft();
             self.restore_agent_draft_or_defaults();
+            if self.manual_setup_initialized && !self.issue_plan_active() {
+                self.start_on_work_model();
+            }
         }
         self.sync_docker_lifecycle_default();
         self.selected = self
@@ -489,6 +492,7 @@ impl LaunchWizardState {
             }
             LaunchWizardAction::SetAgent { agent_id } => {
                 self.set_agent_id(&agent_id);
+                self.start_on_work_model();
             }
             LaunchWizardAction::SetModel { model } => {
                 self.set_model(&model);
@@ -892,6 +896,7 @@ impl LaunchWizardState {
                 if !self.manual_setup_initialized {
                     self.apply_latest_start_settings();
                     self.manual_setup_initialized = true;
+                    self.start_on_work_model();
                 }
                 self.launch_path = LaunchWizardLaunchPath::ManualSetup;
                 self.start_method_selected = true;
@@ -925,6 +930,7 @@ impl LaunchWizardState {
                     return;
                 }
                 self.apply_latest_start_settings();
+                self.start_on_work_model();
                 self.launch_path = LaunchWizardLaunchPath::ManualSetup;
                 self.start_method_selected = true;
                 // Issue #4543 AC-3: this launch's permission preference came
@@ -1058,6 +1064,17 @@ impl LaunchWizardState {
         self.skip_permissions = entry.skip_permissions;
         self.codex_fast_mode = self.restored_fast_mode(&entry.agent_id, entry.codex_fast_mode);
         self.codex_speed = entry.codex_speed;
+        // Saved before the user could turn paid speed off (Issue #9052).
+        if self.fast_mode_enabled_for_current_agent() {
+            let allowed =
+                crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+            self.codex_fast_mode = crate::execution_environments::paid_speed(
+                &self.agent_id,
+                Some(&self.model),
+                allowed,
+            )
+            .is_none();
+        }
         match mode {
             QuickStartLaunchMode::Resume => {
                 if let Some(window_id) = entry.live_window_id {
@@ -1075,6 +1092,7 @@ impl LaunchWizardState {
             QuickStartLaunchMode::StartNew => {
                 self.mode = "normal".to_string();
                 self.resume_session_id = None;
+                self.start_on_work_model();
                 true
             }
         }
@@ -1322,6 +1340,44 @@ impl LaunchWizardState {
                 self.error = Some("Agent option is unavailable".to_string());
             }
         }
+    }
+
+    /// Whether gwt chooses the model and reasoning of the new session this
+    /// form starts. Nobody picks one (Issue #9052); a tool whose models gwt
+    /// does not know keeps the fields for its own settings, and so does
+    /// editing a saved profile.
+    pub(super) fn work_model_is_chosen(&self) -> bool {
+        !self.preserve_profile_launch_preferences
+            && self.launch_target_is_agent()
+            && super::model_ranks::has_levels(self.effective_agent_id())
+    }
+
+    /// Start on the model and reasoning of work nobody decided a level for.
+    /// What an earlier session saved stays saved and is not read. A session
+    /// that goes on keeps the model it had.
+    fn start_on_work_model(&mut self) {
+        if !self.work_model_is_chosen() || self.mode != "normal" {
+            return;
+        }
+        let tool = self.effective_agent_id().to_string();
+        let level = super::model_ranks::first_level_offered(
+            std::slice::from_ref(&tool),
+            crate::issue_monitor::first_level(None),
+        );
+        let model = match super::model_ranks::model_for(&tool, level) {
+            super::model_ranks::RankedModel::Model(model) => Some(model),
+            _ => None,
+        };
+        self.apply_saved_model(model.as_deref());
+        self.model_fallback_notice = None;
+        self.apply_restored_reasoning(super::options::reasoning_step(
+            &tool,
+            Some(&self.model),
+            crate::issue_monitor::first_reasoning(None),
+        ));
+        self.sync_reasoning_state();
+        self.codex_fast_mode &=
+            crate::execution_environments::paid_speed(&tool, Some(&self.model), true).is_none();
     }
 
     pub(super) fn set_model(&mut self, model: &str) {
@@ -2451,7 +2507,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: Some("grok-4.20-beta".to_string()),
                 reasoning: Some("provider-experimental".to_string()),
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2464,7 +2520,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "grok-4.20-beta");
@@ -2514,7 +2570,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: None,
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2530,7 +2586,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "");
@@ -2581,6 +2637,47 @@ mod tests {
             agent_id: "codex".into(),
         });
         assert_eq!(state.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
+    }
+
+    #[test]
+    fn a_new_launch_starts_on_the_model_of_the_work_and_offers_no_choice() {
+        let mut state = LaunchWizardState::open_with_previous_profile(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+            Some(LaunchWizardPreviousProfile {
+                agent_id: "claude".to_string(),
+                model: Some("haiku".to_string()),
+                reasoning: Some("high".to_string()),
+                session_mode: gwt_agent::SessionMode::Normal,
+                skip_permissions: true,
+                fast_mode: true,
+                codex_speed: Default::default(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                docker_service: None,
+                docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+                windows_shell: None,
+                hermes: Default::default(),
+            }),
+        );
+        state.apply(LaunchWizardAction::UseStartMethod {
+            method: LaunchWizardStartMethodKind::ConfigureAndStart,
+        });
+
+        let view = state.view();
+        assert!(view.model_is_chosen);
+        assert_eq!(view.selected_model, "opus");
+        assert_eq!(view.selected_reasoning, "medium");
+        assert!(!view.show_reasoning && !view.show_fast_mode);
+        assert_eq!(view.model_fallback_notice, None);
+        let config = state.build_launch_config().expect("launch config");
+        assert_eq!(config.model.as_deref(), Some("opus"));
+        assert!(!config.fast_mode, "Fast mode costs usage credits");
+        assert!(config.skip_permissions, "other saved settings stay");
+
+        // Editing a saved profile is not a launch and keeps what it holds.
+        state.use_profile_launch_preferences();
+        assert!(!state.view().model_is_chosen);
     }
 
     #[test]
@@ -2845,7 +2942,7 @@ mod tests {
                 tool_label: "Codex".to_string(),
                 model: Some("gpt-6-luna".to_string()),
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2862,7 +2959,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "gpt-6-luna");
@@ -2882,7 +2979,7 @@ mod tests {
     // is normalized before launch, so an unsupported saved stop clamps to the
     // target model's highest stop instead of reaching the launch request.
     #[test]
-    fn quick_start_with_unsupported_codex_reasoning_clamps_before_launch() {
+    fn quick_start_of_a_new_session_starts_on_the_model_of_the_work() {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/gui"), "feature/gui"),
             sample_agent_options(),
@@ -2909,12 +3006,12 @@ mod tests {
             mode: QuickStartLaunchMode::StartNew,
         });
 
-        assert_eq!(state.model, "gpt-6-luna");
-        assert_eq!(state.reasoning, "max");
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.reasoning_level.as_deref(), Some("max"));
+                    // New work starts at its own reasoning (Issue #9052).
+                    assert_eq!(config.model.as_deref(), Some("gpt-6.1-sol"));
+                    assert_eq!(config.reasoning_level.as_deref(), Some("medium"));
                 }
                 other => panic!("expected agent launch request, got {other:?}"),
             },
@@ -3016,7 +3113,8 @@ mod tests {
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.reasoning_level.as_deref(), Some("max"));
+                    // New work starts at its own reasoning (Issue #9052).
+                    assert_eq!(config.reasoning_level.as_deref(), Some("medium"));
                 }
                 other => panic!("expected agent launch request, got {other:?}"),
             },
@@ -4128,6 +4226,8 @@ mod tests {
             Vec::new(),
             None,
         );
+        // Only a saved profile still offers Fast mode (Issue #9052).
+        state.use_profile_launch_preferences();
         state.mark_runtime_context_unresolved();
 
         state.apply(LaunchWizardAction::UseStartMethod {
@@ -4380,6 +4480,7 @@ mod tests {
                 None,
             );
             entry.model = saved.map(str::to_string);
+            entry.resume_session_id = Some("saved".to_string());
             let mut state = LaunchWizardState::open_with(
                 context(branch("feature/gui"), "feature/gui"),
                 sample_agent_options(),
@@ -4387,7 +4488,7 @@ mod tests {
             );
             state.set_agent_id("claude");
             state.set_model("opus");
-            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::StartNew, false));
+            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::Resume, false));
 
             let config = state.build_launch_config().expect("Claude launch config");
             assert!(
