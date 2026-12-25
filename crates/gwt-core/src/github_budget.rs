@@ -506,8 +506,9 @@ impl BudgetLedger {
     /// Issue #3928 AC-1: an unmeasured refusal — the secondary limit, where
     /// GitHub reports the hourly budget as untouched — gets a window from the
     /// exponential schedule ([`backoff_secs`]) keyed by how many refusals in a
-    /// row this one is. A measured primary exhaustion keeps GitHub's own reset.
-    /// Either way an active window is never shortened.
+    /// row this one is, or the later reset the refusal itself named. A measured
+    /// primary exhaustion keeps GitHub's own reset. Either way an active window
+    /// is never shortened.
     pub fn record_block(&self, block: &RateLimitBlock, now: UtcTimestamp) -> RateLimitBlock {
         let mut blocks = self.read_blocks();
         let previous = blocks.get(&block.resource).cloned();
@@ -523,7 +524,9 @@ impl BudgetLedger {
         let mut reset_at = if measured_primary {
             block.reset_at
         } else {
-            now + Duration::seconds(backoff_secs(consecutive_refusals))
+            block
+                .reset_at
+                .max(now + Duration::seconds(backoff_secs(consecutive_refusals)))
         };
         if let Some(observed) = &previous {
             reset_at = reset_at.max(observed.reset_at);

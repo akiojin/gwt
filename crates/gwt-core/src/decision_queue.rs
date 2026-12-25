@@ -710,6 +710,125 @@ pub fn register_operation_confirmation(
     })
 }
 
+/// A question gwt writes itself before it starts work the user has not agreed
+/// to yet. The scope says what the answer covers, so an agent cannot raise one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartQuestion<'a> {
+    pub scope: &'a OperationScope,
+    pub issue: Option<u64>,
+    pub target: &'a str,
+    pub question: &'a str,
+    pub materials: &'a str,
+    /// The first one agrees; every other answer leaves the work unstarted.
+    pub options: &'a [&'a str],
+    pub reason: &'a str,
+}
+
+/// Ask a [`StartQuestion`]. The open card of the same scope is reused; one of
+/// the same target about something else is replaced, because the user must
+/// agree to what is asked now.
+pub fn register_start_question(
+    repo_path: &Path,
+    asked: &StartQuestion<'_>,
+) -> Result<DecisionItem> {
+    let materials = asked.materials.trim();
+    // Refused, not trimmed: the user must see every part of what they allow.
+    if materials.is_empty() || materials.len() > MAX_TEXT_BYTES || asked.options.len() < 2 {
+        return invalid("a start question requires 1 byte to 16 KiB of materials and two options");
+    }
+    update(repo_path, |queue| {
+        if let Some(open) = queue.items.iter().find(|item| {
+            item.status == DecisionStatus::Open && item.confirms.as_ref() == Some(asked.scope)
+        }) {
+            return Ok((open.clone(), false));
+        }
+        let mut item = new_item(
+            DecisionKind::PmDecision,
+            asked.target.to_string(),
+            asked.question.to_string(),
+            materials.to_string(),
+        );
+        item.issue = asked.issue;
+        item.options = asked
+            .options
+            .iter()
+            .map(|option| (*option).to_owned())
+            .collect();
+        item.reason = Some(asked.reason.to_string());
+        item.waiters.push(Waiter::Pm);
+        item.confirms = Some(asked.scope.clone());
+        let key = target_key(asked.target);
+        for replaced in queue.items.iter_mut().filter(|old| {
+            old.status == DecisionStatus::Open
+                && old
+                    .confirms
+                    .as_ref()
+                    .is_some_and(|scope| scope.operation == asked.scope.operation)
+                && target_key(&old.target) == key
+        }) {
+            replaced.withdraw(
+                GonePremise::Replaced,
+                item.id.clone(),
+                "What is asked changed before it was answered.".to_string(),
+            );
+        }
+        queue.items.push(item.clone());
+        Ok((item, true))
+    })
+}
+
+/// How the newest question of one scope stands with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartAnswer {
+    Waiting,
+    Agreed {
+        answered_at: UtcTimestamp,
+    },
+    /// The user's own words: another option, or what they typed.
+    Other {
+        text: String,
+    },
+}
+
+/// The user's own answers to the questions of `operation`, newest per scope.
+/// An answer by the PM or a CLI call, or on a bundled card, is not one.
+pub fn start_answers(
+    repo_path: &Path,
+    operation: &str,
+) -> Result<Vec<(OperationScope, StartAnswer)>> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    let mut answers: Vec<(OperationScope, StartAnswer)> = Vec::new();
+    for item in queue.items.iter().rev() {
+        let Some(scope) = item
+            .confirms
+            .as_ref()
+            .filter(|scope| scope.operation == operation)
+        else {
+            continue;
+        };
+        if answers.iter().any(|(seen, _)| seen == scope) {
+            continue;
+        }
+        let answer = match (item.status, &item.answer) {
+            (DecisionStatus::Open, _) => StartAnswer::Waiting,
+            (DecisionStatus::Answered, Some(answer)) if answer.by == AnsweredBy::User => {
+                if item.options.first() == Some(&answer.text) {
+                    StartAnswer::Agreed {
+                        answered_at: answer.answered_at,
+                    }
+                } else {
+                    StartAnswer::Other {
+                        text: answer.text.clone(),
+                    }
+                }
+            }
+            _ => continue,
+        };
+        answers.push((scope.clone(), answer));
+    }
+    Ok(answers)
+}
+
 fn keep_tail(mut text: String) -> String {
     while text.len() > MAX_TEXT_BYTES {
         match text.find('\n') {
@@ -1582,6 +1701,60 @@ mod tests {
         );
         // The PM closed its own report; it needs no message about that.
         assert!(pending_deliveries(&repo).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_start_question_is_answered_only_by_the_user_and_replaced_when_it_changes() {
+        let (_home, _guard, repo) = scoped();
+        let ask = |digest: &str| {
+            let scope = OperationScope {
+                operation: "start".into(),
+                params_sha256: digest.into(),
+            };
+            register_start_question(
+                &repo,
+                &StartQuestion {
+                    scope: &scope,
+                    issue: Some(7),
+                    target: "First order",
+                    question: "Start in this order?",
+                    materials: "#7 first",
+                    options: &["Start", "Change it"],
+                    reason: "Nothing starts until you answer.",
+                },
+            )
+            .unwrap()
+        };
+        let first = ask("a");
+        assert_eq!(ask("a").id, first.id);
+        let changed = ask("b");
+        let old = list(&repo, None, true)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == first.id)
+            .unwrap();
+        assert_eq!(old.status, DecisionStatus::Withdrawn);
+        assert_eq!(snapshot(&repo).unwrap().waiting_count, 1);
+        assert_eq!(
+            start_answers(&repo, "start").unwrap()[0].1,
+            StartAnswer::Waiting
+        );
+        assert!(start_answers(&repo, "other").unwrap().is_empty());
+
+        answer(&repo, &changed.id, "Start", AnsweredBy::Cli).unwrap();
+        assert!(start_answers(&repo, "start").unwrap().is_empty());
+        answer(&repo, &ask("b").id, "Later", AnsweredBy::User).unwrap();
+        assert_eq!(
+            start_answers(&repo, "start").unwrap()[0].1,
+            StartAnswer::Other {
+                text: "Later".into()
+            }
+        );
+        answer(&repo, &ask("b").id, "Start", AnsweredBy::User).unwrap();
+        assert!(matches!(
+            start_answers(&repo, "start").unwrap()[0].1,
+            StartAnswer::Agreed { .. }
+        ));
     }
 
     #[test]

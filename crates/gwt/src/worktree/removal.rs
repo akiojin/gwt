@@ -261,7 +261,8 @@ fn classify(
         || (parts[0] == ".gwt"
             && parts
                 .get(1)
-                .is_some_and(|dir| *dir == "index" || dir.starts_with("index.crashed-")));
+                .is_some_and(|dir| *dir == "index" || dir.starts_with("index.crashed-")))
+        || (ignored && gwt_skills::git_hooks::is_generated_git_hook_file(root, &full));
     if regenerated || managed {
         return Ok(());
     }
@@ -323,18 +324,37 @@ fn summarize(names: &[String]) -> String {
     }
 }
 
+/// A worktree that passed every condition.
+struct Judged {
+    /// The commit that was found in the base.
+    tip: String,
+    /// The local records a removal copies out first.
+    records: BTreeSet<PathBuf>,
+}
+
 /// Why `target` stays, or the local records its removal would copy. Reads
 /// only: a caller that removes goes through [`remove`].
 pub(crate) fn check(
     target: &Target<'_>,
     still_completed: &dyn Fn() -> Result<(), String>,
 ) -> Result<BTreeSet<PathBuf>, String> {
+    judge(target, still_completed).map(|judged| judged.records)
+}
+
+fn judge(
+    target: &Target<'_>,
+    still_completed: &dyn Fn() -> Result<(), String>,
+) -> Result<Judged, String> {
     still_completed()?;
     if let Some(reason) = worktree_gc::live_use(target.root)? {
         return Err(reason);
     }
-    match worktree_gc::head_is_merged_into(target.git_root, target.root, target.base) {
-        Ok(true) => judge_content(target),
+    let tip = worktree_gc::git_stdout(target.root, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|error| format!("merge state unknown: {error}"))?
+        .trim()
+        .to_string();
+    match worktree_gc::commit_is_merged_into(target.git_root, &tip, target.base) {
+        Ok(true) => judge_content(target).map(|records| Judged { tip, records }),
         Ok(false) => Err(format!("not merged into origin/{}", target.base)),
         Err(error) => Err(format!("merge state unknown: {error}")),
     }
@@ -372,11 +392,21 @@ fn remove_locked(target: &Target<'_>, still_completed: &dyn Fn() -> Result<(), S
     } else {
         None
     };
-    let records = match check(target, still_completed) {
-        Ok(records) => records,
+    // Held until the worktree is gone. A launch that waits for it then sees
+    // that, and creates its worktree anew.
+    let _launches_excluded =
+        match crate::launch_runtime::exclude_launches_from_worktree(target.root) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => return Outcome::Kept("an agent is being started in it".to_string()),
+            Err(error) => return Outcome::Kept(format!("launch state unknown: {error}")),
+        };
+    let Judged { tip, records } = match judge(target, still_completed) {
+        Ok(judged) => judged,
         Err(reason) => return Outcome::Kept(reason),
     };
-    let archive = match archive_records(target, &records) {
+    #[cfg(test)]
+    after_judging::run();
+    let archive = match archive_records(target, &tip, &records) {
         Ok(archive) => archive,
         Err(error) => return Outcome::Kept(format!("local records not copied: {error}")),
     };
@@ -398,6 +428,7 @@ fn remove_locked(target: &Target<'_>, still_completed: &dyn Fn() -> Result<(), S
             manager
                 .cleanup_branch_at_path_with_force_filesystem_delete(
                     target.branch,
+                    Some(&tip),
                     target.listed_path,
                     target.force_filesystem_delete,
                 )
@@ -429,6 +460,7 @@ fn discard_archive(archive: Option<&Path>) {
 /// Copy `records` under the project data directory and read every copy back.
 fn archive_records(
     target: &Target<'_>,
+    tip: &str,
     records: &BTreeSet<PathBuf>,
 ) -> std::io::Result<Option<PathBuf>> {
     if records.is_empty() {
@@ -444,8 +476,6 @@ fn archive_records(
     if bytes > ARCHIVE_MAX_BYTES {
         return Err(std::io::Error::other(format!("{bytes} bytes")));
     }
-    let head = worktree_gc::git_stdout(target.root, &["rev-parse", "HEAD"])
-        .map_err(std::io::Error::other)?;
     let parent =
         gwt_core::paths::gwt_project_dir_for_repo_path(target.project_root).join(ARCHIVE_DIR_NAME);
     std::fs::create_dir_all(&parent)?;
@@ -470,7 +500,7 @@ fn archive_records(
     let manifest = ArchiveManifest {
         worktree: target.root,
         branch: target.branch,
-        head: head.trim(),
+        head: tip,
         files: records,
     };
     std::fs::write(
@@ -478,4 +508,26 @@ fn archive_records(
         serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?,
     )?;
     Ok(Some(archive.keep()))
+}
+
+/// Causal test boundary: what another program does in the worktree after it
+/// was judged and before it goes.
+#[cfg(test)]
+pub(crate) mod after_judging {
+    use std::cell::RefCell;
+
+    type Action = Box<dyn FnOnce()>;
+    thread_local! {
+        static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn once(action: impl FnOnce() + 'static) {
+        ACTION.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
+    }
+
+    pub(super) fn run() {
+        if let Some(action) = ACTION.with(|slot| slot.borrow_mut().take()) {
+            action();
+        }
+    }
 }

@@ -38,15 +38,16 @@ import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
-import { AppFooter, AppFooterPm, AppHeader, AppHeaderNav } from "../surfaces/AppChrome.jsx";
+import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
-import { HomeConversation } from "../surfaces/HomeConversation.jsx";
+import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -78,16 +79,20 @@ const islands = Object.freeze({
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
+  "app-side": AppSide,
+  "app-tabs": AppTabs,
+  "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
   "project-execution-environments": ProjectExecutionEnvironments,
   "pm-execution-environments": PmExecutionEnvironments,
-  "home-conversation": HomeConversation,
+  "home-conversation": HomePlaces,
   "project-themes": ProjectThemes,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
   "project-autonomy": ProjectAutonomy,
+  "phone-connection": PhoneConnection,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

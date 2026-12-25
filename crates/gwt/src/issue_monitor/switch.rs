@@ -1,5 +1,10 @@
 //! Durable, fail-closed safe-switch intentions; execution belongs to the Host.
 use super::*;
+use gwt_core::timestamp::UtcTimestamp;
+
+/// Verifying, committing and pushing takes the source minutes; a turn that
+/// ended without the acknowledgement by then has none to give.
+const CHECKPOINT_ANSWER_LIMIT: time::Duration = time::Duration::minutes(15);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +128,9 @@ pub struct AgentSwitchIntent {
     pub runtime_exit_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_input_revision: Option<u64>,
+    /// When the source was asked to save; a switch waits for its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_requested_at: Option<UtcTimestamp>,
 }
 
 /// User-facing state intentionally omits the execution proof and filesystem identity.
@@ -157,6 +165,16 @@ pub struct AgentSwitchSnapshot {
 }
 
 impl AgentSwitchIntent {
+    /// The source was asked to save long enough ago. The caller also has to see
+    /// it idle: a turn still at work may yet answer.
+    pub fn checkpoint_is_overdue(&self, now: UtcTimestamp) -> bool {
+        self.stage == AgentSwitchStage::Checkpointing
+            && self
+                .checkpoint_requested_at
+                .or_else(|| self.created_at.parse().ok())
+                .is_some_and(|asked| now - asked >= CHECKPOINT_ANSWER_LIMIT)
+    }
+
     pub(crate) fn accepts_runtime_exit_receipt(&self) -> bool {
         self.stage == AgentSwitchStage::StoppingCurrent
             || (self.stage == AgentSwitchStage::Unknown
@@ -445,9 +463,16 @@ fn mutate_project_agent_switch_inner(
                     "Save-and-return cancellation requires the registered project PM",
                 ));
             }
-            prefs
-                .cancel_agent_switch(operation)
-                .map_err(io::Error::other)?;
+            let interrupted = prefs
+                .agent_switch_intents
+                .get(operation)
+                .is_some_and(|intent| intent.stage == AgentSwitchStage::Unknown);
+            if interrupted {
+                prefs.cancel_interrupted_agent_switch(operation, &host, switch_runtime_ended)
+            } else {
+                prefs.cancel_agent_switch(operation)
+            }
+            .map_err(io::Error::other)?;
         }
         Ok(())
     })
@@ -457,6 +482,16 @@ fn mutate_project_agent_switch_inner(
         return Err("Switch operation changed during readback; read its status before retrying (the request may already be saved)".into());
     }
     Ok(readback.agent_switch_snapshot(&project))
+}
+
+/// Whether the gwt that ran the switch and the Session it was stopping are both
+/// provably gone. A process that took the same number later does not count.
+fn switch_runtime_ended(stop: &IssueMonitorRuntimeStopRequest) -> bool {
+    let host_ended = crate::process::host_process_liveness(stop.host_pid) == Some(false)
+        || crate::process::host_process_start_time(stop.host_pid)
+            .is_some_and(|started| started != stop.host_started_at);
+    host_ended
+        && !crate::process::exact_pty_process_tree_is_alive(stop.child_pid, stop.child_started_at)
 }
 
 fn stop_matches_source(source: &AgentSwitchSource, stop: &IssueMonitorRuntimeStopRequest) -> bool {
@@ -670,6 +705,7 @@ impl IssueMonitorPrefs {
             source_agent_id: None,
             runtime_exit_confirmed: false,
             source_input_revision: None,
+            checkpoint_requested_at: None,
         };
         match intent.request.disposition {
             AgentSwitchDisposition::SwitchToTarget => {
@@ -982,6 +1018,48 @@ impl IssueMonitorPrefs {
         Ok(intent.clone())
     }
 
+    /// A switch whose gwt ended half way pins its member and both Issues until
+    /// somebody resumes the saved work, which a closed source Issue or a missing
+    /// checkpoint makes impossible. Once nothing of it can still be running, an
+    /// explicit cancel releases the pin; no stop or launch is replayed.
+    fn cancel_interrupted_agent_switch(
+        &mut self,
+        operation: &str,
+        host: &str,
+        runtime_ended: impl FnOnce(&IssueMonitorRuntimeStopRequest) -> bool,
+    ) -> Result<AgentSwitchIntent, String> {
+        let intent = self
+            .agent_switch_intents
+            .get(operation)
+            .ok_or("Unknown switch operation")?;
+        if intent.stage != AgentSwitchStage::Unknown {
+            return Err("Switch was not interrupted".into());
+        }
+        if intent.source.assignment.host_id != host {
+            return Err("Only the machine that ran this switch can tell that it has ended".into());
+        }
+        if intent.request.target_issue_number.is_some_and(|target| {
+            self.scheduled_issue_has_pending_claim(target)
+                || self.scheduled_issue_in_flight(target)
+                || self
+                    .launch_bindings
+                    .values()
+                    .any(|number| *number == target)
+        }) {
+            return Err("The switch's target Issue is still being launched".into());
+        }
+        if !intent.runtime_stop.as_ref().is_some_and(runtime_ended) {
+            return Err("The switch or its source Session may still be running".into());
+        }
+        let intent = self
+            .agent_switch_intents
+            .get_mut(operation)
+            .expect("switch was checked");
+        intent.stage = AgentSwitchStage::Cancelled;
+        intent.reason = Some("Cancelled after the switch was interrupted and had ended".into());
+        Ok(intent.clone())
+    }
+
     pub fn transition_agent_switch(
         &mut self,
         operation: &str,
@@ -1056,6 +1134,9 @@ impl IssueMonitorPrefs {
             .agent_switch_intents
             .get_mut(operation)
             .expect("operation was checked");
+        if next == Checkpointing && intent.stage != Checkpointing {
+            intent.checkpoint_requested_at = Some(UtcTimestamp::now());
+        }
         intent.stage = next;
         intent.reason = reason;
         Ok(intent.clone())
@@ -1667,6 +1748,49 @@ mod tests {
         assert!(!changed.agent_switch_target_available(&intent, "host"));
     }
 
+    /// Nothing else releases a member whose switch was interrupted when the
+    /// source Issue has closed since, or nothing was saved.
+    #[test]
+    fn an_interrupted_switch_is_cancelled_only_once_it_has_provably_ended() {
+        let (mut prefs, request, mut intent) = fixture();
+        let operation = request.operation_id.clone();
+        intent.stage = AgentSwitchStage::Unknown;
+        intent.runtime_stop = Some(stop_fixture());
+        prefs.agent_switch_intents.insert(operation.clone(), intent);
+        assert!(prefs
+            .agent_switch_admission_exclusion_except(Some(41), "member", false, "host", None)
+            .is_some());
+        for (host, ended) in [("remote", true), ("host", false)] {
+            assert!(prefs
+                .cancel_interrupted_agent_switch(&operation, host, |_| ended)
+                .is_err());
+        }
+        let mut launching = prefs.clone();
+        launching.launch_bindings.insert("window".into(), 42);
+        assert!(launching
+            .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+            .is_err());
+        let mut unproven = prefs.clone();
+        unproven
+            .agent_switch_intents
+            .get_mut(&operation)
+            .unwrap()
+            .runtime_stop = None;
+        assert!(unproven
+            .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+            .is_err());
+        assert_eq!(
+            prefs
+                .cancel_interrupted_agent_switch(&operation, "host", |_| true)
+                .unwrap()
+                .stage,
+            AgentSwitchStage::Cancelled
+        );
+        assert!(prefs
+            .agent_switch_admission_exclusion_except(Some(41), "member", false, "host", None)
+            .is_none());
+    }
+
     #[test]
     fn agent_switch_cancels_before_stop_and_never_replays_after_restart() {
         let (mut prefs, request, mut intent) = fixture();
@@ -1805,6 +1929,38 @@ mod tests {
                 .can_resume_saved,
             "saved work recovery stays available while a target is waiting"
         );
+    }
+
+    #[test]
+    fn agent_switch_waits_a_bounded_time_for_the_source_to_save() {
+        let (mut prefs, _, mut intent) = fixture();
+        let operation = intent.request.operation_id.clone();
+        intent.runtime_stop = Some(stop_fixture());
+        let requested_only = intent.clone();
+        prefs.agent_switch_intents.insert(operation.clone(), intent);
+        let asked = prefs
+            .transition_agent_switch(&operation, AgentSwitchStage::Checkpointing, None)
+            .unwrap();
+        let since = asked.checkpoint_requested_at.unwrap();
+        let after = |minutes| since + time::Duration::minutes(minutes);
+        assert!(!asked.checkpoint_is_overdue(after(14)));
+        assert!(asked.checkpoint_is_overdue(after(15)));
+        assert!(!requested_only.checkpoint_is_overdue(after(60)));
+
+        // Saying again why it waits does not start the wait over.
+        let explained = prefs
+            .transition_agent_switch(
+                &operation,
+                AgentSwitchStage::Checkpointing,
+                Some("Waiting".into()),
+            )
+            .unwrap();
+        assert_eq!(explained.checkpoint_requested_at, Some(since));
+        // A switch saved by an earlier version has only its start.
+        let mut saved = explained;
+        saved.checkpoint_requested_at = None;
+        saved.created_at = since.to_rfc3339();
+        assert!(saved.checkpoint_is_overdue(after(15)));
     }
 
     #[test]

@@ -3019,7 +3019,11 @@ fn docker_devcontainer_defaults(
         return None;
     }
 
-    let config = gwt_docker::DevContainerConfig::load(&path).ok()?;
+    let config = gwt_docker::DevContainerConfig::load(&path)
+        .inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "devcontainer.json is ignored");
+        })
+        .ok()?;
     let compose_file = config
         .docker_compose_file
         .as_ref()

@@ -618,10 +618,15 @@ fn format_board_help() -> String {
         "Operations:",
         "  board.show                              Print the Board snapshot",
         "  board.post                              Append a Board entry",
+        "  board.sync                              Exchange posts with GitHub Discussions now",
         "",
         "Key params:",
         "  kind, body, title, topics, owners, targets, mentions, parent, broadcast",
         "  resolves                                 Blocked entry id(s) this post closes",
+        "  discussion                               How a question or disagreement moves on, e.g.",
+        "    {\"type\":\"close_question\",\"question_id\":\"...\",\"ending\":\"resolved\",\"evidence\":[\"...\"]}",
+        "  discussion:true, owner                   board.show: open questions and disagreements",
+        "  retry:true                               board.sync: also resend posts given up on",
         "  workspace, all, limit                    board.show filters; latest 20 by default",
         "  all:true removes the default cap; explicit limit always wins (0 is empty).",
         "  Provider retention still applies. Unknown board.show params are rejected.",
@@ -1274,15 +1279,7 @@ fn load_remote_pairs(repo_path: &std::path::Path) -> Vec<(String, String)> {
 }
 
 fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
-    if let Some(rest) = url.strip_prefix("git@github.com:") {
-        return parse_owner_repo(rest.trim_end_matches(".git"));
-    }
-    for prefix in ["https://github.com/", "http://github.com/"] {
-        if let Some(rest) = url.strip_prefix(prefix) {
-            return parse_owner_repo(rest.trim_end_matches(".git").trim_end_matches('/'));
-        }
-    }
-    None
+    gwt::issue_monitor_worker::parse_github_remote_url(url)
 }
 
 fn parse_owner_repo(value: &str) -> Option<(String, String)> {
@@ -1298,6 +1295,26 @@ fn parse_owner_repo(value: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_remotes_are_read_in_every_https_and_ssh_form() {
+        for url in [
+            "https://github.com/owner/repo.git",
+            "http://github.com/owner/repo/",
+            "git@github.com:owner/repo.git",
+            "ssh://git@github.com/owner/repo.git",
+        ] {
+            assert_eq!(
+                parse_github_remote_url(url),
+                Some(("owner".to_string(), "repo".to_string())),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            parse_github_remote_url("ssh://git@example.com/owner/repo.git"),
+            None
+        );
+    }
 
     #[test]
     fn search_json_uses_local_env_without_eager_repository_cache_resolution() {
@@ -1719,6 +1736,7 @@ mod tests {
         let help = format_board_help();
         for expected in [
             "resolves",
+            "discussion",
             "事象",
             "原因",
             "依頼",

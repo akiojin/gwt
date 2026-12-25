@@ -147,5 +147,5 @@ export function createProjectThemes({
       if (!pending) reload();
     }
   }
-  return { element: container, reload, loadHierarchy, parentTheme, updateConnection, dispose };
+  return { element: container, openTheme: actions.openTheme, reload, loadHierarchy, parentTheme, updateConnection, dispose };
 }

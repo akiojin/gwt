@@ -2087,7 +2087,7 @@ impl AppRuntime {
             return launch_agent_open_error(
                 client_id,
                 format!(
-                    "{} is not a Work surface. Open Works to use this action.",
+                    "{} is not a Work surface. Open Monitor to use this action.",
                     window.preset.title()
                 ),
             );
@@ -2948,7 +2948,7 @@ impl AppRuntime {
                 "resume_branch_latest_agent rejected: wrong preset"
             );
             return branch_error(format!(
-                "{} is not a Work surface. Open Works to use this action.",
+                "{} is not a Work surface. Open Monitor to use this action.",
                 window.preset.title()
             ));
         }
@@ -8180,6 +8180,7 @@ impl AppRuntime {
             config.as_mut(),
             false,
         )
+        .map(drop)
     }
 
     pub(super) fn save_issue_monitor_profile_from_launch_request(
@@ -8428,7 +8429,7 @@ fn issue_plan_assignee_candidates(
             } else {
                 match profile.as_ref() {
                     None => Some(
-                        "Not one of this project's launch candidates. Add it under Configure Issues."
+                        "This project has no available execution environment for this agent. Add one in Settings → Issues."
                             .to_string(),
                     ),
                     Some(profile) if !is_installed(&profile.agent_id) => Some(format!(
@@ -9204,7 +9205,7 @@ mod codex_config_candidate_tests {
     }
 
     fn select(pool: &[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection {
-        gwt::select_launch_profile(pool, &Default::default(), &[], None, "2026-10-23T00:00:00Z")
+        gwt::select_launch_profile(pool, &Default::default(), None, "2026-10-23T00:00:00Z")
     }
 
     #[test]
@@ -9255,7 +9256,7 @@ mod codex_config_candidate_tests {
 #[cfg(test)]
 mod execution_environment_choice_tests {
     use super::*;
-    use gwt::execution_environments::{self as environments, RuntimeOptions};
+    use gwt::execution_environments as environments;
     use gwt::issue_monitor::ProviderAuthState;
 
     struct Project {
@@ -9583,11 +9584,8 @@ mod execution_environment_choice_tests {
         assert!(!first.fast_mode);
 
         environments::mutate(|store| {
-            let runtime = RuntimeOptions {
-                model: Some("sonnet".into()),
-                ..RuntimeOptions::default()
-            };
-            store.update_environment("claude", None, Some(runtime))?;
+            let claude = store.environments.iter_mut().find(|e| e.id == "claude");
+            claude.unwrap().runtime.model = Some("sonnet".into());
             Ok(())
         })
         .unwrap();
@@ -9724,7 +9722,6 @@ fn issue_monitor_owner_launch_profile_choice(
                 gwt::select_launch_profile(
                     pool,
                     &prefs.launch_admission_provider_quota_holds(),
-                    &[],
                     None,
                     &now,
                 )
@@ -9866,11 +9863,6 @@ fn select_issue_monitor_automatic_profile_excluding(
     now: &str,
 ) -> Option<gwt::issue_monitor::IssueMonitorTierSelection> {
     let holds = prefs.launch_admission_provider_quota_holds();
-    let work_tags = vec![if is_spec {
-        "kind:spec".to_string()
-    } else {
-        "kind:issue".to_string()
-    }];
     prefs.select_auto_launch_profile_with_tool_filter(
         issue_number,
         is_spec,
@@ -9878,7 +9870,7 @@ fn select_issue_monitor_automatic_profile_excluding(
         usable,
         |pool| {
             select_issue_monitor_profiles_excluding(pool, &exclusion, |pool| {
-                gwt::select_launch_profile(pool, &holds, &work_tags, None, now)
+                gwt::select_launch_profile(pool, &holds, None, now)
             })
         },
     )
@@ -9898,7 +9890,6 @@ fn issue_monitor_launch_profile_choice(
             let selection = gwt::select_launch_profile(
                 &pool,
                 &prefs.launch_admission_provider_quota_holds(),
-                &[],
                 avoid_provider,
                 &now,
             );

@@ -253,24 +253,31 @@ pub fn run_git_logged_with_stdin(
         .stderr(std::process::Stdio::piped());
     let result = (|| {
         let mut child = command.spawn()?;
-        let written = match child.stdin.take() {
-            Some(mut pipe) => pipe.write_all(stdin),
-            None => Ok(()),
-        };
-        if let Err(error) = written {
-            if error.kind() != std::io::ErrorKind::BrokenPipe {
-                return Err(error);
-            }
+        let pipe = child.stdin.take();
+        // Git answers while it still reads. Writing all of stdin before the
+        // first read of stdout stops both sides once a pipe buffer is full.
+        let (written, output) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || match pipe {
+                Some(mut pipe) => pipe.write_all(stdin),
+                None => Ok(()),
+            });
+            let output = child.wait_with_output();
+            let written = writer
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("git stdin writer panicked")));
+            (written, output)
+        });
+        let output = output?;
+        match written {
             // An early argument rejection can close stdin before our write.
             // Keep its exit status/stderr so callers can handle that refusal.
-            let output = child.wait_with_output()?;
-            return if output.status.success() {
+            Err(error)
+                if error.kind() != std::io::ErrorKind::BrokenPipe || output.status.success() =>
+            {
                 Err(error)
-            } else {
-                Ok(output)
-            };
+            }
+            _ => Ok(output),
         }
-        child.wait_with_output()
     })();
 
     let (exit_code, success, stdout_lines, stderr_lines) = match &result {
@@ -697,6 +704,34 @@ mod tests {
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "isolated Git fixture failed: {output:?}"
+        );
+    }
+
+    /// Git prints while it still reads, so neither side may wait for the other
+    /// to finish.
+    #[test]
+    fn git_stdin_and_output_larger_than_a_pipe_both_pass() {
+        let _lock = crate::test_support::env_lock().lock().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        assert!(run_git_logged(&["init", "-q"], Some(repo.path()))
+            .unwrap()
+            .status
+            .success());
+        let mut input = String::new();
+        for number in 0..20_000 {
+            input.push_str(&format!("{number:040x}\n"));
+        }
+        let output = run_git_logged_with_stdin(
+            &["cat-file", "--batch-check"],
+            Some(repo.path()),
+            input.as_bytes(),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout.split(|byte| *byte == b'\n').count(),
+            20_001,
+            "one answer a line"
         );
     }
 

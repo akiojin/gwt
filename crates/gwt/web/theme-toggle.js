@@ -2,23 +2,32 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 
-export function wireThemeToggle({ doc, themeManager }) {
-  const container = doc.getElementById("theme-toggle-island");
-  if (!container) return;
-
+// What the toggle draws and calls, for a page that mounts it in its own tree.
+export function createThemeToggleModel(themeManager) {
   const readTheme = () => ({
     preference: themeManager.getPreference(),
     effective: themeManager.getEffective(),
   });
   const store = createUiStateStore(readTheme());
-  const island = mountIsland("theme-toggle", container, {
+  const unsubscribe = themeManager.subscribe(() => store.update(readTheme));
+  return {
     store,
     onSelect: value => themeManager.setTheme(value),
-  });
-  const unsubscribe = themeManager.subscribe(() => store.update(readTheme));
+    dispose: () => {
+      unsubscribe();
+      store.dispose();
+    },
+  };
+}
+
+export function wireThemeToggle({ doc, themeManager }) {
+  const container = doc.getElementById("theme-toggle-island");
+  if (!container) return;
+
+  const { store, onSelect, dispose } = createThemeToggleModel(themeManager);
+  const island = mountIsland("theme-toggle", container, { store, onSelect });
   return () => {
-    unsubscribe();
     island.unmount();
-    store.dispose();
+    dispose();
   };
 }

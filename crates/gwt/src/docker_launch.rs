@@ -137,7 +137,7 @@ pub struct DevContainerLaunchDefaults {
 }
 
 impl DockerLaunchPlan {
-    fn compose_files_for_runtime(&self) -> Vec<PathBuf> {
+    pub(crate) fn compose_files_for_runtime(&self) -> Vec<PathBuf> {
         let mut compose_files = self.compose_files.clone();
         for override_file in [&self.user_override_file, &self.managed_override_file] {
             if override_file.exists() && !compose_files.iter().any(|file| file == override_file) {
@@ -744,6 +744,32 @@ fn ensure_docker_launch_command_ready(
     }
 }
 
+/// Make the service ready for a shell window.
+///
+/// A new gwt override reaches a running container only by recreating it, and
+/// opening a shell must not stop the work inside. The override is then left
+/// unwritten: its absence is what makes the next agent launch recreate the
+/// container.
+pub(crate) fn ensure_docker_shell_service_ready(
+    launch: &DockerLaunchPlan,
+    runtime: gwt_docker::ContainerRuntimeKind,
+    intent: gwt_agent::DockerLifecycleIntent,
+    on_stage: &mut dyn FnMut(LaunchStage),
+) -> Result<(), String> {
+    let status = gwt_docker::compose_service_status_with_files(
+        &launch.compose_files_for_runtime(),
+        &launch.service,
+    )
+    .map_err(|err| err.to_string())?;
+    if matches!(
+        normalize_docker_launch_action(intent, status),
+        DockerLaunchServiceAction::Start | DockerLaunchServiceAction::Recreate
+    ) {
+        ensure_docker_gwt_binary_setup_for_runtime(launch, runtime)?;
+    }
+    ensure_docker_launch_service_ready(launch, intent, on_stage)
+}
+
 pub fn ensure_docker_launch_service_ready(
     launch: &DockerLaunchPlan,
     intent: gwt_agent::DockerLifecycleIntent,
@@ -995,7 +1021,11 @@ pub fn docker_devcontainer_defaults(
         return None;
     }
 
-    let config = gwt_docker::DevContainerConfig::load(&path).ok()?;
+    let config = gwt_docker::DevContainerConfig::load(&path)
+        .inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "devcontainer.json is ignored");
+        })
+        .ok()?;
     let mut compose_files = config
         .docker_compose_file
         .as_ref()

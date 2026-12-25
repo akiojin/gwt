@@ -383,6 +383,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
     ("UpdateAgentBackend", ENTER_KEY),
+    (
+        "UpdateBoardDiscussions",
+        "The user turns this on in ~/.gwt/config.toml; gwt's README shows how. In a public repository it makes Board posts public.",
+    ),
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),

@@ -2617,6 +2617,7 @@ mod tests {
                     id: gwt_github::CommentId(1234),
                     body: "Handoff: focused tests passed; finish the PR".into(),
                     updated_at: gwt_github::UpdatedAt(old.to_rfc3339()),
+                    origin: None,
                 }],
             })
             .unwrap();

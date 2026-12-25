@@ -638,6 +638,7 @@ fn publish_update_download(
                         }));
                         events.extend(app.update_staged_events(&manifest.version));
                         app.last_download_manifest = Some(manifest);
+                        app.automatic_update_retry = None;
                         None
                     }
                     Err(error) => Some(("Persist pending", "persist_pending", error)),
@@ -654,6 +655,11 @@ fn publish_update_download(
                     .to_string_lossy()
                     .into_owned(),
             ));
+            if app.update_download_in_flight.as_deref()
+                == Some(app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID)
+            {
+                schedule_automatic_update_retry(app);
+            }
         }
     }
     events.extend(finish_update_download(app, None));
@@ -661,6 +667,27 @@ fn publish_update_download(
         events.extend(start_update_download(app, state, client_id));
     }
     events
+}
+
+fn schedule_automatic_update_retry(app: &mut AppRuntime) {
+    let Some(gwt_core::update::UpdateState::Available { latest, .. }) = &app.pending_update else {
+        return;
+    };
+    let retry = update_front_door::AutomaticDownloadRetry::after_failure(
+        app.automatic_update_retry.as_ref(),
+        latest,
+    );
+    let wait = retry.wait();
+    gwt_core::update::log_update_event(
+        "download_retry_scheduled",
+        &[
+            ("version", retry.version()),
+            ("wait_secs", &wait.as_secs().to_string()),
+        ],
+    );
+    app.automatic_update_retry = Some(retry.clone());
+    app.proxy
+        .send(UserEvent::RetryAutomaticUpdate { retry, wait });
 }
 
 fn update_download_failure(stage: &str, reason: String, log_path: String) -> OutboundEvent {
@@ -2289,6 +2316,9 @@ fn issue_monitor_daemon_user_event(
                 status: Box::new(status),
             })
         }
+        "status_unchanged" => Some(UserEvent::IssueMonitorDaemonUnchanged {
+            project_root: project_root.to_path_buf(),
+        }),
         "inbox" => {
             let items: Vec<gwt::IssueMonitorInboxItem> = serde_json::from_value(payload).ok()?;
             // SPEC-3431 T-093: routed through the runtime (not straight to a
@@ -2431,6 +2461,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::BoardProviderSignOut { .. }
             | FrontendEvent::UpdateBoardProviderConfig { .. }
             | FrontendEvent::UpdateBoardOauthPort { .. }
+            | FrontendEvent::UpdateBoardDiscussions { .. }
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
@@ -2479,6 +2510,11 @@ enum UserEvent {
         tokio::sync::mpsc::Sender<embedded_server::MobileControlReply>,
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
+    MobileResync(gwt::mobile_transport::MobileResync),
+    MobilePanel(
+        gwt::mobile_host::panel::PanelAction,
+        tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
+    ),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
     RemoteOwnerInventoryComplete(Box<app_runtime::RemoteOwnerInventoryComplete>),
@@ -2754,6 +2790,10 @@ enum UserEvent {
         revision: (u64, u64),
         update: gwt::agent_capacity::CapacityUpdate,
     },
+    /// The daemon's periodic observation when its status says nothing new.
+    IssueMonitorDaemonUnchanged {
+        project_root: PathBuf,
+    },
     IssueMonitorDaemonStatus {
         project_root: PathBuf,
         status: Box<gwt::IssueMonitorStatusView>,
@@ -2997,6 +3037,11 @@ enum UserEvent {
     },
     CancelUpdateDownload {
         version: Option<String>,
+    },
+    /// Download again after a failed automatic download, once `wait` is over.
+    RetryAutomaticUpdate {
+        retry: update_front_door::AutomaticDownloadRetry,
+        wait: std::time::Duration,
     },
     UpdateDownloadProgress(OutboundEvent),
     UpdateDownloadFinished(Result<update_front_door::PreparedUpdate, String>),
@@ -3430,6 +3475,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -4163,6 +4209,22 @@ mod tests {
             other => panic!("unexpected Issues status event: {other:?}"),
         }
 
+        let unchanged_event = super::daemon_broadcast_user_event(
+            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::issue_monitor_payload(
+                "status_unchanged",
+                serde_json::json!({}),
+                42,
+            ),
+            project_root,
+            99,
+        );
+        assert!(matches!(
+            unchanged_event,
+            Some(UserEvent::IssueMonitorDaemonUnchanged { project_root: actual })
+                if actual == project_root
+        ));
+
         let launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "launch_request",
             serde_json::json!({
@@ -4403,6 +4465,7 @@ mod tests {
                 targets: Vec::new(),
                 mentions: Vec::new(),
                 target_workspace: None,
+                discussion: None,
                 broadcast: false,
             }
         ));
@@ -5876,6 +5939,7 @@ mod tests {
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,
+            automatic_update_retry: None,
             pending_update_version_resolutions: Default::default(),
             last_download_manifest: None,
             deferred_update_discovery: None,
@@ -6525,6 +6589,86 @@ mod tests {
         let log = fs::read_to_string(gwt_core::update::update_log_path()).unwrap();
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(last["reason"], "settings_unavailable");
+    }
+
+    #[test]
+    fn a_failed_automatic_download_is_tried_again_after_a_wait() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        gwt::update_settings::set(Some(true)).unwrap();
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+            &gwt::IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tab = sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo,
+            ProjectKind::Git,
+            &[WindowPreset::Shell],
+        );
+        let (mut runtime, user_events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let state = gwt_core::update::UpdateState::Available {
+            current: "9.105.0".into(),
+            latest: "9.106.0".into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+            checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        let fail = |runtime: &mut AppRuntime, client_id: &str, cancelled: bool| {
+            assert!(super::admit_update_download(runtime, &state, client_id).0);
+            let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+            runtime.update_download_cancel = Some(cancel);
+            if cancelled {
+                runtime.cancel_update_download(None);
+            }
+            super::publish_update_download(runtime, Err("fixture failure".into()));
+            assert!(runtime.update_download_in_flight.is_none());
+            std::mem::take(&mut *user_events.lock().unwrap())
+                .into_iter()
+                .filter_map(|event| match event {
+                    UserEvent::RetryAutomaticUpdate { retry, wait } => Some((retry, wait)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let restarts =
+            |runtime: &mut AppRuntime, retry: &crate::update_front_door::AutomaticDownloadRetry| {
+                runtime.retry_automatic_update_download(retry);
+                std::mem::take(&mut *user_events.lock().unwrap())
+                    .iter()
+                    .filter(|event| matches!(event, UserEvent::ApplyUpdateStart { .. }))
+                    .count()
+            };
+        let automatic = crate::app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID;
+
+        assert!(
+            fail(&mut runtime, "manual", false).is_empty(),
+            "a person decides whether to retry their own download"
+        );
+        assert!(fail(&mut runtime, automatic, true).is_empty());
+
+        let first = fail(&mut runtime, automatic, false);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1.as_secs(), 5 * 60);
+        assert_eq!(restarts(&mut runtime, &first[0].0), 1);
+
+        let second = fail(&mut runtime, automatic, false);
+        assert_eq!(second[0].1.as_secs(), 10 * 60);
+        assert_eq!(
+            restarts(&mut runtime, &first[0].0),
+            0,
+            "a wait that a later failure replaced starts nothing"
+        );
+        runtime.cancel_update_download(None);
+        assert_eq!(restarts(&mut runtime, &second[0].0), 0);
     }
 
     #[test]
@@ -11555,6 +11699,7 @@ fn main() -> std::io::Result<()> {
                 }
                 memory_guard.tick(&roots);
                 previous.retain(|root, _| roots.contains(root));
+                let census = gwt::agent_capacity::CapacityCensus::read();
                 for (context, revision, accepted) in projects {
                     let root = context.project_root.clone();
                     // Never consume a notification before the initial full
@@ -11568,7 +11713,11 @@ fn main() -> std::io::Result<()> {
                     let prior = previous
                         .get(&root)
                         .filter(|(old_context, _, _)| old_context == &context);
-                    let update = gwt::agent_capacity::CapacityUpdate::read(&root, Some(&accepted));
+                    let update = gwt::agent_capacity::CapacityUpdate::read_from(
+                        &census,
+                        &root,
+                        Some(&accepted),
+                    );
                     let changed = prior
                         .is_none_or(|(_, (control_revision, _), _)| *control_revision != revision.0)
                         || update.changed_from(prior.map(|(_, _, update)| update))
@@ -12136,6 +12285,13 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
                 command.apply(&mut app.mobile_host, reply);
             }
+            Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
+                let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobileResync(request)) => {
+                let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
+            }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {
                     std::time::SystemTime::now()
@@ -12545,6 +12701,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 app.retry_project_observation_invalidations();
@@ -12628,6 +12785,9 @@ fn main() -> std::io::Result<()> {
                 status,
             }) => {
                 clients.dispatch(app.issue_monitor_daemon_status_events(&project_root, status));
+            }
+            Event::UserEvent(UserEvent::IssueMonitorDaemonUnchanged { project_root }) => {
+                clients.dispatch(app.retry_pm_wake_for_cached_inbox_events(&project_root));
             }
             Event::UserEvent(UserEvent::IssueMonitorDaemonInbox {
                 project_root,
@@ -12901,6 +13061,20 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::CancelUpdateDownload { version }) => {
                 clients.dispatch(app.cancel_update_download(version));
+            }
+            Event::UserEvent(UserEvent::RetryAutomaticUpdate { retry, wait }) => {
+                if !wait.is_zero() {
+                    let proxy = proxy.clone();
+                    drop(runtime.handle().spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = proxy.send_event(UserEvent::RetryAutomaticUpdate {
+                            retry,
+                            wait: std::time::Duration::ZERO,
+                        });
+                    }));
+                } else if update_apply_admission.accepts_discovery() {
+                    app.retry_automatic_update_download(&retry);
+                }
             }
             Event::UserEvent(UserEvent::UpdateDownloadProgress(progress)) => {
                 if app.update_download_cancel.as_ref().is_some_and(|cancel| !*cancel.borrow()) {

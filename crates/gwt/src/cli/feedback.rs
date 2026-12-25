@@ -7,7 +7,7 @@ use gwt_core::feedback::{
 };
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::{
-    CreateRepositoryIssue, RepositoryIssue, RepositoryIssueKind, ResolutionDeadline,
+    CreateRepositoryIssue, IssueState, RepositoryIssue, RepositoryIssueKind, ResolutionDeadline,
 };
 use gwt_github::client::{OwnerMutationError, OwnerRepositoryClient, RepositoryIdentity};
 use std::{
@@ -850,20 +850,21 @@ fn send_auto_to_upstream_checked(
     }
     let title = snapshot.report().title();
     let body = snapshot.render_issue();
-    if let Some(issue) = issues.items().iter().find(|issue| {
-        issue.kind == RepositoryIssueKind::Plain
-            && issue.title == title
-            && issue.body.contains("\"safe_auto_v1\"")
-    }) {
+    let same_report = |state: IssueState| {
+        issues.items().iter().find(|issue| {
+            issue.state == state
+                && issue.kind == RepositoryIssueKind::Plain
+                && issue.title == title
+                && issue.body.contains("\"safe_auto_v1\"")
+        })
+    };
+    let has_marker = |issue: &RepositoryIssue| {
         before_read()?;
-        let comments = client
-            .list_comments(&repository, issue.number, deadline)
-            .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))?;
-        if !comments
-            .items()
-            .iter()
-            .any(|comment| comment.body.contains(&marker))
-        {
+        has_marker_comment(client, issue, &marker, deadline)
+            .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))
+    };
+    if let Some(issue) = same_report(IssueState::Open) {
+        if !has_marker(issue)? {
             // Re-evaluate after auth, lock admission and remote reads, directly
             // before the mutation. A revoked Auto job never enters consent.
             before_mutation()?;
@@ -873,6 +874,13 @@ fn send_auto_to_upstream_checked(
         }
         Ok(issue.number.0)
     } else {
+        // A closed Issue takes no new report, but a retry must still find the
+        // comment it already posted there.
+        if let Some(issue) = same_report(IssueState::Closed) {
+            if has_marker(issue)? {
+                return Ok(issue.number.0);
+            }
+        }
         before_mutation()?;
         client
             .create_owner_issue(
@@ -887,6 +895,19 @@ fn send_auto_to_upstream_checked(
             .map(|issue| issue.number.0)
             .map_err(auto_send_error)
     }
+}
+
+fn has_marker_comment(
+    client: &impl OwnerRepositoryClient,
+    issue: &RepositoryIssue,
+    marker: &str,
+    deadline: &ResolutionDeadline,
+) -> Result<bool, gwt_github::client::ApiError> {
+    let comments = client.list_comments(&issue.repository, issue.number, deadline)?;
+    Ok(comments
+        .items()
+        .iter()
+        .any(|comment| comment.body.contains(marker)))
 }
 
 fn acquire_upstream_lock(
@@ -942,33 +963,41 @@ pub(super) fn send_to_upstream_with_deadline(
     {
         return Ok(issue.number.0);
     }
-    let target = issues
-        .items()
-        .iter()
-        .filter(|issue| {
-            issue.kind == RepositoryIssueKind::Plain && same_kind(issue, record.input.kind)
-        })
-        .filter_map(|issue| {
-            let score = similarity(&issue.title, &record.input.title);
-            (score >= 0.8).then_some((issue, score))
-        })
-        .max_by(|(left, a), (right, b)| {
-            a.total_cmp(b)
-                .then_with(|| right.number.0.cmp(&left.number.0))
-        });
-    let body = record.render_issue();
-    if let Some((issue, _)) = target {
-        let comments = client
-            .list_comments(&repository, issue.number, deadline)
-            .map_err(OwnerMutationError::PreSubmit)?;
-        if !comments
+    let closest = |state: IssueState| {
+        issues
             .items()
             .iter()
-            .any(|comment| comment.body.contains(&marker))
-        {
+            .filter(|issue| {
+                issue.state == state
+                    && issue.kind == RepositoryIssueKind::Plain
+                    && same_kind(issue, record.input.kind)
+            })
+            .filter_map(|issue| {
+                let score = similarity(&issue.title, &record.input.title);
+                (score >= 0.8).then_some((issue, score))
+            })
+            .max_by(|(left, a), (right, b)| {
+                a.total_cmp(b)
+                    .then_with(|| right.number.0.cmp(&left.number.0))
+            })
+            .map(|(issue, _)| issue)
+    };
+    let has_marker = |issue: &RepositoryIssue| {
+        has_marker_comment(client, issue, &marker, deadline).map_err(OwnerMutationError::PreSubmit)
+    };
+    let body = record.render_issue();
+    if let Some(issue) = closest(IssueState::Open) {
+        if !has_marker(issue)? {
             client.create_owner_comment(&repository, issue.number, &body, deadline)?;
         }
         return Ok(issue.number.0);
+    }
+    // A closed Issue takes no new report, but a retry must still find the
+    // comment it already posted there.
+    if let Some(issue) = closest(IssueState::Closed) {
+        if has_marker(issue)? {
+            return Ok(issue.number.0);
+        }
     }
     client
         .create_owner_issue(
@@ -3051,7 +3080,7 @@ mod tests {
     }
 
     #[test]
-    fn similar_closed_legacy_issue_receives_a_comment_and_its_number_is_returned() {
+    fn similar_open_legacy_issue_receives_a_comment_and_its_number_is_returned() {
         let (dir, store, mut record) = report("https://github.com/akiojin/gwt.git");
         record.input.body = "PRIVATE_SETTING=duplicate-secret".into();
         let (record, fresh) = store
@@ -3065,7 +3094,7 @@ mod tests {
             title: "fix(launch): codex hook trust hash mismatch".into(),
             body: String::new(),
             labels: vec![],
-            state: IssueState::Closed,
+            state: IssueState::Open,
             kind: RepositoryIssueKind::Plain,
             updated_at: UpdatedAt("2026-10-01T00:00:00Z".into()),
         });
@@ -3154,6 +3183,96 @@ mod tests {
             .owner_mutation_call_log()
             .iter()
             .all(|call| call.operation == OwnerRepositoryOperation::CreateComment));
+    }
+
+    /// The Issue cache and the PM never see a closed Issue, so a report added
+    /// there would be lost.
+    #[test]
+    fn a_similar_closed_issue_takes_no_new_report_but_still_answers_a_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (_dir, _store, record) = report("https://github.com/akiojin/gwt.git");
+        let public = record.public_snapshot();
+        let upstream = RepositoryIdentity::gwt_upstream();
+        let deadline = ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(120));
+        let closed = |body: String| RepositoryIssue {
+            repository: upstream.clone(),
+            number: IssueNumber(4918),
+            title: record.input.title.clone(),
+            body,
+            labels: vec!["bug".into()],
+            state: IssueState::Closed,
+            kind: RepositoryIssueKind::Plain,
+            updated_at: UpdatedAt("2026-10-01T00:00:00Z".into()),
+        };
+
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(String::new()));
+        assert_ne!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(
+            client.owner_mutation_call_log()[0].operation,
+            OwnerRepositoryOperation::CreateIssue
+        );
+
+        // The first try landed as a comment before the Issue was closed.
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(String::new()));
+        client
+            .create_owner_comment(
+                &upstream,
+                IssueNumber(4918),
+                &public.render_issue(),
+                &deadline,
+            )
+            .unwrap();
+        assert_eq!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(client.owner_mutation_count(), 1);
+
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(public.marker()));
+        assert_eq!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(client.owner_mutation_count(), 0);
+    }
+
+    #[test]
+    fn an_automatic_report_does_not_join_a_closed_issue() {
+        let _guard = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let store = FeedbackStore::new(dir.path().join("feedback"));
+        let (record, _) = store
+            .submit_auto(
+                SafeAutoReport::current(KnownOperation::VerifyRun),
+                UtcTimestamp::now(),
+            )
+            .unwrap();
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(RepositoryIssue {
+            repository: RepositoryIdentity::gwt_upstream(),
+            number: IssueNumber(42),
+            title: record.snapshot.report().title(),
+            body: "\"safe_auto_v1\"".into(),
+            labels: vec![],
+            state: IssueState::Closed,
+            kind: RepositoryIssueKind::Plain,
+            updated_at: UpdatedAt(UtcTimestamp::now().to_rfc3339()),
+        });
+        let number = send_auto_to_upstream_checked(
+            &client,
+            &record.snapshot,
+            &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
+            &|| Ok(()),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_ne!(number, 42);
+        assert_eq!(
+            client.owner_mutation_call_log()[0].operation,
+            OwnerRepositoryOperation::CreateIssue
+        );
     }
 
     #[test]

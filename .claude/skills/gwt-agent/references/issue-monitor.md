@@ -37,9 +37,8 @@ JSON
 
 Read the launch candidate pool (ordered providers and their rate-limit holds),
 or replace it whole. With two or more candidates the Monitor skips held
-providers, ranks the rest by `prefer_for` match (soft-avoiding the
-implementer's provider for an independent review), and launches the first
-one, so one rate-limited provider does not stop the queue. A provider is held
+providers and launches the first remaining one (soft-avoiding the
+implementer's provider for an independent review), so one rate-limited provider does not stop the queue. A provider is held
 on its first rate-limit refusal, even when no alternative is free; no usage
 reading or threshold switches launches ahead of a refusal
 (`usage_threshold_percent` is still accepted and stored, but it no longer
@@ -47,15 +46,15 @@ affects selection). An all-held pool waits for its earliest known reset;
 only when every reset is unknown does `needs_human_fleet` report
 `launch_candidates_exhausted`. Holds never reopen on a timer before reset.
 `agent_id` is the
-only required field per candidate; providers must be unique and known, and
-`prefer_for` tags use `type:<cc-type>` / `kind:spec|issue` / `label:<name>`:
+only required field per candidate; providers must be unique and known.
+`prefer_for` is retired: a saved value is read and kept, and no launch uses it:
 
 ```bash
 "$GWT_BIN" <<'JSON'
 {"schema_version":1,"operation":"issue.monitor.profiles","params":{}}
 JSON
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.profiles.set","params":{"profiles":[{"agent_id":"codex","prefer_for":["type:fix"]},{"agent_id":"claude"}]}}
+{"schema_version":1,"operation":"issue.monitor.profiles.set","params":{"profiles":[{"agent_id":"codex"},{"agent_id":"claude"}]}}
 JSON
 ```
 

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gwt::persistence::WindowProcessStatus;
 // Issue #3632: every prompt this module injects closes with the one canonical
@@ -89,6 +89,73 @@ impl AgentIdleWakes {
     /// A new idle edge or a delivered notification starts over at one second.
     fn reset_retry_delay(&mut self) {
         self.retry_backoff_steps = 0;
+    }
+}
+
+/// A PM whose agent exits before it records a conversation cannot be resumed,
+/// so every exit starts a new Session under a new registration, which begins
+/// its crash count at zero. Count those restarts here and make them wait like
+/// repeated crashes, or a broken agent is started again every few seconds.
+#[derive(Default)]
+pub(crate) struct PmFallbackRestarts {
+    count: usize,
+    last: Option<Instant>,
+    not_before: Option<Instant>,
+    /// The refused Session of a restart that waits. Its registration is already
+    /// released, so only this still leads back to a conversation that the agent
+    /// can resume. Dropped as soon as any PM start goes ahead.
+    deferred_source: Option<String>,
+}
+
+impl PmFallbackRestarts {
+    /// Record one restart. `false` means it has to wait.
+    fn admit(&mut self, now: Instant) -> bool {
+        let healthy = Duration::from_secs(pm_registry::PM_HEALTHY_UPTIME_SECS.unsigned_abs());
+        if self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= healthy)
+        {
+            self.count = 0;
+        }
+        self.count += 1;
+        self.last = Some(now);
+        let ladder = pm_registry::PM_CRASH_BACKOFF_SECS;
+        let wait = Duration::from_secs(ladder[self.count.min(ladder.len()) - 1].unsigned_abs());
+        self.not_before = (!wait.is_zero()).then(|| now + wait);
+        self.not_before.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn end_wait(&mut self) {
+        self.not_before = None;
+    }
+
+    fn is_waiting(&self, now: Instant) -> bool {
+        self.not_before.is_some_and(|at| now < at)
+    }
+}
+
+#[cfg(test)]
+mod fallback_restart_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_restarts_wait_longer_until_the_pm_stays_up() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut restarts = PmFallbackRestarts::default();
+        assert!(restarts.admit(at(0)));
+        assert!(!restarts.admit(at(4)));
+        assert!(restarts.is_waiting(at(33)) && !restarts.is_waiting(at(34)));
+        assert!(!restarts.admit(at(40)));
+        assert!(restarts.is_waiting(at(159)) && !restarts.is_waiting(at(160)));
+        for _ in 0..3 {
+            assert!(!restarts.admit(at(200)));
+        }
+        assert!(restarts.is_waiting(at(499)) && !restarts.is_waiting(at(500)));
+        // Ten minutes without another failed restart starts a new series.
+        assert!(restarts.admit(at(800)));
+        assert!(!restarts.is_waiting(at(800)));
     }
 }
 
@@ -691,6 +758,9 @@ impl AppRuntime {
         // FR-003: automatic restores respect crash backoff. An explicit
         // launch or Restart can start a stopped PM immediately (FR-021).
         if trigger == PmEnsureTrigger::Automatic {
+            if self.pm_fallback_restart_is_waiting(tab_id) {
+                return Vec::new();
+            }
             if let Some(registration) = &prefs.registration {
                 let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 if !pm_registry::pm_respawn_allowed(registration, &now) {
@@ -700,6 +770,9 @@ impl AppRuntime {
         }
         let registered_session =
             registered_session.filter(|session| session.worktree_path.exists());
+        if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_fallback_restarts.deferred_source = None;
+        }
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
         if let PmEnsureTrigger::RestartFallback(reason) = &trigger {
@@ -810,8 +883,25 @@ impl AppRuntime {
             }
         }
         self.sync_pm_session_cache(&context.project_root, None);
-        if let Some(state) = self.project_state_mut(context) {
+        let restart_now = self.project_state_mut(context).is_none_or(|state| {
             state.pending_pm_launches.remove(window_id);
+            let restarts = &mut state.pm_fallback_restarts;
+            let restart_now = restarts.admit(Instant::now());
+            restarts.deferred_source = (!restart_now).then(|| feedback.source_session_id.clone());
+            restart_now
+        });
+        if !restart_now {
+            tracing::warn!(
+                project_root = %context.project_root.display(),
+                session_id = %feedback.source_session_id,
+                error = %Self::user_facing_launch_error_detail(detail),
+                "the Project Manager keeps ending before it can be resumed; waiting before the next start"
+            );
+            if !self.pending_pm_launch_retry_tabs.contains(&context.tab_id) {
+                self.pending_pm_launch_retry_tabs
+                    .push(context.tab_id.to_string());
+            }
+            return None;
         }
         tracing::warn!(
             project_root = %context.project_root.display(),
@@ -862,6 +952,31 @@ impl AppRuntime {
         );
     }
 
+    fn pm_fallback_restart_is_waiting(&self, tab_id: &str) -> bool {
+        self.project_context(tab_id).is_some_and(|context| {
+            self.project_state(&context)
+                .is_some_and(|state| state.pm_fallback_restarts.is_waiting(Instant::now()))
+        })
+    }
+
+    /// How a queued PM tab starts: the Restart that had to wait, once its wait is
+    /// over, or an ordinary automatic start.
+    pub(super) fn queued_pm_ensure_trigger(&mut self, tab_id: &str) -> PmEnsureTrigger {
+        if self.pm_fallback_restart_is_waiting(tab_id) {
+            return PmEnsureTrigger::Automatic;
+        }
+        self.project_context(tab_id)
+            .and_then(|context| {
+                self.project_state_mut(&context)?
+                    .pm_fallback_restarts
+                    .deferred_source
+                    .take()
+            })
+            .map_or(PmEnsureTrigger::Automatic, |source| {
+                PmEnsureTrigger::Restart(Some(source))
+            })
+    }
+
     /// Issue #7664: queue the automatic PM ensure again for every tab whose
     /// PM launch was refused for a transient capacity reason. Each refusal
     /// earns one retry; a new transient refusal queues the next one. A closed
@@ -874,12 +989,14 @@ impl AppRuntime {
             let Some(root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
                 continue;
             };
-            if self.project_state_for_root(&root).is_some_and(|state| {
-                state
-                    .pending_pm_launches
-                    .values()
-                    .any(|pending| pending == &root)
-            }) {
+            if self.pm_fallback_restart_is_waiting(&tab_id)
+                || self.project_state_for_root(&root).is_some_and(|state| {
+                    state
+                        .pending_pm_launches
+                        .values()
+                        .any(|pending| pending == &root)
+                })
+            {
                 self.pending_pm_launch_retry_tabs.push(tab_id);
                 continue;
             }

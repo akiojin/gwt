@@ -58,14 +58,7 @@ test.describe('English application UI', () => {
       await expect(issuesSettings.getByLabel('Max active', { exact: true })).toHaveCount(0);
       await expect(issuesSettings.getByLabel('Autonomous', { exact: true })).toBeVisible();
       await expect(issuesSettings.getByLabel('Allowed labels', { exact: true })).toBeVisible();
-      // Generated member names may use any language: "<n>. <name>" legends and
-      // "<name> (<agent>)" choices. Remove those names, not the text around them.
-      const memberNames = await issuesSettings.evaluate(panel => [
-        ...[...panel.querySelectorAll<HTMLElement>('fieldset[data-profile-label]')].map(row => row.dataset.profileLabel!),
-        ...[...panel.querySelectorAll('select[data-profile-field="agent_member_id"] option, select[data-profile-field="new"] option')]
-          .map(option => option.textContent!.match(/^(.+) \([^()]+\)$/)?.[1] ?? ''),
-      ].filter(Boolean));
-      expect(memberNames.reduce((text, name) => text.replaceAll(name, ''), await issuesSettings.innerText())).not.toMatch(CJK);
+      expect(await issuesSettings.innerText()).not.toMatch(CJK);
       await settings.locator('[data-settings-tab="system"]').click();
       const system = settings.locator('[data-settings-panel="system"]');
       await expect(system).toBeVisible();

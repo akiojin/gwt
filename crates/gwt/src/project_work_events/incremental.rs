@@ -22,7 +22,7 @@ use gwt_core::{
 use gwt_git::blob::{WorkEventBlobContents, WorkEventTrees};
 
 use super::{
-    group_snapshot, is_work_event_bucket_name, is_work_event_writer_temp_residue,
+    group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
     shard_snapshot_path, validate_work_event_shard, work_event_shard_path_hash,
     workspace_state_load_error, worktree_group_name, worktree_group_scans, LocalGroupScan,
     VerifiedGroupLookup, WorkEventsIngestSummary, WorkEventsRebuildCause, WorkEventsSourceKind,
@@ -431,7 +431,7 @@ fn blob_paths(trees: &WorkEventTrees) -> HashMap<&str, String> {
 }
 
 fn add_shard_path<'a>(paths: &mut HashMap<&'a str, String>, oid: &'a str, path: String) {
-    if !is_work_event_writer_temp_residue(Path::new(&path)) {
+    if !is_ignorable_work_event_store_entry(Path::new(&path)) {
         paths.entry(oid).or_insert(path);
     }
 }

@@ -2012,6 +2012,22 @@ fn continue_work_nonlocal_liveness_distinguishes_live_dead_and_stopped_owners() 
         ActiveOwnerLiveness::Unknown,
         "a live foreign/current Host PID must never be taken over automatically"
     );
+    // The recorded Host is gone when its PID now belongs to a process that
+    // started at another time.
+    let started = gwt::process::host_process_start_time(std::process::id()).unwrap();
+    for (recorded, reused) in [(started, false), (started - 1, true)] {
+        let mut runtime_state =
+            gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+        runtime_state.host_started_at = Some(recorded);
+        runtime_state
+            .save(&live_sidecar)
+            .expect("save runtime with its Host's start");
+        assert_eq!(
+            runtime.classify_nonlocal_active_owner_liveness(session_id)
+                == ActiveOwnerLiveness::Stale("all owning Host runtimes are dead"),
+            reused
+        );
+    }
     gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped)
         .save(&live_sidecar)
         .expect("mark live-Host runtime stopped");

@@ -291,6 +291,81 @@ fn issue_4359_board_decision_notifies_mentioned_idle_session_once_with_shared_re
     }
 }
 
+/// A notification refused before its first byte is not lost: a later Board
+/// change tries it again, a bounded number of times. One that was typed is
+/// never typed twice, even without an acknowledgement.
+#[test]
+fn board_notification_is_tried_again_only_while_nothing_was_typed() {
+    use gwt::pm_registry::PmDeliveryReceiptStatus::{Prepared, Refused, Unconfirmed};
+    for (refusals, expected) in [
+        (1, vec![Prepared, Refused, Prepared, Unconfirmed]),
+        (
+            3,
+            vec![Prepared, Refused, Prepared, Refused, Prepared, Refused],
+        ),
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, mut runtime, _owner, probe) = board_notice_owner_fixture(&temp, "codex");
+        #[cfg(windows)]
+        probe
+            .pty
+            .write_input(b"\x1b[1;1R")
+            .expect("ConPTY cursor reply");
+        let mut decision = BoardEntry::new(
+            AuthorKind::Agent,
+            "test",
+            BoardEntryKind::Decision,
+            "decided",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        decision.mentions = vec![BoardMention::new(
+            BoardMentionTargetKind::Session,
+            probe.session.as_ref().unwrap().id.clone(),
+        )];
+        post_entry(&repo, decision).expect("persist decision");
+        let mut refresh = || {
+            let (refreshed, _) = super::super::board::run_board_projection_refresh(
+                runtime.board_projection_refresh_job(&repo),
+                Default::default(),
+            );
+            runtime.apply_board_projection_refresh(refreshed);
+            let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+                panic!("notification fixture must queue its workers");
+            };
+            let pending = std::mem::take(&mut *tasks.lock().unwrap());
+            for task in pending {
+                task();
+            }
+        };
+
+        let other_input = probe.pty.reserve_input_transaction().unwrap();
+        for _ in 0..refusals {
+            refresh();
+        }
+        drop(other_input);
+        // The second refresh proves that a settled notification stays settled.
+        refresh();
+        refresh();
+
+        let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+            &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+        )
+        .unwrap();
+        assert_eq!(
+            receipts
+                .iter()
+                .map(|receipt| receipt.status)
+                .collect::<Vec<_>>(),
+            expected,
+            "{receipts:?}"
+        );
+    }
+}
+
 #[test]
 fn issue_4359_board_notification_excludes_unmentioned_posts_status_and_busy_sessions() {
     let temp = tempdir().expect("tempdir");

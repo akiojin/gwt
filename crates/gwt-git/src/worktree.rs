@@ -4,6 +4,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::{mpsc, Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -1524,6 +1525,7 @@ impl WorktreeManager {
 
         self.cleanup_branch_with_resolved_worktree_path(
             branch,
+            None,
             worktree_path.as_deref(),
             force_filesystem_delete,
         )
@@ -1535,9 +1537,14 @@ impl WorktreeManager {
     /// worktree. Revalidating the binding prevents a later inventory lookup
     /// from deleting a rebound worktree whose state was not part of the same
     /// transaction.
+    ///
+    /// `judged_tip` is the commit the caller found disposable. A branch that
+    /// points elsewhere by now is refused; one that moves while the worktree is
+    /// being removed stays, with the commits nobody judged (Issue #9053).
     pub fn cleanup_branch_at_path_with_force_filesystem_delete(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         expected_path: &Path,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
@@ -1565,11 +1572,13 @@ impl WorktreeManager {
             }
             Some(_) => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 Some(expected_path),
                 force_filesystem_delete,
             ),
             None => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 None,
                 force_filesystem_delete,
             ),
@@ -1579,9 +1588,18 @@ impl WorktreeManager {
     fn cleanup_branch_with_resolved_worktree_path(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         worktree_path: Option<&Path>,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
+        let tip = crate::branch::local_branch_tip(&self.repo_path, branch)?;
+        if let (Some(tip), Some(judged)) = (tip.as_deref(), judged_tip) {
+            if tip != judged {
+                return Err(GwtError::Git(format!(
+                    "branch {branch} moved from {judged} to {tip} after it was checked; refusing cleanup"
+                )));
+            }
+        }
         let mut rescue_ref = None;
         if let Some(path) = worktree_path {
             // Issue #3649: fail closed — never force-remove a worktree whose
@@ -1609,8 +1627,15 @@ impl WorktreeManager {
             }
         }
 
-        crate::branch::delete_local_branch(&self.repo_path, branch, true)?;
-        Ok(rescue_ref)
+        let Some(tip) = tip else {
+            return Ok(rescue_ref);
+        };
+        match crate::branch::delete_local_branch_at(&self.repo_path, branch, &tip)? {
+            crate::BranchDeletion::Deleted => Ok(rescue_ref),
+            crate::BranchDeletion::Kept(reason) => Err(GwtError::Git(format!(
+                "the branch {branch} stays: {reason}"
+            ))),
+        }
     }
 
     /// Snapshot the uncommitted work of the worktree at `path` (tracked
@@ -1802,16 +1827,22 @@ fn run_command_with_timeout(
                     .wait()
                     .map_err(|error| GwtError::Git(format!("{action}: {error}")))?;
                 tree.release();
+                let read = |reader: Option<PipeReader>, stream| {
+                    reader.map_or(Ok(Vec::new()), |reader| {
+                        reader.finish().map_err(|error| {
+                            GwtError::Git(format!("{action} read {stream}: {error}"))
+                        })
+                    })
+                };
                 return Ok(Output {
                     status,
-                    stdout: join_pipe_reader(stdout.take(), action, "stdout")?,
-                    stderr: join_pipe_reader(stderr.take(), action, "stderr")?,
+                    stdout: read(stdout.take(), "stdout")?,
+                    stderr: read(stderr.take(), "stderr")?,
                 });
             }
             Ok(None) if started.elapsed() >= timeout => {
                 tree.terminate(&mut child);
                 let _ = child.wait();
-                abandon_pipe_readers(stdout.take(), stderr.take());
                 return Err(GwtError::Git(format!(
                     "{action} timed out after {}ms",
                     timeout.as_millis()
@@ -1821,7 +1852,6 @@ fn run_command_with_timeout(
             Err(error) => {
                 tree.terminate(&mut child);
                 let _ = child.wait();
-                abandon_pipe_readers(stdout.take(), stderr.take());
                 return Err(GwtError::Git(format!("{action}: {error}")));
             }
         }
@@ -1958,43 +1988,82 @@ impl TimeoutProcessTree {
     }
 }
 
-fn spawn_pipe_reader<T>(mut pipe: T) -> JoinHandle<std::io::Result<Vec<u8>>>
+/// How long an exited command's output may stay silent before it counts as
+/// complete, and how long it may go on in all.
+const PIPE_QUIET_AFTER_EXIT: Duration = Duration::from_millis(500);
+const PIPE_LIMIT_AFTER_EXIT: Duration = Duration::from_secs(10);
+
+/// Reads one output pipe on its own thread. Dropping it detaches the thread,
+/// which finishes once the last write end closes: a descendant outside the
+/// terminated tree may still hold one, so nothing here waits for that.
+struct PipeReader {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+}
+
+fn spawn_pipe_reader<T>(mut pipe: T) -> PipeReader
 where
     T: Read + Send + 'static,
 {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (sender, done) = mpsc::channel();
+    let shared = Arc::clone(&bytes);
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        pipe.read_to_end(&mut bytes).map(|_| bytes)
-    })
+        let mut chunk = [0_u8; 8192];
+        let result = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(read) => shared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        let _ = sender.send(result);
+    });
+    PipeReader { bytes, done }
 }
 
-fn join_pipe_reader(
-    reader: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-    action: &str,
-    stream: &str,
-) -> Result<Vec<u8>> {
-    let Some(reader) = reader else {
-        return Ok(Vec::new());
-    };
-    match reader.join() {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(error)) => Err(GwtError::Git(format!("{action} read {stream}: {error}"))),
-        Err(_) => Err(GwtError::Git(format!(
-            "{action} read {stream}: reader thread panicked"
-        ))),
+impl PipeReader {
+    /// The output of a command that has exited. A helper it left behind, such
+    /// as a credential daemon, can keep the pipe open for good, so a pipe that
+    /// has gone quiet is taken as read to the end.
+    fn finish(self) -> std::io::Result<Vec<u8>> {
+        let started = Instant::now();
+        let mut seen = self.len();
+        loop {
+            match self.done.recv_timeout(PIPE_QUIET_AFTER_EXIT) {
+                Ok(result) => {
+                    result?;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(std::io::Error::other("reader thread panicked"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if self.len() == seen => break,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if started.elapsed() >= PIPE_LIMIT_AFTER_EXIT =>
+                {
+                    return Err(std::io::Error::other(
+                        "output did not end after the command exited",
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => seen = self.len(),
+            }
+        }
+        Ok(std::mem::take(
+            &mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner),
+        ))
     }
-}
 
-/// The failure paths discard captured output, so they must not block on the
-/// readers: a descendant outside the terminated tree may still hold the write
-/// ends. Dropping the handles detaches the threads, which finish on their own
-/// once the last write end closes.
-fn abandon_pipe_readers(
-    stdout: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-    stderr: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-) {
-    drop(stdout);
-    drop(stderr);
+    fn len(&self) -> usize {
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
 }
 
 fn parse_ls_remote_head_symref(stdout: &[u8]) -> Option<String> {
@@ -4059,6 +4128,7 @@ prunable gitdir file points to non-existent location
         let error = manager
             .cleanup_branch_at_path_with_force_filesystem_delete(
                 "feature/rebound",
+                None,
                 &stale_path,
                 false,
             )
@@ -4076,6 +4146,54 @@ prunable gitdir file points to non-existent location
         assert!(branches
             .iter()
             .any(|branch| branch.is_local && branch.name == "feature/rebound"));
+    }
+
+    /// Issue #9053: the branch was judged at one commit and has another now.
+    #[test]
+    fn cleanup_branch_at_path_refuses_a_branch_that_moved_since_it_was_judged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        let manager = WorktreeManager::new(&repo_path);
+        let path = sibling_worktree_path(&repo_path, "work/moved");
+        manager
+            .create_from_base("main", "work/moved", &path)
+            .or_else(|_| manager.create_from_base("master", "work/moved", &path))
+            .unwrap();
+        let tip = || {
+            crate::branch::local_branch_tip(&repo_path, "work/moved")
+                .unwrap()
+                .unwrap()
+        };
+        let judged = tip();
+        git_commit_allow_empty(&path, "after the check");
+
+        let error = manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .expect_err("nobody judged the new commit");
+        assert!(error.to_string().contains("refusing cleanup"), "{error}");
+        assert!(path.exists());
+
+        let judged = tip();
+        manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .unwrap();
+        assert!(!path.exists());
+        assert!(crate::branch::local_branch_tip(&repo_path, "work/moved")
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -4361,6 +4479,40 @@ prunable gitdir file points to non-existent location
             // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a path that waits for the pipe handles cannot return before the descendant's 60s; no event exposes which happened.
             elapsed < Duration::from_secs(LINGERING_DESCENDANT_SECS),
             "timeout path waited for descendant pipe handles for {elapsed:?}"
+        );
+    }
+
+    /// A command can exit and leave a helper that keeps its output open. Its
+    /// own result has to come back, not wait for that helper.
+    #[test]
+    fn run_command_with_timeout_returns_what_an_exited_command_printed() {
+        let secs = LINGERING_DESCENDANT_SECS;
+        let mut command = if cfg!(windows) {
+            let mut command = gwt_core::process::hidden_command("powershell");
+            command.args([
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                format!(
+                    "$psi = [Diagnostics.ProcessStartInfo]::new('powershell'); $psi.Arguments = '-NoProfile -Command Start-Sleep -Seconds {secs}'; $psi.UseShellExecute = $false; [Diagnostics.Process]::Start($psi) | Out-Null; [Console]::Out.Write('printed')"
+                ),
+            ]);
+            command
+        } else {
+            let mut command = gwt_core::process::hidden_command("sh");
+            command.args(["-c".to_string(), format!("sleep {secs} & printf printed")]);
+            command
+        };
+        let started = Instant::now();
+        let output =
+            run_command_with_timeout(&mut command, "exited parent", Duration::from_secs(secs))
+                .expect("the command itself succeeded");
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"printed");
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a path that waits for the pipe handles cannot return before the descendant's 60s; no event exposes which happened.
+            started.elapsed() < Duration::from_secs(secs),
+            "the result waited for the descendant"
         );
     }
 
