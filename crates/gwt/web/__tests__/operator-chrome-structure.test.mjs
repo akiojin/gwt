@@ -2695,7 +2695,7 @@ test("body and terminal single click focus the window without moving the camera"
 
 test("focusing a window that already has the focus changes nothing", () => {
   const focusBody = extractFunctionBody(appSource, "focusWindowLocally");
-  assert.match(focusBody, /if \(focusedId !== windowId\) \{\s*focusedId = windowId;\s*publishWindowCatalogFocus\(\);\s*\}/);
+  assert.match(focusBody, /if \(focusedId !== windowId\) \{[^}]*\}\)[^}]*\}\);\s*focusedId = windowId;\s*publishWindowCatalogFocus\(\);\s*\}/);
   assert.doesNotMatch(focusBody, /windowMap/, "focus never walks the windows");
 });
 

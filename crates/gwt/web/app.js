@@ -2845,6 +2845,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         splitSurfaces?.focusWindow(windowId);
         openDeferredTerminal(windowId);
         if (focusedId !== windowId) {
+          windowViews.get(focusedId)?.set({ focused: false });
+          windowViews.get(windowId)?.set({ focused: true });
           focusedId = windowId;
           publishWindowCatalogFocus();
         }
@@ -4400,6 +4402,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             onPress: () => focusWindowRemotely(id),
           });
           windowViews.set(id, view);
+          view.set({ focused: id === focusedId });
           windowMap.set(id, view.element);
           splitSurfaces.park(view.element);
         }

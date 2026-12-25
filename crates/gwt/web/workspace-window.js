@@ -4,7 +4,7 @@ import { createWindowElement, mountIsland, removeIslandContainer } from "./react
 import { createUiStateStore } from "./ui-state-store.js";
 
 export function createWorkspaceWindow({ document, id, onTerminalSelect, onPress, onIssueAction, onHome, onRestart, onOpenIssue }) {
-  const store = createUiStateStore({ surface: null, preset: null, title: "", tooltip: "", worktree: null, role: "", home: false, restart: false, issue: null,
+  const store = createUiStateStore({ surface: null, preset: null, title: "", tooltip: "", worktree: null, role: "", home: false, restart: false, focused: false, issue: null,
     status: { state: "running", label: "Running", title: undefined, name: undefined, shown: true } });
   const element = createWindowElement(document, id);
   let body = null, terminalRoot = null;
