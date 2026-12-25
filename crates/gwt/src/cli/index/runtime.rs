@@ -455,7 +455,7 @@ pub(crate) fn format_runner_failure(output: &std::process::Output) -> String {
 }
 
 fn io_error(err: std::io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 #[cfg(test)]

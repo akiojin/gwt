@@ -5928,6 +5928,7 @@ mod tests {
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
             update_drain_host_blockers: None,
+            github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -11524,6 +11525,11 @@ fn main() -> std::io::Result<()> {
     )));
     let clients = ClientHub::default();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
+    drop(
+        runtime
+            .handle()
+            .spawn_blocking(AttachmentUploadStore::remove_abandoned_in_system_temp),
+    );
     let bootstrap_proxy = proxy.clone();
     let bootstrap_uploads = attachment_uploads.clone();
     let bootstrap_tasks = BlockingTaskSpawner::tokio(runtime.handle().clone());
