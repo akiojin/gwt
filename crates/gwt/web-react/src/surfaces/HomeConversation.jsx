@@ -160,7 +160,6 @@ export function HomeConversation({ store, actions, drafts }) {
   const [attachmentError, setAttachmentError] = useState("");
   const [uploading, setUploading] = useState(false);
   const uploadsInFlight = useRef(false);
-  const uploadedFiles = useRef(new Map());
   const attachmentSendCount = useRef(null);
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef(null);
@@ -295,8 +294,7 @@ export function HomeConversation({ store, actions, drafts }) {
     ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
-  // The answer to a decision goes to the project's queue, which needs no PM.
-  const noPm = !composer.replyTo && target && !target.pmAvailable ? COPY.noPm(target.title) : "";
+  const noPm = target && !target.pmAvailable ? COPY.noPm(target.title) : "";
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && !noPm && !uploading;
   const canAttach = !composer.replyTo && !view.busy && !uploading;
   const addAttachments = files => {
@@ -317,7 +315,6 @@ export function HomeConversation({ store, actions, drafts }) {
   const removeAttachment = id => {
     const removed = attachments.find(attachment => attachment.id === id);
     if (removed?.preview) URL.revokeObjectURL(removed.preview);
-    uploadedFiles.current.delete(id);
     setAttachments(current => current.filter(attachment => attachment.id !== id));
     setAttachmentError("");
   };
@@ -334,15 +331,12 @@ export function HomeConversation({ store, actions, drafts }) {
     setAttachmentError("");
     try {
       const uploads = [];
-      for (const { id, file } of attachments) {
-        // A retry sends only what has not arrived yet.
-        if (!uploadedFiles.current.has(id)) uploadedFiles.current.set(id, await actions.uploadAttachment(file));
-        uploads.push({ ...uploadedFiles.current.get(id), source: "uploaded" });
+      for (const { file } of attachments) {
+        const uploaded = await actions.uploadAttachment(file);
+        uploads.push({ ...uploaded, source: "uploaded" });
       }
       if (actions.submit(draft, target.key, attachments, uploads)) {
         attachmentSendCount.current = composer.sentCount + 1;
-        // gwt takes each upload once, so a later attempt uploads again.
-        uploadedFiles.current.clear();
       } else {
         setAttachmentError("The message could not be sent. Your attachments are kept.");
       }
