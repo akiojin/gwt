@@ -2096,7 +2096,9 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -5295,7 +5297,9 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -12284,6 +12288,7 @@ impl AppRuntime {
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
+            | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -12467,7 +12472,8 @@ impl AppRuntime {
             FrontendEvent::GithubApps {
                 action,
                 project_key,
-            } => self.github_apps_events(&client_id, None, project_key, action),
+                person,
+            } => self.github_apps_events(&client_id, None, project_key, person, action),
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12577,6 +12583,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -13124,10 +13131,11 @@ impl AppRuntime {
                     )]
                 }
             }
-            FrontendEvent::GithubApps { action, .. } => self.github_apps_events(
+            FrontendEvent::GithubApps { action, person, .. } => self.github_apps_events(
                 &client_id,
                 Some(context.project_root.clone()),
                 Some(context.project_key.to_string()),
+                person,
                 action,
             ),
             FrontendEvent::AgentSchedule { action } => {
@@ -13734,6 +13742,14 @@ impl AppRuntime {
                 before,
                 include_output,
             ),
+            FrontendEvent::LoadSessionWork {
+                request_id,
+                session_id,
+                work_id,
+                before,
+            } => self.load_session_work_events(
+                context, client_id, request_id, session_id, work_id, before,
+            ),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,
@@ -14107,6 +14123,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }

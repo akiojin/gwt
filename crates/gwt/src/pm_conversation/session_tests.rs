@@ -1,0 +1,467 @@
+//! An agent Session's conversation: words, and the work folded between them.
+
+use super::*;
+use serde_json::{json, Value};
+use std::io::Write;
+
+const CWD: &str = "/work/project";
+
+struct Fixture {
+    _env: gwt_core::test_support::EnvLockGuard,
+    _claude: gwt_core::test_support::ScopedEnvOverride,
+    _codex: gwt_core::test_support::ScopedEnvOverride,
+    home: tempfile::TempDir,
+    session: Session,
+    path: PathBuf,
+    reader: PmConversationReader,
+}
+
+fn fixture(agent: AgentId, records: &[Value]) -> Fixture {
+    let env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
+    let codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path());
+    let id = "11111111-2222-4333-8444-555555555555";
+    let path = if agent == AgentId::Codex {
+        home.path().join(format!(
+            "sessions/2026/12/25/rollout-2026-12-25T00-00-00-{id}.jsonl"
+        ))
+    } else {
+        home.path().join(format!("projects/project/{id}.jsonl"))
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut session = Session::new(Path::new(CWD), "work/issue-1", agent);
+    session.agent_session_id = Some(id.to_owned());
+    let mut fixture = Fixture {
+        _env: env,
+        _claude: claude,
+        _codex: codex,
+        home,
+        session,
+        path,
+        reader: PmConversationReader::for_sessions(),
+    };
+    fixture.append(records);
+    fixture
+}
+
+impl Fixture {
+    fn append(&mut self, records: &[Value]) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+    fn page(&mut self) -> HomeConversationPage {
+        self.reader.read_home_page(&self.session, None)
+    }
+    fn unfold(&mut self, id: &str, before: Option<&str>) -> Option<SessionWorkPage> {
+        self.reader.read_work(&self.session, id, before)
+    }
+}
+
+fn claude(id: &str, role: &str, content: Value) -> Value {
+    json!({"uuid": id, "sessionId": "11111111-2222-4333-8444-555555555555", "cwd": CWD,
+        "type": role, "timestamp": format!("2026-12-25T00:00:00Z#{id}"),
+        "message": {"role": role, "content": content}})
+}
+fn call(id: &str, tool: &str, input: Value) -> Value {
+    claude(
+        &format!("call-{id}"),
+        "assistant",
+        json!([{"type": "tool_use", "id": id, "name": tool, "input": input}]),
+    )
+}
+fn result(id: &str, output: &str, failed: bool) -> Value {
+    claude(
+        &format!("result-{id}"),
+        "user",
+        json!([{"type": "tool_result", "tool_use_id": id, "content": output, "is_error": failed}]),
+    )
+}
+fn codex(payload: Value) -> Value {
+    json!({"type": "response_item", "timestamp": "2026-12-25T00:00:00Z", "payload": payload})
+}
+fn texts(page: &HomeConversationPage) -> Vec<&str> {
+    page.latest
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect()
+}
+
+#[test]
+fn claude_work_is_one_entry_between_the_words_and_unfolds_on_request() {
+    let mut fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            claude("ask", "user", json!("$gwt-execute #42")),
+            claude(
+                "plan",
+                "assistant",
+                json!([{"type": "text", "text": "I look first."}]),
+            ),
+            call(
+                "t1",
+                "Bash",
+                json!({"command": "cargo test\n--all", "description": "Run"}),
+            ),
+            result("t1", "1 failed", true),
+            call(
+                "t2",
+                "Edit",
+                json!({"file_path": "/work/project/src/lib.rs", "old_string": "a", "new_string": "b"}),
+            ),
+            result("t2", "ok", false),
+            claude(
+                "done",
+                "assistant",
+                json!([{"type": "text", "text": "Fixed."}]),
+            ),
+            call("t3", "Grep", json!({"pattern": "todo"})),
+        ],
+    );
+    let page = fixture.page();
+    assert_eq!(
+        texts(&page),
+        ["$gwt-execute #42", "I look first.", "Fixed."]
+    );
+    assert_eq!(
+        page.latest.messages[0].author,
+        Some(PmConversationAuthor::Gwt)
+    );
+    assert_eq!(page.work.len(), 2);
+    let folded = &page.work[0];
+    assert_eq!(
+        (
+            folded.id.as_str(),
+            folded.after.as_deref(),
+            folded.steps,
+            folded.failed,
+            folded.open
+        ),
+        ("t1", Some("plan"), 2, 1, false)
+    );
+    assert_eq!(folded.latest.kind, SessionStepKind::Edit);
+    assert_eq!(folded.latest.title, "src/lib.rs");
+    assert!(page.work[1].open, "the newest step has no result yet");
+
+    let shown = serde_json::to_string(&page).unwrap();
+    for hidden in ["1 failed", "old_string", "--all"] {
+        assert!(!shown.contains(hidden), "{hidden} is sent only on request");
+    }
+
+    let unfolded = fixture.unfold("t1", None).unwrap();
+    assert!(!unfolded.has_older);
+    assert_eq!(unfolded.steps.len(), 2);
+    assert_eq!(unfolded.steps[0].name.title, "cargo test");
+    assert_eq!(unfolded.steps[0].input, "cargo test\n--all");
+    assert_eq!(unfolded.steps[0].output, "1 failed");
+    assert_eq!(unfolded.steps[0].state, SessionStepState::Failed);
+    assert!(unfolded.steps[1].input.contains("new_string: b"));
+    assert!(
+        fixture.unfold("t2", None).is_none(),
+        "only an entry unfolds"
+    );
+    assert!(fixture.unfold("gone", None).is_none());
+}
+
+#[test]
+fn a_growing_entry_keeps_its_id_and_reads_only_what_was_added() {
+    let mut fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            claude("ask", "user", json!("Go")),
+            call("t1", "Bash", json!({"command": "ls"})),
+        ],
+    );
+    assert!(fixture.page().work[0].open);
+    let read = fixture.reader.processed_bytes;
+    let before = std::fs::metadata(&fixture.path).unwrap().len();
+    assert_eq!(read, before);
+    fixture.append(&[
+        result("t1", "a", false),
+        call("t2", "Read", json!({"file_path": "/etc/hosts"})),
+    ]);
+    let page = fixture.page();
+    assert_eq!(page.work.len(), 1);
+    assert_eq!((page.work[0].id.as_str(), page.work[0].steps), ("t1", 2));
+    assert_eq!(page.work[0].latest.title, "/etc/hosts");
+    assert_eq!(
+        fixture.reader.processed_bytes,
+        std::fs::metadata(&fixture.path).unwrap().len(),
+        "an earlier record is not read again"
+    );
+    let steps = fixture.unfold("t1", None).unwrap().steps;
+    assert_eq!(
+        steps[0].output, "a",
+        "a result read later is found at its own place"
+    );
+}
+
+#[test]
+fn an_agent_that_moves_about_and_its_subagents_do_not_hide_the_conversation() {
+    let mut elsewhere = claude(
+        "inner",
+        "assistant",
+        json!([{"type": "text", "text": "In a folder."}]),
+    );
+    elsewhere["cwd"] = json!("/work/project/crates/gwt");
+    let mut outside = claude(
+        "outer",
+        "assistant",
+        json!([{"type": "text", "text": "Outside."}]),
+    );
+    outside["cwd"] = json!("/tmp");
+    let mut sidechain = call("s1", "Bash", json!({"command": "secret"}));
+    sidechain["isSidechain"] = json!(true);
+    let mut copied = claude("copied", "user", json!("From another conversation"));
+    copied["sessionId"] = json!("another");
+    let mut fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            copied,
+            claude("ask", "user", json!("Go")),
+            call(
+                "t1",
+                "Task",
+                json!({"description": "Look around", "prompt": "…"}),
+            ),
+            sidechain,
+            elsewhere,
+            outside,
+        ],
+    );
+    let page = fixture.page();
+    assert_eq!(page.latest.availability, PmConversationAvailability::Ready);
+    assert_eq!(texts(&page), ["Go", "In a folder.", "Outside."]);
+    assert_eq!(page.work.len(), 1);
+    assert_eq!(page.work[0].steps, 1);
+    assert_eq!(page.work[0].latest.kind, SessionStepKind::Agent);
+    assert_eq!(page.work[0].latest.title, "Look around");
+}
+
+#[test]
+fn a_conversation_of_another_place_stays_closed() {
+    let mut foreign = claude("ask", "user", json!("Private"));
+    foreign["cwd"] = json!("/work/other");
+    let mut fixture = fixture(AgentId::ClaudeCode, &[foreign]);
+    let page = fixture.page();
+    assert_eq!(
+        page.latest.availability,
+        PmConversationAvailability::Unavailable
+    );
+    assert!(page.latest.messages.is_empty() && page.work.is_empty());
+    assert!(fixture.unfold("t1", None).is_none());
+}
+
+#[test]
+fn questions_and_plans_are_words_and_what_the_tool_adds_is_not() {
+    let mut answer = result("q1", "User has answered", false);
+    answer["toolUseResult"] = json!({
+        "questions": [{"question": "Which one?"}], "answers": {"Which one?": "The first"}
+    });
+    let mut fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            claude(
+                "c",
+                "user",
+                json!("<command-name>/review</command-name>\n<command-args>12</command-args>"),
+            ),
+            claude(
+                "o",
+                "user",
+                json!("<local-command-stdout>done</local-command-stdout>"),
+            ),
+            claude(
+                "r",
+                "user",
+                json!([{"type": "text", "text": "Hello<system-reminder>internal</system-reminder>"}]),
+            ),
+            claude("i", "user", json!("[Request interrupted by user]")),
+            call(
+                "q1",
+                "AskUserQuestion",
+                json!({"questions": [{"question": "Which one?",
+                "options": [{"label": "The first"}, {"label": "The second"}]}]}),
+            ),
+            answer,
+            call("p1", "ExitPlanMode", json!({"plan": "1. Do it"})),
+        ],
+    );
+    let page = fixture.page();
+    assert_eq!(
+        texts(&page),
+        [
+            "/review 12",
+            "Hello",
+            "Which one?\n- The first\n- The second",
+            "The first",
+            "1. Do it"
+        ]
+    );
+    assert_eq!(page.latest.messages[3].role, PmConversationRole::User);
+    assert!(page.work.is_empty());
+}
+
+#[test]
+fn codex_calls_are_named_and_read_like_the_others() {
+    let mut fixture = fixture(
+        AgentId::Codex,
+        &[
+            json!({"type": "session_meta", "payload": {"id": "11111111-2222-4333-8444-555555555555", "cwd": CWD}}),
+            codex(json!({"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "# AGENTS.md instructions for /work/project\n…"}]})),
+            codex(json!({"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "<environment_context>…</environment_context>"},
+                {"type": "input_text", "text": "Fix it"}]})),
+            codex(
+                json!({"type": "function_call", "name": "shell", "call_id": "c1",
+                "arguments": "{\"command\":[\"bash\",\"-lc\",\"cargo test\"]}"}),
+            ),
+            codex(json!({"type": "function_call_output", "call_id": "c1",
+                "output": "{\"output\":\"boom\",\"metadata\":{\"exit_code\":101}}"})),
+            codex(
+                json!({"type": "function_call", "name": "exec_command", "call_id": "c2",
+                "arguments": "{\"cmd\":\"ls\"}"}),
+            ),
+            codex(json!({"type": "function_call_output", "call_id": "c2",
+                "output": "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\nExit code: 9"})),
+            codex(
+                json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "c3",
+                "input": "*** Begin Patch\n*** Update File: src/a.rs\n*** Add File: src/b.rs\n*** End Patch"}),
+            ),
+            codex(
+                json!({"type": "custom_tool_call_output", "call_id": "c3", "output": "Exit code: 1\nOutput:\nno"}),
+            ),
+            codex(
+                json!({"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "rust"}}),
+            ),
+            codex(
+                json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}),
+            ),
+        ],
+    );
+    let page = fixture.page();
+    assert_eq!(page.latest.availability, PmConversationAvailability::Ready);
+    assert_eq!(texts(&page), ["Fix it", "Done"]);
+    assert_ne!(page.latest.messages[0].id, page.latest.messages[1].id);
+    assert_eq!(page.work.len(), 1);
+    let work = &page.work[0];
+    assert_eq!((work.steps, work.failed, work.open), (4, 2, false));
+    assert_eq!(work.after.as_ref(), Some(&page.latest.messages[0].id));
+    let id = work.id.clone();
+    let steps = fixture.unfold(&id, None).unwrap().steps;
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| (
+                step.name.kind,
+                step.name.title.as_str(),
+                step.state,
+                step.input.as_str(),
+                step.output.lines().next().unwrap_or_default()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                SessionStepKind::Shell,
+                "cargo test",
+                SessionStepState::Failed,
+                "cargo test",
+                "boom"
+            ),
+            (
+                SessionStepKind::Shell,
+                "ls",
+                SessionStepState::Done,
+                "ls",
+                "Wall time: 0.1 seconds"
+            ),
+            (
+                SessionStepKind::Edit,
+                "src/a.rs, src/b.rs",
+                SessionStepState::Failed,
+                "*** Begin Patch\n*** Update File: src/a.rs\n*** Add File: src/b.rs\n*** End Patch",
+                "Exit code: 1"
+            ),
+            (
+                SessionStepKind::Web,
+                "rust",
+                SessionStepState::Done,
+                "rust",
+                ""
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_page_carries_only_its_own_work_and_long_steps_are_cut() {
+    let mut records = vec![
+        call("t0", "Bash", json!({"command": "first"})),
+        result("t0", "", false),
+    ];
+    for index in 0..60 {
+        records.push(claude(
+            &format!("m{index}"),
+            "assistant",
+            json!([{"type": "text", "text": "word"}]),
+        ));
+        records.push(call(&format!("w{index}"), "Bash", json!({"command": "x"})));
+        records.push(result(&format!("w{index}"), "y", false));
+    }
+    for index in 0..250 {
+        records.push(call(&format!("s{index}"), "Bash", json!({"command": "x"})));
+        records.push(result(&format!("s{index}"), &"あ".repeat(10_000), false));
+    }
+    let mut fixture = fixture(AgentId::ClaudeCode, &records);
+    let page = fixture.page();
+    assert_eq!(page.latest.messages.len(), 50);
+    assert_eq!(
+        page.work.len(),
+        50,
+        "one entry below each message of the page"
+    );
+    assert_eq!(page.work[0].after.as_deref(), Some("m10"));
+    let older = fixture.reader.read_home_page(&fixture.session, Some("m10"));
+    assert!(!older.has_older);
+    assert_eq!(
+        older.work[0].id, "t0",
+        "work before the first word comes with the oldest page"
+    );
+    assert_eq!(older.work[0].after, None);
+    assert_eq!(older.work.len(), 61);
+
+    let newest = fixture.unfold("w59", None).unwrap();
+    assert_eq!((newest.steps.len(), newest.has_older), (100, true));
+    assert_eq!(newest.steps[99].id, "s249");
+    assert!(newest.steps[0].output.len() < 9_000);
+    assert!(newest.steps[0].output.contains("bytes left out"));
+    let first = newest.steps[0].id.clone();
+    let earlier = fixture.unfold("w59", Some(&first)).unwrap();
+    assert_eq!(earlier.steps[99].id, "s149");
+    assert!(earlier.has_older);
+}
+
+#[test]
+fn a_pm_reader_never_carries_work() {
+    let fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            claude("ask", "user", json!("Go")),
+            call("t1", "Bash", json!({"command": "ls"})),
+        ],
+    );
+    let page = PmConversationReader::default().read_home_page(&fixture.session, None);
+    assert_eq!(texts(&page), ["Go"]);
+    assert!(serde_json::to_value(&page).unwrap().get("work").is_none());
+    assert!(fixture.home.path().exists());
+}

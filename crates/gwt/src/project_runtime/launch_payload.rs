@@ -98,9 +98,9 @@ fn private_launch_env_key(key: &str) -> bool {
             | gwt_agent::GWT_SESSION_ID_ENV
             | gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV
             | crate::account_homes::COPILOT_TOKEN_ENV
+            | gwt_agent::model_connection::MODEL_KEY_ENV
             | "GH_TOKEN"
             | "GITHUB_TOKEN"
-            | gwt_agent::model_connection::CODEX_KEY_ENV
             | "ANTHROPIC_API_KEY"
             | "ANTHROPIC_AUTH_TOKEN"
             | "OPENAI_API_KEY"

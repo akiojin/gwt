@@ -25,6 +25,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/repository-screen.test.mjs \
   crates/gwt/web/__tests__/project-specs.test.mjs \
   crates/gwt/web/__tests__/phone-connection.test.mjs \
+  crates/gwt/web/__tests__/github-apps.test.mjs \
   crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
