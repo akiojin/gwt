@@ -1457,10 +1457,10 @@ test.describe("Issue Bridge load recovery", () => {
     }));
     // The page applies a received event on a later frame, so open it again until then.
     await expect(async () => {
-      await page.keyboard.press("Escape");
+      if (await dialog.count()) await page.keyboard.press("Escape");
       await issueSurface.locator('[data-action="issue-new"]').press("Enter");
       await expect(dialog.locator('[data-role="issue-new-title"]')).toHaveValue("Ship the popover", { timeout: 500 });
-    }).toPass();
+    }).toPass({ timeout: 10_000 });
     await page.screenshot({ path: testInfo.outputPath("issue-title-returned.png") });
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
