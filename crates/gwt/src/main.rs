@@ -1811,6 +1811,9 @@ impl BoardRefreshQueue {
 /// and one look at the processes serve all of them.
 const AGENT_ROSTER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The most intervals from one refresh to the next.
+const AGENT_ROSTER_REFRESH_MAX_INTERVALS: u32 = 6;
+
 #[derive(Debug, PartialEq, Eq)]
 enum AgentRosterRefreshAdmission {
     Now,
@@ -1824,32 +1827,64 @@ enum AgentRosterRefreshAdmission {
 struct AgentRosterRefreshPacer {
     /// The first refresh of any project: the intervals are counted from it.
     epoch: Option<std::time::Instant>,
-    /// The interval of each project's last refresh.
-    refreshed: HashMap<PathBuf, u128>,
-    deferred: HashSet<PathBuf>,
+    projects: HashMap<PathBuf, AgentRosterPace>,
+}
+
+#[derive(Default)]
+struct AgentRosterPace {
+    /// The interval of the last refresh, and the seats that were open then.
+    refreshed: Option<(u128, std::collections::BTreeSet<String>)>,
+    /// The interval that a deferred request waits for.
+    deferred: Option<u128>,
+    /// Intervals to leave between two refreshes, from what the last one cost.
+    /// A project with tens of thousands of past Sessions takes a large part of
+    /// a second each time, and only the open seats change meanwhile.
+    pace: Option<std::num::NonZeroU32>,
 }
 
 impl AgentRosterRefreshPacer {
     fn admit(
         &mut self,
         project_root: &Path,
+        seats: std::collections::BTreeSet<String>,
         now: std::time::Instant,
     ) -> AgentRosterRefreshAdmission {
         let since_epoch = now.saturating_duration_since(*self.epoch.get_or_insert(now));
         let interval = AGENT_ROSTER_REFRESH_INTERVAL.as_nanos();
         let current = since_epoch.as_nanos() / interval;
-        if self.refreshed.get(project_root) == Some(&current) {
-            if !self.deferred.insert(project_root.to_path_buf()) {
+        let project = self.projects.entry(project_root.to_path_buf()).or_default();
+        let due = project.refreshed.as_ref().map_or(current, |(last, open)| {
+            // A seat that opened or closed is shown without the longer wait.
+            let same_seats = *open == seats;
+            let pace = project.pace.filter(|_| same_seats);
+            last + u128::from(pace.map_or(1, std::num::NonZeroU32::get))
+        });
+        if current < due {
+            if project.deferred.is_some_and(|deferred| deferred <= due) {
                 return AgentRosterRefreshAdmission::Covered;
             }
-            let passed = (since_epoch.as_nanos() % interval) as u64;
-            return AgentRosterRefreshAdmission::Defer(
-                AGENT_ROSTER_REFRESH_INTERVAL - std::time::Duration::from_nanos(passed),
-            );
+            project.deferred = Some(due);
+            let wait = due * interval - since_epoch.as_nanos();
+            return AgentRosterRefreshAdmission::Defer(std::time::Duration::from_nanos(
+                u64::try_from(wait).unwrap_or(u64::MAX),
+            ));
         }
-        self.deferred.remove(project_root);
-        self.refreshed.insert(project_root.to_path_buf(), current);
+        project.deferred = None;
+        project.refreshed = Some((current, seats));
         AgentRosterRefreshAdmission::Now
+    }
+
+    /// Let a refresh that took this long run for a hundredth of the time.
+    fn measured(&mut self, project_root: &Path, took: std::time::Duration) {
+        if let Some(project) = self.projects.get_mut(project_root) {
+            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 100).as_nanos();
+            let pace = took.as_nanos().div_ceil(share);
+            project.pace = u32::try_from(pace)
+                .unwrap_or(u32::MAX)
+                .min(AGENT_ROSTER_REFRESH_MAX_INTERVALS)
+                .try_into()
+                .ok();
+        }
     }
 }
 
@@ -2675,6 +2710,8 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         foreground: Arc<()>,
         event: Box<BackendEvent>,
+        /// How long building it took.
+        took: std::time::Duration,
     },
     /// Issue #4406: an Active Work rebuild finished off the GUI event loop.
     ActiveWorkProjectionRefreshed {
@@ -5321,28 +5358,72 @@ mod tests {
         let interval = crate::AGENT_ROSTER_REFRESH_INTERVAL;
         let root = PathBuf::from("/repo");
         let start = std::time::Instant::now();
-        let mut pacer = crate::AgentRosterRefreshPacer::default();
-        assert_eq!(pacer.admit(&root, start), Now);
+        let mut paced = crate::AgentRosterRefreshPacer::default();
+        let mut admit = |root: &Path, now| paced.admit(root, Default::default(), now);
+        assert_eq!(admit(&root, start), Now);
         let later = start + std::time::Duration::from_secs(3);
         assert_eq!(
-            pacer.admit(&root, later),
+            admit(&root, later),
             Defer(interval - std::time::Duration::from_secs(3))
         );
-        assert_eq!(pacer.admit(&root, later), Covered);
+        assert_eq!(admit(&root, later), Covered);
         assert_eq!(
-            pacer.admit(Path::new("/other"), later),
+            admit(Path::new("/other"), later),
             Now,
             "another project's first change refreshes at once"
         );
         let later = start + std::time::Duration::from_secs(4);
         assert_eq!(
-            pacer.admit(Path::new("/other"), later),
+            admit(Path::new("/other"), later),
             Defer(interval - std::time::Duration::from_secs(4)),
             "the projects' later refreshes run together and share one read"
         );
         // The deferred request arrives when the interval ends and runs.
-        assert_eq!(pacer.admit(&root, start + interval), Now);
-        assert_eq!(pacer.admit(&root, start + interval), Defer(interval));
+        assert_eq!(admit(&root, start + interval), Now);
+        assert_eq!(admit(&root, start + interval), Defer(interval));
+    }
+
+    /// Issue #8121: a project with a long past takes longer for each refresh.
+    #[test]
+    fn a_costly_roster_refreshes_less_often_until_a_seat_opens() {
+        use crate::AgentRosterRefreshAdmission::{Covered, Defer, Now};
+        let interval = crate::AGENT_ROSTER_REFRESH_INTERVAL;
+        let seats = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let root = Path::new("/repo");
+        let start = std::time::Instant::now();
+        let mut pacer = crate::AgentRosterRefreshPacer::default();
+        assert_eq!(pacer.admit(root, seats(&["a"]), start), Now);
+        pacer.measured(root, interval / 100);
+        assert_eq!(pacer.admit(root, seats(&["a"]), start), Defer(interval));
+        assert_eq!(pacer.admit(root, seats(&["a"]), start + interval), Now);
+
+        // Three hundredths of an interval: every third interval.
+        pacer.measured(root, interval * 3 / 100);
+        let at = start + interval + interval / 2;
+        assert_eq!(
+            pacer.admit(root, seats(&["a"]), at),
+            Defer(interval * 5 / 2)
+        );
+        assert_eq!(pacer.admit(root, seats(&["a"]), at), Covered);
+        // A new seat doesn't wait for that, and its request is the sooner one.
+        assert_eq!(
+            pacer.admit(root, seats(&["a", "b"]), at),
+            Defer(interval / 2)
+        );
+        assert_eq!(pacer.admit(root, seats(&["a", "b"]), at), Covered);
+        let at = start + interval * 2;
+        assert_eq!(pacer.admit(root, seats(&["a", "b"]), at), Now);
+        assert_eq!(
+            pacer.admit(root, seats(&["a", "b"]), at),
+            Defer(interval * 3)
+        );
+
+        // However long one takes, the next one comes.
+        let at = at + interval * 3;
+        assert_eq!(pacer.admit(root, seats(&["a", "b"]), at), Now);
+        pacer.measured(root, interval * 10);
+        let longest = interval * crate::AGENT_ROSTER_REFRESH_MAX_INTERVALS;
+        assert_eq!(pacer.admit(root, seats(&["a", "b"]), at), Defer(longest));
     }
 
     /// Issue #8121: a roster nobody looks at waits for the first page.
@@ -12489,7 +12570,8 @@ fn main() -> std::io::Result<()> {
                 let admission = if unwatched_rosters.hold(&project_root, watched) {
                     AgentRosterRefreshAdmission::Covered
                 } else {
-                    agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now())
+                    let seats = app.open_seat_session_ids();
+                    agent_roster_refresh_pacer.admit(&project_root, seats, std::time::Instant::now())
                 };
                 match admission {
                     AgentRosterRefreshAdmission::Now => {
@@ -12510,7 +12592,8 @@ fn main() -> std::io::Result<()> {
                     AgentRosterRefreshAdmission::Covered => {}
                 }
             }
-            Event::UserEvent(UserEvent::AgentRosterRefreshed { context, foreground, event }) => {
+            Event::UserEvent(UserEvent::AgentRosterRefreshed { context, foreground, event, took }) => {
+                let received = std::time::Instant::now();
                 let rerun = agent_roster_refresh_queue.finish(&context, Default::default());
                 if app.project_context_is_current(&context) && app.project_state(&context).is_some() {
                     if rerun || !app.agent_roster_refresh_is_current(&context, &foreground) {
@@ -12522,6 +12605,7 @@ fn main() -> std::io::Result<()> {
                         clients.dispatch(app.agent_roster_refreshed_events(&context, &foreground, *event));
                     }
                 }
+                agent_roster_refresh_pacer.measured(&context.project_root, took + received.elapsed());
             }
             Event::UserEvent(UserEvent::ActiveWorkProjectionRefreshed {
                 project_root,

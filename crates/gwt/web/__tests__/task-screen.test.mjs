@@ -101,17 +101,17 @@ test("a task that could not start goes back into the queue from here", () => {
 });
 
 test("a link to one of a task's agents begins with that agent", () => {
-  const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_name: "Ren" })] });
+  const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
   at.screen.open(7, { title: "Output tabs", windowId: "w2" });
   at.screen.setHost(at.host);
   assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
-  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Ren");
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Codex");
   at.click('[data-session="s-w1"]');
   at.model.update(state => ({ ...state }));
   at.flush();
-  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Mika", "only the first look follows the link");
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Claude Code", "only the first look follows the link");
   at.screen.open(7, { windowId: "w2" });
-  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Ren");
+  assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Codex");
   assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
   at.close();
 });

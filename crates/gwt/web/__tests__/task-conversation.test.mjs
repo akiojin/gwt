@@ -9,7 +9,7 @@ globalThis.window ??= window;
 globalThis.document ??= document;
 
 const at = minute => `2026-12-25T01:${String(minute).padStart(2, "0")}:00Z`;
-const agent = (id, extra = {}) => ({ id, name: `Agent ${id}`, role: "", tool: "Claude Code", avatar: { glyph: "A" }, windowId: `w-${id}`,
+const agent = (id, extra = {}) => ({ id, name: `Agent ${id}`, tool: "Claude Code", windowId: `w-${id}`,
   running: true, state: "running", stateLabel: "Running", ...extra });
 const task = (sessions, extra = {}) => ({ key: "p:7", number: 7, title: "Tidy the output panel", sessions, failure: null, question: null, notes: [], ...extra });
 const words = (id, role, text, minute, extra = {}) => ({ id, role, text, timestamp: at(minute), ...extra });
@@ -25,7 +25,7 @@ function screen(first, options = {}) {
     makeId: () => `op-${sent.length}`, ...options });
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const island = mountIsland("task-conversation", container, { store: model.store, actions: model.actions, openTerminal: request => opened.push(request) });
+  const island = mountIsland("task-conversation", container, { store: model.store, actions: { ...model.actions, ...options.terminalActions }, openTerminal: request => opened.push(request) });
   model.show(first);
   const last = kind => sent.findLast(message => message.kind === kind);
   return {
@@ -140,11 +140,12 @@ test("what gwt told the agent at the start is not shown as the person's words", 
 });
 
 test("two agents on one task make one conversation, in the order things were said", () => {
-  const page = screen(task([agent("a", { role: "Work" }), agent("b", { role: "Review" })], {
+  const page = screen(task([agent("a"), agent("b", { name: "Codex · Review" })], {
     notes: [{ id: "n1", kind: "handover", title: "Ready for review", text: "All done", at: at(5), author: "Agent a" }] }));
   page.history("a", [words("a1", "assistant", "Written.", 4), words("a2", "assistant", "Fixed.", 8)]);
   page.history("b", [words("b1", "assistant", "One finding.", 6)]);
   assert.deepEqual([...page.container.querySelectorAll("[data-item] [data-message], [data-item] [data-note]")].map(node => node.dataset.message ?? node.dataset.note), ["a1", "n1", "b1", "a2"]);
+  assert.deepEqual(page.text(".task-talk__agents b"), ["Agent a", "Codex · Review"]);
   page.click('[data-session="b"]');
   assert.equal(page.model.store.read().composer.sessionId, "b", "what is written goes to the chosen agent");
   page.close();
@@ -172,6 +173,26 @@ test("a tool whose conversation cannot be read shows its terminal alone", () => 
   assert.equal(page.container.querySelector(".task-talk__tabs"), null);
   assert.match(page.text("[data-unreadable]")[0], /cannot read Other tool's conversation/);
   assert.deepEqual(page.opened.map(({ id, output }) => [id, output]), [["w-a", null]]);
+  page.close();
+});
+
+test("a terminal can be copied from, given files and sent the keys a phone lacks", () => {
+  const done = [], terminalActions = Object.fromEntries(["copyOutput", "attachFiles", "sendKey"].map(name => [name, (...args) => done.push([name, ...args])]));
+  const page = screen(task([agent("a")]), { terminalActions });
+  page.history("a", [words("m1", "assistant", "Done.", 1)]);
+  assert.equal(page.container.querySelector("[data-action=copy-output]"), null);
+  page.click('[data-view="terminal"]');
+  page.click("[data-action=copy-output]");
+  page.click("[data-action=attach-files]");
+  for (const key of page.container.querySelectorAll('[aria-label="Keys"] button')) key.dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.deepEqual(done, [["copyOutput", "w-a"], ["attachFiles", "w-a"], ...["\u001b", "\t", "\u001b[A", "\u001b[B", "\u0003"].map(data => ["sendKey", "w-a", data])]);
+
+  // What an ended agent left can only be copied.
+  page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
+  page.history("a", [], { running: false });
+  page.history("a", [], { running: false, output: "b2s=" });
+  assert.ok(page.container.querySelector("[data-action=copy-output]"));
+  assert.equal(page.container.querySelector('[data-action=attach-files], [aria-label="Keys"]'), null);
   page.close();
 });
 

@@ -1,13 +1,5 @@
 // The parts an agent's session is drawn with.
 
-export function AgentAvatar({ kind, presetId, glyph, imageUrl }) {
-  return (
-    <span className="monitor-avatar" aria-hidden="true" data-avatar-kind={kind} data-avatar-preset={presetId || undefined}>
-      {imageUrl ? <img className="agent-avatar-image" alt="" src={imageUrl} /> : glyph}
-    </span>
-  );
-}
-
 // What one session runs as. A fact nobody recorded is left out, not guessed.
 export function SessionFacts({ issue, onOpenIssue, facts = [], open = [] }) {
   return (

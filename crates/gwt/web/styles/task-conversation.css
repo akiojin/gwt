@@ -90,7 +90,16 @@
 .task-talk__facts { flex: none; width: 18rem; padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
 
 .task-talk__message { display: flex; gap: var(--space-2); }
-.task-talk__message .monitor-avatar { flex: none; }
+.task-talk__mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  background: var(--color-surface-elevated);
+}
 .task-talk__said { min-width: 0; max-width: min(100%, 40rem); }
 .task-talk__who { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin-bottom: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__who b { color: var(--color-text-strong); font-weight: 600; }
@@ -115,7 +124,7 @@
   border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg);
   background: var(--color-accent-soft);
 }
-.task-talk__message[data-continued] .monitor-avatar { visibility: hidden; }
+.task-talk__message[data-continued] .task-talk__mark { visibility: hidden; }
 .task-talk__message[data-continued] .task-talk__who { display: none; }
 
 .task-talk__fold { max-width: 40rem; min-width: 0; }
@@ -184,27 +193,18 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__options { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .task-talk__options .wizard-button { height: auto; min-height: 36px; max-width: 100%; white-space: normal; }
 
+.task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }
+/* A touch keyboard lacks these keys. */
+.task-talk__keys { display: none; flex: none; gap: var(--space-1); padding: var(--space-1); border-top: 1px solid var(--color-border); }
+.task-talk__keys button { flex: 1 1 0; min-width: 44px; min-height: 44px; border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-surface); font: inherit; }
+@media (pointer: coarse) {
+  .task-talk__keys { display: flex; }
+  .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
+}
+
 .task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
 /* In a window the terminal lies over the whole body; here it is one row. */
 .task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }
-.task-talk__tools { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-4); border-top: 1px solid var(--color-border); }
-/* Only a touch screen lacks these keys. */
-.task-talk__keys { display: none; }
-@media (pointer: coarse) {
-  .task-talk__keys { display: flex; flex: 1 1 260px; gap: var(--space-1); }
-  .task-talk__keys button {
-    flex: 1 1 0;
-    min-width: 44px;
-    min-height: 44px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    color: var(--color-text);
-    background: var(--color-surface);
-    font: inherit;
-    font-size: var(--type-sm);
-  }
-  .task-talk__tools > .text-button { min-height: 44px; }
-}
 
 .task-talk__composer {
   display: grid;

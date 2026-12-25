@@ -18,6 +18,8 @@ async function photo(page: Page, info: TestInfo, name: string) {
 async function openProject(page: Page, path = "") {
   await page.addInitScript(({ key }) => {
     const all: any[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { (window as any).__taskScreenCopied = text; } } });
     (window as any).__taskScreenSent = all;
     const agent = { id: "mika-window", title: "Mika", preset: "agent", geometry: { x: 80, y: 80, width: 560, height: 340 }, geometry_revision: 0, z_index: 1,
       status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, purpose_title: null, dynamic_title: null, dynamic_title_detail: null,
@@ -90,6 +92,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await page.evaluate(() => (window as any).__taskScreenAgent({ dynamic_title: "Running the tests" }));
       await expect(page.locator('[data-id="mika-window"]')).toContainText("Running the tests");
       await expect(screen.locator(".terminal-root .xterm")).toHaveCount(1);
+      await expect(screen.getByRole("group", { name: "Keys" })).toBeHidden();
+      await screen.locator('[data-action="copy-output"]').click();
+      await expect.poll(() => page.evaluate(() => (window as any).__taskScreenCopied)).toContain("6 passed");
       await photo(page, info, "task-terminal");
       await screen.getByRole("button", { name: "Conversation", exact: true }).click();
       await expect(screen.locator(".xterm")).toHaveCount(0);
@@ -99,7 +104,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
 
     test("takes a message, and keeps its place when another screen was open", async ({ page }) => {
       const screen = await openProject(page, "?issue=8231");
-      const box = screen.getByRole("textbox", { name: "Message to Mika" });
+      const box = screen.getByRole("textbox", { name: "Message to Claude Code" });
       await box.fill("Show at most 99.");
       await box.press("Enter");
       await expect(box).toHaveValue("");
@@ -111,3 +116,23 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
     });
   });
 }
+
+test.describe("a task's terminal under a finger", () => {
+  test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
+
+  test("has the keys a phone's keyboard lacks, and they reach the agent", async ({ page }, info) => {
+    const screen = await openProject(page, "?issue=8231");
+    await screen.getByRole("button", { name: "Terminal", exact: true }).tap();
+    await expect(screen.locator(".xterm-rows")).toContainText("6 passed");
+    const keys = screen.getByRole("group", { name: "Keys" });
+    for (const name of ["Esc", "Tab", "Up", "Down", "Ctrl+C"]) {
+      const key = keys.getByRole("button", { name, exact: true });
+      const box = (await key.boundingBox())!;
+      expect(Math.min(box.width, box.height), `${name} is wide enough for a finger`).toBeGreaterThanOrEqual(44);
+    }
+    await keys.getByRole("button", { name: "Up", exact: true }).tap();
+    await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").at(-1)).toMatchObject({ id: "mika-window", data: "\u001b[A" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await photo(page, info, "task-terminal-keys");
+  });
+});

@@ -13,7 +13,8 @@ test("the agents working on a task are its agents, whoever else has a window", (
   const task = taskOf(7, sources({ windows: [window("a"), window("b", { agent_id: "codex" }), window("pm", { is_pm: true }), window("sh", { preset: "shell" }), window("c", { linked_issue_number: 8 })],
     agents: [{ window_id: "a", session_id: "s-a", issue_number: 7 }, { window_id: "b", session_id: "s-b", issue_number: 7, review_dispatch: true }, { window_id: "c", session_id: "s-c", issue_number: 8 }],
     inbox: { 7: { state: "launched", issue: { title: "Tidy the panel" } } } }));
-  assert.deepEqual(task.sessions.map(({ id, role, tool, running }) => [id, role, tool, running]), [["s-a", "Work", "Claude Code", true], ["s-b", "Review", "Codex", true]]);
+  assert.deepEqual(task.sessions.map(({ id, name, tool, running }) => [id, name, tool, running]), [["s-a", "Claude Code", "Claude Code", true], ["s-b", "Codex · Review", "Codex", true]],
+    "an agent goes by its tool, and a reviewer says so");
   assert.equal(task.title, "Tidy the panel");
   assert.equal(task.failure, null);
 });
@@ -29,7 +30,7 @@ test("a task without a window shows the last agent the roster recorded for it", 
   const members = [{ name: "Mika", history: [history("old", "2026-12-01T00:00:00Z")] }, { name: "Ren", history: [history("new", "2026-12-20T00:00:00Z", { model: "Level 2" }), history("else", "2026-12-24T00:00:00Z", { issue_number: 9 })] }];
   const [session, ...more] = taskOf(7, sources({ members })).sessions;
   assert.equal(more.length, 0);
-  assert.deepEqual([session.id, session.name, session.tool, session.windowId, session.running], ["new", "Ren", "Codex", null, false]);
+  assert.deepEqual([session.id, session.name, session.tool, session.windowId, session.running], ["new", "Codex", "Codex", null, false]);
   assert.deepEqual(session.facts.find(([label]) => label === "Model"), ["Model", "Level 2"]);
   assert.deepEqual(taskOf(7, sources()).sessions, []);
 });
@@ -65,7 +66,7 @@ test("a session says what it used and what keeps its work open", () => {
 test("another project's agents and activity are left out", () => {
   const given = sources({ windows: [window("a")] });
   given.activity.snapshot.project_key = "other";
-  assert.deepEqual(taskOf(7, given).sessions.map(session => session.role), ["Work"]);
+  assert.deepEqual(taskOf(7, given).sessions.map(session => session.name), ["Claude Code"]);
 });
 
 test("what was put on record about a task is one line each, with its replies and how a question ended", () => {

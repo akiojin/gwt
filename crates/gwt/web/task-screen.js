@@ -8,8 +8,9 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // on a timer, and nothing at all while it is not on the screen.
 //
 // `read` gives the page's own state as `taskOf` needs it. `openTerminal` puts an
-// agent's terminal into an element and returns how to give it back.
-export function createTaskScreen({ document, read, sources = [], send, openTerminal, terminalTools, onStop, onOpen, onOpenIssue, onBack }) {
+// agent's terminal into an element and returns how to give it back, and
+// `terminalActions` copies from it, attaches files to it and sends it keys.
+export function createTaskScreen({ document, read, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onBack }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -17,7 +18,7 @@ export function createTaskScreen({ document, read, sources = [], send, openTermi
     send, onStop, requestsAfter: 1_000_000_000,
     onRetry: task => send({ kind: "issue_monitor_requeue", issue_number: task.number }),
   });
-  const props = { store: talk.store, actions: { ...talk.actions, openIssue: () => onOpenIssue(place.read().number) }, openTerminal, terminalTools, onBack };
+  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null;
   const taskFor = (number, title) => taskOf(number, { ...read(), title });
   const draw = () => {

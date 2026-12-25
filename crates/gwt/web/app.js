@@ -371,6 +371,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let projectSpecs = null;
       let taskScreen = null;
       let taskTerminalId = null;
+      // What an ended agent left, while the task's screen shows it.
+      let lastOutput = null;
       let agentsSurface = null;
       let rosterHost = null;
       const renderedWindowElementKeys = new Map();
@@ -5896,6 +5898,30 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           closeBranchCleanupModal();
         }
       });
+      // What a terminal's own buttons do, wherever it is shown.
+      const terminalActions = {
+        async copyOutput(id) {
+          const copied = await copyTerminalOutput(id, lastOutput?.id === id ? lastOutput.terminal : undefined);
+          alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
+            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+        },
+        attachFiles(id) {
+          const input = document.createElement("input");
+          input.type = "file"; input.multiple = true;
+          input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length) void sendDroppedFileAttachments(id, files);
+          }, { once: true });
+          input.click();
+        },
+        sendKey(id, data) {
+          const runtime = terminalMap.get(id);
+          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
+          runtime.terminal.focus();
+          send({ kind: "terminal_input", id, data });
+        },
+      };
+      projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
@@ -6207,32 +6233,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
-        terminalTools: { copy: copyFromTerminal, attach: attachToTerminal, press: pressTerminalKey },
+        terminalActions,
         onStop: stopAgentWindow,
         onOpen: () => requestAgentRoster(),
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onBack: () => openSurface("issues"),
       });
-      async function copyFromTerminal(id) {
-        const copied = await copyTerminalOutput(id);
-        alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
-          message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
-      }
-      function attachToTerminal(id) {
-        const input = document.createElement("input");
-        input.type = "file"; input.multiple = true;
-        input.addEventListener("change", () => {
-          const files = Array.from(input.files || []);
-          if (files.length) void sendDroppedFileAttachments(id, files);
-        }, { once: true });
-        input.click();
-      }
-      function pressTerminalKey(id, data) {
-        const runtime = terminalMap.get(id);
-        if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
-        runtime.terminal.focus();
-        send({ kind: "terminal_input", id, data });
-      }
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {
@@ -6244,11 +6250,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           terminal.open(root);
           fitAddon.fit();
           terminal.write(decodeBase64(output));
-          return () => terminal.dispose();
+          lastOutput = { id, terminal };
+          return () => { lastOutput = null; terminal.dispose(); };
         }
         const own = () => windowMap.get(id)?.querySelector(".window-body .terminal-root");
         if (!workspaceWindowById(id) || !own()) return undefined;
         taskTerminalId = id;
+        // Files dropped on this screen, and their progress, belong to that window.
         root.dataset.windowId = id;
         reparentTerminalRuntime(id, createTerminalRuntime(id, own()), root);
         return () => {

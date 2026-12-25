@@ -13,7 +13,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 //
 // A task, as the host gives it:
 //   { key, number, title,
-//     sessions: [{ id, name, role, tool, avatar, windowId, running, state, stateLabel, reason, facts, launch }],
+//     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     question: { id, text, options, recommended, status, error } | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
