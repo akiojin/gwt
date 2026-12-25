@@ -149,6 +149,9 @@ export function createProjectPageMetadata({
   window: windowRef = globalThis.window,
   project = true,
   send = () => {},
+  // Puts an icon on the browser tab. The page passes it in: the React bundle
+  // is built from this module, so this module cannot import the bundle.
+  showIcon = () => {},
   scheduleFrame,
 } = {}) {
   let name = "Project";
@@ -170,19 +173,13 @@ export function createProjectPageMetadata({
   function render() {
     if (!project) {
       documentRef.title = "gwt — Home";
-      try { documentRef.querySelector('link[rel="icon"]')?.setAttribute("href", "data:,"); } catch { /* optional favicon */ }
+      try { showIcon("data:,"); } catch { /* optional favicon */ }
       return;
     }
     const { unread = false } = model.read();
     const { running, block: blocked, error: errors } = summary.read();
     documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} blocked — gwt`;
     try {
-      let icon = documentRef.querySelector('link[rel="icon"]');
-      if (!icon) {
-        icon = documentRef.createElement("link");
-        icon.rel = "icon";
-        documentRef.head.append(icon);
-      }
       const state = errors > 0 ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";
       const token = { error: "--color-state-blocked", blocked: "--color-state-needs-input", running: "--color-state-active", idle: "--color-state-idle" }[state];
       const style = windowRef.getComputedStyle(documentRef.documentElement);
@@ -190,10 +187,7 @@ export function createProjectPageMetadata({
       const foreground = style.getPropertyValue("--color-text-strong").trim() || "currentColor";
       const escape = (value) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="7" fill="${escape(color)}"/>${unread ? `<circle cx="25" cy="7" r="6" fill="${escape(foreground)}"/>` : ""}</svg>`;
-      icon.type = "image/svg+xml";
-      icon.dataset.state = state;
-      icon.dataset.unread = String(unread);
-      icon.setAttribute("href", `data:image/svg+xml,${encodeURIComponent(svg)}`);
+      showIcon(`data:image/svg+xml,${encodeURIComponent(svg)}`, { state, unread: String(unread) });
     } catch { /* Favicon support is optional; title and acknowledgement continue. */ }
   }
   function setProjectName(value) { name = String(value || "Project"); render(); }

@@ -671,7 +671,7 @@ test.describe("Surface rail", () => {
     await clearMessages(page); await page.locator('.works-full [data-action="back"]').click();
     await expect(row).toBeFocused();
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_output", id: "agent-one", data_base64: btoa("LIVE AFTER BACK\r\n") }));
-    await expect(row.locator('.work-tail > pre')).toContainText("LIVE AFTER BACK");
+    await expect(row.locator('.work-tail .terminal-text-preview')).toContainText("LIVE AFTER BACK");
     await row.press("Enter");
     expect(await page.locator('.works-full .xterm').evaluate(node => node === (window as any).__returnedWorkTerminal)).toBe(true);
     await page.locator('.works-full .xterm-helper-textarea').press("c");
