@@ -103,13 +103,13 @@ pub struct LoggingConfig {
 }
 
 impl LoggingConfig {
-    /// Build a config with the standard default level (`INFO`) and 7-day retention.
+    /// Build a config with the standard default level (`INFO`) and 30-day retention.
     pub fn new(log_dir: std::path::PathBuf) -> Self {
         Self {
             log_dir,
             default_level: LogLevel::Info,
             config_file_level: None,
-            retention_days: 7,
+            retention_days: 30,
         }
     }
 
@@ -182,6 +182,12 @@ mod tests {
             LogLevel::from_tracing(tracing::Level::TRACE),
             LogLevel::Debug
         );
+    }
+
+    /// project-data-directory FR-025. The Logs window names the same number.
+    #[test]
+    fn logs_are_kept_for_thirty_days_by_default() {
+        assert_eq!(LoggingConfig::new("/tmp".into()).retention_days, 30);
     }
 
     #[test]
