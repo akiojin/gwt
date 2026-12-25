@@ -117,8 +117,8 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.19.4
-      - name: Run cargo deny (advisories + sources)
-        run: cargo deny check advisories sources
+      - name: Run cargo deny (advisories + licenses + sources)
+        run: cargo deny check advisories licenses sources
       # SPEC #6943 AC-9: keep npm policy in this existing required check.
       - uses: actions/setup-node@v7
         with:
