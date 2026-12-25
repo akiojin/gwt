@@ -158,7 +158,15 @@ export function createProjectShellSurface({
 
       function applyPickerReceiveEvent(event) { return folderPicker.receive(event); }
       function applyProjectOpenReceiveEvent(event) { openPathDialog.receive(event); }
-      function clearPickerPending() { folderPicker.connectionLost(); }
+      function hubConnectionLost() {
+        folderPicker.connectionLost();
+        // The answer to a running clone went to the connection that closed.
+        if (!cloneProjectModel.read().modal.cloning) return;
+        cloneProjectModel.update(current => ({ ...current,
+          modal: { ...current.modal, cloning: false, progress: "",
+            error: "Connection lost while cloning. Check the project list before retrying." },
+        }));
+      }
 
       function openCloneProjectModal() {
         cloneProjectModel.update(current => ({ ...current,
@@ -548,7 +556,7 @@ export function createProjectShellSurface({
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
         applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,

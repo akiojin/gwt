@@ -1635,7 +1635,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
-          clearPickerPending();
+          // A clone the page has given up on must not start on the next connection.
+          pendingHubMessages.splice(0, pendingHubMessages.length,
+            ...pendingHubMessages.filter(({ kind }) => kind !== "clone_project_start"));
+          hubConnectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;
@@ -4669,7 +4672,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
         applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,
