@@ -3985,6 +3985,11 @@ summary.profile-group-title:focus-visible {
   .operator-notice-stack {
     bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
   }
+
+  /* More's list covers the page, so the cards wait behind it until it closes. */
+  #app:has(.app-tabs [aria-expanded="true"]) ~ .operator-notice-stack {
+    visibility: hidden;
+  }
 }
 
 /* The cards rest above the footer, and above the composer of a screen that has
