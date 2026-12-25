@@ -150,9 +150,11 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, avatar, issue, 
       {onDetails && <button {...buttonProps} type="button" data-action="details" aria-expanded={Boolean(detailsOpen)} onClick={onDetails}>Details</button>}
       {session && <SessionControl key={session.key} {...session} buttonProps={buttonProps} />}
       {reason && <span className="works-full-reason">{reason}</span>}
-      <button {...buttonProps} type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
-      {position && <span className="works-full-position">{position}</span>}
-      <button {...buttonProps} type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
+      <span className="works-full-step">
+        <button {...buttonProps} type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
+        {position && <span className="works-full-position">{position}</span>}
+        <button {...buttonProps} type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
+      </span>
     </>
   );
 }
