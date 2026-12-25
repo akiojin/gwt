@@ -5333,9 +5333,17 @@ mod tests {
             }
             mock.push_program_response(source_daemon.to_string_lossy(), gwtd);
             mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
-            let result =
-                internal_apply_update_with_executor(4242, &target_exe, &source_exe, &args_file, &mock);
-            (result, mock.requests_for(&target_exe.to_string_lossy()).len())
+            let result = internal_apply_update_with_executor(
+                4242,
+                &target_exe,
+                &source_exe,
+                &args_file,
+                &mock,
+            );
+            (
+                result,
+                mock.requests_for(&target_exe.to_string_lossy()).len(),
+            )
         };
 
         for (gwt, gwtd) in [
