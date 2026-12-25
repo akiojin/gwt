@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 21
+version: 22
 revision: 1
 status: current
 depends_on: []
@@ -462,7 +462,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-6968: After provider quota_hold.clear, count each actual or preparing implementation/review launch once at final spawn admission. A max_active capacity refusal must keep the Issue queued, spend no attempt and never escalate to needs_human. Releasing a provider hold resets the held Issues' prior failed-attempt budget, including its non-agent counter and previous failure comparison, without resetting unrelated Issues or a newer hold. Preserve exact host/pane identity, genuine duplicates, live/uncertain occupants, launch claim authority and the configured cap.
 - FR-7040: macOS CLI and Monitor use the configured LocalHostName as their common host key, cached once per process; unavailable LocalHostName explicitly falls back to whoami hostname. issue.monitor.status exposes caller_host_identity with the source, normalized system hostname and any source divergence. A deliberate rename requires process restart and explicit issue.monitor.queue.adopt with the retired terminal name. Adoption moves queued non-running Issues and releases only their retired-host schedule reservations for normal rescheduling; active/pending launches and other hosts remain untouched. Do not infer that an arbitrary foreign queue belongs to this machine.
 - FR-7524-1: diagnostics.cpu exposes each observed process RSS as rss_bytes (bytes, null if unavailable). RSS is resident memory and does not claim live allocation size.
-- FR-7524-2: issue.monitor.status and the GUI Monitor status publication expose the host verification coordinator's current capacity/running/available as verification_capacity. The GUI Verification slots metric displays those measured values; absence remains explicitly unavailable. Reading metrics must not acquire a verification lease or change admission.（置き換え、2026-12-25、オーナー決定：課題の画面の「Verification slots」は外した。値は Monitor の「Verification runs on this machine」に出す。測れていない時は出さない）
+- FR-7524-2: issue.monitor.status and the GUI Monitor status publication expose the host verification coordinator's current capacity/running/available as verification_capacity. The GUI Verification slots metric displays those measured values; absence remains explicitly unavailable. Reading metrics must not acquire a verification lease or change admission.（置き換え、2026-12-25、オーナー決定：課題の画面の「Verification slots」は外した。値は「Tasks」の「Results」の「Verification runs on this machine」に出す。測れていない時は出さない）
 - FR-7524-3: Works omits Cost and Landed PRs and their persistent unavailable notes until supported source paths exist. This slice introduces no billing/merge aggregation.
 - FR-8006-R1（返却の要求）: 既存 `issue.monitor.switch.request` に `disposition` を追加する。`switch_to_target`（省略時、既存どおり `target_issue_number` 必須）と `save_and_return`（`target_issue_number` 指定を拒否）の 2 値とする。`save_and_return` の要求者は既存どおり登録済み PM。source の owner Issue に、現在の Monitor 依存観測で未完了と確定した blocker が 1 件以上無い場合は拒否する（Idle だけを理由にした返却・停止を作らない）。target 0・他プロジェクトの Issue・sentinel・ダミー queue owner は使わない。
 - FR-8006-R2（状態遷移）: `save_and_return` は `Requested → Checkpointing → CheckpointVerified → StoppingCurrent → Returned → Resuming → Completed` を通る。`LaunchingNext` は `switch_to_target` 専用とする。`Failed` / `Unknown` への遷移と、`StoppingCurrent` 以前に限る `issue.monitor.switch.cancel` は既存のまま。`Returned` と `Resuming` を既存の安全遷移表に追加し、それ以外の遷移を拒否する。切り替えの途中で gwt が終わって `Unknown` になったものは、切り替えを動かした gwt と元の Session の両方が終わったと証明でき、切り替え先の起動も残っていない時に限り、`issue.monitor.switch.cancel` で取り消せる。取り消しは担当と両方の課題を放すだけで、停止も起動も行わない（2026-12-25 追加）。（2026-12-25 追記、#9165）止めるための保存（プロジェクトの停止と、`issue.monitor.stop` の `wait_for_save: true`）も、同じ依頼、返事、確かめを使う。待つ相手の課題が無いので、再開の条件は求めず、`StoppingCurrent → Completed` で終わる。`Completed` は、runtime の終了を実際に確かめた後に限る。
@@ -1074,3 +1074,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v8 r1（2026-12-10、#8149）：段落単位の欠け 36 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 12 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-136〜AC-159 の 24 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v10 r1（2026-12-24、#8169）：open の sub-issue を持ち受け入れ基準の無い親を自動補充に入れないこと（FR-8169-1、AC-8169-1）と、配送の状態が分からないときの起動文（FR-8169-2、AC-8169-2）を足した。
 - v17 r1（2026-12-25、#7007、オーナー決定）：意味変更。FR-7524-2 の表示の場所を、課題の画面の上から Monitor に移した。
+- v22 r1（2026-12-25、#7007）：FR-7524-2 の表示の場所を、Monitor から「Tasks」の「Results」へ移した。
