@@ -3430,6 +3430,33 @@ fn runs_where_selected(
             .is_none())
 }
 
+/// Keep with the Session that the agent's proficiency chose its model
+/// (Issue #9052).
+fn record_model_rank(
+    config: &mut gwt_agent::LaunchConfig,
+    member: &crate::agent_names::AgentMember,
+) {
+    config.env_vars.remove("GWT_AGENT_MODEL_RANK");
+    config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
+    let Some(record) = member.traits.proficiency.and_then(|level| {
+        crate::launch_wizard::model_ranks::rank_record(
+            config.agent_id.command(),
+            level,
+            config.model.as_deref(),
+        )
+    }) else {
+        return;
+    };
+    config
+        .env_vars
+        .insert("GWT_AGENT_MODEL_RANK".into(), record.rank);
+    if let Some(series) = record.substituted_for {
+        config
+            .env_vars
+            .insert("GWT_AGENT_MODEL_SUBSTITUTED_FOR".into(), series.into());
+    }
+}
+
 pub(crate) fn prepare_owner_agent_admission(
     input: OwnerAgentAdmissionInput<'_>,
     config: &mut gwt_agent::LaunchConfig,
@@ -4004,6 +4031,7 @@ pub(crate) fn prepare_owner_agent_admission(
                 },
             )
             .map_err(|error| error.to_string())?;
+            record_model_rank(config, &prepared.member);
             config.env_vars.insert(
                 "GWT_AGENT_MEMBER_ID".into(),
                 prepared.member.agent_member_id,
@@ -4170,6 +4198,7 @@ pub(crate) fn prepare_owner_agent_admission(
             )?
         };
         let assignment = member.assignment.as_ref().expect("reserved assignment");
+        record_model_rank(config, &member);
         config
             .env_vars
             .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id);
@@ -5377,6 +5406,7 @@ mod owner_admission_tests {
             crate::agent_names::AgentRosterAction::SetTraits {
                 member_id: id.clone(),
                 traits: crate::agent_names::AgentTraits {
+                    proficiency: Some(crate::agent_names::Proficiency::Level2),
                     reasoning_level: Some(crate::agent_names::TraitReasoningLevel::High),
                     ..Default::default()
                 },
@@ -5494,6 +5524,20 @@ mod owner_admission_tests {
                 result.err()
             );
             assert_eq!(config.env_vars.get("GWT_AGENT_MEMBER_ID"), Some(&id));
+            // Issue #9052: the Session keeps which level chose its model.
+            assert_eq!(config.model.as_deref(), Some("opus"));
+            let session = crate::session_launch::initialize_launch_session(&root, &root, &config);
+            assert_eq!(
+                session.model_rank,
+                crate::launch_wizard::model_ranks::rank_record(
+                    "claude",
+                    crate::agent_names::Proficiency::Level2,
+                    Some("opus")
+                )
+                .map(|record| record.rank)
+            );
+            assert!(session.model_rank.is_some());
+            assert_eq!(session.model_substitution, None);
             let reservation = config.env_vars.remove("GWT_AGENT_RESERVATION_ID").unwrap();
             crate::agent_names::release_project_member(&root, &sessions, &id, &reservation)
                 .unwrap();

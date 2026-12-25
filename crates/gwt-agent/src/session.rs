@@ -370,6 +370,16 @@ pub struct AccountSwitch {
     pub at: UtcTimestamp,
 }
 
+/// Another model than the requested one ran in a session (Issue #9052).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSubstitution {
+    /// A model name, or the series of a level the tool did not list.
+    pub requested: String,
+    /// `None` while only the tool knows which model it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<String>,
+}
+
 /// Represents a single agent session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -393,6 +403,15 @@ pub struct Session {
     /// Project roster identity, preserved across provider conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_member_id: Option<String>,
+    /// Issue #9052: the proficiency level that chose `model`, with the
+    /// revision of the table that named it. Absent when something else did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_rank: Option<String>,
+    /// Issue #9052: the last time another model stood in for the requested
+    /// one, by a downgrade gwt was allowed or by the tool itself. Kept after
+    /// the requested model returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_substitution: Option<ModelSubstitution>,
     pub agent_session_id: Option<String>,
     /// Forward-only history of agent-tool conversation sessions (the Session
     /// level of Workspace → Work → Session). Appended by
@@ -616,6 +635,21 @@ pub struct SessionRuntimeState {
 }
 
 impl Session {
+    /// What the session asked for when it runs another model now, given the
+    /// model its transcript names (Issue #9052).
+    pub fn model_substituted_for(&self, observed: Option<&str>) -> Option<String> {
+        // A downgrade is known from the launch, whatever runs since.
+        if let Some(recorded) = self
+            .model_substitution
+            .as_ref()
+            .filter(|recorded| self.model.as_ref() != Some(&recorded.requested))
+        {
+            return Some(recorded.requested.clone());
+        }
+        let requested = self.model.as_deref()?;
+        gwt_core::usage::runs_another_model(requested, observed?).then(|| requested.to_string())
+    }
+
     /// Current persisted session schema version. SPEC-1921 Phase 53 / FR-066.
     /// Bump when adding a new migration in `migrate_legacy_launch_args` and
     /// ensure the new migration is idempotent relative to this value.
@@ -641,6 +675,8 @@ impl Session {
             agent_id,
             agent_name: None,
             agent_member_id: None,
+            model_rank: None,
+            model_substitution: None,
             agent_session_id: None,
             session_history: Vec::new(),
             status: AgentStatus::Unknown,

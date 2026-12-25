@@ -424,7 +424,14 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
         let Some(msg) = obj.get("message") else {
             continue;
         };
-        if let Some(m) = msg.get("model").and_then(Value::as_str) {
+        // Claude Code writes its own notices as `<synthetic>`, and a subagent
+        // may run on another model than the session.
+        let subagent = obj.get("isSidechain").and_then(Value::as_bool) == Some(true);
+        if let Some(m) = msg
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !subagent && !m.starts_with('<'))
+        {
             model = Some(m.to_string());
         }
         let Some(usage) = msg.get("usage") else {
@@ -472,6 +479,7 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
         session_id: session_id.to_string(),
         provider: UsageProvider::ClaudeCode,
         model,
+        substituted_for: None,
         input_tokens: input,
         output_tokens: output,
         total_tokens,
@@ -865,6 +873,25 @@ mod tests {
                 reason: "http 500".into()
             }
         );
+    }
+
+    /// Issue #9052: the row names the model of the session's own turns.
+    #[test]
+    fn a_notice_or_a_subagent_does_not_change_the_model() {
+        let line = |model: &str, sidechain: bool| {
+            serde_json::json!({"type": "assistant", "isSidechain": sidechain,
+                "message": {"model": model, "usage": {"input_tokens": 1, "output_tokens": 1}}})
+            .to_string()
+        };
+        let jsonl = [
+            line("claude-fable-5-2", false),
+            line("claude-sonnet-5-6", true),
+            line("<synthetic>", false),
+        ]
+        .join("\n");
+        let usage = parse_claude_transcript("s", &jsonl);
+        assert_eq!(usage.model.as_deref(), Some("claude-fable-5-2"));
+        assert_eq!(usage.output_tokens, 3);
     }
 
     #[test]
