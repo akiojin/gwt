@@ -180,20 +180,25 @@ function appRow(app, key) {
 }
 
 function pageView(state, local) {
-  const { view, pending, sheet, tab } = state;
+  const { view, pending, givingKey, tab } = state;
   const mine = view ? appRow(view.mine, MINE) : null;
   const here = view?.app ? appRow(view.app, HERE) : null;
   // An App is made only under the person's own account.
-  const owned = here && (here.recordId || !mine.account || here.account.toLowerCase() === mine.account.toLowerCase());
+  // Whose account that is, gwt knows once it has looked for an App.
+  const owned = here && (here.recordId || here.account.toLowerCase() === mine.account.toLowerCase());
+  // A dialog that was open before that has nothing left to offer.
+  const sheet = state.sheet?.key === HERE && here && !owned ? null : state.sheet;
   const others = (view?.others || []).map(app => appRow(app, app.record_id));
   const apart = here?.recordId && here.recordId !== mine.recordId ? [here] : [];
   const open = sheet && [mine, here, ...others].find(row => row?.key === sheet.key);
   const cannot = !view ? "" : !local ? COPY.elsewhere : view.unavailable || "";
   const uses = view?.identity.kind === "app";
   return {
-    copy: COPY, loaded: Boolean(view), busy: Boolean(pending), error: state.error || state.unread, tab, cannot,
+    copy: COPY, loaded: Boolean(view), busy: Boolean(pending || givingKey), error: state.error || state.unread, tab, cannot,
     repository: view?.repository || "", uses, here, apps: mine ? [mine, ...apart, ...others] : [],
-    otherOwner: here && !owned ? SAY.otherOwner(here.account) : "",
+    owned: Boolean(owned),
+    // Said in place of the way to an App here.
+    otherOwner: !here || owned ? "" : mine.account ? SAY.otherOwner(here.account) : COPY.identity.ownHelp,
     setup: setupRow(state, mine, cannot),
     leftovers: view ? view.leftovers.map(leftoverRow) : [],
     stopped: uses && here && here.status !== "ready" ? SAY.stopped(here.detail || here.text) : "",
@@ -262,12 +267,14 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     else if (!askedHere && view.app?.status === "not_created" && view.app.account === view.mine.account) askedHere = request({ kind: "find" });
     else if (!looked) set({ looked: true });
   }
+  // The key goes by a request of its own, which no answer to a read settles.
+  const busy = () => Boolean(state.read().pending || state.read().givingKey);
   const watched = () => shown > 0 || Boolean(state.read().sheet);
   function read() {
     if (!waiting) request({ kind: "read" });
   }
   function act(action, person = false) {
-    if (state.read().pending) return false;
+    if (busy()) return false;
     const sent = request(action, person);
     set(sent ? { pending: true, error: "", tab: "" } : { error: COPY.offline });
     return sent;
@@ -309,15 +316,15 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     /** The one button of a status: set up, repair, or try again. */
     go(key) {
       const row = rowAt(key);
-      if (!row || state.read().pending) return;
+      if (!row || busy()) return;
       if (!row.pressesHere) act(check(row), key === MINE);
-      else if (!model.read().cannot) goOut(key, { kind: "set_up" });
+      else if (!model.read().cannot && (key !== HERE || model.read().owned)) goOut(key, { kind: "set_up" });
     },
-    addKey: key => { if (!state.read().pending && !model.read().cannot) goOut(key, { kind: "add_key" }); },
+    addKey: key => { if (!busy() && !model.read().cannot) goOut(key, { kind: "add_key" }); },
     // GitHub opens by the link itself; this only moves on to the next step.
     openedKeys: key => set({ sheet: { key, visited: true }, error: "" }),
     giveKey(key, chosen) {
-      if (!chosen || state.read().pending || model.read().cannot) return;
+      if (!chosen || busy() || model.read().cannot) return;
       if (chosen.size > KEY_BYTES) { set({ error: COPY.giveKey.tooLarge }); return; }
       if (!act({ kind: "add_key" }, key === MINE)) return;
       file = { chosen, key };
@@ -352,7 +359,10 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     } catch {
       error = COPY.giveKey.failed;
     }
-    set(({ sheet }) => ({ pending: false, givingKey: false, error, sheet: sheet && { ...sheet, key, given: !error } }));
+    // The person may have opened the dialog of another App meanwhile.
+    set(({ sheet, error: other }) => sheet && sheet.key !== key
+      ? { pending: false, givingKey: false, error: other }
+      : { pending: false, givingKey: false, error, sheet: sheet && { ...sheet, given: !error } });
     read();
   }
 
@@ -424,9 +434,11 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     },
     connectionLost() {
       waiting = 0;
+      closePage();
+      // A key already on its way says itself what became of it.
+      if (state.read().givingKey && !file) { set({ pending: false }); return; }
       file = null;
       set({ givingKey: false });
-      closePage();
       if (state.read().pending) set({ pending: false, error: COPY.lost });
     },
     reconnected: () => { if (watched()) read(); },

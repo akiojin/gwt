@@ -59,6 +59,9 @@ const NO_REPOSITORY: &str = "The project has no GitHub repository.";
 /// FR-015: gwt cannot sign as an App.
 pub(super) const SIGNATURES_REQUIRED: &str =
     "This repository accepts only signed commits, which a GitHub App cannot make.";
+/// The tokens of posts that an earlier version kept apart. None is made any
+/// more, but one can still be in the credential store.
+const FORMER_TOKEN_USE: &str = "discuss";
 /// How long a token is used. GitHub ends it after an hour.
 const TOKEN_USED_SECS: u64 = 50 * 60;
 /// Waiting time after GitHub gave no token.
@@ -111,14 +114,9 @@ struct SavedToken {
     until: u64,
 }
 
-fn token_name(record: &AppRecord, repository: &str, use_: TokenUse) -> String {
+fn token_name(record: &AppRecord, repository: &str, use_: &str) -> String {
     let repository = sha256(&repository.to_ascii_lowercase());
-    format!(
-        "{}-{}-{}",
-        record.key_name(),
-        use_.name(),
-        &repository[..16]
-    )
+    format!("{}-{}-{}", record.key_name(), use_, &repository[..16])
 }
 
 fn no_token(reason: &str) -> String {
@@ -718,7 +716,7 @@ impl Engine<'_> {
             }
             Ok(record.clone())
         };
-        let name = |record: &AppRecord| token_name(record, repository, use_);
+        let name = |record: &AppRecord| token_name(record, repository, use_.name());
         let record = usable(&self.load()?)?;
         if let Some(token) = self.saved_token(&name(&record))? {
             return Ok(token);
@@ -809,7 +807,12 @@ impl Engine<'_> {
     pub fn use_login(&self, project_key: &str) -> Result<(), String> {
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
-        if ledger.projects.remove(project_key).is_some() {
+        let mut changed = ledger.projects.remove(project_key).is_some();
+        // A setup still under way must not switch the project later.
+        for record in &mut ledger.apps {
+            changed |= record.starts.remove(project_key).is_some();
+        }
+        if changed {
             self.save(&ledger)?;
         }
         Ok(())
@@ -854,7 +857,8 @@ impl Engine<'_> {
     /// Forget the tokens of an App that is being removed (FR-042).
     fn forget_tokens(&self, record: &AppRecord) -> Result<(), String> {
         for repository in record.repositories.keys() {
-            for use_ in TokenUse::ALL {
+            let uses = TokenUse::ALL.map(TokenUse::name);
+            for use_ in uses.into_iter().chain([FORMER_TOKEN_USE]) {
                 self.keys.delete(&token_name(record, repository, use_))?;
             }
         }
