@@ -3000,6 +3000,12 @@ request.catch(() => {});
         .toEqual([other.gwt_session_id]);
       expect(() => process.kill(other.pid, 0)).not.toThrow();
       const otherWindow = (await activity()).agents[0].window_id;
+      // Issue #7608: an Issue whose provider exits by itself is retried, and its retry competes
+      // for the slot it just freed. Take it out of the queue, so only the hold decides.
+      await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_remove", issue_numbers: [44] });
+      await expect.poll(async () => Object.values((await preferences()).terminal_queues)
+        .flatMap((queue: any) => queue.entries).map((entry: any) => entry.number), { timeout: 30_000 }).toEqual([43]);
+      expect(exited(other.pid), "leaving the queue does not stop the running provider").toBe(false);
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => exited(other.pid), { timeout: 60_000 }).toBe(true);
       await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);

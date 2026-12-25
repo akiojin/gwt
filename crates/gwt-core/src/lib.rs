@@ -47,6 +47,7 @@ mod release_contract;
 pub mod release_notes;
 pub mod repo_hash;
 pub mod runtime;
+pub mod sharing;
 pub mod skill_state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

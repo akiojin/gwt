@@ -2271,9 +2271,17 @@ mod tests {
         let gwt_gate = CI_WINDOWS_RUST_TEST_GATE.replace("--workspace", "-p gwt");
         // Local verification includes gwtd's unit harness as well as gwt's.
         let nightly_gate = gwt_gate.replace("--bins", "--bin gwt");
+        // The same job also proves gwt-core's library suite at the default
+        // parallelism, built and run the same way after the gwt gate.
+        let nightly_core = "cargo test -p gwt-core --lib --all-features".to_string();
         assert_eq!(
             workflow_cargo_tests("nightly.yml", "test-windows-default-parallel"),
-            vec![format!("{nightly_gate} --no-run"), nightly_gate.clone()],
+            vec![
+                format!("{nightly_gate} --no-run"),
+                format!("{nightly_core} --no-run"),
+                nightly_gate.clone(),
+                nightly_core,
+            ],
             "CI's Windows Rust gate changed — update verify.plan derivation with it (#4182)"
         );
         assert_eq!(

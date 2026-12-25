@@ -856,6 +856,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.request_tasks.sync",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.request_tasks.request_change",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.status",
         aliases: &[],
     },
