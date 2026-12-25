@@ -172,6 +172,20 @@ function Failure({ failure, actions }) {
   );
 }
 
+// Stopping asks once. The issue leaves the queue too unless told otherwise, or
+// it would start again by itself.
+function Stop({ session, number, actions, onClose }) {
+  const [hold, setHold] = useState(true);
+  return (
+    <div className="task-talk__stop" role="group" aria-label={`Stop ${session.name}?`}>
+      <p>Stop {session.name}? What it wrote stays, and it can go on later.</p>
+      {number ? <label><input type="checkbox" checked={hold} onChange={event => setHold(event.target.checked)} />Take #{number} out of the queue, so it does not start again by itself</label> : null}
+      <button type="button" className="wizard-button" data-action="stop-cancel" autoFocus onClick={onClose}>Keep running</button>
+      <button type="button" className="wizard-button destructive" data-action="stop-confirm" onClick={() => { onClose(); actions.stop(session.id, Boolean(number) && hold); }}>Stop agent</button>
+    </div>
+  );
+}
+
 function Question({ question, actions }) {
   return (
     <section className="task-talk__question" data-question={question.id} aria-label="Waiting for your answer">
@@ -263,6 +277,7 @@ function Terminal({ view, openTerminal }) {
 export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
   const view = useStoreSelector(store, selectView);
   const [facts, setFacts] = useState(false);
+  const [stopping, setStopping] = useState(null);
   if (!view) return null;
   const { selected } = view;
   return (
@@ -274,7 +289,10 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {view.tabs.length ? <div className="task-talk__tabs" role="group" aria-label="View">{view.tabs.map(tab => (
           <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>))}</div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Details</button> : null}
+        {selected?.running && selected.windowId ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
+          onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>
+      {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
       {view.several ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <AgentAvatar {...session.avatar} /><b>{session.role || session.name}</b><span>{session.tool}</span>

@@ -281,6 +281,24 @@ test("a state change reads the agent once more, and lines that did not change ke
   page.close();
 });
 
+test("stopping an agent asks once, and keeps its task out of the queue unless told otherwise", async () => {
+  const stopped = [];
+  const page = screen(task([agent("a")]), { onStop: (...call) => stopped.push(call) });
+  const drawn = () => new Promise(resolve => setTimeout(resolve));
+  page.click("[data-action=stop]");
+  await drawn();
+  page.click("[data-action=stop-cancel]");
+  await drawn();
+  assert.equal(page.container.querySelector("[data-action=stop-confirm]"), null);
+  page.click("[data-action=stop]");
+  await drawn();
+  page.click("[data-action=stop-confirm]");
+  assert.deepEqual(stopped, [["w-a", { holdIssue: 7 }]]);
+  page.model.show(task([agent("a", { running: false, state: "stopped" })]));
+  assert.equal(page.container.querySelector("[data-action=stop]"), null);
+  page.close();
+});
+
 test("a pending question is answered in the conversation", () => {
   const answers = [];
   const page = screen(task([agent("a")], { question: { id: "q1", text: "Keep the old file?", options: ["Keep", "Remove"], recommended: 0 } }),

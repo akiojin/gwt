@@ -206,7 +206,7 @@ export function taskConversationView(state) {
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onAnswer = () => {}, makeId = () => crypto.randomUUID(), scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => crypto.randomUUID(), scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
@@ -331,6 +331,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     loadOlderSteps(sessionId, workId) {
       const details = sessionOf(sessionId).opened[workId];
       if (details?.steps.length && !details.loading) readWork(sessionId, workId, true);
+    },
+    stop(sessionId, hold) {
+      const { task } = state.read(), session = task?.sessions.find(({ id }) => id === sessionId);
+      if (session?.windowId) onStop(session.windowId, { holdIssue: hold ? task.number : null });
     },
     retry() {
       const { task, retrying } = state.read();
