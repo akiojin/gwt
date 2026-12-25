@@ -137,23 +137,11 @@ test("Issue #6933 Codex cache drives both pickers and warns about saved retired 
     await action({ kind: "use_start_method", method: "configure_and_start" });
     const wizard = await action({ kind: "set_agent", agent_id: "codex" });
     expect(wizard.model_options.map(({ value, label }: any) => ({ value, label }))).toEqual(expected);
-    const picker = page.locator("#wizard-modal").getByLabel("Model", { exact: true });
-    await expect(picker).toBeVisible();
-    await expect.poll(() => picker.locator("option").evaluateAll(options => options
-      .map(option => ({ value: (option as HTMLOptionElement).value, label: option.textContent })))).toEqual(expected);
-    // Exercise the rendering boundary for the saved-model state proved by the
-    // Rust restoration tests, using the actual backend's catalog projection.
-    await page.evaluate(({ wizard, retired }) => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-      detail: { kind: "launch_wizard_state", wizard: { ...wizard, selected_model: retired,
-        model_fallback_notice: `Codex no longer offers ${retired}; the saved model is kept and not replaced.` } },
-    })), { wizard, retired });
-    await expect(picker).toHaveValue(retired);
-    await expect(picker.locator("option:checked")).toContainText("unavailable");
-    await expect(picker.locator("option:checked")).toBeDisabled();
-    await picker.evaluate(node => node.scrollIntoView({ block: "center" }));
-    await info.attach(`codex-picker-${theme}`, { body: await page.screenshot({ path: info.outputPath(`codex-picker-${theme}.png`), fullPage: true }), contentType: "image/png" });
-    await picker.selectOption(expected[0].value);
-    await expect(picker).toHaveValue(expected[0].value);
+    // gwt picks the model of new work from that list; nobody chooses one here.
+    expect(wizard.model_is_chosen).toBe(true);
+    const wizardModal = page.locator("#wizard-modal");
+    await expect(wizardModal).toContainText("gwt picks the model and reasoning for new work.");
+    await expect(wizardModal.getByLabel("Model", { exact: true })).toHaveCount(0);
     await page.locator("#wizard-cancel-button").click();
     expect(errors).toEqual([]);
   });

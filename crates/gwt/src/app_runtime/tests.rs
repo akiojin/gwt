@@ -10220,8 +10220,10 @@ fn assert_owner_monitor_fresh_successor(
         successor.agent_session_id.is_none(),
         "fresh successor launch config must clear the old resume_session_id",
     );
-    assert_eq!(successor.model.as_deref(), Some("gpt-5.5"));
-    assert_eq!(successor.reasoning_level.as_deref(), Some("high"));
+    // An assigned launch runs at the Issue's own level and reasoning, not at
+    // what the source session used (Issue #9052).
+    assert_eq!(successor.model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(successor.reasoning_level.as_deref(), Some("medium"));
     assert_eq!(successor.agent_id, gwt_agent::AgentId::Codex);
     assert_eq!(successor.tool_version.as_deref(), Some("1.2.3"));
     assert!(successor.tool_version_selector.is_none());

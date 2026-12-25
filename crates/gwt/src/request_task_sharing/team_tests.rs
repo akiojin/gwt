@@ -136,3 +136,42 @@ fn a_running_claim_says_how_far_it_is_only_when_the_person_shares_it() {
     observe(project.path(), &share(false), &monitor);
     assert_eq!(progress(project.path(), "claim-7"), None);
 }
+
+#[test]
+fn offered_work_is_listed_until_the_offer_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = Cache::new(home.path().join("issues"));
+    let client = FakeIssueClient::new();
+    let mut offered = issue(7, &claim(7, "x:y:1"), "mio", "OWNER");
+    offered.comments.clear();
+    client.seed(offered);
+    client.sign_in("mio");
+    let now = at("2026-12-25T01:10:00Z");
+    let hand_over = TeamAction::HandOver {
+        to: "sota".into(),
+        branch: None,
+    };
+    act(home.path(), &client, 7, &hand_over, now).unwrap();
+    let again = act(home.path(), &client, 7, &hand_over, now).unwrap_err();
+    assert!(again.contains("already offered to sota"), "{again}");
+
+    let listed = || {
+        let Ok(FetchResult::Updated(snapshot)) = client.fetch(IssueNumber(7), None) else {
+            panic!("the Issue is there");
+        };
+        cache.write_snapshot(&snapshot).unwrap();
+        read(&cache, &client, now).unwrap()
+    };
+    let view = listed();
+    assert!(view.work.is_empty());
+    let [offer] = view.hand_overs.as_slice() else {
+        panic!("{view:?}");
+    };
+    assert_eq!(offer.to, "sota");
+    assert_eq!(offer.from.as_deref(), Some("mio"));
+    assert!(offer.from_this_machine);
+    assert_eq!(offer.reserved_until, "2026-12-26T01:10:00Z");
+
+    act(home.path(), &client, 7, &TeamAction::Withdraw {}, now).unwrap();
+    assert!(listed().hand_overs.is_empty());
+}

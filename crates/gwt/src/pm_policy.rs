@@ -9,13 +9,13 @@ use time::{Duration, UtcOffset};
 use crate::{
     issue_monitor::{IssueMonitorDependencyStatus, IssueMonitorInboxCoverage},
     pm_planning::{
-        Goal, PlanningAction, PlanningChangeImpact, PlanningFieldChange, PmPlanningState,
-        RoadmapHorizon, RoadmapItem,
+        Goal, PlanningAction, PlanningChangeImpact, PlanningFieldChange, PlanningKind,
+        PmPlanningState, RoadmapHorizon, RoadmapItem,
     },
     IssueMonitorAgentStatus, IssueMonitorStatusSource, MonitorInboxState,
 };
 
-/// Compare the locked prior record with the proposed planning-only upsert.
+/// Compare the locked prior record with the proposed planning-only change.
 /// Capture only changed fields; legacy values need redaction too.
 pub(crate) fn assess_planning_change(
     state: &PmPlanningState,
@@ -32,99 +32,23 @@ pub(crate) fn assess_planning_change(
         }
     }
 
-    let (before, after, milestone_id, goal_id) = match action {
-        PlanningAction::Goal(value) => (
-            state
-                .goals
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            Some(value.id.as_str()),
-        ),
-        PlanningAction::Milestone(value) => (
-            state
-                .milestones
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            Some(value.id.as_str()),
-            None,
-        ),
-        PlanningAction::Link(value) => (
-            state
-                .roadmap_items
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            None,
-        ),
-        PlanningAction::Risk(value) => (
-            state
-                .risks
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            None,
-        ),
-        PlanningAction::Decision(value) => (
-            state
-                .decisions
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            None,
-        ),
-        PlanningAction::Policy(value) => (
-            state
-                .policies
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            None,
-        ),
-        PlanningAction::Recurring(value) => (
-            state
-                .recurring_items
-                .iter()
-                .find(|item| item.id == value.id)
-                .map(serde_json::to_value)
-                .transpose()?,
-            serde_json::to_value(value)?,
-            None,
-            None,
-        ),
-    };
+    let (kind, id) = action.target();
+    let before = state.record(kind, id)?;
+    let after = action.proposed_record()?;
     let mut changes = std::collections::BTreeMap::new();
-    if let Value::Object(fields) = &after {
-        for (name, new) in fields {
+    // A deletion has no record after it, so every saved field changes to null.
+    if let Some(Value::Object(fields)) = after.as_ref().or(before.as_ref()) {
+        for name in fields.keys() {
             let old = before.as_ref().and_then(|record| record.get(name));
-            if old != Some(new) {
+            let new = after.as_ref().and_then(|record| record.get(name));
+            if old != new {
                 let mut field = PlanningFieldChange {
                     before: old.cloned().unwrap_or(Value::Null),
-                    after: new.clone(),
+                    after: new.cloned().unwrap_or(Value::Null),
                 };
                 // The recurring setting key is distinct from the request key;
                 // retain its change without duplicating either raw key in audit.
-                let field_name = if matches!(action, PlanningAction::Recurring(_))
-                    && name == "idempotency_key"
-                {
+                let field_name = if kind == PlanningKind::Recurring && name == "idempotency_key" {
                     for value in [&mut field.before, &mut field.after] {
                         if let Value::String(key) = value {
                             *key = gwt_core::pm_authorization::digest(key.as_bytes());
@@ -142,26 +66,29 @@ pub(crate) fn assess_planning_change(
     }
     let mut issues = BTreeSet::new();
     if !changes.is_empty() {
-        for record in before.iter().chain(std::iter::once(&after)) {
+        for record in before.iter().chain(after.iter()) {
             if let Some(Value::Array(numbers)) = record.get("issues") {
                 issues.extend(numbers.iter().filter_map(Value::as_u64));
             }
         }
         for item in &state.roadmap_items {
-            if milestone_id.is_some_and(|id| item.milestone_id.as_deref() == Some(id))
-                || goal_id.is_some_and(|id| item.goal_id.as_deref() == Some(id))
-            {
+            let reference = match kind {
+                PlanningKind::Milestone => item.milestone_id.as_deref(),
+                PlanningKind::Goal => item.goal_id.as_deref(),
+                _ => None,
+            };
+            if reference == Some(id) {
                 issues.extend(item.issues.iter().copied());
             }
         }
     }
     let mut missing_inputs = vec!["dependency_graph".into(), "active_owner_handoff".into()];
     if matches!(
-        action,
-        PlanningAction::Risk(_)
-            | PlanningAction::Decision(_)
-            | PlanningAction::Policy(_)
-            | PlanningAction::Recurring(_)
+        kind,
+        PlanningKind::Risk
+            | PlanningKind::Decision
+            | PlanningKind::Policy
+            | PlanningKind::Recurring
     ) {
         missing_inputs.push("direct_issue_mapping".into());
     }

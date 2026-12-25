@@ -159,7 +159,7 @@ pub fn answer(input: &str) -> Answer {
     run(
         &Engine {
             ledger_path: path_or_default(None),
-            keys: &OsSecretStore,
+            keys: &OsSecretStore::APPS,
             github,
             now: unix_now(),
         },

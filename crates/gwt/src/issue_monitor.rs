@@ -105,8 +105,8 @@ pub use tiers::{
     IssueMonitorTierSelectionProjection,
 };
 pub use work_settings::{
-    first_reasoning, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
-    WorkSettingsAuthor,
+    first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
+    IssueWorkSettingsRecord, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;
@@ -1749,6 +1749,9 @@ pub(crate) type SharedPrefs = std::cell::OnceCell<IssueMonitorPrefs>;
 thread_local! {
     /// How many times this thread built [`IssueMonitorState::prefs`].
     static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread cleared what is current about one closed or
+    /// completed Issue. Each one reads the whole queue and inbox.
+    static HISTORY_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl IssueMonitorPrefs {
@@ -1828,6 +1831,11 @@ impl IssueMonitorPrefs {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
+        // Saved work resumes its own conversation on the tool it ran on.
+        let store = crate::execution_environments::load();
+        let work = saved
+            .is_none()
+            .then(|| self.work_to_start(store.as_ref().ok(), issue_number, None));
         let allowed = |tool: &str| {
             usable(tool)
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
@@ -1847,16 +1855,11 @@ impl IssueMonitorPrefs {
             .or(delivery_member)
             .or_else(|| reservation.map(|entry| entry.agent_member_id.as_str()));
         if let Some(roster) = &self.agent_roster {
-            let Ok(store) = crate::execution_environments::load() else {
+            let Ok(store) = store else {
                 return Vec::new();
             };
             let project_order = self.environment_tools().is_some();
-            if project_order
-                || roster.members.iter().any(|member| {
-                    store.agent_priority_ids(&member.agent_member_id).is_some()
-                        && self.registered_member_can_take(member, scheduled, issue_number)
-                })
-            {
+            if project_order {
                 return roster
                     .members
                     .iter()
@@ -1864,16 +1867,13 @@ impl IssueMonitorPrefs {
                         self.registered_member_can_take(member, scheduled, issue_number)
                     })
                     .filter_map(|member| {
-                        let candidate =
-                            self.member_candidate_with_store(&store, &pool, member, &allowed)?;
-                        (project_order
-                            || scheduled.is_some()
-                            || store.agent_priority_ids(&member.agent_member_id).is_some()
-                            || pool.first().is_some_and(|primary| {
-                                primary.agent_member_id.is_some()
-                                    && primary.agent_id == candidate.agent_id
-                            }))
-                        .then_some(candidate)
+                        self.member_candidate_with_store(
+                            &store,
+                            &pool,
+                            member,
+                            work.clone(),
+                            &allowed,
+                        )
                     })
                     .collect();
             }
@@ -1884,7 +1884,7 @@ impl IssueMonitorPrefs {
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1904,7 +1904,7 @@ impl IssueMonitorPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
             .filter(|profile| {
                 scheduled.is_some()
                     || normalize_issue_monitor_provider(&profile.agent_id) == primary_tool
@@ -10123,10 +10123,7 @@ impl IssueMonitorState {
             state.autonomous_records.insert(record.issue_number, record);
         }
         state.autonomous_handoffs = prefs.autonomous_handoffs;
-        let completed = state.merged_issues.iter().copied().collect::<Vec<_>>();
-        for issue_number in completed {
-            state.apply_merged_terminal_state(issue_number);
-        }
+        state.apply_merged_terminal_states();
         // Issue #3757: positive recovery authority outranks contradictory
         // failed/in-flight companions even on a cold restart. A valid fresh
         // claim consumes the release atomically before persistence.
@@ -10789,6 +10786,8 @@ impl IssueMonitorState {
     }
 
     fn clear_closed_issue_current_state(&mut self, issue_number: u64) {
+        #[cfg(test)]
+        HISTORY_CLEARS.set(HISTORY_CLEARS.get() + 1);
         if self.issue_is_closed(issue_number)
             && (self
                 .stored_local_terminal_queue_numbers()
@@ -10870,15 +10869,83 @@ impl IssueMonitorState {
     }
 
     fn apply_closed_issue_facts(&mut self) {
-        let closed = self
-            .closure_records
-            .values()
-            .filter(|record| record.state == IssueClosureState::Closed)
-            .map(|record| record.issue_number)
-            .collect::<Vec<_>>();
-        for issue_number in closed {
-            self.clear_closed_issue_current_state(issue_number);
+        // The history is shared, so this copies no record.
+        let history = self.closure_records.clone();
+        let is_closed = |record: &&IssueClosureRecord| record.state == IssueClosureState::Closed;
+        let named = self.issue_numbers_with_current_state();
+        let mut cleared = 0;
+        for issue_number in &named {
+            if history.get(issue_number).filter(is_closed).is_some() {
+                self.clear_closed_issue_current_state(*issue_number);
+                cleared += 1;
+            }
         }
+        let mut closed = history.values().filter(is_closed);
+        self.end_unnamed_waits(closed.clone().map(|record| record.issue_number), &named);
+        // A closed Issue without a failure of its own leaves the banner to the
+        // first Issue that has one.
+        if self.last_error.is_none() && closed.nth(cleared).is_some() {
+            self.last_error = self.first_failed_issue_banner();
+        }
+    }
+
+    /// Reapply every completed delivery to what this state still holds.
+    fn apply_merged_terminal_states(&mut self) {
+        let merged = self.merged_issues.clone();
+        let named = self.issue_numbers_with_current_state();
+        for issue_number in &named {
+            if merged.contains(issue_number) {
+                self.apply_merged_terminal_state(*issue_number);
+            }
+        }
+        self.end_unnamed_waits(merged.iter().copied(), &named);
+    }
+
+    /// What closing or completing an Issue that nothing current names still
+    /// records: its waits ended before any control was observed.
+    fn end_unnamed_waits(&mut self, history: impl Iterator<Item = u64>, named: &BTreeSet<u64>) {
+        let ended = closed_history::absent_from(history, self.unbound_wait_lifecycle_ends.iter())
+            .into_iter()
+            .filter(|issue_number| !named.contains(issue_number))
+            .collect::<Vec<_>>();
+        self.unbound_wait_lifecycle_ends.extend(ended);
+    }
+
+    /// Every Issue that something other than the closed history names.
+    ///
+    /// Issue #7575: closing or completing any other Issue again clears nothing.
+    /// Each clear reads the whole queue and inbox, so doing it for the whole
+    /// history made every save cost history times inbox. A collection that
+    /// [`Self::clear_closed_issue_current_state`] or
+    /// [`Self::apply_merged_terminal_state`] changes must be listed here.
+    fn issue_numbers_with_current_state(&self) -> BTreeSet<u64> {
+        self.current_action_issue_numbers()
+            .into_iter()
+            .chain(self.launch_bindings.values().copied())
+            .chain(self.missing_window_observations.keys().copied())
+            .chain(self.launching_claimed_at.keys().copied())
+            .chain(self.launched_windows.keys().copied())
+            .chain(self.launched_claims.keys().copied())
+            .chain(self.launched_branches.keys().copied())
+            .chain(self.failed_windows.keys().copied())
+            .chain(self.failed_launch_started_at.keys().copied())
+            .chain(self.released_failures.keys().copied())
+            .chain(
+                self.autonomous_handoffs
+                    .iter()
+                    .map(|handoff| handoff.issue_number),
+            )
+            .chain(
+                self.pending_autonomous_notices
+                    .iter()
+                    .map(|notice| notice.issue_number),
+            )
+            .chain(
+                self.pending_effects
+                    .iter()
+                    .map(|effect| effect.payload.issue_number()),
+            )
+            .collect()
     }
 
     fn merge_completion_record(&mut self, incoming: &IssueCompletionRecord) {
@@ -10896,10 +10963,9 @@ impl IssueMonitorState {
     /// that only the older `merged_issues` list names.
     fn completion_index(prefs: &IssueMonitorPrefs) -> HistoryIndex<IssueCompletionRecord> {
         let mut records = HistoryIndex::from(&prefs.completion_records);
-        for issue_number in &prefs.merged_issues {
-            if !records.contains_key(issue_number) {
-                records.insert(*issue_number, IssueCompletionRecord::legacy(*issue_number));
-            }
+        let merged = prefs.merged_issues.index();
+        for issue_number in closed_history::absent_from(merged.iter().copied(), records.keys()) {
+            records.insert(issue_number, IssueCompletionRecord::legacy(issue_number));
         }
         records
     }
@@ -10928,15 +10994,21 @@ impl IssueMonitorState {
             }
         }
         self.refresh_merged_issue_projection();
-        let completed = self.merged_issues.iter().copied().collect::<Vec<_>>();
-        for issue_number in completed {
-            self.apply_merged_terminal_state(issue_number);
-        }
-        let reopened = self
-            .completion_records
-            .values()
-            .filter(|record| record.state == IssueCompletionState::Reopened)
-            .map(|record| record.issue_number)
+        self.apply_merged_terminal_states();
+        // Only a row still in the inbox has a candidate to restore, and the
+        // projection above already left every reopened Issue out.
+        let listed = self
+            .inbox
+            .iter()
+            .map(|item| item.issue.number)
+            .collect::<BTreeSet<_>>();
+        let reopened = listed
+            .into_iter()
+            .filter(|issue_number| {
+                self.completion_records
+                    .get(issue_number)
+                    .is_some_and(|record| record.state == IssueCompletionState::Reopened)
+            })
             .collect::<Vec<_>>();
         for issue_number in reopened {
             self.restore_reopened_candidate(issue_number);
@@ -17024,15 +17096,23 @@ impl IssueMonitorState {
     /// SPEC #3914 FR-008: every distinct provider in the candidate pool, in
     /// pool order.
     ///
-    /// A member-bound pool keeps every pooled member's own tool (Issue #7027:
-    /// a planned member launches with its registered tool), so one provider's
-    /// hold does not hold Issues planned for other tools' members (#7171).
+    /// Registered agents start with any of the project's tools (Issue #9052),
+    /// so one provider's hold does not hold the queue while another is free
+    /// (#7171). Where none is named, each keeps the tool of its saved profile.
     fn saved_launch_providers(&self) -> Vec<String> {
-        if self
+        let names_agent = self
             .launch_profiles
             .first()
-            .is_some_and(|profile| profile.agent_member_id.is_some())
-        {
+            .is_some_and(|profile| profile.agent_member_id.is_some());
+        if names_agent || !self.launch_auto {
+            let store = crate::execution_environments::load().ok();
+            if let Some(tools) = self.agent_roster.as_ref().and_then(|_| {
+                environments::agent_environment_tools(&self.execution_environments, store.as_ref())
+            }) {
+                return tools;
+            }
+        }
+        if names_agent {
             return launch_pool_providers(&self.launch_profiles);
         }
         if self.launch_auto {
@@ -26286,6 +26366,8 @@ impl IssueMonitorState {
     /// Apply persisted merge completion without emitting another autonomous
     /// notice. Cross-process rebase is state convergence, not a new event.
     fn apply_merged_terminal_state(&mut self, issue_number: u64) {
+        #[cfg(test)]
+        HISTORY_CLEARS.set(HISTORY_CLEARS.get() + 1);
         let removed_failure_banner = self
             .failed_issues
             .get(&issue_number)
