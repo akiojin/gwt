@@ -266,12 +266,39 @@ fn a_release_lists_its_specs_and_its_shipped_parts() {
 fn the_built_binaries_report_the_release_version() {
     let workflow = release_workflow();
     let build = release_job(&workflow, "build-gwt");
-    let compiled = build.find("run: cargo build --release").unwrap();
+    let compiled = build.find("cargo build --release").unwrap();
     let checked = build
         .find("- name: Check the version the binaries report")
         .expect("build-gwt must run the binaries it built");
     let packed = build.find("- name: Prepare artifact").unwrap();
     assert!(compiled < checked && checked < packed);
+}
+
+/// release-flow FR-I04-1: every build keeps its symbols, apart from what users
+/// download. They are taken out before the binaries are run, signed and packed,
+/// and the artifact stays outside the `gwt-*` names the release publishes.
+#[test]
+fn every_release_keeps_its_symbols_apart_from_what_ships() {
+    let workflow = release_workflow();
+    let build = release_job(&workflow, "build-gwt");
+    let order = [
+        "CARGO_PROFILE_RELEASE_STRIP: none",
+        "cargo build --release",
+        "python3 scripts/release_symbols.py",
+        "name: symbols-${{ matrix.platform }}",
+        "retention-days: ${{ needs.create-tag.outputs.prerelease == 'true' && 14 || 90 }}",
+        "- name: Check the version the binaries report",
+        "- name: Sign macOS portable binaries",
+        "- name: Prepare artifact (Windows)",
+    ]
+    .map(|part| {
+        build
+            .find(part)
+            .unwrap_or_else(|| panic!("missing: {part}"))
+    });
+    assert!(order.is_sorted(), "out of order: {order:?}");
+    let upload = workflow.split("\n  upload-release:\n").nth(1).unwrap();
+    assert!(upload.contains("pattern: gwt-*\n") && !upload.contains("symbols"));
 }
 
 /// Only a candidate may trade speed of the program for a shorter build. The
