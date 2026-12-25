@@ -200,7 +200,7 @@ mod tests {
         let limit = limit(UsageProvider::GrokBuild, "grok", "2026-11-24T03:00:00Z");
         fs::write(&path, "not json").unwrap();
         record_account_limit(&path, limit.clone()).unwrap();
-        assert_eq!(read_account_limits(&path), [limit.clone()]);
+        assert_eq!(read_account_limits(&path), std::slice::from_ref(&limit));
         let kept = fs::read_to_string(dir.path().join("account-limits.json.damaged"));
         assert_eq!(kept.unwrap(), "not json");
         fs::remove_file(&path).unwrap();
