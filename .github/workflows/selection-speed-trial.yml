@@ -18,12 +18,13 @@ jobs:
           set -euo pipefail
           image="mcr.microsoft.com/playwright:v$(tr -d '[:space:]' < scripts/playwright-version.txt)-noble"
           docker pull --quiet "$image"
-          for c in before:26b9003fcf at9075:86f9df0e88 now:eb9fb0cca; do
+          for c in before:26b9003fcf at9075:86f9df0e88 at9079:b666157928 at9111:cdfc4d050c at9144:1c6f982519 at9225:7c399fe617 now:eb9fb0cca nohas:eb9fb0cca; do
             git worktree add -q --detach "/tmp/w-${c%%:*}" "${c#*:}"
             python3 scripts/selection_trial_patch.py "/tmp/w-${c%%:*}"
           done
-          for round in 1 2 3; do
-            for name in before at9075 now; do
+          python3 scripts/selection_trial_nohas.py /tmp/w-nohas
+          for round in 1 2; do
+            for name in before at9075 at9079 at9111 at9144 at9225 now nohas; do
               for theme in dark light; do
                 docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
                   --mount "type=bind,source=/tmp/w-$name,target=/workspace" --workdir /workspace --env CI=true "$image" \
