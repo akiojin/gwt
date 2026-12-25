@@ -504,6 +504,7 @@ mod tests {
         assert_eq!(read(&mut cache, &path), Some(vec![5]));
     }
 
+    #[cfg(unix)]
     fn list(path: &Path) -> ListedFile {
         fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -513,6 +514,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     fn write_at(path: &Path, text: &str, modified: SystemTime) {
         fs::write(path, text).unwrap();
         let file = File::options().write(true).open(path).unwrap();

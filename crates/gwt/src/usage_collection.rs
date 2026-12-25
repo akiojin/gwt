@@ -807,12 +807,13 @@ struct KnownPast {
 
 /// Look at every past Session again after this long. The open conversations
 /// are read on every poll, and one that opens or ends asks for a look at once,
-/// so what waits is a conversation that went on outside gwt.
+/// so what waits is a conversation that went on outside gwt, or a past Session
+/// that was given to another member or project.
 const PAST_SESSIONS_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Split off the past Sessions, whose conversations are not open now, from
-/// those that every poll reads. A conversation counts once, and a running
-/// Session comes before a past one.
+/// those that every poll reads. A conversation counts once in a project, and a
+/// running Session comes before a past one.
 fn split_past(
     rows: Vec<SessionUsage>,
     open_conversations: &HashSet<String>,
@@ -822,11 +823,14 @@ fn split_past(
         (session.provider, id.unwrap_or(&session.session_id).clone())
     };
     let (active, inactive): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.active);
-    let mut seen = active.iter().map(conversation).collect::<HashSet<_>>();
+    let running = active.iter().map(conversation).collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
     let mut past = PastSessions::default();
     let mut polled = Vec::new();
     for row in inactive {
-        if !seen.insert(conversation(&row)) {
+        let conversation = conversation(&row);
+        if running.contains(&conversation) || !seen.insert((row.project_path.clone(), conversation))
+        {
             continue;
         }
         let id = row.provider_session_id.as_ref();
@@ -1816,6 +1820,13 @@ mod tests {
         };
         let found = totals(&rows);
         assert_eq!(found.len(), 2);
+        // Two projects that name one conversation each keep their row of it.
+        let mut shared = rows.clone();
+        shared.push(row("b", Some("ada"), false));
+        shared.last_mut().unwrap().project_path = Some(PathBuf::from("/second"));
+        let shared = totals(&shared);
+        assert_eq!(shared[..2], found[..]);
+        assert_eq!(shared[2].input_tokens, 10);
         let (other, ada) = (&found[0], &found[1]);
         assert_eq!(other.input_tokens, 10);
         assert_eq!(ada.agent_member_id.as_deref(), Some("ada"));
