@@ -236,7 +236,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HUX2-008**: Provider/runtime fields that may be missing, especially Codex tool-use session ids and delayed `SessionStart`, must remain fail-open for hook exit behavior and must not create user-visible hook protocol noise when persisted session metadata can preserve continuity.
 - **FR-HUX2-009**: Existing sessions that still call an installed or older `gwtd` binary must be described as release/new-session bounded. The doctor surface must show binary skew rather than silently assuming the running hook path is current.
 - **FR-106**: `discussion.update` は対象 proposal の正規日付見出し（`## YYYY-MM-DD — <title>`）から次の正規日付見出しまでだけを置換境界とする。Summary / Evidence / Discussion TODO 内の任意 H2 は entry 本文として保持する。
-- **FR-107**: 同じ proposal を繰り返し更新しても日付見出しと active proposal は 1 件に収束し、後続の日付付き proposal を変更または削除しない。
+- **FR-107**: 同じ proposal を繰り返し更新しても日付見出しと active proposal は 1 件に収束し、後続の日付付き proposal を変更または削除しない。日付を渡さない更新は、同じタイトルで、同じセッションが記録した、`completed`・`promoted` でない entry があれば、その一番新しい日付の entry を更新する。無ければ今日の日付で始める。
 - **FR-HBIN-001**: Managed-hook generation must use a dedicated stable-fallback resolver that is separate from the launch resolver. Automatic resolution order is installed application, stable PATH, then literal `gwtd`; worktree-local build candidates and bunx temporary candidates are rejected.
 - **FR-HBIN-002**: Host launch must retain the existing development contract: a checkout build may populate `GWT_BIN_PATH`, and a caller-provided value continues to win through `or_insert`.
 - **FR-HBIN-003**: Claude, Codex, OpenCode, OpenClaw, and Hermes command templates must use runtime `GWT_BIN_PATH` with the generated stable fallback and preserve their existing provider-specific fail-open behavior.
@@ -611,6 +611,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - **AC-920**: Claude Code 版と Codex 版の `gwt-execute` の 3 モードに共通する `references/modes.md` の「Behavior-preserving branch」節の手順 1 と手順 5 を確認する。手順 1 では既存の調査・`gwt-search` の活用が推奨され、検索の実行や実行有無の記録を必須とせず、「約束なし」を含めて次の区別がある。対象版で根拠が揃えば追加の追跡は不要、経路の一部が不明なら 1 操作のその区間だけ追跡を推奨、検索で見つからなくても不在と断定せず、裏付けられない部分は「未確認」と明記する。手順 1 に外部境界での読み取りの範囲、予想と実測の区別、調査中の編集と実装に合わせた仕様の自動書き換えの禁止、差異の扱い（担当範囲内の通常対応、正本間の不一致による判断保留と担当 Issue での解決、範囲外の既存 Issue 確認と起票条件）が示されている。手順 5 では記録を再利用し、変更した既存経路すべてを照合する（検証方法：配布する両版の `references/modes.md` について、各項目の存在と内容の一致を契約テストで確認する。FR-231・FR-232）。
 - **AC-921**: OpenCode と OpenClaw のつなぎを偽の gwtd と動かすと、利用者のターンだけが、発言と最後の返事つきで 1 回ずつ届き、gwt が終わりを止めたときに続きが 1 回始まる。Hermes Agent のプラグインも同じ動きをし、起動した時の指示を 1 回だけ渡す。Hermes Agent では、ツールの停止が Hermes の読む形で返り、始まりの文脈が最初の発言と一緒に 1 回だけ渡る。（検証方法：`provider_hooks.rs` と `provider_event.rs` のテスト）（FR-233）
 - **AC-922**: 同じ例の一覧で、gwt の PreToolUse と補助スクリプトが同じ操作を拒否し、同じ操作を通す。ファイルの無いリポジトリ、Codex 以外の CLI、Bash 以外のツールでは拒否しない。ファイルが壊れているときは拒否する（FR-234）。
+- **AC-923**: 前の日に始めた議論を、日付を渡さずに `completed` と更新すると、前の日の entry が終わり、今日の日付の entry は増えない。別のセッションの entry と、終わった entry は更新の対象にしない。（FR-107）
 - **AC-924**: 確認が止めた Stop では Board に「次の指示待ち」が載らず、状態は Running のままになる。中断したターンの Stop では、確認が残っていても状態は Idle になり、1 件だけ載る。ロック待ちで落ちた Stop は、後から記録し直せる。間に別のイベントが入った時は、その状態が残る。Claude Code の設定に `PostToolUseFailure` の登録が 1 件だけあり、作り直しても増えず、利用者の登録は残る。締め切りを過ぎた発言でも、催促の印が残り、次の発言で同じ催促が出ない（FR-235）。
 
 ## 非機能要件
@@ -652,4 +653,5 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v12 r1（2026-12-25、#8152）：意味変更。OpenCode と OpenClaw にも gwt のスキルを書き出す（FR-033o・FR-033s）。この 2 つにはフックだけがあり、スキルが無かったので、PM にも担当にも gwt の決まりが届いていなかった。
 - v13 r1（2026-12-25、#1935）：意味変更。FR-033r の除外の区間は、同じリポジトリのほかの worktree が置いた提供元のパスを残し、gwt が書く `docker-compose.gwt.override.yml` を必ず含む。除外のファイルは全 worktree で 1 つなので、最後に起動した worktree の都合で書き換えると、ほかの worktree の gwt のファイルが未追跡に見えていた。
 - v14 r1（2026-12-25、#8670）：意味変更。リポジトリが決めた直接操作の抑止を、gwt の PreToolUse でも行う（FR-234・AC-922）。拒否する範囲は裁定76 のまま。補助フックを gwt 本体のフックへ移すオーナーの決定（2026-12-25）による。作業場所ごとの承認待ちで担当が始まらないこと（agents-never-stop AC-1）を無くすため。
+- v15 r1（2026-12-25、#1935）：意味変更。FR-107 に、日付を渡さない `discussion.update` が続ける entry を加えた（AC-923）。日をまたいで終えた議論の前の entry が `active` のまま残り、そのセッションの終了を止め続けることがあったためである。
 - v16 r1（2026-12-25、#1935）：意味変更。ターンの終わりの届け方を FR-235・AC-924 として決めた。止めたターンの終わりを Board に掲示していたこと、答えを受け取れない終わり方や、失敗した道具の呼び出しの後に「動作中」が残っていたこと、時間切れの時に終わりの記録と催促の印が失われていたことを直すため。FR-014n に順序の補足を付けた。
