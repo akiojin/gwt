@@ -122,34 +122,7 @@
         <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
         <div class="surface-area">
           <div class="split-surfaces" id="split-surfaces" hidden></div>
-          <div class="project-picker" id="project-picker">
-            <div class="project-picker-card">
-              <h2 class="project-picker-title">Open a project</h2>
-              <p class="project-picker-copy">
-                Restore previous work or choose a new folder.
-              </p>
-              <div class="project-picker-error" id="project-picker-error" role="alert" hidden></div>
-              <button class="wizard-button primary" id="picker-open-project">
-                Open Folder…
-              </button>
-              <button class="wizard-button" id="picker-clone-project">
-                Clone from GitHub…
-              </button>
-              <div class="picker-section-label">Recent</div>
-              <div class="project-recent-list" id="recent-project-list"></div>
-            </div>
-          </div>
-          <div class="project-onboarding" id="project-onboarding">
-            <div class="project-onboarding-card">
-              <h2 class="project-onboarding-title" id="project-onboarding-title">
-                Project setup required
-              </h2>
-              <p class="project-onboarding-copy" id="project-onboarding-copy"></p>
-              <button class="wizard-button primary" id="onboarding-open-project">
-                Open Another Project...
-              </button>
-            </div>
-          </div>
+          <div id="project-entry"></div>
         </div>
         <footer class="app-foot" id="app-foot">
         <div

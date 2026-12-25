@@ -4562,7 +4562,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         sendOpenProjectDialog,
         closeCloneProjectModal,
         resyncCloneProjectSearch,
-        renderRecentProjects,
         renderProjectPicker,
         renderProjectOnboarding,
         applyCloneProjectReceiveEvent,
@@ -4577,14 +4576,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         dispose: disposeProjectShellSurface,
       } = createProjectShellSurface({
         send,
-        createNode,
         // appState / projectError are reassigned in app.js, so the surface
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
         activeProjectTab,
-        appendRenderKeyPart,
-
         cloneProjectModal,
         cloneProjectDialog,
         migrationModal,
@@ -5254,7 +5250,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         workspaceWindowById,
         sendOpenProjectDialog,
         windowDisplayTitle,
-        renderRecentProjects,
         renderProjectPicker,
         renderProjectOnboarding,
         renderAppState,

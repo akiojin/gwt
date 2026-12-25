@@ -1727,20 +1727,6 @@ test("Selected list rows mark active item with aria-current", () => {
 });
 
 
-test("Error regions declare role=\"alert\" so screen readers announce them", () => {
-  // Without role="alert" (or aria-live="assertive"), errors that appear
-  // in project-picker-error are silent for screen reader
-  // users — they only see them after manually navigating to the error
-  // element. role="alert" implies aria-live="assertive" + aria-atomic so
-  // the full message is announced immediately when the element becomes
-  // non-hidden.
-  for (const id of ["project-picker-error"]) {
-    const el = document.getElementById(id);
-    assert.ok(el, `expected error region #${id}`);
-    assert.equal(el.getAttribute("role"), "alert", `${id} must have role="alert"`);
-  }
-});
-
 test("Dynamically-created form fields without surrounding <label> have aria-label", () => {
   // Form fields that aren't wrapped in a <label> element need aria-label
   // so screen readers announce their purpose instead of just "edit text"
@@ -2506,56 +2492,6 @@ test("Board workspace id sync avoids stringify and reuses active Work id cache",
 
 
 
-test("hidden project picker does not rebuild Recent Projects on workspace_state", () => {
-  // SPEC-3064 Phase 3 (E7): the picker / recent-projects renderers and
-  // their render keys live in the project shell surface.
-  const renderProjectPickerBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectPicker",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedRecentProjectsKey\s*=/,
-    "the project shell surface must track the visible picker Recent Projects render key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /function\s+recentProjectsRenderKey\s*\(/,
-    "the project shell surface must define a Recent Projects render key helper",
-  );
-  assert.match(
-    renderProjectPickerBody,
-    /if\s*\(\s*shouldShow\s*\)[\s\S]*renderRecentProjects\(\)/,
-    "renderProjectPicker must render Recent Projects only when the picker is visible",
-  );
-  assert.doesNotMatch(
-    renderProjectPickerBody.replace(/if\s*\(\s*shouldShow\s*\)[\s\S]*?renderRecentProjects\(\)\s*;?/, ""),
-    /renderRecentProjects\(\)/,
-    "renderProjectPicker must not also call renderRecentProjects unconditionally",
-  );
-});
-
-test("Recent Projects render key ignores workspace state", () => {
-  const keyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "recentProjectsRenderKey",
-  );
-  for (const field of ["title", "kind", "path"]) {
-    assert.match(
-      keyBody,
-      new RegExp(`\\b${field}\\b`),
-      `Recent Projects key must include ${field}`,
-    );
-  }
-  for (const workspaceField of ["workspace", "windows", "geometry", "viewport"]) {
-    assert.doesNotMatch(
-      keyBody,
-      new RegExp(`\\b${workspaceField}\\b`),
-      `Recent Projects key must ignore ${workspaceField}`,
-    );
-  }
-});
-
 test("unchanged workspace_state skips window reconciliation without applying a camera", () => {
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   // Issue #3365: the rendered-key slot lives inside workspaceRenderSync so an
@@ -2732,24 +2668,6 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
     /let\s+renderedAppVersionLabel\s*=/,
     "app.js must track the last rendered app version label",
   );
-  // SPEC-3064 Phase 3 (E7): the static project chrome renderers and their
-  // rendered-key slots live in the project shell surface.
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectPickerKey\s*=/,
-    "the project shell surface must track the last rendered Project Picker key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectOnboardingKey\s*=/,
-    "the project shell surface must track the last rendered Project Onboarding key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedProjectPickerKey\s*=/,
-    "the project shell surface must track the last rendered picker key",
-  );
-
   const renderAppVersionBody = extractFunctionBody(appSource, "renderAppVersion");
   const versionGuardIndex = renderAppVersionBody.indexOf(
     "if (renderedAppVersionLabel === label)",
@@ -2759,48 +2677,6 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
     versionGuardIndex !== -1 && versionGuardIndex < versionHiddenIndex,
     "renderAppVersion must return before unchanged label DOM writes",
   );
-
-  const renderProjectPickerBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectPicker",
-  );
-  const pickerKeyIndex = renderProjectPickerBody.indexOf(
-    "const nextProjectPickerKey = projectPickerRenderKey(activeTab);",
-  );
-  const pickerGuardIndex = renderProjectPickerBody.indexOf(
-    "if (renderedProjectPickerKey === nextProjectPickerKey)",
-  );
-  const pickerClassIndex = renderProjectPickerBody.indexOf(
-    "projectPicker.classList.toggle",
-  );
-  assert.ok(
-    pickerKeyIndex !== -1 &&
-      pickerGuardIndex > pickerKeyIndex &&
-      pickerGuardIndex < pickerClassIndex,
-    "renderProjectPicker must return before unchanged picker DOM writes",
-  );
-
-  const renderProjectOnboardingBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderProjectOnboarding",
-  );
-  const onboardingKeyIndex = renderProjectOnboardingBody.indexOf(
-    "const nextProjectOnboardingKey = projectOnboardingRenderKey(tab);",
-  );
-  const onboardingGuardIndex = renderProjectOnboardingBody.indexOf(
-    "if (renderedProjectOnboardingKey === nextProjectOnboardingKey)",
-  );
-  const onboardingClassIndex = renderProjectOnboardingBody.indexOf(
-    "projectOnboarding.classList",
-  );
-  assert.ok(
-    onboardingKeyIndex !== -1 &&
-      onboardingGuardIndex > onboardingKeyIndex &&
-      onboardingGuardIndex < onboardingClassIndex,
-    "renderProjectOnboarding must return before unchanged onboarding DOM writes",
-  );
-
-
 });
 
 test("App version label opens latest release notes when an update is available", () => {
@@ -2809,66 +2685,6 @@ test("App version label opens latest release notes when an update is available",
     /const\s+openReleaseNotesFromLabel\s*=\s*\(\)\s*=>\s*{\s*releaseNotesWindow\.open\(versionState\.latest\s*\|\|\s*versionState\.current\s*\|\|\s*null\);\s*};/s,
     "#app-version should focus the latest available release notes before falling back to the running version",
   );
-});
-
-test("Static project chrome keys ignore workspace geometry and include visible transition state", () => {
-  const pickerKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectPickerRenderKey",
-  );
-  assert.match(
-    pickerKeyBody,
-    /activeTab/,
-    "Project Picker key must include visible active-tab state",
-  );
-  assert.match(
-    pickerKeyBody,
-    /projectError/,
-    "Project Picker key must include picker error text",
-  );
-  assert.match(
-    pickerKeyBody,
-    /recentProjectsRenderKey\s*\(/,
-    "Project Picker key must include Recent Projects only when visible",
-  );
-
-  const onboardingKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectOnboardingRenderKey",
-  );
-  for (const field of ["kind", "project_root"]) {
-    assert.match(
-      onboardingKeyBody,
-      new RegExp(`\\b${field}\\b`),
-      `Project Onboarding key must include ${field}`,
-    );
-  }
-
-  for (const keyBody of [pickerKeyBody, onboardingKeyBody]) {
-    for (const workspaceField of ["viewport", "windows", "geometry"]) {
-      assert.doesNotMatch(
-        keyBody,
-        new RegExp(`\\b${workspaceField}\\b`),
-        `Static project chrome keys must ignore ${workspaceField}`,
-      );
-    }
-  }
-});
-
-test("Static project chrome keys avoid JSON stringify allocation", () => {
-  for (const name of ["projectPickerRenderKey", "projectOnboardingRenderKey"]) {
-    const keyBody = extractFunctionBody(projectShellSurfaceSource, name);
-    assert.match(
-      keyBody,
-      /appendRenderKeyPart\s*\(/,
-      `${name} must append primitive fields directly`,
-    );
-    assert.doesNotMatch(
-      keyBody,
-      /JSON\.stringify\s*\(/,
-      `${name} must not serialize an object graph on every workspace_state`,
-    );
-  }
 });
 
 test("Static project chrome reuses the renderAppState active tab lookup", () => {
@@ -2886,18 +2702,6 @@ test("Static project chrome reuses the renderAppState active tab lookup", () => 
       workspaceCallIndex > tabLookupIndex,
     "renderAppState must resolve the active tab once and pass it through static chrome and workspace renderers",
   );
-
-  const pickerKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "projectPickerRenderKey",
-  );
-  for (const keyBody of [pickerKeyBody]) {
-    assert.doesNotMatch(
-      keyBody,
-      /activeProjectTab\s*\(\s*\)/,
-      "static chrome key helpers must not rescan activeProjectTab on the workspace_state hot path",
-    );
-  }
 });
 
 test("Per-window renderer guards unchanged DOM writes after mount and preset sync", () => {

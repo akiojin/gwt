@@ -54,6 +54,8 @@ import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppS
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueDetail } from "../surfaces/IssueDetail.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
+import { OpenProjectPathDialog, OpenProjectPathForm } from "../surfaces/OpenProjectPath.jsx";
+import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
@@ -96,6 +98,9 @@ const islands = Object.freeze({
   "profile-window": ProfileWindow,
   "issue-detail": IssueDetail,
   "issue-other": IssueOther,
+  "open-project-path-dialog": OpenProjectPathDialog,
+  "open-project-path-form": OpenProjectPathForm,
+  "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,

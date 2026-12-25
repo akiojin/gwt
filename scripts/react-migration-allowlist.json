@@ -6,8 +6,6 @@
   "crates/gwt/web/hub-app.js",
   "crates/gwt/web/knowledge-kanban-surface.js",
   "crates/gwt/web/operator-shell.js",
-  "crates/gwt/web/project-clone-modal.js",
-  "crates/gwt/web/project-shell-surface.js",
   "crates/gwt/web/settings-surface.js",
   "crates/gwt/web/split-surfaces.js",
   "crates/gwt/web/ui-content.js",

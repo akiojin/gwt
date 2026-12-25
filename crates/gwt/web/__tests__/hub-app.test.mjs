@@ -541,13 +541,14 @@ test("busy refusal after a timeout clears the unaccepted retry", () => {
   assert.equal(sockets[0].sent.filter((event) => event.kind === 'open_project_dialog').length, 3);
 });
 
-test("manual open and clone destination work without a native picker", () => {
+test("manual open and clone destination work without a native picker", async () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   const path = document.querySelector('[data-open-project-path]');
   assert.ok(path);
   path.value = 'E:\\repos\\alpha';
   path.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
+  await new Promise(resolve => setImmediate(resolve));
   document.querySelector('[data-open-project-submit]').click();
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'reopen_recent_project', path: 'E:\\repos\\alpha' });
   document.querySelector('[data-hub-action="clone"]').click();
