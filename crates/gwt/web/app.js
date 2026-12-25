@@ -3061,11 +3061,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       // Rail selection follows the active layout pane.
-      function selectSurface(surface) {
+      function selectSurface(surface, preset) {
         // Issue #7649: the header's Agents is the ledger and the rail's Agents
         // is the project's agents screen; only the one showing is marked.
         const ledger = surface === "agents" && agentsSurface?.view === "ledger";
-        applySurfaceSelection(document, ledger ? null : surface);
+        applySurfaceSelection(document, ledger ? null : surface, preset);
         appChrome.setActiveSurface(surface === "agents" && !ledger ? null : surface);
       }
 
@@ -3079,7 +3079,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function syncSurfaceRail() {
         if (splitSurfaces?.hasLayout) {
-          selectSurface(splitSurfaces.activeSurface());
+          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId())?.preset);
           return;
         }
         if (worksHost) {
@@ -3090,7 +3090,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           ? (activeWorkspace().windows || []).find((windowData) => windowData.id === focusedId)
           : null;
         const focused = windowWithSettingsSection(focusedWindow);
-        selectSurface(surfaceForWindow(focused));
+        selectSurface(surfaceForWindow(focused), focused?.preset);
       }
 
       document.addEventListener("settings:section-changed", event => {

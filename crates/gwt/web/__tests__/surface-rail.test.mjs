@@ -123,6 +123,15 @@ test("applySurfaceSelection presses exactly the selected surface", async () => {
   assert.deepEqual(pressed(), []);
   applySurfaceSelection(document, null);
   assert.deepEqual(pressed(), []);
+  // A window with an entry of its own is marked there, not on its host.
+  const own = () => [...document.querySelectorAll("[data-window-preset]")]
+    .filter(item => item.getAttribute("aria-pressed") === "true").map(item => item.dataset.windowPreset);
+  for (const [surface, preset] of [["settings", "logs"], ["settings", "profile"], ["issues", "index"]]) {
+    applySurfaceSelection(document, surface, preset);
+    assert.deepEqual([pressed(), own()], [[], [preset]]);
+  }
+  applySurfaceSelection(document, "settings", "settings");
+  assert.deepEqual([pressed(), own()], [["settings"], []]);
 });
 
 test("installSurfaceRail asks the host to open the clicked surface", async () => {
