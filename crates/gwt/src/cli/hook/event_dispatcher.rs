@@ -69,6 +69,12 @@ fn handle_with_observation(
     if let Some(agent) = nested {
         return handle_nested_event(event, input, worktree_root, agent, started);
     }
+    // Before any turn state is recorded: a dropped prompt starts no turn.
+    if event == "UserPromptSubmit" {
+        if let Some(reason) = pm_loop_stop_check::cancelled_delivery(worktree_root, input) {
+            return Ok(HookOutput::StopBlock { reason });
+        }
+    }
     *completion = run_value(event, "begin-hook-event", || {
         super::runtime_state::begin_hook_event(worktree_root, event, input)
     });
@@ -105,7 +111,11 @@ fn handle_with_observation(
                     })
                 })
                 .flatten();
-            append_additional_context(output, intent_event, context)
+            let output = append_additional_context(output, intent_event, context);
+            let handover = run_value(event, "conversation-handover", || {
+                conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
+            });
+            append_additional_context(output, intent_event, handover)
         }
         None => output,
     });
@@ -392,6 +402,8 @@ fn handle_user_prompt_submit(
         tests::release_ack_join_lock();
         let ack_started = Instant::now();
         pm_loop_stop_check::handle_delivery_acknowledgement(worktree_root, input);
+        // A cancellation that landed after the first check refused that ACK.
+        let cancelled = pm_loop_stop_check::cancelled_delivery(worktree_root, input);
         let pm_delivery_ack_duration = ack_started.elapsed();
         let prepared_session = run_step(event, "runtime-state", || {
             crate::daemon_runtime::handle_runtime_state_owned(event, input, completion)
@@ -406,7 +418,7 @@ fn handle_user_prompt_submit(
             "ok",
         );
 
-        match prepared_session {
+        let output = match prepared_session {
             Ok(prepared_session) => {
                 run_value(event, "autonomous-answer-receipt", || {
                     if let Err(error) = handle_autonomous_answer_receipt(worktree_root, input) {
@@ -511,6 +523,10 @@ fn handle_user_prompt_submit(
                 );
                 Err(error)
             }
+        };
+        match cancelled {
+            Some(reason) => output.map(|_| HookOutput::StopBlock { reason }),
+            None => output,
         }
     })
 }
@@ -811,6 +827,10 @@ fn handle_stop(
     run_step(event, "forward", || {
         crate::daemon_runtime::handle_forward_for_event(event, input)
     })?;
+    // What the person asked in this turn waits for the PM by itself.
+    run_value(event, "pm-request-intake", || {
+        super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
+    });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
     let stop_checks: [(&str, StopCheck<'_>); 11] = [
@@ -1082,6 +1102,33 @@ fn append_pending_discussion_goal_context(
     append_additional_context(output, event, Some(pending_discussion_goal_context(&goal)))
 }
 
+/// What a Session has to know from the conversation it goes on from, and what
+/// one that is about to end is asked to write down.
+fn conversation_handover(
+    event: IntentBoundaryEvent,
+    input: &str,
+    worktree_root: &Path,
+    session: Option<&str>,
+    is_pm: bool,
+) -> Option<String> {
+    use crate::conversation_move;
+    let session = session?;
+    match event {
+        // A conversation that is opened again or was shortened knows it.
+        IntentBoundaryEvent::SessionStart => {
+            let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            if matches!(input["source"].as_str(), Some("resume" | "compact")) {
+                return None;
+            }
+            conversation_move::handover_context(session, worktree_root, is_pm)
+        }
+        IntentBoundaryEvent::UserPromptSubmit => {
+            conversation_move::ask_for_notes(session, gwt_core::timestamp::UtcTimestamp::now())
+        }
+        _ => None,
+    }
+}
+
 fn append_pm_standing_context(
     output: HookOutput,
     event: IntentBoundaryEvent,
@@ -1103,10 +1150,25 @@ fn append_pm_standing_context(
         "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()
     });
     let output = append_additional_context(output, event, (!peer.is_empty()).then_some(peer));
+    // Taking the notice spends it, so take it only where it will be shown.
+    let output = if matches!(
+        output,
+        HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+    ) {
+        let overdue = crate::cli::pm::overdue_message_context(worktree_root);
+        append_additional_context(output, event, overdue)
+    } else {
+        output
+    };
+    let session = crate::cli::pm::ambient_session_id();
+    super::pm_request_intake::settle(event, worktree_root, session.as_deref());
+    let current = session
+        .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)
+        .and_then(|session| super::pm_reporting::current_candidate_id(worktree_root, &session));
     append_additional_context(
         output,
         event,
-        super::pm_reporting::request_task_context(worktree_root),
+        super::pm_reporting::request_task_context(worktree_root, current),
     )
 }
 
@@ -1161,6 +1223,34 @@ mod tests {
     use serde_json::Value;
     use std::{collections::BTreeMap, rc::Rc, sync::mpsc, time::Duration};
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
+
+    /// agent-seat-and-conversation FR-031 (Issue #9052): only a conversation
+    /// that starts from nothing is told what the one before it left.
+    #[test]
+    fn a_new_conversation_gets_the_handover_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut session = Session::new(root.path(), "work", AgentId::Codex);
+        session.took_over_from = Some("gone".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let handover = |event, source: &str| {
+            let input = serde_json::json!({"source": source}).to_string();
+            conversation_handover(event, &input, root.path(), Some(&session.id), false)
+        };
+        let start = IntentBoundaryEvent::SessionStart;
+        assert!(handover(start, "startup")
+            .unwrap()
+            .starts_with("# You go on from another conversation"));
+        assert_eq!(handover(start, "resume"), None);
+        assert_eq!(handover(start, "compact"), None);
+        assert_eq!(
+            handover(IntentBoundaryEvent::UserPromptSubmit, "startup"),
+            None
+        );
+    }
 
     fn register_pm(worktree: &Path, session_id: &str) {
         crate::pm_registry::save_pm_prefs(
@@ -2858,7 +2948,7 @@ mod tests {
             let end = started + USER_PROMPT_SUBMIT_HOOK_DEADLINE;
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(end);
             let _after_receipt = gwt_core::operation_deadline::ScopedOperationClock::set(end);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("revision 4, unfinished 1, review required 1"),
                 "{context}"
@@ -2867,7 +2957,7 @@ mod tests {
         {
             let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
             let _spent = ScopedDeadlineBudget::pin(&REQUEST_TASK_READ_BUDGET, Duration::ZERO);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("Request tasks degraded (deadline)"),
                 "{context}"
@@ -3198,6 +3288,152 @@ mod tests {
         assert_eq!(
             append_pm_standing_context(HookOutput::Silent, event, &pm, true),
             HookOutput::Silent
+        );
+    }
+
+    /// Issue #9152: one PM message, seen from its agent and from the PM.
+    #[test]
+    fn a_cancelled_pm_message_is_dropped_and_an_unanswered_one_blocks_nothing() {
+        use crate::pm_registry::{self, messages};
+        use serde_json::json;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let pm = pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&pm).unwrap();
+        register_pm(&pm, "the-pm");
+        let receipts = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
+        let sent_at = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(1);
+        // The same steps as `pm.message.send`: record, prepare, type.
+        let send = |id: &str| {
+            let body = format!(
+                "Rebase now{}",
+                messages::pm_message_reply_instruction(id, 900)
+            );
+            messages::record_pm_message(
+                &receipts,
+                &messages::PmMessageRequest {
+                    operation_id: id.into(),
+                    target_window_id: "tab::agent".into(),
+                    text: "Rebase now".into(),
+                    reply_timeout_secs: Some(900),
+                    replaces: None,
+                },
+                sent_at,
+            )
+            .unwrap();
+            pm_registry::prepare_pm_delivery_receipt(
+                &receipts,
+                &pm_registry::PmDeliveryReceipt {
+                    operation_id: id.into(),
+                    recorded_at: sent_at.to_rfc3339_seconds(),
+                    status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+                    principal_session_id: "the-pm".into(),
+                    target_window_id: "tab::agent".into(),
+                    target_session_id: "agent".into(),
+                    body_sha256: pm_registry::pm_delivery_prompt_sha256(&body),
+                    grok_prompt: None,
+                    reason: None,
+                },
+            )
+            .unwrap();
+            pm_registry::protected_pm_delivery_prompt(id, &body).unwrap()
+        };
+        let as_session = |session: &str, worktree: &Path, event: &str, input: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap()
+        };
+        let invoke = |session: &str, worktree: &Path, operation: &str, params: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let command = crate::cli::json_envelope::parse_operation(operation, &params).unwrap();
+            let mut env = crate::cli::env::TestEnv::new(worktree.to_path_buf());
+            crate::cli::run_collect(&mut env, command)
+                .map(|(_, output)| serde_json::from_str::<Value>(&output).unwrap())
+                .map_err(|error| error.to_string())
+        };
+
+        const CANCELLED: &str = "11111111-1111-4111-8111-111111111111";
+        const KEPT: &str = "22222222-2222-4222-8222-222222222222";
+        let cancelled = send(CANCELLED);
+        let cancel = json!({"operation_id": CANCELLED, "reason": "the scope changed"});
+        assert!(invoke("agent", &repo, "pm.message.cancel", cancel.clone()).is_err());
+        let reply = invoke("the-pm", &pm, "pm.message.cancel", cancel).unwrap();
+        assert_eq!(reply["state"], "cancelled");
+        let dropped = as_session(
+            "agent",
+            &repo,
+            "UserPromptSubmit",
+            json!({"prompt": cancelled}),
+        );
+        assert!(
+            matches!(&dropped, HookOutput::StopBlock { reason } if reason.contains("the scope changed")),
+            "{dropped:?}"
+        );
+
+        let kept = send(KEPT);
+        let tools = || {
+            ["pr.create", "execution.complete"].map(|operation| {
+                as_session(
+                    "agent",
+                    &repo,
+                    "PreToolUse",
+                    json!({"tool_name": "Bash", "tool_input": {"command": format!(
+                        "gwtd <<'JSON'\n{{\"schema_version\":1,\"operation\":\"{operation}\",\"params\":{{}}}}\nJSON"
+                    )}}),
+                )
+            })
+        };
+        let before = tools();
+        assert_eq!(before, [HookOutput::Silent, HookOutput::Silent]);
+        assert!(!matches!(
+            as_session("agent", &repo, "UserPromptSubmit", json!({"prompt": kept})),
+            HookOutput::StopBlock { .. }
+        ));
+        let late = json!({"operation_id": KEPT, "reason": "too late"});
+        let error = invoke("the-pm", &pm, "pm.message.cancel", late).unwrap_err();
+        assert!(error.contains("already delivered"), "{error}");
+
+        // The deadline has passed. The PM hears of it once, with a turn it
+        // takes anyway, and the agent's delivery goes on.
+        let pm_turn = |session: &str| {
+            let output = as_session(
+                session,
+                &pm,
+                "UserPromptSubmit",
+                json!({"prompt": "progress?"}),
+            );
+            let mut bytes = Vec::new();
+            output.serialize_to(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert!(pm_turn("the-pm").contains(KEPT));
+        register_pm(&pm, "the-next-pm");
+        assert!(!pm_turn("the-next-pm").contains(KEPT));
+        let overdue = invoke(
+            "the-next-pm",
+            &pm,
+            "pm.message.read",
+            json!({"state": "overdue"}),
+        )
+        .unwrap();
+        assert_eq!(overdue["total"], 1, "{overdue}");
+        assert_eq!(overdue["messages"][0]["state"], "awaiting_reply");
+        assert_eq!(tools(), before);
+
+        let answer = json!({"operation_id": KEPT, "outcome": "completed"});
+        assert!(invoke("the-pm", &pm, "pm.message.reply", answer.clone()).is_err());
+        let first = invoke("agent", &repo, "pm.message.reply", answer.clone()).unwrap();
+        assert_eq!(first["state"], "completed");
+        assert_eq!(
+            invoke("agent", &repo, "pm.message.reply", answer).unwrap(),
+            first
         );
     }
 

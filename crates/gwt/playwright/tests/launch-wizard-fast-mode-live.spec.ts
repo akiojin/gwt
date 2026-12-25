@@ -94,24 +94,23 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     const modal = page.locator("#wizard-modal");
     const speed = modal.getByRole("radiogroup", { name: "Speed", exact: true });
     await expect(speed).toBeVisible();
-    for (const value of ["off", "fast", "ultrafast"]) {
+    // gwt starts new work on Sol, which this catalog offers no Ultrafast for.
+    await expect.poll(() => latestWizardView(page)).toMatchObject({ model_is_chosen: true, selected_model: "gpt-6-sol" });
+    for (const value of ["fast", "off"]) {
       await speed.locator(`[data-value="${value}"]`).click();
       await blurActiveElement(page);
       await expect.poll(() => latestWizardView(page)).toMatchObject({ codex_speed: value });
       await expect(speed.locator(`[data-value="${value}"]`)).toHaveAttribute("aria-checked", "true");
     }
-    await speed.locator('[data-value="off"]').click();
-    await modal.getByRole("combobox", { name: "Model", exact: true }).selectOption("gpt-6-sol");
     await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast"]);
     await expect(modal).toContainText("Codex does not offer Ultrafast for gpt-6-sol");
-    await expect(modal.getByLabel("Use Claude Code Fast mode", { exact: true })).toHaveCount(0);
+    const fast = modal.getByLabel("Use Claude Code Fast mode", { exact: true });
+    await expect(fast).toHaveCount(0);
     await selectWizardAgent(page, "claude");
     await expect(speed).toHaveCount(0);
     await expect(modal.getByText("Ultrafast", { exact: true })).toHaveCount(0);
-    const fast = modal.getByLabel("Use Claude Code Fast mode", { exact: true });
-    await expect(fast).toBeVisible();
-    await fast.check();
-    await expect.poll(() => latestWizardView(page)).toMatchObject({ fast_mode: true });
+    // Claude Code pays for Fast mode from usage credits.
+    await expect(fast).toHaveCount(0);
     await selectWizardAgent(page, "codex");
     await expect(speed).toBeVisible();
     await expect(modal.getByLabel("Skip permission prompts", { exact: true })).toHaveCount(0);
@@ -157,8 +156,8 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     await expect(page.locator("#wizard-modal").getByLabel("Agent", { exact: true })).toBeVisible({ timeout: 30_000 });
     await selectWizardAgent(page, "codex");
     await expect.poll(() => latestWizardView(page)).toMatchObject({
-      selected_agent_id: "codex", selected_model: "gpt-6-astra",
-      selected_reasoning: "high", codex_speed: "ultrafast",
+      selected_agent_id: "codex", selected_model: "gpt-6-sol",
+      selected_reasoning: "medium", codex_speed: "ultrafast",
     });
     await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
   });

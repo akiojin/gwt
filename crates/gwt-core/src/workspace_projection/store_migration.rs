@@ -639,8 +639,6 @@ fn quarantine_store(
         )
     })?;
     let destination = quarantine_root.join(&orphan.source_hash);
-    fs::rename(&orphan.store_dir, &destination)
-        .map_err(|error| quarantine_move_refusal(&orphan.store_dir, &destination, &error))?;
     let manifest_path = quarantine_manifest_path(canonical_store, &orphan.source_hash);
     let manifest = QuarantineManifest {
         version: QUARANTINE_MANIFEST_VERSION,
@@ -654,18 +652,32 @@ fn quarantine_store(
             format!("could not encode quarantine manifest: {error}"),
         )
     })?;
-    fs::write(&manifest_path, encoded).map_err(|error| {
-        NeedsHuman::new(
-            StoreConsolidationRefusal::CorruptInput,
-            format!("{}: {error}", manifest_path.display()),
-        )
-    })?;
-    mark_read_only(&manifest_path);
-    Ok(MovedStore {
+    fs::rename(&orphan.store_dir, &destination)
+        .map_err(|error| quarantine_move_refusal(&orphan.store_dir, &destination, &error))?;
+    let moved = MovedStore {
         source: orphan.store_dir.clone(),
         quarantined: destination,
         manifest: manifest_path,
-    })
+    };
+    if let Err(error) = fs::write(&moved.manifest, encoded) {
+        // The caller rolls back only the stores it was handed. Without its
+        // manifest this one would stay in quarantine with nothing naming it.
+        let restored = restore_moved_store(&moved);
+        return Err(NeedsHuman::new(
+            StoreConsolidationRefusal::CorruptInput,
+            match restored {
+                Ok(()) => format!("{}: {error}", moved.manifest.display()),
+                Err(restore) => format!(
+                    "{}: {error}; the store stays at {} because it could not be moved back to {}: {restore}",
+                    moved.manifest.display(),
+                    moved.quarantined.display(),
+                    moved.source.display()
+                ),
+            },
+        ));
+    }
+    mark_read_only(&moved.manifest);
+    Ok(moved)
 }
 
 /// Issue #4296: classify a quarantine move that the filesystem refused.
@@ -908,13 +920,18 @@ fn load_store_projection(
     })
 }
 
+fn restore_moved_store(entry: &MovedStore) -> std::io::Result<()> {
+    clear_read_only(&entry.manifest);
+    let _ = fs::remove_file(&entry.manifest);
+    if entry.quarantined.exists() && !entry.source.exists() {
+        fs::rename(&entry.quarantined, &entry.source)?;
+    }
+    Ok(())
+}
+
 fn rollback(snapshots: &[(Option<Vec<u8>>, PathBuf)], moved: &[MovedStore]) {
     for entry in moved {
-        clear_read_only(&entry.manifest);
-        let _ = fs::remove_file(&entry.manifest);
-        if entry.quarantined.exists() && !entry.source.exists() {
-            let _ = fs::rename(&entry.quarantined, &entry.source);
-        }
+        let _ = restore_moved_store(entry);
     }
     for (snapshot, path) in snapshots {
         match snapshot {

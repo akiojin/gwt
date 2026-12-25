@@ -179,6 +179,7 @@ fn sample_record(target: &str, value: f64) -> PerfLogRecord {
         duration_seconds: None,
         detector_version: None,
         startup: None,
+        developer_mode: None,
     }
 }
 

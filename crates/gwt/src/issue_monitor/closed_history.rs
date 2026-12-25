@@ -61,6 +61,22 @@ fn index_by_issue<T: Clone>(
     index
 }
 
+/// The numbers in `history` that `known` lacks. Both are in ascending order, so
+/// one pass over each finds them: a lookup for every closed Issue is most of
+/// what a save would spend on a long history.
+pub(super) fn absent_from<'a>(
+    history: impl Iterator<Item = u64>,
+    known: impl Iterator<Item = &'a u64>,
+) -> Vec<u64> {
+    let mut known = known.copied().peekable();
+    history
+        .filter(|number| {
+            while known.next_if(|known| known < number).is_some() {}
+            known.peek() != Some(number)
+        })
+        .collect()
+}
+
 impl HistoryEntry for IssueClosureRecord {
     type Index = BTreeMap<u64, Self>;
 
@@ -292,7 +308,14 @@ pub(crate) struct HistoryIndex<T: HistoryEntry> {
 impl<T: HistoryEntry> HistoryIndex<T> {
     pub(super) fn stored(&self) -> SharedHistory<T> {
         self.stored
-            .get_or_init(|| T::entries(&self.index).into())
+            .get_or_init(|| {
+                // It carries the lookup it was made from, so that reading it
+                // back is seen to change nothing.
+                SharedHistory(Arc::new(Entries {
+                    entries: T::entries(&self.index),
+                    index: OnceLock::from(Arc::clone(&self.index)),
+                }))
+            })
             .clone()
     }
 
@@ -977,6 +1000,234 @@ mod tests {
         );
     }
 
+    // AC-008: ten times the history gives a save nothing more to clear.
+    #[test]
+    fn a_save_clears_only_the_closed_issues_it_still_holds() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (_, path) = enrolled_project();
+        let clears = [100, 1_000].map(|closed_issues| {
+            close_issues(&path, 1..closed_issues);
+            let mut monitor = IssueMonitorState::with_prefs(
+                Default::default(),
+                load_issue_monitor_prefs(&path).unwrap(),
+            );
+            monitor.record_candidate(open_issue(1_000_001));
+            HISTORY_CLEARS.set(0);
+            try_mutate_issue_monitor_prefs(&path, |prefs| {
+                monitor.rebase_daemon_driver_prefs(prefs);
+                *prefs = IssueMonitorState::with_prefs(Default::default(), prefs.clone()).prefs();
+                Ok(())
+            })
+            .unwrap();
+            HISTORY_CLEARS.get()
+        });
+        assert_eq!(clears, [0, 0]);
+    }
+
+    // AC-002, AC-008: leaving out the Issues that nothing current names ends
+    // in the state that clearing every closed Issue ends in.
+    #[test]
+    fn clearing_only_what_is_held_ends_as_clearing_the_whole_history_does() {
+        let at = || NOW.to_string();
+        // One Issue for each collection a close or a completion clears.
+        type Hold = fn(&mut IssueMonitorState, u64);
+        let holds: [Hold; 20] = [
+            |state, issue| state.queue.push_back(issue),
+            |state, issue| state.active_launches.push(issue),
+            |state, issue| state.record_candidate(open_issue(issue)),
+            |state, issue| {
+                state.failed_issues.insert(issue, "it broke".into());
+            },
+            |state, issue| {
+                state
+                    .autonomous_records
+                    .insert(issue, AutonomousIssueRecord::new(issue));
+            },
+            |state, issue| {
+                state.pending_launches.push_back(IssueMonitorLaunchRequest {
+                    issue_number: issue,
+                    branch_name: format!("work/issue-{issue}"),
+                    linked_issue_kind: Default::default(),
+                    delivery_id: None,
+                    launch_session_strategy: Default::default(),
+                    reservation_id: None,
+                });
+            },
+            |state, issue| {
+                state
+                    .pending_launch_deliveries
+                    .push_back(PendingIssueMonitorLaunchDelivery {
+                        agent_member_id: None,
+                        dependency_observations: Vec::new(),
+                        delivery_id: format!("delivery-{issue}"),
+                        issue_number: issue,
+                        selected_tier: None,
+                        environment_switch: None,
+                        branch_name: format!("work/issue-{issue}"),
+                        linked_issue_kind: Default::default(),
+                        claim_id: format!("claim-{issue}"),
+                        claim_owner: "owner".into(),
+                        materializer_id: None,
+                        materializer_pid: None,
+                        materializer_window_id: None,
+                        materialized_window_id: None,
+                        workspace_durable_window_id: None,
+                        launch_session_strategy: Default::default(),
+                        created_at: NOW.into(),
+                        requeue_reason: None,
+                        bundle: Vec::new(),
+                    });
+            },
+            |state, issue| {
+                state
+                    .pending_review_dispatches
+                    .push_back(AutonomousReviewDispatch {
+                        issue_number: issue,
+                        pr_number: issue,
+                        reviewed_sha: "abc".into(),
+                        required_criteria: Vec::new(),
+                        criterion_texts: Vec::new(),
+                        diff: String::new(),
+                        merged_evidence: None,
+                        linked_issue_kind: Default::default(),
+                        slice: None,
+                    });
+            },
+            |state, issue| {
+                state
+                    .queued_launch_session_strategies
+                    .insert(issue, IssueMonitorLaunchSessionStrategy::FreshRequired);
+            },
+            |state, issue| {
+                state
+                    .pending_effects
+                    .push(PendingIssueMonitorEffect::prepared(
+                        format!("settle:{issue}"),
+                        0,
+                        IssueMonitorEffectPayload::RenewClaim {
+                            issue_number: issue,
+                            claim_id: format!("claim-{issue}"),
+                            owner: "owner".into(),
+                            generation_id: "generation".into(),
+                            ttl_secs: 900,
+                        },
+                    ));
+            },
+            |state, issue| {
+                state
+                    .missing_window_observations
+                    .insert(issue, ("window".into(), NOW.into()));
+            },
+            |state, issue| {
+                state
+                    .launch_bindings
+                    .insert(format!("bound-{issue}"), issue);
+            },
+            |state, issue| {
+                state.launching_claimed_at.insert(issue, NOW.into());
+            },
+            |state, issue| {
+                state
+                    .launched_windows
+                    .insert(issue, format!("window-{issue}"));
+            },
+            |state, issue| {
+                state
+                    .launched_claims
+                    .insert(issue, format!("claim-{issue}"));
+            },
+            |state, issue| {
+                state
+                    .launched_branches
+                    .insert(issue, format!("work/issue-{issue}"));
+            },
+            |state, issue| {
+                state
+                    .failed_windows
+                    .insert(issue, format!("window-{issue}"));
+            },
+            |state, issue| {
+                state.failed_launch_started_at.insert(issue, NOW.into());
+            },
+            |state, issue| {
+                state.pending_autonomous_notices.push_back(AutonomousNotice {
+                    notification_transition_id: None,
+                    notification_transition: None,
+                    level: "info".into(),
+                    issue_number: issue,
+                    message: "done".into(),
+                });
+            },
+            |state, issue| {
+                state
+                    .terminal_queues
+                    .entry(crate::process::current_hostname())
+                    .or_default()
+                    .entries
+                    .push(IssueMonitorTerminalQueueEntry {
+                        number: issue,
+                        queued_at: NOW.into(),
+                        ..Default::default()
+                    });
+            },
+        ];
+        for last_error in [None, Some("issue #2004: it broke"), Some("offline")] {
+            for hold_open_failure in [false, true] {
+                let mut state = IssueMonitorState::new(Default::default());
+                for (issue, hold) in (2_001..).zip(holds) {
+                    hold(&mut state, issue);
+                    // The same thing about an Issue that is still open.
+                    hold(&mut state, issue + 1_000);
+                }
+                if !hold_open_failure {
+                    state.failed_issues.remove(&3_004);
+                }
+                state.released_failures.insert(
+                    2_100,
+                    IssueMonitorReleasedFailure {
+                        issue_number: 2_100,
+                        release_version: 1,
+                        released_at: at(),
+                        reason: "again".into(),
+                        attempts_before: 1,
+                        attempts_after: 0,
+                        operator_requested: false,
+                        retry_record: None,
+                    },
+                );
+                state.last_error = last_error.map(str::to_string);
+                let history: Vec<u64> = (1..40).chain(2_001..2_101).collect();
+
+                let mut closing = state.clone();
+                closing.closure_records = (&SharedHistory::from(
+                    history.iter().copied().map(closed).collect::<Vec<_>>(),
+                ))
+                    .into();
+                let mut one_by_one = closing.clone();
+                for issue in &history {
+                    one_by_one.clear_closed_issue_current_state(*issue);
+                }
+                closing.apply_closed_issue_facts();
+                assert_eq!(closing, one_by_one, "closed, {last_error:?}");
+                assert_ne!(closing.queue, state.queue);
+
+                let mut completing = state.clone();
+                completing.merged_issues = (&SharedHistory::from(history.clone())).into();
+                let mut one_by_one = completing.clone();
+                for issue in &history {
+                    one_by_one.apply_merged_terminal_state(*issue);
+                }
+                completing.apply_merged_terminal_states();
+                assert_eq!(completing, one_by_one, "completed, {last_error:?}");
+                assert_ne!(completing.queue, state.queue);
+            }
+        }
+    }
+
     /// AC-001. Run with `--ignored --nocapture`, in release, on the host the
     /// numbers are for.
     #[test]
@@ -995,32 +1246,86 @@ mod tests {
                     move_closed_histories_out().unwrap();
                 }
                 let mut monitor = IssueMonitorState::with_prefs(Default::default(), prefs);
-                let mut phases = [Vec::new(), Vec::new(), Vec::new()];
-                for scan in 0..30 {
-                    let began = std::time::Instant::now();
+                for issue in 0..OPEN_ISSUES {
+                    monitor.record_candidate(open_issue(1_000_000 + issue));
+                }
+                let mut phases: [Vec<std::time::Duration>; 6] = Default::default();
+                // Two processes, so the one that starts cold leaves alone what
+                // the running one holds.
+                for save in 0..30 {
                     try_mutate_issue_monitor_prefs(&path, |prefs| {
-                        phases[0].push(began.elapsed());
-                        monitor.rebase_daemon_driver_prefs(prefs);
-                        monitor.last_scan_at = Some(format!("2026-12-25T00:00:{scan:02}Z"));
-                        *prefs = monitor.prefs();
-                        phases[1].push(began.elapsed());
+                        prefs.last_scan_at = Some(format!("2026-12-24T00:00:{save:02}Z"));
                         Ok(())
                     })
                     .unwrap();
-                    phases[2].push(began.elapsed());
+                    // A thread of its own holds nothing read before.
+                    HISTORIES.lock().unwrap().clear();
+                    let (read, prefs) = std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| {
+                                let _home =
+                                    gwt_core::test_support::ScopedGwtHome::set(home.path());
+                                let began = std::time::Instant::now();
+                                let prefs = load_issue_monitor_prefs(&path).unwrap();
+                                (began.elapsed(), prefs)
+                            })
+                            .join()
+                            .unwrap()
+                    });
+                    phases[0].push(read);
+                    let began = std::time::Instant::now();
+                    drop(IssueMonitorState::with_prefs(Default::default(), prefs));
+                    phases[1].push(began.elapsed());
+                }
+                // The loop the daemon and the app run, on what they hold.
+                for scan in 0..30 {
+                    let began = std::time::Instant::now();
+                    try_mutate_issue_monitor_prefs(&path, |prefs| {
+                        phases[2].push(began.elapsed());
+                        let began = std::time::Instant::now();
+                        monitor.rebase_daemon_driver_prefs(prefs);
+                        phases[3].push(began.elapsed());
+                        monitor.last_scan_at = Some(format!("2026-12-25T00:00:{scan:02}Z"));
+                        *prefs = monitor.prefs();
+                        phases[4].push(began.elapsed());
+                        Ok(())
+                    })
+                    .unwrap();
+                    phases[5].push(began.elapsed());
                 }
                 let median = phases.map(|mut phase| {
                     phase.sort();
                     phase[phase.len() / 2].as_secs_f64() * 1000.0
                 });
                 println!(
-                    "beside={beside} closed={closed_issues} record={}B load={:.1}ms +rebase={:.1}ms total={:.1}ms",
+                    "beside={beside} closed={closed_issues} open={OPEN_ISSUES} record={}B \
+                     | new process: read={:.2}ms state={:.2}ms \
+                     | held state: read={:.2}ms rebase={:.2}ms rebase+prefs={:.2}ms total={:.2}ms",
                     fs::metadata(&path).unwrap().len(),
                     median[0],
                     median[1],
                     median[2],
+                    median[3],
+                    median[4],
+                    median[5],
                 );
             }
+        }
+    }
+
+    const OPEN_ISSUES: u64 = 200;
+
+    fn open_issue(number: u64) -> IssueMonitorIssue {
+        IssueMonitorIssue {
+            number,
+            author_login: None,
+            title: format!("Issue {number}"),
+            labels: vec!["bug".into()],
+            state: IssueMonitorIssueState::Open,
+            body: Some("- [ ] AC-1: it works".into()),
+            url: None,
+            readiness: Default::default(),
+            updated_at: Some(NOW.into()),
         }
     }
 }

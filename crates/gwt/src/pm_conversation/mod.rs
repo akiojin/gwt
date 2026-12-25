@@ -529,6 +529,41 @@ pub fn read_for_session(session: &Session) -> PmConversationSnapshot {
     PmConversationReader::default().read_for_session(session)
 }
 
+/// Every message of the conversation, for a caller that must find one exact
+/// turn however long ago it was written.
+pub(crate) fn read_whole_for_session(session: &Session) -> PmConversationSnapshot {
+    let mut reader = PmConversationReader::default();
+    let mut snapshot = reader.read_for_session(session);
+    if snapshot.availability == PmConversationAvailability::Ready {
+        if let Some(cached) = reader.cached.take() {
+            snapshot.messages = cached.snapshot.messages;
+        }
+    }
+    snapshot
+}
+
+/// The tracked request behind one native turn. Its source and its intake
+/// identity outlive the gwt Session, so a replacement PM names the same turn.
+pub(crate) fn native_intake_source(
+    project: &Path,
+    provider: &str,
+    conversation: &str,
+    message: &str,
+    prompt_sha256: &str,
+    original: &str,
+) -> Option<gwt_core::pm_request_tasks::IntakeSource> {
+    Some(gwt_core::pm_request_tasks::IntakeSource {
+        id: native_request_source_id(provider, conversation, message),
+        project_key: project.file_name()?.to_str()?.to_owned(),
+        original: original.to_owned(),
+        authority: gwt_core::user_instruction::InstructionAuthority {
+            session_id: serde_json::to_string(&(provider, conversation)).ok()?,
+            turn_id: message.to_owned(),
+            prompt_sha256: prompt_sha256.to_owned(),
+        },
+    })
+}
+
 pub(crate) fn native_request_source_id(
     provider: &str,
     conversation: &str,

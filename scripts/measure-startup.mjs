@@ -97,6 +97,7 @@ function assertHookHealth(health) {
   }
 }
 try {
+  if (startup?.developer_mode) errors.push("Developer Mode was recording: turn it off, then measure again");
   assertHookHealth(operation("hook.doctor", { ...hookParams, repair: true }, auditEnv, root).health);
 } catch (error) {
   await writeFile(out, JSON.stringify({ passed: false, stage: "hook_preflight", errors: [error.message] }, null, 2) + "\n");

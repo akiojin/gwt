@@ -23,7 +23,9 @@ pub enum PmActivity {
 impl PmActivity {
     pub fn from_operation(operation: &str) -> Option<Self> {
         match operation {
-            "issue.monitor.status" | "pm.plan.status" | "pm.plan.apply" => Some(Self::Reconciling),
+            "issue.monitor.status" | "pm.plan.status" | "pm.plan.receipts" | "pm.plan.apply" => {
+                Some(Self::Reconciling)
+            }
             "pr.current"
             | "pr.list"
             | "pr.view"

@@ -263,7 +263,10 @@ fn issue_label_is_safety_sensitive(params: Option<&serde_json::Value>) -> bool {
 }
 
 fn is_explicitly_reversible_json_operation(operation: &str) -> bool {
-    matches!(operation, "pr.edit" | "pr.close" | "workspace.update")
+    matches!(
+        operation,
+        "pm.message.reply" | "pr.edit" | "pr.close" | "workspace.update"
+    )
 }
 
 fn classify_segment(segment: &str, cwd: &Path, managed_root: &Path) -> Option<EffectObservation> {

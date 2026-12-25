@@ -190,6 +190,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("fleet.orphan.terminate", &[], Change, Machine, &["targets"]),
     op("fleet.orphans", &[], Read, Machine, &[]),
     op("github.budget", &[], Read, Machine, &[]),
+    op("handover.read", &[], Read, Project, &[]),
+    op("handover.save", &[], Change, Project, &["decisions", "state", "unfinished"]),
     op("hook.doctor", &[], Read, Project, &[]).changes_with(&["repair"]),
     op("hook.health", &[], Read, Project, &[]),
     op("hook.register_codex_managed_hook_trust", &["hook.register-codex-managed-hook-trust"], Change, Machine, &[]),
@@ -304,7 +306,11 @@ pub const OPERATIONS: &[Operation] = &[
     op("pm.operation.execute", &[], Change, Project, &["operation", "params"]),
     op("pm.peer.send", &[], Change, Project, &["project", "kind", "text"]),
     op("pm.plan.apply", &[], Change, Project, &["action", "expected_revision", "reason", "idempotency_key"]),
+    op("pm.plan.receipts", &[], Read, Project, &[]),
     op("pm.plan.status", &[], Read, Project, &[]),
+    op("pm.message.cancel", &[], Change, Project, &["operation_id", "reason"]),
+    op("pm.message.read", &[], Read, Project, &[]),
+    op("pm.message.reply", &[], Change, Project, &["operation_id", "outcome"]),
     op("pm.message.send", &["pm.pane.send"], Change, Project, &["id", "text"]),
     op("pm.request_tasks.apply", &[], Change, Project, &["operation_id", "expected_revision", "reason", "action"]),
     op("pm.request_tasks.read", &[], Read, Project, &[]),
@@ -313,6 +319,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("pm.request_tasks.request_change", &[], Change, Project, &["item", "seen", "action"]),
     op("pm.shared_work.change", &[], Change, Project, &["issue", "action"]),
     op("pm.status", &[], Read, Project, &[]),
+    op("pm.team_work", &[], Read, Project, &[]),
+    op("pm.team_work.change", &[], Change, Project, &["issue", "action"]),
     op("pm.branch_freshness.refresh", &[], Change, Project, &[]),
     op("pm.status.set", &[], Change, Project, &["items"]),
     op("pm.report.post", &[], Change, Project, &["submission|kind"]),
@@ -801,8 +809,8 @@ mod tests {
             delete demote disable dispatch disposition download edit enable ensure execute extend failover \
             forward hold invalidate join label link maintain merge move name offer open park pause phase place \
             post process propose prune push ready rebind rebuild reconcile record recover register reject \
-            release remove rename reopen repair request requeue rerun reset resolve restore resume retry \
-            revoke rollback run send set settle start stop submit sync take terminate unlink update withdraw";
+            release remove rename reopen repair reply request requeue rerun reset resolve restore resume retry \
+            revoke rollback run save send set settle start stop submit sync take terminate unlink update withdraw";
         let writing: BTreeSet<&str> = WRITING.split_whitespace().collect();
         for operation in OPERATIONS {
             let verb = operation.name.rsplit('.').next().unwrap();

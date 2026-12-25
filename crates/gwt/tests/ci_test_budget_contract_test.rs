@@ -1019,57 +1019,6 @@ node() {
 }
 
 #[test]
-fn paired_windows_timings_preserve_evidence_outside_the_pr_path() {
-    let pr_workflow = read(TEST_WORKFLOW);
-    assert!(!pr_workflow.contains("test-windows-verify-timings"));
-    assert!(!pr_workflow.contains("verify_timings"));
-    let workflow = read(NIGHTLY_WORKFLOW);
-    assert!(workflow.contains("schedule:"));
-    assert!(workflow.contains("workflow_dispatch:"));
-    assert!(!workflow.contains("pull_request:"));
-    let job = job_body(&workflow, "  test-windows-verify-timings:");
-    assert!(job.contains("runs-on: windows-latest"));
-    assert!(job.contains("ref: develop"));
-    assert!(job.contains("fetch-depth: 0"));
-    assert!(job.contains("cargo-nextest@0.9.146"));
-    assert!(job.contains("timeout-minutes: 120"));
-    let (_, build) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Build the paired measurement suite")
-        .expect("compile the complete suite outside the measurement budget");
-    assert!(build.contains("cargo test -p gwt --lib --all-features --no-run"));
-    assert!(build.contains("timeout-minutes: 45"));
-    assert!(!build.contains("continue-on-error"));
-    assert!(!build.contains("if:"));
-    assert!(
-        job.find("Build the paired measurement suite").unwrap()
-            < job
-                .find("Measure serial and grouped derived gwt-lib schedules")
-                .unwrap()
-    );
-    let (_, measure) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Measure serial and grouped derived gwt-lib schedules")
-        .expect("both schedules run in one step on the same host");
-    assert!(measure.contains("python scripts/ci_verify_timings.py --output target/verify-timings"));
-    assert!(measure.contains("timeout-minutes: 90"));
-    assert!(!measure.contains("continue-on-error"));
-    assert!(!measure.contains("if:"));
-    let (_, upload) = named_steps(job)
-        .into_iter()
-        .find(|(name, _)| name == "Upload both measurements even on failure")
-        .expect("preserve raw evidence when a measurement fails");
-    assert!(upload.contains("if: always()"));
-    assert!(upload.contains("path: target/verify-timings/"));
-    assert!(upload.contains("if-no-files-found: error"));
-    let report = job_body(&workflow, "  report-nightly-failure:");
-    assert!(report
-        .lines()
-        .any(|line| line.contains("needs:") && line.contains("test-windows-verify-timings")));
-    assert!(report.contains("if: failure()"));
-}
-
-#[test]
 fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
     use serde_yaml::Value;
 

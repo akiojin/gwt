@@ -950,6 +950,13 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
     })
 }
 
+/// Whether an open decision asks the user, and so is not the PM's to answer.
+pub fn is_for_the_user(repo_path: &Path, id: &str) -> Result<bool> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    let index = open_index(&queue, id)?;
+    Ok(queue.items[index].kind.reaches_user())
+}
+
 /// Record the answer. Every waiter gets a pending delivery, which gwtd sends
 /// straight to the waiting session — never through the PM.
 pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<DecisionItem> {

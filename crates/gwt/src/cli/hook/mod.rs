@@ -43,6 +43,7 @@ mod overall_pm;
 pub mod pm_loop_stop_check;
 pub mod pm_question_guard;
 pub(crate) mod pm_reporting;
+mod pm_request_intake;
 pub mod pm_source_guard;
 pub mod pm_spec_survey;
 pub mod provider_event;

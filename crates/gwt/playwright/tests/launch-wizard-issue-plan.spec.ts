@@ -17,8 +17,6 @@ const ASSIGNEES = [
     selected: false,
     available: false,
     status: "Working on #7007 now. It can be chosen once that work ends.",
-    reasoning: "Standard",
-    speed: "Fast",
     personality: "Screens and experience first.",
   },
   {
@@ -27,8 +25,6 @@ const ASSIGNEES = [
     selected: true,
     available: true,
     status: "Assigned to this launch",
-    reasoning: "Max",
-    speed: "Fastest",
     personality: "Implementation first.",
   },
   {
@@ -37,8 +33,6 @@ const ASSIGNEES = [
     selected: false,
     available: true,
     status: "Can take this launch",
-    reasoning: "Standard",
-    speed: "Tool default",
     personality: null,
   },
 ];
@@ -143,7 +137,7 @@ const STAGE_CONFIRM = {
   issue_plan: plan("confirm"),
   launch_summary: [
     { label: "Issue", value: "#5561" },
-    { label: "Assignee", value: "Oda Yohei · Reasoning Max · Speed Fastest · Implementation first." },
+    { label: "Assignee", value: "Oda Yohei · Implementation first." },
     { label: "Branch", value: "work/issue-5561" },
     { label: "Runtime", value: "host" },
     { label: "Permissions", value: "skip" },
@@ -159,7 +153,7 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     const steps = modal.locator(".wizard-progress-step");
     const submit = page.locator("#wizard-submit-button");
 
-    // Stage 1 — Issue & assignee: every registered agent with its traits.
+    // Stage 1 — Issue & assignee: every registered agent with its personality.
     await injectWizard(page, STAGE_ASSIGNEE);
     await expect(modal).toHaveClass(/open/);
     await expect(steps.locator(".wizard-progress-label")).toHaveText([
@@ -173,14 +167,9 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     await expect(options).toHaveCount(3);
     await expect(options.nth(1)).toHaveAttribute("aria-pressed", "true");
     await expect(options.nth(1).locator(".assignee-trait")).toHaveText([
-      "Reasoning Max",
-      "Speed Fastest",
       "Personality Implementation first.",
     ]);
-    await expect(options.nth(2).locator(".assignee-trait")).toHaveText([
-      "Reasoning Standard",
-      "Speed Tool default",
-    ]);
+    await expect(options.nth(2).locator(".assignee-trait")).toHaveCount(0);
     await expect(options.nth(0)).toBeDisabled();
     await expect(options.nth(0)).toContainText("Working on #7007 now.");
     // The settings form is replaced by the stage, not drawn next to it.
@@ -259,7 +248,7 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
       "Permissions",
     ]);
     await expect(summary.nth(1).locator(".wizard-summary-value")).toHaveText(
-      "Oda Yohei · Reasoning Max · Speed Fastest · Implementation first.",
+      "Oda Yohei · Implementation first.",
     );
     await expect(modal.locator(".issue-plan-assignee")).toHaveCount(0);
     await expect(submit).toHaveText("Start");

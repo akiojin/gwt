@@ -536,7 +536,10 @@ fn planning_apply_upserts_all_seven_records_with_atomic_receipts() {
     assert_eq!(state.revision, 8);
     assert_eq!(state.goals.len(), 1);
     assert_eq!(state.goals[0].outcome, "Updated outcome");
-    assert_eq!(state.audit_receipts.len(), 8);
+    // The planning file keeps the newest receipts; the history has them all.
+    assert_eq!(state.audit_receipts.len(), 5);
+    let history = gwt::pm_planning::load_planning_receipts(&path, None, 50).unwrap();
+    assert_eq!(history.total, 8);
     assert_eq!(state.milestones.len(), 1);
     assert_eq!(state.risks.len(), 1);
     assert_eq!(state.decisions.len(), 1);
@@ -964,4 +967,210 @@ fn planning_apply_concurrent_exact_retry_publishes_once() {
     assert_eq!(state.revision, 1);
     assert_eq!(state.goals.len(), 1);
     assert_eq!(state.audit_receipts.len(), 1);
+}
+
+fn plan_delete(
+    kind: &str,
+    id: &str,
+    revision: u64,
+    key: &str,
+) -> gwt::pm_planning::PlanningApplyRequest {
+    serde_json::from_value(json!({
+        "action": {"kind": "delete", "value": {"kind": kind, "id": id}},
+        "expected_revision": revision, "reason": "No longer planned", "idempotency_key": key
+    }))
+    .unwrap()
+}
+
+#[test]
+fn planning_delete_removes_each_kind_and_keeps_who_when_and_why() {
+    use gwt::pm_planning::{apply_planning_action, load_planning_receipts};
+    let kinds = [
+        "goal",
+        "milestone",
+        "risk",
+        "decision",
+        "policy",
+        "recurring",
+        "link",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pm-planning.json");
+    for (revision, kind) in kinds.iter().enumerate() {
+        apply_planning_action(&path, "pm-a", &plan_request(kind, revision as u64, kind)).unwrap();
+    }
+    for (index, kind) in kinds.iter().enumerate() {
+        let request = plan_delete(kind, kind, 7 + index as u64, &format!("delete-{kind}"));
+        let receipt = apply_planning_action(&path, "pm-b", &request).unwrap();
+        assert_eq!(receipt.outcome, "deleted");
+        assert_eq!(
+            (receipt.action_kind.as_str(), receipt.target_id.as_str()),
+            (*kind, *kind)
+        );
+        assert_eq!(receipt.actor, "pm-b");
+        assert_eq!(receipt.reason, "No longer planned");
+        assert!(receipt.applied_at.is_some());
+        let impact = receipt.change_impact.as_ref().unwrap();
+        assert!(!impact.record_created);
+        assert_eq!(impact.changes["id"].before, json!(kind));
+        assert_eq!(impact.changes["id"].after, json!(null));
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            apply_planning_action(&path, "pm-b", &request).unwrap(),
+            receipt
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let state = load_planning_state(&path).unwrap();
+    assert_eq!(
+        PmPlanningState {
+            revision: 0,
+            audit_cursor: None,
+            audit_receipts: Vec::new(),
+            ..state
+        },
+        PmPlanningState::default()
+    );
+    let history = load_planning_receipts(&path, None, 200).unwrap();
+    assert_eq!(history.total, 14);
+    assert_eq!(history.receipts[0].target_id, "link");
+    assert_eq!(history.receipts[0].outcome, "deleted");
+}
+
+#[test]
+fn planning_delete_refuses_referenced_missing_and_stale_records_unchanged() {
+    use gwt::pm_planning::apply_planning_action;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pm-planning.json");
+    let before = write_fixture(
+        &path,
+        &json!({
+            "goals": [{"id": "g"}],
+            "milestones": [{"id": "m", "issues": [1]}],
+            "roadmap_items": [
+                {"id": "first", "goal_id": "g", "milestone_id": "m", "issues": [1]},
+                {"id": "second", "goal_id": "g", "issues": [2]}
+            ]
+        }),
+    );
+    for (request, expected) in [
+        (
+            plan_delete("goal", "g", 0, "a"),
+            vec!["link `first`", "link `second`"],
+        ),
+        (plan_delete("milestone", "m", 0, "b"), vec!["link `first`"]),
+        (plan_delete("risk", "absent", 0, "c"), vec!["does not exist"]),
+        (plan_delete("link", "first", 9, "d"), vec!["stale"]),
+    ] {
+        let error = apply_planning_action(&path, "pm-a", &request)
+            .unwrap_err()
+            .to_string();
+        for text in expected {
+            assert!(error.contains(text), "{error}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    // Once the links are gone, nothing holds the goal and the milestone.
+    for (revision, (kind, id)) in [
+        ("link", "first"),
+        ("link", "second"),
+        ("goal", "g"),
+        ("milestone", "m"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        apply_planning_action(&path, "pm-a", &plan_delete(kind, id, revision as u64, id)).unwrap();
+    }
+}
+
+#[test]
+fn planning_file_stops_growing_and_old_requests_still_replay_once() {
+    use gwt::pm_planning::{apply_planning_action, load_planning_receipts};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pm-planning.json");
+    let size_after = |from: u64, to: u64| {
+        for revision in from..to {
+            let request = plan_request("goal", revision, &format!("key-{revision}"));
+            apply_planning_action(&path, "pm-a", &request).unwrap();
+        }
+        fs::read(&path).unwrap().len()
+    };
+    let after_ten = size_after(0, 10);
+    let after_thousand = size_after(10, 1000);
+    // Only the digits of the revisions grow.
+    assert!(
+        after_thousand < after_ten + 100,
+        "{after_ten} -> {after_thousand}"
+    );
+
+    let bytes = fs::read(&path).unwrap();
+    let old = plan_request("goal", 3, "key-3");
+    assert_eq!(
+        apply_planning_action(&path, "pm-a", &old)
+            .unwrap()
+            .resulting_revision,
+        4
+    );
+    assert!(apply_planning_action(&path, "pm-b", &old).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let mut seen = Vec::new();
+    let mut before = None;
+    loop {
+        let page = load_planning_receipts(&path, before, 200).unwrap();
+        assert_eq!((page.total, page.unreadable_lines), (1000, 0));
+        seen.extend(page.receipts.iter().map(|it| it.resulting_revision));
+        before = page.next_before_revision;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, (1..=1000).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn receipts_from_before_the_history_move_out_and_survive_a_crash_midway() {
+    use gwt::pm_planning::{
+        apply_planning_action, load_planning_receipts, planning_receipts_path,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pm-planning.json");
+    let receipt = |revision: u64| {
+        json!({
+            "actor": "pm-a", "requester": "pm-a", "action_kind": "goal", "target_id": "goal",
+            "expected_revision": revision - 1, "resulting_revision": revision,
+            "reason": "old", "policy_versions": {}, "risk_class": "planning_only",
+            "outcome": "applied", "request_digest": format!("request-{revision}"),
+            "idempotency_key_digest": format!("key-{revision}")
+        })
+    };
+    write_fixture(
+        &path,
+        &json!({
+            "schema_version": 1, "revision": 8, "goals": [populated_goal("goal")],
+            "recurring_items": [{"id": "weekly", "cadence": "weekly", "owner": "pm",
+                "next_run": "2026-11-01", "miss_policy": "defer", "idempotency_key": "k"}],
+            "latest_forecasts": [{"id": "f", "source_revision": 1, "sample_size": 2,
+                "estimate": "two days", "confidence": null, "missing_inputs": []}],
+            "audit_cursor": "plan-8",
+            "audit_receipts": (1..=8).map(receipt).collect::<Vec<_>>()
+        }),
+    );
+    assert_eq!(load_planning_receipts(&path, None, 50).unwrap().total, 8);
+    // A crash left one receipt already moved and the next cut off.
+    let history = planning_receipts_path(&path);
+    let moved: gwt::pm_planning::PlanningReceipt = serde_json::from_value(receipt(1)).unwrap();
+    let line = serde_json::to_string(&moved).unwrap();
+    fs::write(&history, format!("{line}\n{}", &line[..20])).unwrap();
+
+    apply_planning_action(&path, "pm-a", &plan_request("risk", 8, "next")).unwrap();
+
+    let state = load_planning_state(&path).unwrap();
+    assert_eq!(state.audit_receipts.len(), 5);
+    assert_eq!(state.recurring_items.len(), 1);
+    assert_eq!(state.latest_forecasts.len(), 1);
+    assert_eq!(fs::read_to_string(&history).unwrap().lines().count(), 4);
+    let page = load_planning_receipts(&path, None, 50).unwrap();
+    assert_eq!((page.total, page.unreadable_lines), (9, 0));
 }
