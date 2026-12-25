@@ -129,6 +129,16 @@ pub fn read_provider_usage_readings(path: &Path, now: UtcTimestamp) -> Vec<Provi
     }
 }
 
+/// Every account's row of the snapshot at `path`, as the poller wrote it. An
+/// absent or unreadable snapshot has none.
+pub fn read_provider_usage_accounts(path: &Path) -> Vec<ProviderUsage> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<StoredProviderUsage>(&bytes).ok())
+        .map(|stored| stored.accounts)
+        .unwrap_or_default()
+}
+
 /// Project a published tick (or its absence) into one row per provider.
 pub fn provider_usage_readings(
     stored: Option<&StoredProviderUsage>,

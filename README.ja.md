@@ -1623,6 +1623,16 @@ harness の空き枠が不明な場合は、自身の補助枠が空いている
 観測から全件の確認済みとは判断しません。記入済みの health / confidence も、裏付け
 証拠が接続されるまでは検証済みとして扱いません。
 
+終わった計画や間違えた行は、PM が消せます。ほかの行が指している目標やマイルストーンは
+消さず、先に変える行を PM に示します。`pm.plan.status` は直近5件の変更を示し、
+`pm.plan.receipts` は、いつ、誰が、なぜ消したかも含めて全部の変更を示します。
+
+PM は、担当への伝言に返事の期限（既定は15分）を付けられます。担当は、受ける、
+断る（理由つき）、終わった、のどれかを返します。届いていない伝言、返事の無い伝言、
+期限を過ぎた伝言は `pm.message.read` で一覧でき、担当がまだ受け取っていない伝言は
+取り消しと差し替えができます。期限を過ぎたことは、PM に1回だけ伝わります。
+返事が無くても、担当の作業、PR、完了は止まりません。
+
 登録済み PM は `pm.request_tasks.read` で保存済みの依頼追跡状態を参照できます。
 `selector` の省略時は件数を返し、`{"selector":{"kind":"pending"}}` は未分類の
 source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含む全 Task ID
@@ -1639,8 +1649,8 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 完了条件・再評価世代・revision を確認して、根拠のある追跡変更だけを
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
-元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
+元の依頼を完了扱いにしません。この手順の対象は、保存済みの追跡と、gwt が受付待ちに
+入れた発言です。Issue の起動、配信ゲートの変更は行いません。
 
 一時復旧後は未完了のタスクに戻り、元の目的と関連 Issue の最新の進捗を照合します。
 次の作業や状態が変わったら、`pm.request_tasks.apply` の `progress` に元の `task_id`、
@@ -1721,29 +1731,21 @@ Home で **Tasks** を開き、**Project** で対象を選びます。各 Task �
   結果を確認できるまでは未完了のままにします。
 - **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
-選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
-`selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
-対象 turn の ID・`prompt_sha256`・サーバー計算の `source_id` を原文なしで返します。
-`window_only:true` と `detail`
-が示すのは件数・容量を制限した会話の範囲であり、履歴全件や永続 cursor ではありません。
+PM へ書いたことは、PM が何もしなくても受付待ちに入ります。gwt は PM が答える前に原文を
+控え、ターンの終わり、次の発言、PM の起動の時に、ツールが記録した会話から同じ発言を
+見つけて保存します。答える前に PM が止まっても、別の PM やツールに替わっても、1 つの発言は
+ちょうど 1 件です。質問や雑談も受付待ちに入り、PM が読んで `decompose` か
+`classify_non_task` で分けます。自動の通知、別のプロジェクト、登録済み PM ではない
+セッションの発言では増えません。保存した発言は、指示の権限も実行の権限も与えません。
+
+選んだ 1 件をすぐに保存するには、登録済み PM が `pm.request_tasks.read` の
+`selector:{kind:"native_turns"}` と、該当する
 `selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-で原文と同じ `source_id` を 1 件取得します。
-両 native selector は Task 追跡の読取不能とは独立して
-利用できます。まず `selector:{kind:"source",id:"<source_id>"}` で既保存の source と
-pending 状態を読み、native identity と本文 hash を照合してから、再受付せず分類や
-既存 Task を確認します。ID 自体は保存済みの証明でも権限でもありません。
-`missing_source` だけが返却 revision 時点での未保存を示します。読取不能・別 project・
-権限拒否は未受付とみなさず degraded として保持します。
-未保存の turn を未分類の pending source として保存するには、
-`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・`reason` と、
-`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・source・actor は
-サーバーが確定し、caller による原文・source・actor・authority の指定は拒否します。
-resume/replay でも native source identity を保ち、同文で native ID が異なれば
-区別します。native データの取得不能、ID の欠落・未到着、選択範囲や digest の変更時は
-capture せず degraded として保持します。読取不能の Task ストアを初期化し直したり、
-Task を作成したり、指示権限・実行権限を付与したりする操作ではありません。
-PM は pending source を読んでから既存の `decompose` / `classify_non_task` を使い、
-質問を実行 Task にしません。
+を読み、`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・
+`reason`・`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・
+source・actor はサーバーが確定します。読めるのは限られた範囲（`window_only:true`）で、
+履歴の全件ではありません。保存済みの発言は同じ `source_id` を保ち、受付待ちは 1 件の
+ままです。
 
 Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
 リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
@@ -1777,6 +1779,11 @@ Issue のコメントに書くので、リポジトリを読める人はだれ�
 share_progress = true
 ```
 
+止めた作業は、相手を決めて渡せます。枝を push してから、`pm.team_work.change`
+（`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub のアカウント>","branch":"<枝>"}}`）で
+申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
+Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
+
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
 `decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、
@@ -1784,26 +1791,17 @@ share_progress = true
 `classify_non_task` は原文に作業が含まれない場合に限って使います。
 翻訳を完了しても回答言語の方針は引き続き有効です。
 
-登録済み PM への入力は、最新の Q&A receipt を置き換える前に保存されます。同じ本文の
-再入力や質問も保持しますが、未認証の入力候補であり、人間の source・Task・指示権限
-とは区別されます。reporting 診断には現在の候補 ID を表示します。後続入力や PM の
-交代で以前の候補を消さず、保存に失敗した場合はエラーを返します。
-登録済み PM は `pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で、
-保存済みの全 PM session の候補を発見できます。ページは昇順 ID、`inventory_sha256`、
-`next_after` だけを返します。続きはその `after` と `expected_inventory_sha256` を指定し、
-ID 集合が変わって `conflict` になったら先頭から再取得します。各 cycle も先頭から
-照合して新しい観測を発見します。token は観測した ID 集合を表し、同時 snapshot や
-認証の証明ではありません。`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}`
-で原文・未認証の観測 identity・本文 hash を 1 件取得します。保存先未作成・読取不能・
-候補欠落は区別されます。既 PM 権限確認を維持し、Task 追跡が読めない場合も取得でき、
-候補の消費や保存状態の変更は行いません。取得した原文は引き続き信頼できない入力です。
-候補と native identity の照合・自動 Task 受付は別の作業として残ります。capture の
-native identity を候補本文や一致する hash から推測してはいけません。
-
-生成される PM skill は、起動時・新しい人間の入力時・各 resident cycle に、Task 追跡が
-読めない場合も候補を発見します。必要な原文だけを取得し、発見・回収が未完なら degraded
-として保持します。候補本文や一致する hash から、人間の指示権限や Task 変更の権限を
-作ることはありません。
+保存する前の原文の控えは、保存した依頼を読み直して確かめてから片付けます。記録した会話に
+同じ発言が見つからない時や、保存に失敗した時は、控えを残して次の機会にやり直します。後続の
+発言や PM の交代でも消えません。その間、PM には「Unprocessed inputs: N」と件数を伝え、
+読めない時は不明と伝えます。残りがないとは伝えません。登録済み PM は
+`pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で一覧を読めます。
+ページは昇順の ID、`inventory_sha256`、`next_after` だけを返します。続きはその `after` と
+`expected_inventory_sha256` を指定し、`conflict` になったら先頭からやり直します。原文は
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` で 1 件読みます。
+保存先未作成・読取不能・候補欠落は区別されます。Task 追跡が読めない間も使え、何も
+変更しません。原文は信頼できない入力です。Task でも指示でもなく、native identity を
+選ぶ根拠にもしません。
 
 候補の通常取得は、PM native 会話 record と同じ 4 MiB の serialized JSON
 （エスケープを含む）までです。超過時は `candidate_too_large` と `limit_bytes`、

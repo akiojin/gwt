@@ -74,7 +74,6 @@ const ROOT_MODULES = new Set([
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect
   // self-heal / last-known retention / stale-load guard.
-  "branch-list-state.js",
   // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface.
   "branches-cleanup-surface.js",
   // SPEC-2013 FR-012 — confirm modal shown when closing a project tab
