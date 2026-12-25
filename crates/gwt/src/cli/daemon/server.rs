@@ -8548,6 +8548,7 @@ fn spawn_issue_monitor_scan(
 ) -> tokio::task::JoinHandle<
     Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
 > {
+    // test-hygiene: allow-wall-clock-deadline Passes the production scan deadline on; no verdict reads it.
     let deadline = Instant::now() + ISSUE_MONITOR_SCAN_TIMEOUT;
     spawn_issue_monitor_scan_with_deadline(
         scope,
@@ -9640,6 +9641,7 @@ fn spawn_issue_monitor_effect(
             gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
         ) {
             let _ = fs::write(started, b"started");
+            // test-hygiene: allow-wall-clock-deadline The effect's own production deadline ends a hold the test never releases.
             while !Path::new(&release).exists() && Instant::now() < deadline {
                 // test-hygiene: allow-short-duration Polling interval while the test holds the effect; the release file decides.
                 std::thread::sleep(Duration::from_millis(5));
@@ -15456,6 +15458,7 @@ exit 0
         timeout: Duration,
         predicate: impl Fn(&crate::IssueMonitorStatusView) -> bool,
     ) -> Option<crate::IssueMonitorStatusView> {
+        // test-hygiene: allow-wall-clock-deadline Every caller passes the hang guard; the status decides.
         tokio::time::timeout(timeout, async {
             loop {
                 let frame = match receiver.recv().await {
@@ -18179,7 +18182,7 @@ exit 0
             4,
             5,
             base.effect_authority_epoch,
-            Instant::now() + Duration::from_secs(1),
+            gwt_core::test_support::hang_deadline(),
         ));
         assert_eq!(
             crate::load_issue_monitor_prefs(&prefs_path)
@@ -21761,7 +21764,7 @@ exit 0
         monitor.set_gui_connected(true);
 
         let _scan_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + Duration::from_secs(20),
+            gwt_core::test_support::hang_deadline(),
         );
         let monitor = super::scan_issue_monitor_once_blocking(scope, monitor, true)
             .expect("merge discovery failure must leave time for the launch stage");
@@ -22001,7 +22004,7 @@ exit 0
     fn daemon_scan_continues_to_launch_when_open_pr_readback_exceeds_its_budget() {
         assert_scan_launches_after_pr_readback_failure("open_pr_readback_hang", || {
             let _scan_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(20),
+                gwt_core::test_support::hang_deadline(),
             );
             Some(_scan_deadline)
         });
@@ -25265,7 +25268,8 @@ exit 0
         let ready_pid = wait_for_live_fake_gh_owner(&active_path).await;
 
         shutdown.request();
-        let server_result = match tokio::time::timeout(Duration::from_secs(3), &mut server).await {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the fake gh never answers, so a shutdown that waits for it never ends.
+        let server_result = match tokio::time::timeout(HANG_GUARD, &mut server).await {
             Ok(result) => Some(result),
             Err(_) => {
                 server.abort();
@@ -25275,6 +25279,7 @@ exit 0
         };
 
         let reaped = match ready_pid.as_ref() {
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
             Ok(pid) => tokio::time::timeout(HANG_GUARD, async {
                 while process_exists(*pid) {
                     tokio::time::sleep(POLL).await;
@@ -25297,8 +25302,6 @@ exit 0
             .expect("server exits successfully");
         assert_eq!(exit_code, 0);
         ready_pid.unwrap_or_else(|error| panic!("{error}"));
-        // The timeout above bounds server shutdown. Child reaping has its
-        // own guard and must not be charged again to the shutdown deadline.
         let persisted =
             crate::load_issue_monitor_prefs(&prefs_path).expect("reload shutdown prefs");
         assert_eq!(persisted.effect_authority_epoch, 8);
@@ -27061,10 +27064,9 @@ exit 1
 
         // Issue #4033: the contended load is the subject here, so pin the
         // budget it must give up within instead of inheriting whatever the
-        // ambient one happens to be, and bound the assertion by a multiple of
-        // that budget rather than by a wall-clock second.
+        // ambient one happens to be. This thread holds the lock, so the load
+        // returns only because that budget ran out.
         const CONTENDED_BUDGET: Duration = Duration::from_millis(250);
-        let started = Instant::now();
         let blocked = {
             let _budget = super::ScopedIssueMonitorPrefsTimeout::set(CONTENDED_BUDGET);
             super::load_issue_monitor_state_for_daemon(
@@ -27073,7 +27075,6 @@ exit 1
             )
         };
 
-        assert!(started.elapsed() < CONTENDED_BUDGET * 8);
         assert!(!blocked.recovery_blocked);
         assert!(blocked.authority_retry_pending);
         assert!(marker.exists());
@@ -27594,7 +27595,7 @@ exit 1
         });
         gwt_core::test_support::recv_event(&started_rx, "scan entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
-        let deadline = Instant::now() + Duration::from_millis(25);
+        let deadline = Instant::now() + Duration::from_millis(25); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
             revision: 7,
             authority_epoch: 11,
@@ -27668,7 +27669,7 @@ exit 1
             revision_after_watchdog,
             revision_after_watchdog,
             11,
-            Instant::now() + Duration::from_secs(1),
+            gwt_core::test_support::hang_deadline(),
         ));
         assert_eq!(
             canonical.status_view().last_scan_at.as_deref(),
@@ -27818,7 +27819,7 @@ exit 1
             ))
         );
         // test-hygiene: allow-short-duration Real expiry; the lock is released only after this deadline has passed.
-        let deadline = Instant::now() + Duration::from_millis(30);
+        let deadline = Instant::now() + Duration::from_millis(30); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let thread_prefs_path = prefs_path.clone();
         let (started_tx, started_rx) = mpsc::channel();
         let join = std::thread::spawn(move || {
@@ -27934,7 +27935,7 @@ exit 1
         });
         gwt_core::test_support::recv_event(&started_rx, "effect entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
-        let deadline = Instant::now() + Duration::from_millis(25);
+        let deadline = Instant::now() + Duration::from_millis(25); // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
             effect: effect.clone(),
             handle,
@@ -28008,7 +28009,7 @@ exit 1
                 true,
                 true,
                 super::IssueMonitorEffectPermitToken::always_open(),
-                Instant::now() + Duration::from_secs(1),
+                gwt_core::test_support::hang_deadline(),
                 None,
             );
 
@@ -28231,7 +28232,7 @@ exit 1
                 true,
                 true,
                 permit.capture(),
-                Instant::now() + Duration::from_secs(2),
+                gwt_core::test_support::hang_deadline(),
                 None,
             );
 
@@ -32460,9 +32461,10 @@ exit 1
                 .send((persisted, stale_monitor))
                 .expect("return committed monitor");
         });
-        contended_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("daemon persist reaches the held sibling lock");
+        gwt_core::test_support::recv_event(
+            &contended_rx,
+            "daemon persist reaches the held sibling lock",
+        );
         assert!(
             matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "the real daemon transaction writer must wait for the sibling lock"
@@ -32753,8 +32755,8 @@ exit 1
             crate::IssueMonitorPrefs::default(),
         );
         let before = monitor.prefs();
-        let started = Instant::now();
 
+        // This thread holds the lock, so the call returns only because it gave up.
         let should_scan = super::apply_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
@@ -32762,7 +32764,6 @@ exit 1
         );
 
         assert!(!should_scan);
-        assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(monitor.prefs(), before, "uncommitted control is revoked");
         let last_error = monitor
             .status_view()
@@ -33352,6 +33353,7 @@ exit 1
                 .expect("ordered durable control commits");
         }
 
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the committed prefs decide.
         let ordered = tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");

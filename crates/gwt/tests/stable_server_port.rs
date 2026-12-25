@@ -17,7 +17,9 @@ use std::{
 /// AC-4). It lives here rather than in the CI step's `--test-threads=1`, which
 /// is therefore belt-and-braces: this lock is what actually holds.
 static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
+// Just under nextest's 120-second limit, so a hang still fails here with the
+// child's output. Nothing passes or fails by how fast the host is.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(100);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Issue #4134 AC-4: this file costs 3.9s for nine spawn/stop cycles on macOS
@@ -158,6 +160,7 @@ impl RunningGwt {
             stderr_path,
         };
         let client = reqwest::blocking::Client::builder()
+            // test-hygiene: allow-wall-clock-deadline One probe of a loop; a slow answer is asked again.
             .timeout(Duration::from_millis(500))
             .build()
             .expect("health client");
@@ -191,6 +194,7 @@ impl RunningGwt {
                 }
             }
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only: the health answer decides.
                 Instant::now() < deadline,
                 "gwt did not become ready within {STARTUP_TIMEOUT:?}\nstdout:\n{}\nstderr:\n{}",
                 read_capture(&stdout_path),
@@ -261,6 +265,7 @@ fn terminate_child(child: &mut Child) {
     }
 
     let deadline = started + SHUTDOWN_TIMEOUT;
+    // test-hygiene: allow-wall-clock-deadline Cleanup only: a child that ignores SIGTERM is killed.
     while Instant::now() < deadline {
         if child.try_wait().ok().flatten().is_some() {
             report_phase("shutdown", "exited on SIGTERM", started.elapsed());

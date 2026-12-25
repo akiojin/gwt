@@ -4590,7 +4590,8 @@ esac
             ledger.record_spawn(GitHubQuota::GraphQl, UtcTimestamp::now());
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + Duration::from_secs(10),
+            // test-hygiene: allow-wall-clock-deadline Must end before the one-minute quota window it is compared with.
+            std::time::Instant::now() + Duration::from_secs(30),
         );
         let mut waits = Vec::new();
         let result = sync_issue_cache_from_remote_with_wait(
@@ -4789,7 +4790,7 @@ esac
         fs::remove_file(&log).expect("reset log");
         let _moved = ScopedEnvOverride::set("FAKE_UPDATED_43", UPDATED_V2);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + Duration::from_secs(30),
+            gwt_core::test_support::hang_deadline(),
         );
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("third sync within a quantum");
         assert_eq!(
@@ -4892,6 +4893,7 @@ esac
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            // test-hygiene: allow-wall-clock-deadline Must end before the one-minute quota window it is compared with.
             std::time::Instant::now() + Duration::from_secs(30),
         );
         let mut waits = Vec::new();
