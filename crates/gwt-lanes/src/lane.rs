@@ -5,9 +5,11 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::errand::Sender;
 use crate::host::Shared;
 use crate::reply::Slip;
-use crate::{Decider, Event, Keeper, Note, Notice, Outbox, Outcome, Reply, What};
+use crate::work::{EndOf, Request, TagOf};
+use crate::{Decider, End, Errand, Event, Keeper, Note, Notice, Outbox, Outcome, Reply, What};
 
 type KeyOf<D> = <<D as Decider>::Notice as Notice>::Key;
 
@@ -30,6 +32,9 @@ pub struct LaneStatus {
     pub generation: u64,
     pub orders_waiting: usize,
     pub jobs_waiting: usize,
+    /// Errands under way, and errands in line for a place.
+    pub errands_out: usize,
+    pub errands_waiting: usize,
     /// Whether an event is being decided (or freshly loaded records are being
     /// taken over), and whether a job runs, at this moment.
     pub deciding: bool,
@@ -52,6 +57,7 @@ enum Slot<D: Decider> {
     /// The value is in `State::notices`, so a newer one replaces it in place.
     Notice(KeyOf<D>),
     Done(D::Done),
+    Back(TagOf<D>, EndOf<D>),
     Stopping,
 }
 
@@ -74,6 +80,13 @@ impl Busy {
     }
 }
 
+/// One errand from the moment it was asked for until it is back or given up.
+/// Whoever removes it from `State::errands` reports its end, exactly once.
+enum Trip<E: Errand> {
+    Waiting(Request<E>),
+    Out { tag: E::Tag, give_up_at: Instant },
+}
+
 struct Timer<N> {
     due: Instant,
     notice: N,
@@ -89,6 +102,8 @@ struct State<D: Decider> {
     /// Orders the decisions looked at and may still answer.
     taken: Vec<Arc<Slip<D::Answer>>>,
     tasks: VecDeque<Task<D::Job>>,
+    errands: BTreeMap<u64, Trip<D::Errand>>,
+    next_errand: u64,
     /// Freshly loaded decisions, waiting for the decision thread to take them.
     loaded: Option<D>,
     deciding: Option<Busy>,
@@ -106,6 +121,7 @@ struct State<D: Decider> {
 struct Leftovers<D: Decider> {
     slots: Vec<Slot<D>>,
     taken: Vec<Arc<Slip<D::Answer>>>,
+    errands: Vec<Trip<D::Errand>>,
 }
 
 impl<D: Decider> Leftovers<D> {
@@ -113,6 +129,7 @@ impl<D: Decider> Leftovers<D> {
         Self {
             slots: Vec::new(),
             taken: Vec::new(),
+            errands: Vec::new(),
         }
     }
 
@@ -121,6 +138,7 @@ impl<D: Decider> Leftovers<D> {
             slip.give_up();
         }
         drop(self.slots);
+        drop(self.errands);
     }
 }
 
@@ -177,6 +195,8 @@ impl<D: Decider> Lane<D> {
                 orders_waiting: 0,
                 taken: Vec::new(),
                 tasks: VecDeque::from([Task::Load]),
+                errands: BTreeMap::new(),
+                next_errand: 0,
                 loaded: None,
                 deciding: None,
                 storing: None,
@@ -306,8 +326,9 @@ impl<D: Decider> State<D> {
         }
     }
 
-    /// Ends this generation: its results, timers and unstarted jobs are void.
-    /// Orders not yet looked at and the latest notices carry over.
+    /// Ends this generation: its results, timers, unstarted jobs and unstarted
+    /// errands are void. Orders not yet looked at, the latest notices and the
+    /// errands that are out carry over.
     fn end_generation(&mut self) -> Leftovers<D> {
         self.generation += 1;
         self.loaded = None;
@@ -317,7 +338,31 @@ impl<D: Decider> State<D> {
         Leftovers {
             slots: self.take_slots(|slot| matches!(slot, Slot::Done(_))),
             taken: std::mem::take(&mut self.taken),
+            errands: self.unsent(),
         }
+    }
+
+    /// Takes the errands that are still in line. The caller clears the line.
+    fn unsent(&mut self) -> Vec<Trip<D::Errand>> {
+        let (unsent, out) = std::mem::take(&mut self.errands)
+            .into_iter()
+            .partition(|(_, trip)| matches!(trip, Trip::Waiting(_)));
+        self.errands = out;
+        let unsent: BTreeMap<u64, _> = unsent;
+        unsent.into_values().collect()
+    }
+
+    /// Errands whose end the decisions have not heard yet.
+    fn still_out(&self) -> Vec<TagOf<D>> {
+        let back = self.inbox.iter().filter_map(|slot| match slot {
+            Slot::Back(tag, _) => Some(tag.clone()),
+            _ => None,
+        });
+        let out = self.errands.values().filter_map(|trip| match trip {
+            Trip::Out { tag, .. } => Some(tag.clone()),
+            Trip::Waiting(_) => None,
+        });
+        back.chain(out).collect()
     }
 
     fn remember_taken(&mut self, slip: Arc<Slip<D::Answer>>) {
@@ -350,7 +395,12 @@ impl<D: Decider> State<D> {
             && self.tasks.is_empty()
             && self.storing.is_none()
             && self.deciding.is_none()
-            && !self.inbox.iter().any(|slot| matches!(slot, Slot::Done(_)))
+            && self.errands.is_empty()
+            && (matches!(self.phase, Phase::Halted(_))
+                || !self
+                    .inbox
+                    .iter()
+                    .any(|slot| matches!(slot, Slot::Done(_) | Slot::Back(..))))
     }
 }
 
@@ -397,7 +447,9 @@ impl<D: Decider> Inner<D> {
                 if decider.is_none() {
                     if let Some(loaded) = state.loaded.take() {
                         decider = Some(loaded);
-                        break Event::Started;
+                        break Event::Started {
+                            still_out: state.still_out(),
+                        };
                     }
                 } else if let Some(slot) = state.inbox.pop_front() {
                     break match slot {
@@ -411,6 +463,7 @@ impl<D: Decider> Inner<D> {
                             None => continue,
                         },
                         Slot::Done(done) => Event::Done(done),
+                        Slot::Back(tag, end) => Event::Back(tag, end),
                         Slot::Stopping => Event::Stopping,
                     };
                 }
@@ -456,12 +509,44 @@ impl<D: Decider> Inner<D> {
             if was_last {
                 state.wound_up = true;
             }
+            let errands = !out.errands.is_empty();
+            let mut unwanted = Vec::new();
+            for request in out.errands {
+                unwanted.extend(self.line_up(&mut state, request));
+            }
             self.close_if_finished(&mut state);
             drop(state);
+            drop(unwanted);
             if let Some(due) = next_timer {
                 self.shared.look_at(due);
             }
+            if errands {
+                self.shared.desk.dispatch();
+            }
         }
+    }
+
+    /// Puts an errand in line, or sends it straight back. Returns an errand that
+    /// will not run, to be dropped outside the lock.
+    fn line_up(
+        self: &Arc<Self>,
+        state: &mut State<D>,
+        request: Request<D::Errand>,
+    ) -> Option<Request<D::Errand>> {
+        if state.wound_up {
+            return Some(request);
+        }
+        let id = state.next_errand;
+        let sender: Arc<dyn Sender> = self.clone();
+        if state.stopping || !self.shared.desk.line_up(&self.name, sender, id) {
+            state
+                .inbox
+                .push_back(Slot::Back(request.tag.clone(), End::NotStarted));
+            return Some(request);
+        }
+        state.next_errand += 1;
+        state.errands.insert(id, Trip::Waiting(request));
+        None
     }
 
     fn run_storage<K>(self: Arc<Self>, mut keeper: K)
@@ -546,6 +631,7 @@ impl<D: Decider> Inner<D> {
             return;
         }
         let mut leftovers = state.end_generation();
+        self.shared.desk.clear(&self.name);
         state.faults.push_back(now);
         while state
             .faults
@@ -600,6 +686,65 @@ impl<D: Decider> Inner<D> {
         self.decision_ready.notify_all();
         self.storage_ready.notify_all();
         self.stopped.notify_all();
+    }
+}
+
+impl<D: Decider> Sender for Inner<D> {
+    fn send_out(self: Arc<Self>, id: u64) {
+        let desk = &self.shared.desk;
+        let mut state = self.lock();
+        // Gone if the lane started over or is closing since this got a place.
+        let Some(Trip::Waiting(request)) = state.errands.remove(&id) else {
+            drop(state);
+            desk.give_back(&self.name);
+            desk.dispatch();
+            return;
+        };
+        let settings = &self.shared.settings;
+        let until = Instant::now() + request.limit.min(settings.errand_longest);
+        let give_up_at = until + settings.errand_grace;
+        let tag = request.tag;
+        state.errands.insert(
+            id,
+            Trip::Out {
+                tag: tag.clone(),
+                give_up_at,
+            },
+        );
+        drop(state);
+        self.shared.look_at(give_up_at);
+
+        let errand = request.errand;
+        let ran = catch_unwind(AssertUnwindSafe(|| errand.run(until)));
+
+        let mut state = self.lock();
+        if state.errands.remove(&id).is_none() {
+            // Given up. Its place and its end are already dealt with.
+            return;
+        }
+        let (end, panicked) = match ran {
+            Ok(report) => (End::Report(report), None),
+            Err(panic) => (End::Lost, Some(panic_text(panic))),
+        };
+        state.inbox.push_back(Slot::Back(tag, end));
+        self.decision_ready.notify_all();
+        self.close_if_finished(&mut state);
+        drop(state);
+        if let Some(text) = panicked {
+            self.note(What::ErrandPanicked(text));
+        }
+        desk.give_back(&self.name);
+        desk.dispatch();
+    }
+
+    fn could_not_start(&self, id: u64) {
+        let mut state = self.lock();
+        if let Some(Trip::Waiting(request)) = state.errands.remove(&id) {
+            state
+                .inbox
+                .push_back(Slot::Back(request.tag, End::NotStarted));
+            self.decision_ready.notify_all();
+        }
     }
 }
 
@@ -662,7 +807,38 @@ impl<D: Decider> Watched for Inner<D> {
             state.storage_stalled = true;
             notes.push(What::StorageStalled);
         }
+
+        let mut lost = Vec::new();
+        for (id, trip) in &state.errands {
+            if let Trip::Out { give_up_at, .. } = trip {
+                if *give_up_at <= now {
+                    lost.push(*id);
+                } else {
+                    look_at(*give_up_at);
+                }
+            }
+        }
+        for id in &lost {
+            if let Some(Trip::Out { tag, .. }) = state.errands.remove(id) {
+                state.inbox.push_back(Slot::Back(tag, End::Lost));
+            }
+        }
+        if !lost.is_empty() {
+            self.decision_ready.notify_all();
+            self.close_if_finished(&mut state);
+        }
         drop(state);
+
+        for _ in &lost {
+            self.shared.desk.give_back(&self.name);
+            self.note(What::ErrandLost);
+            if self.shared.gave_up_a_thread() {
+                self.note(What::RestartHost);
+            }
+        }
+        if !lost.is_empty() {
+            self.shared.desk.dispatch();
+        }
 
         for what in notes {
             self.note(what);
@@ -678,12 +854,19 @@ impl<D: Decider> Watched for Inner<D> {
 
     fn status(&self) -> LaneStatus {
         let state = self.lock();
+        let errands_waiting = state
+            .errands
+            .values()
+            .filter(|trip| matches!(trip, Trip::Waiting(_)))
+            .count();
         LaneStatus {
             lane: self.name.clone(),
             phase: state.phase.clone(),
             generation: state.generation,
             orders_waiting: state.orders_waiting,
             jobs_waiting: state.tasks.len(),
+            errands_out: state.errands.len() - errands_waiting,
+            errands_waiting,
             deciding: state.deciding.is_some() || state.loaded.is_some(),
             storing: state.storing.is_some(),
             storage_stalled: state.storage_stalled,
@@ -697,6 +880,17 @@ impl<D: Decider> Watched for Inner<D> {
         }
         state.stopping = true;
         state.timers.clear();
+        // Closing starts nothing new outside.
+        self.shared.desk.clear(&self.name);
+        let mut unwanted = Vec::new();
+        for trip in state.unsent() {
+            if let Trip::Waiting(request) = trip {
+                state
+                    .inbox
+                    .push_back(Slot::Back(request.tag, End::NotStarted));
+                unwanted.push(request.errand);
+            }
+        }
         if matches!(state.phase, Phase::Halted(_)) {
             state.wound_up = true;
         } else {
@@ -704,6 +898,8 @@ impl<D: Decider> Watched for Inner<D> {
         }
         self.decision_ready.notify_all();
         self.close_if_finished(&mut state);
+        drop(state);
+        drop(unwanted);
     }
 
     fn wait_stopped(&self, until: Instant) -> bool {
