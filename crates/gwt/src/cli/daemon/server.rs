@@ -3977,11 +3977,6 @@ enum IssueMonitorControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::issue_monitor::ProjectEnvironmentChoice),
-    TierSet {
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: String,
-    },
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
     ScanNow,
@@ -5109,8 +5104,6 @@ fn apply_routine_issue_monitor_control(
         | IssueMonitorControl::ConfigSet { .. }
         | IssueMonitorControl::ProfilesSet { .. }
         | IssueMonitorControl::ProfilesPatch(_)
-        // Tier writes need their CAS result classified inside the writer transaction.
-        | IssueMonitorControl::TierSet { .. }
         | IssueMonitorControl::WaitDeclared { .. } => false,
         // SPEC-3431 FR-006: scan-only; mutating nothing is the contract.
         IssueMonitorControl::ScanNow | IssueMonitorControl::ScanNowIfIdle => true,
@@ -5253,7 +5246,9 @@ fn apply_routine_issue_monitor_control(
             changed_at,
             ..
         } => {
-            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+            if max_active_agents.is_some_and(|size| {
+                size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()
+            }) {
                 return false;
             }
             monitor.set_max_active_agents_override_with_source(
@@ -5264,7 +5259,9 @@ fn apply_routine_issue_monitor_control(
             true
         }
         IssueMonitorControl::MaxActiveAgents(max_active_agents) => {
-            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+            if max_active_agents.is_some_and(|size| {
+                size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()
+            }) {
                 return false;
             }
             monitor.set_max_active_agents_override_with_source(
@@ -5289,7 +5286,11 @@ fn apply_routine_issue_monitor_control(
         IssueMonitorControl::TerminalQueueMove {
             issue_number,
             position,
-        } => monitor.terminal_queue_move(issue_number, position, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
+        } => monitor.terminal_queue_move(
+            issue_number,
+            position,
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        ),
         IssueMonitorControl::ExecutionEnvironments(list) => {
             monitor.set_execution_environments(list);
             true
@@ -5299,21 +5300,22 @@ fn apply_routine_issue_monitor_control(
             true
         }
         IssueMonitorControl::TerminalQueueRemove(issue_numbers) => {
-            monitor.terminal_queue_remove(&issue_numbers, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
+            monitor.terminal_queue_remove(
+                &issue_numbers,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
             true
         }
         IssueMonitorControl::Launched {
             issue_number,
             window_id,
             delivery_id,
-        } => {
-            monitor.complete_active_launch_delivery_at(
-                issue_number,
-                window_id,
-                delivery_id.as_deref(),
-                Some(now),
-            )
-        }
+        } => monitor.complete_active_launch_delivery_at(
+            issue_number,
+            window_id,
+            delivery_id.as_deref(),
+            Some(now),
+        ),
         IssueMonitorControl::LaunchFailed {
             issue_number,
             message,
@@ -5479,13 +5481,27 @@ fn apply_routine_issue_monitor_control(
                 crate::IssueMonitorProviderQuotaHoldClearOutcome::Cleared { .. }
             )
         }
-        IssueMonitorControl::WindowClosedFromLaunch { window_id, source, classification } => {
-            let crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound { issue_number, .. } = source else { return false; };
-            let target = crate::IssueMonitorStopTarget {
-                issue_number, claim_id: monitor.live_claim_id(issue_number),
-                delivery_id: monitor.pending_launch_delivery_id(issue_number), window_id: Some(window_id),
+        IssueMonitorControl::WindowClosedFromLaunch {
+            window_id,
+            source,
+            classification,
+        } => {
+            let crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound {
+                issue_number,
+                ..
+            } = source
+            else {
+                return false;
             };
-            monitor.requeue_exact_window_classified_at(&target, classification, now).is_some()
+            let target = crate::IssueMonitorStopTarget {
+                issue_number,
+                claim_id: monitor.live_claim_id(issue_number),
+                delivery_id: monitor.pending_launch_delivery_id(issue_number),
+                window_id: Some(window_id),
+            };
+            monitor
+                .requeue_exact_window_classified_at(&target, classification, now)
+                .is_some()
         }
         IssueMonitorControl::WindowClosed {
             target,
@@ -5493,7 +5509,11 @@ fn apply_routine_issue_monitor_control(
             ..
         } => match target {
             Some(target) => monitor
-                .requeue_exact_window_classified_at(&target, classification.unwrap_or_default(), now)
+                .requeue_exact_window_classified_at(
+                    &target,
+                    classification.unwrap_or_default(),
+                    now,
+                )
                 .is_some(),
             // Pre-generation publishers can still be decoded for wire
             // compatibility, but a window id alone is not authority to revoke
@@ -5672,9 +5692,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
     );
     let replacement_control = matches!(
         accepted.control,
-        IssueMonitorControl::ProfilesSet { .. }
-            | IssueMonitorControl::ProfilesPatch(_)
-            | IssueMonitorControl::TierSet { .. }
+        IssueMonitorControl::ProfilesSet { .. } | IssueMonitorControl::ProfilesPatch(_)
     );
     let monitor_has_exact_receipt = monitor
         .last_control_receipt()
@@ -6010,51 +6028,19 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 _ => None,
             };
             let authority_epoch_before = candidate.effect_authority_epoch();
-            applied = Some(
-                if let IssueMonitorControl::TierSet {
-                    issue_number,
-                    tier,
-                    expected_config_token,
-                } = control
-                {
-                    let mut prefs = candidate.prefs();
-                    match prefs.apply_issue_minimum_launch_tier(
-                        issue_number,
-                        tier,
-                        Some(&expected_config_token),
-                    ) {
-                        Ok(()) => {
-                            candidate.rebase_gui_observer_prefs(&prefs);
-                            Some(true)
-                        }
-                        Err(error)
-                            if error.to_string()
-                                == crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR =>
-                        {
-                            config_conflict = true;
-                            return Err(error);
-                        }
-                        Err(_) => {
-                            rejected = Some(IssueMonitorControlCommit::Rejected);
-                            return Ok(());
-                        }
-                    }
-                } else {
-                    candidate.with_control_event_context(
-                        &accepted.control_id,
-                        &accepted.processed_at,
-                        |monitor| {
-                            try_apply_issue_monitor_control(
-                                monitor,
-                                control,
-                                window_close_applied_at
-                                    .as_deref()
-                                    .unwrap_or(&accepted.processed_at),
-                            )
-                        },
+            applied = Some(candidate.with_control_event_context(
+                &accepted.control_id,
+                &accepted.processed_at,
+                |monitor| {
+                    try_apply_issue_monitor_control(
+                        monitor,
+                        control,
+                        window_close_applied_at
+                            .as_deref()
+                            .unwrap_or(&accepted.processed_at),
                     )
                 },
-            );
+            ));
             if let IssueMonitorControl::TerminalDelivered { target } = &accepted.control {
                 // Refresh on every fresh attempt: a failed transaction does not
                 // freeze the canonical source used by a later admission retry.
@@ -8694,21 +8680,6 @@ fn decode_issue_monitor_control_in_repo(
                 return serde_json::from_value(choice.clone())
                     .ok()
                     .map(IssueMonitorControl::EnvironmentChoice);
-            }
-            if let Some(tier) = payload.get("tier_set") {
-                let issue_number = tier.get("number")?.as_u64()?;
-                if issue_number == 0 {
-                    return None;
-                }
-                let expected_config_token = tier.get("expected_config_token")?.as_str()?;
-                if expected_config_token.trim().is_empty() {
-                    return None;
-                }
-                return Some(IssueMonitorControl::TierSet {
-                    issue_number,
-                    tier: u8::try_from(tier.get("tier")?.as_u64()?).ok()?,
-                    expected_config_token: expected_config_token.to_string(),
-                });
             }
             if let Some(remove) = payload.get("terminal_queue_remove") {
                 let issue_numbers = remove
@@ -18986,7 +18957,7 @@ exit 0
     }
 
     #[test]
-    fn termination_control_keeps_infrastructure_out_of_tier_input() {
+    fn termination_control_keeps_infrastructure_out_of_agent_failures() {
         let mut monitor = test_monitor_with_prefs(
             crate::IssueMonitorConfig::default(),
             crate::IssueMonitorPrefs {
@@ -20174,132 +20145,6 @@ exit 0
                 .map(|entry| entry.number)
                 .collect::<Vec<_>>(),
             vec![43]
-        );
-    }
-
-    // SPEC-3431 T-021 (FR-006): `scan_now` asks the driver for one immediate
-    // scan and nothing else. It carries no authority (it changes no config),
-    // and it must leave every piece of monitor state untouched — the launch
-    // itself still goes through the ordinary claim/slot path on that scan.
-    #[test]
-    fn issue_monitor_tier_control_commits_once_and_rejects_stale_writes() {
-        let _prefs_budget = pin_prefs_hang_guard();
-        let temp = TempDir::new().expect("tempdir");
-        let prefs_path = temp.path().join("issue-monitor.json");
-        let profile: crate::IssueMonitorLaunchProfile =
-            serde_json::from_value(serde_json::json!({"agent_id": "codex"})).expect("profile");
-        let prefs = crate::IssueMonitorPrefs {
-            launch_auto: true,
-            launch_tiers: vec![vec![profile.clone()], vec![profile]],
-            ..Default::default()
-        };
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed tiers");
-        let control = || {
-            decode_issue_monitor_control_for_test(
-                crate::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    serde_json::json!({"tier_set": {
-                        "number": 4499, "tier": 1,
-                        "expected_config_token": prefs.config_token()
-                    }}),
-                    std::process::id() + 1,
-                ),
-            )
-            .expect("per-Issue tier control decodes")
-        };
-        let mut monitor =
-            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-        let mut permit = super::IssueMonitorEffectPermit::new();
-        let mut pending = None;
-        let hub = BroadcastHub::new();
-        let outcome = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            control(),
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert!(outcome.should_scan());
-        let committed = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        assert_eq!(
-            committed.effect_authority_epoch,
-            prefs.effect_authority_epoch + 1
-        );
-        assert_eq!(committed.tier_overrides.get(&4499), Some(&1));
-        assert_eq!(committed, monitor.prefs());
-        let receipt = committed.last_control_receipt.as_ref().unwrap();
-        let mut recovered =
-            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-        let replay = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
-            &prefs_path,
-            &mut recovered,
-            &mut super::AcceptedIssueMonitorControl {
-                terminal_delivery_outcome: None,
-                wait_subject: None,
-                control_id: receipt.control_id.clone(),
-                processed_at: "2026-10-25T00:00:00Z".into(),
-                control: control(),
-            },
-        );
-        assert!(replay.should_scan());
-        assert_eq!(
-            recovered.prefs(),
-            committed,
-            "receipt replay must not advance authority twice"
-        );
-        let (latest, ()) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            prefs.launch_tiers[1][0].model = Some("changed-configured-model".to_string());
-            Ok(())
-        })
-        .unwrap();
-        assert_ne!(latest.config_token(), prefs.config_token());
-        let stale = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            control(),
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert_eq!(stale, super::IssueMonitorControlCommit::ConfigConflict);
-        assert!(
-            pending.is_none(),
-            "a stale write must leave the control lane open"
-        );
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
-            latest
-        );
-        let out_of_range = decode_issue_monitor_control_for_test(
-            crate::runtime_daemon_events::issue_monitor_payload(
-                "control",
-                serde_json::json!({"tier_set": {
-                    "number":4499,"tier":2,"expected_config_token":latest.config_token()
-                }}),
-                std::process::id() + 1,
-            ),
-        )
-        .unwrap();
-        let rejected = super::apply_or_queue_issue_monitor_control(
-            &hub,
-            &prefs_path,
-            &mut monitor,
-            out_of_range,
-            &mut permit,
-            &mut pending,
-            None,
-        );
-        assert_eq!(rejected, super::IssueMonitorControlCommit::Rejected);
-        assert!(
-            pending.is_none(),
-            "invalid tier must leave the control lane open"
-        );
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
-            latest
         );
     }
 

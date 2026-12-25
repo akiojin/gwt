@@ -6776,13 +6776,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     let repo = fixture.project_root.clone();
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let delivery_id = fixture.delivery_id.clone().unwrap();
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
-    prefs.launch_auto = true;
-    prefs.launch_tiers = vec![vec![codex_issue_monitor_launch_profile()]; 3];
-    // Higher history is not the selected tier for this fresh launch.
-    prefs.record_tier_launch(3165, 2);
-    prefs.issue_tiers.get_mut(&3165).unwrap().floor = 0;
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed delivery tiers");
     let owner = start_monitor_relaunch_owner(&mut fixture, false);
     gwt::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
         let base = prefs.launch_profile_pool()[0].clone();
@@ -6818,7 +6811,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     first.extend(commit_issue_monitor_preparations(
         runtime,
@@ -6836,7 +6829,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     assert!(!replay
         .iter()
@@ -6961,11 +6954,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         .launch_bindings
         .values()
         .any(|issue| *issue == 3165));
-    assert_eq!(
-        serde_json::to_value(&pending_before_ack).unwrap()["pending_launch_deliveries"][0]
-            ["selected_tier"],
-        1
-    );
     let _ = runtime.issue_monitor_launch_completed_delivery_events(
         &repo,
         3165,
@@ -7158,10 +7146,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     assert_eq!(
         gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),
         acknowledged
-    );
-    assert_eq!(
-        serde_json::to_value(&acknowledged).unwrap()["launch_confirmations"]["3165"]["tier"],
-        1
     );
     assert_eq!(
         acknowledged.launch_confirmations[&3165]
@@ -8451,13 +8435,6 @@ fn issue_monitor_delivery_into_a_worktree_with_a_live_agent_pane_adopts_it() {
                 .filter(|window| window.preset == WindowPreset::Agent)
                 .count();
             let prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
-            if expect_adoption {
-                assert!(
-                    serde_json::to_value(&prefs).unwrap()["launch_confirmations"]["3165"]["tier"]
-                        .is_null(),
-                    "adopting a pane must not attribute a newly selected profile to it"
-                );
-            }
             let reloaded =
                 test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone());
             if expect_adoption {

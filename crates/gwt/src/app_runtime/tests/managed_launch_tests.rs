@@ -44,9 +44,7 @@ fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() 
 
     fixture
         .runtime
-        .spawn_agent_window_with_monitor_intent(
-            "tab-1", config, None, feedback, None, None, false, None,
-        )
+        .spawn_agent_window_with_monitor_intent("tab-1", config, None, feedback, None, false, None)
         .unwrap();
     let events = drain_owner_launch_fixtures(&mut fixture.runtime, &tasks);
 
