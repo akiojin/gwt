@@ -1669,6 +1669,13 @@ test("Paused child Work Discard sends close_work for the child identity", () => 
 
   const discardButton = fixture.body.querySelector("[data-action='close-work-discard']");
   assert.ok(discardButton, "expected a Discard action on the selected Work detail");
+  const asked = [];
+  let answer = false;
+  globalThis.window = { ...globalThis.window, confirm: message => { asked.push(message); return answer; } };
+  discardButton.click();
+  assert.deepEqual(sent, [], "a stray press decides nothing");
+  assert.match(asked[0], /cannot be continued/);
+  answer = true;
   discardButton.click();
   assert.deepEqual(sent, [
     { kind: "close_work", work_id: "work-paused", close_kind: "discarded" },
@@ -3685,4 +3692,13 @@ test("unassigned agent rows omit internal agent IDs and missing status", () => {
   const row = fixture.body.querySelector(".workspace-overview-agent-row");
   assert.match(row.textContent, /Agent/);
   assert.doesNotMatch(row.textContent, /agent_key_123|unknown/i);
+});
+
+test("the words of a work's title never make it need attention", () => {
+  for (const text of ["Fix login error", "Handle failed requests", "Answer the question form"]) {
+    assert.equal(attentionForWorkspace({ id: "w", status_text: text, summary: text, status_category: "idle",
+      lifecycle_state: "paused" }).lane, "paused", text);
+  }
+  assert.deepEqual(attentionForWorkspace({ id: "w", status_text: "Fix login error", status_category: "blocked" }),
+    { lane: "needs_attention", label: "Needs Attention", reason: "Fix login error" });
 });

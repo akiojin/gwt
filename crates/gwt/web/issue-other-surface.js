@@ -71,14 +71,8 @@ function explicitAttentionReason(item) {
   if (Number(item?.blocked_agents) > 0) {
     return compactText(item?.next_action || item?.status_text, "Resolve blocker");
   }
-  const candidate = compactText(item?.next_action || item?.status_text || item?.summary);
-  if (!candidate) return "";
-  if (
-    /\b(question|request|requested|needs attention|verification pending|error|failed|failure|resolve blocker|blocked)\b/i
-      .test(candidate)
-  ) {
-    return candidate;
-  }
+  // The status text is often the title of the work ("Fix login error"), so its
+  // words say nothing about whether the work waits for a person.
   return "";
 }
 
@@ -1404,9 +1398,12 @@ export function createIssueOtherSurface({
         button.title = work.close_blocked_reason;
         button.setAttribute("aria-label", `${label} unavailable: ${work.close_blocked_reason}`);
       } else {
-        button.addEventListener("click", () =>
-          send({ kind: "close_work", work_id: work.id, close_kind: closeKind }),
-        );
+        button.addEventListener("click", () => {
+          // Discarded work cannot be continued, so a stray press must not decide it.
+          if (closeKind === "discarded"
+            && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+          send({ kind: "close_work", work_id: work.id, close_kind: closeKind });
+        });
       }
       actions.appendChild(button);
     }

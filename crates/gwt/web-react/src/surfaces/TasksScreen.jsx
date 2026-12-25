@@ -4,7 +4,7 @@ import { focusElement } from "../hosts/focus.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
-// The Tasks tab of a project (issue-window-sole-work-surface FR-057 to FR-062):
+// The Tasks tab of a project (issue-window-sole-work-surface FR-059 to FR-064):
 // the switch that runs the project, the search, and every open task under its
 // theme. What to show is decided by `tasks-view.js`; one press on a row opens
 // that task.

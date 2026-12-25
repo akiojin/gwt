@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 
 // The project's finished tasks and how its work ended
-// (issue-window-sole-work-surface FR-063, FR-064). They are read when the
+// (issue-window-sole-work-surface FR-065, FR-066). They are read when the
 // Tasks screen shows them, never on a timer.
 
 const OFFLINE = "Not connected. Try again when the connection is back.";

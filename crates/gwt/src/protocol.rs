@@ -841,7 +841,7 @@ pub enum FrontendEvent {
         request_id: u64,
     },
     /// The tasks of this project that finished and how work ended, for the
-    /// Tasks screen (issue-window-sole-work-surface FR-063, FR-064).
+    /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
     LoadFinishedWork {
         request_id: u64,
     },

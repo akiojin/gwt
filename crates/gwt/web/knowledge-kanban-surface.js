@@ -1558,6 +1558,17 @@ export function createKnowledgeKanbanSurface({
       // always-visible quick-register input. One popover serves every Issue
       // window; it is created on first use and reused.
       let issueNewPopover = null;
+      // The title sent and not yet answered, and the one a failure gives back.
+      let registeringTitle = "";
+      let unregisteredTitle = "";
+
+      function applyIssueRegistrationResult({ level, issue_number: number }) {
+        if (!registeringTitle) return;
+        if (number == null && level === "error") unregisteredTitle = registeringTitle;
+        else if (number == null) return;
+        registeringTitle = "";
+        issueNewPopover?.returnTitle();
+      }
 
       function ensureIssueNewPopover() {
         if (issueNewPopover) return issueNewPopover;
@@ -1628,6 +1639,8 @@ export function createKnowledgeKanbanSurface({
             title: value,
             launch,
           });
+          registeringTitle = value;
+          unregisteredTitle = "";
           close();
         };
         backdrop.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -1667,13 +1680,17 @@ export function createKnowledgeKanbanSurface({
 
         issueNewPopover = {
           open() {
-            title.value = "";
+            title.value = unregisteredTitle;
             similar.replaceChildren();
             returnFocus = document.activeElement;
             backdrop.classList.add("open");
             backdrop.removeAttribute("aria-hidden");
             releaseTrap = createFocusTrap(dialog, { document });
             title.focus();
+          },
+          // The refusal can arrive after the form is open again.
+          returnTitle() {
+            if (backdrop.classList.contains("open") && !title.value) title.value = unregisteredTitle;
           },
           close,
         };
@@ -3076,8 +3093,7 @@ export function createKnowledgeKanbanSurface({
       function syncIssuePreviewVisibility(element, state) {
         const root = element?.querySelector(".issue-bridge-root");
         if (!root) return;
-        const hidden = state.viewMode !== "split" && state.previewHidden;
-        root.dataset.previewHidden = String(hidden);
+        root.dataset.previewHidden = String(state.previewHidden);
       }
 
       function closeIssuePreview(windowId, state) {
@@ -3301,6 +3317,8 @@ export function createKnowledgeKanbanSurface({
           const status = issuePreviewStatusView(target);
           return { tiers, preview: {
             windowId: target.id, number: state.selectedNumber,
+            // The Monitor may hold the terminal while it is open.
+            elsewhere: Boolean(isAgentsSurfaceMounted()),
             title: windowDisplayTitle?.(target) || target.title || target.id,
             meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             status: status.status,
@@ -3420,7 +3438,11 @@ export function createKnowledgeKanbanSurface({
               sendWindowFocus(live);
             } else if (resumeKnowledgeRelatedSession({ session_id: sessionId }, { agent_session_id: conversationId })) redraw();
           },
-          closeWork: (id, kind) => send({ kind: "close_work", work_id: id, close_kind: kind }),
+          closeWork(id, kind) {
+            // Discarded work cannot be continued, so a stray press must not decide it.
+            if (kind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+            send({ kind: "close_work", work_id: id, close_kind: kind });
+          },
         };
       }
 
@@ -4477,6 +4499,7 @@ export function createKnowledgeKanbanSurface({
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox,
         applyPmDecisions,

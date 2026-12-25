@@ -6055,6 +6055,9 @@ pub struct IssueMonitorState {
     agent_schedule_ineligible: BTreeMap<String, String>,
     #[serde(skip)]
     roster_machine_policy: Option<crate::machine_agent_settings::Policy>,
+    /// Free places that other projects get before this one (work-slots FR-008).
+    #[serde(skip)]
+    places_for_others: usize,
     /// Runtime identity of the repository actually read; never a saved approval.
     #[serde(skip)]
     source_repository: IssueMonitorSourceRepository,
@@ -9808,6 +9811,7 @@ impl IssueMonitorState {
             agent_schedule_source: None,
             agent_schedule_ineligible: BTreeMap::new(),
             roster_machine_policy: None,
+            places_for_others: 0,
             source_repository: IssueMonitorSourceRepository::Unresolved,
             queue_label_observation: None,
             config,
@@ -13222,6 +13226,28 @@ impl IssueMonitorState {
         if capacity.memory_critical && capacity.is_fresh() {
             return 0;
         }
+        let working_elsewhere = capacity
+            .other_live_agents
+            .saturating_sub(capacity.other_pm_agents)
+            .saturating_add(capacity.own_untracked_workers);
+        // work-slots FR-004 to FR-006: one number for this computer, less what
+        // the other projects do, and less still while the computer is busy.
+        if let Some((policy, count)) = self
+            .roster_machine_policy
+            .as_ref()
+            .and_then(|policy| Some((policy, policy.worker_count?)))
+        {
+            let mut left = count.saturating_sub(working_elsewhere);
+            if policy.lowers_when_busy() && capacity.measurement_complete && capacity.is_fresh() {
+                left = left.min(capacity.recommended_worker_limit);
+            }
+            if self.places_for_others > 0 {
+                // What works already keeps its place.
+                let working = left.min(self.occupied_slot_count());
+                left = left.saturating_sub(self.places_for_others).max(working);
+            }
+            return left;
+        }
         if let Some(roster) = self.agent_roster.as_ref() {
             let machine = match self.roster_machine_policy.as_ref() {
                 Some(policy) if policy.mode == IssueMonitorMaxActiveMode::Manual => policy
@@ -13329,7 +13355,50 @@ impl IssueMonitorState {
             &BTreeSet::new(),
             self.review_windows.len(),
         );
+        self.places_for_others = if self.starts_by_the_number() {
+            crate::work_turns::ahead_of(project_root, self.occupied_slot_count())
+        } else {
+            0
+        };
         self.set_agent_capacity_for_project(project_root, capacity);
+    }
+
+    fn starts_by_the_number(&self) -> bool {
+        self.config.enabled
+            && self
+                .roster_machine_policy
+                .as_ref()
+                .is_some_and(|policy| policy.worker_count.is_some())
+    }
+
+    /// What the other projects have to know about this one (work-slots
+    /// FR-008). `None` while it has nothing it could start in a free place.
+    pub fn waiting_for_a_place(&self, now: &str) -> Option<crate::work_turns::Waiting> {
+        if !self.starts_by_the_number() || self.queue.is_empty() {
+            return None;
+        }
+        let prefs = SharedPrefs::new();
+        let place_is_free = match self.stall_reason_in(&prefs, now) {
+            None => true,
+            Some(IssueMonitorStallReason::MaxActiveSaturated) => false,
+            Some(_) => return None,
+        };
+        (place_is_free
+            || self
+                .startable_issues_in(&prefs)
+                .any(|number| self.retry_ready_for_saved_profile_in(&prefs, number, now)))
+        .then(|| crate::work_turns::Waiting {
+            working: self.occupied_slot_count(),
+            place_is_free,
+        })
+    }
+
+    fn startable_issues_in<'a>(&'a self, prefs: &'a SharedPrefs) -> impl Iterator<Item = u64> + 'a {
+        self.queue.iter().copied().filter(move |number| {
+            self.claim_candidate_exclusions_without_dependencies_in(prefs, *number)
+                .is_empty()
+                && self.scan_dependency_exclusion(*number).is_none()
+        })
     }
 
     pub fn apply_machine_policy(&mut self, policy: &crate::machine_agent_settings::Policy) {
@@ -31843,6 +31912,7 @@ mod tests {
             mode: IssueMonitorMaxActiveMode::Manual,
             manual_limit: Some(1),
             last_change: None,
+            worker_count: None,
         });
         project_a.set_agent_capacity(AgentCapacity {
             other_live_agents: 1,
@@ -31855,6 +31925,54 @@ mod tests {
             ..AgentCapacity::default()
         };
         assert_eq!(project_a.effective_max_active_agents_under(&fresh), 0);
+
+        // work-slots AC-004: one number for the computer, and the switch that
+        // lets a busy one do less. The one registered agent limits nothing.
+        let mut numbered = |lower_when_busy: bool| {
+            project_a.apply_machine_policy(&crate::machine_agent_settings::Policy {
+                mode: if lower_when_busy {
+                    IssueMonitorMaxActiveMode::Auto
+                } else {
+                    IssueMonitorMaxActiveMode::Manual
+                },
+                manual_limit: (!lower_when_busy).then_some(3),
+                last_change: None,
+                worker_count: Some(3),
+            });
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let busy = AgentCapacity {
+                measurement_complete: true,
+                observed_at: Some(now),
+                expires_at: Some(now + 30),
+                recommended_worker_limit: 1,
+                ..AgentCapacity::default()
+            };
+            [
+                AgentCapacity {
+                    memory_critical: true,
+                    ..busy.clone()
+                },
+                AgentCapacity {
+                    recommended_worker_limit: 9,
+                    ..busy.clone()
+                },
+                // Two of another project, one of them its Project Manager.
+                AgentCapacity {
+                    recommended_worker_limit: 9,
+                    other_live_agents: 2,
+                    other_pm_agents: 1,
+                    ..busy.clone()
+                },
+                AgentCapacity::default(),
+                busy,
+            ]
+            .map(|capacity| project_a.effective_max_active_agents_under(&capacity))
+        };
+        assert_eq!(numbered(true), [0, 3, 2, 3, 1]);
+        assert_eq!(numbered(false), [0, 3, 2, 3, 3]);
     }
 
     #[test]
@@ -49379,6 +49497,75 @@ mod tests {
             reason(43)
         );
         assert!(!reason(42).contains("claim_withheld_by_project_policy"));
+    }
+
+    /// work-slots AC-016: with two places taken by one project, the place that
+    /// comes free goes to the project that has nothing at work.
+    #[test]
+    fn a_free_place_goes_to_the_project_with_less_at_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let now = "2026-07-27T00:00:02Z";
+        let roster: crate::agent_names::AgentRoster = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "revision": 1,
+            "members": [{
+                "agent_member_id": "00000000-0000-4000-8000-000000000001",
+                "name": "Ada", "enabled": true, "agent_id": "codex", "created_at": now,
+            }],
+        }))
+        .unwrap();
+        crate::machine_agent_settings::set_workers(Some(2), Some(false), now).unwrap();
+        let open = |name: &str, issues: &[u64]| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.agent_roster = Some(roster.clone());
+            monitor.set_launch_profile_pool(vec![test_launch_profile("codex")]);
+            monitor.set_gui_connected(true);
+            let issues: Vec<_> = issues.iter().map(|number| issue(*number)).collect();
+            scan_queued_candidates(&mut monitor, &issues, now);
+            monitor.refresh_agent_capacity(&root);
+            (root, monitor)
+        };
+        let (a_root, mut a) = open("a", &[1, 2, 3, 4, 5]);
+        let (b_root, mut b) = open("b", &[9]);
+        assert_eq!(a.effective_max_active_agents(), 2);
+
+        // Two of A are at work, so B sees no place and says that it waits.
+        let working = |other_live_agents| AgentCapacity {
+            other_live_agents,
+            ..AgentCapacity::default()
+        };
+        b.set_agent_capacity(working(2));
+        let waits = b.waiting_for_a_place(now);
+        assert_eq!(
+            waits,
+            Some(crate::work_turns::Waiting {
+                working: 0,
+                place_is_free: false
+            })
+        );
+        crate::work_turns::report(&b_root, waits).unwrap();
+
+        // One of them ends. A is full with the one still at work.
+        a.set_autonomous_phase(1, AutonomousPhase::Implementing);
+        assert!(a.apply_confirmed_claim(1, "claim-1", "host/a", "effect-1", now));
+        assert_eq!(a.occupied_slot_count(), 1);
+        assert_eq!(crate::work_turns::ahead_of(&a_root, 1), 1);
+        assert_eq!(crate::work_turns::ahead_of(&b_root, 0), 0);
+        a.refresh_agent_capacity(&a_root);
+        assert_eq!(a.effective_max_active_agents(), 1);
+        b.set_agent_capacity(working(1));
+        assert_eq!(b.claim_probe_plan(1), (1, vec![9]));
+
+        // B has nothing else to start, so A gets the next one.
+        b.queue.clear();
+        crate::work_turns::report(&b_root, b.waiting_for_a_place(now)).unwrap();
+        a.refresh_agent_capacity(&a_root);
+        assert_eq!(a.effective_max_active_agents(), 2);
     }
 
     /// SPEC #3590 AC-3: a claim the Project policy withholds is never
