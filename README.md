@@ -2962,7 +2962,7 @@ Open the Logs surface and select **Project** for that project’s events, or
 **Global** for startup and diagnostics without a project. Background events
 remain with their originating project when you switch projects.
 
-Diagnostic logs keep seven days of history by default, with a 2 GiB total
+Diagnostic logs keep 30 days of history by default, with a 2 GiB total
 limit for `gwt.log.YYYY-MM-DD` files in each log directory. Other files,
 including `ui-trace-*.jsonl`, are outside this limit. Oldest dated files are
 removed first. If the current day alone reaches the limit, it restarts with
