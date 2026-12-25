@@ -1,0 +1,29 @@
+name: Windows compile trial
+on:
+  push:
+    branches: [ci/windows-compile-trial]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [default-lib, default-runtime]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          shared-key: windows-workspace
+      - run: node scripts/ci-windows-tests.mjs build ${{ matrix.group }}
+      - if: matrix.group == 'default-lib'
+        run: cargo test -p gwt-agent --lib session_ledger
