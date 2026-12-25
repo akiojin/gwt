@@ -20,7 +20,7 @@ import { openWorks } from "./_helpers/works-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
-type RosterMember = { agent_member_id: string; agent_id: string; name: string;
+type RosterMember = { agent_member_id: string; agent_id: string; name: string; pm_eligible: boolean;
   assignment: { session_id: string | null; issue_number: number | null } | null;
   active_assignments?: { project_key: string; project_name: string | null; session_id: string | null; issue_number: number | null; state: string }[];
   saved_manual_profile?: { agent_id: string; agent_member_id: string; model: string | null; reasoning: string | null } | null;
@@ -639,7 +639,8 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await openAgents(page);
       const before = await readRoster(page);
       expect(before.error).toBeNull();
-      expect(before.members).toHaveLength(1);
+      // The dedicated PM joins the roster at startup, before or after this read.
+      expect(before.members.filter(member => !member.pm_eligible)).toHaveLength(1);
       const memberId = before.members.find(member => member.agent_id === "codex")!.agent_member_id;
       // The two live processes share one member across distinct projects.
       // The first roster read registers as many members as the machine allows,
