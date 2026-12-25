@@ -584,7 +584,6 @@ impl IssueMonitorPrefs {
                 pool.iter().find(|profile| {
                     self.execution_environments.is_empty()
                         && profile.agent_member_id.is_none()
-                        && profile.prefer_for.is_empty()
                         && normalize_issue_monitor_provider(&profile.agent_id).as_deref()
                             == Some(tool)
                 })
