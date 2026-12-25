@@ -1761,6 +1761,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwt-compare"
+version = "9.186.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "gwt-config"
 version = "9.186.0"
 dependencies = [
