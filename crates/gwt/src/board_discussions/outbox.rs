@@ -138,6 +138,14 @@ impl Outbox {
     pub fn file_post(&self, entry: &BoardEntry) -> std::io::Result<bool> {
         let mut entry = entry.clone();
         entry.body_html = None;
+        if let Some(question) = &entry.person_question {
+            // The person it is put to cannot answer a question that waits here
+            // for its answer.
+            let question = Some(question.question_id.clone());
+            let _lock = self.lock()?;
+            self.write(&OutboxItem::new(entry, OutboxState::Queued, question))?;
+            return Ok(true);
+        }
         let shareable = entry.kind.is_remote_shareable();
         match &entry.discussion {
             Some(BoardDiscussionAct::CloseQuestion { question_id, .. }) => {

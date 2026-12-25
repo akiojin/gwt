@@ -143,10 +143,16 @@ impl OwnerSavedSessionRestore {
             code: "restore_launch_failed".into(),
             remove_placeholder: false,
             source_session_id: self.source.id.clone(),
-            retryable: true,
+            retryable: restore_failure_is_retryable(detail),
         });
         serde_json::json!({"restore_refusal":refusal})
     }
+}
+
+/// Issue #8623: a PM whose conversation cannot resume starts a new one, but
+/// only for a refusal that says a retry would not help.
+fn restore_failure_is_retryable(detail: &str) -> bool {
+    !crate::account_switch::refuses_conversation_account(detail)
 }
 
 pub(crate) fn mark_restore_source_completed_exact(
@@ -311,7 +317,8 @@ pub(crate) fn finish_owner_restore_failure(
         restore.pm_prior_assignment = None;
     }
     if restore.refusal.is_none() {
-        restore.refuse("restore_launch_failed", detail, true);
+        let retryable = restore_failure_is_retryable(detail);
+        restore.refuse("restore_launch_failed", detail, retryable);
         if restore.launch_started
             && restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
         {
@@ -3518,7 +3525,6 @@ pub(crate) fn prepare_owner_agent_admission(
         inherited_agent_name,
         workspace_resume_context,
         mut launch_feedback_context,
-        monitor_requested_tier,
         deliver_pending_autonomous_answer,
         ..
     } = input.metadata;
@@ -3652,72 +3658,63 @@ pub(crate) fn prepare_owner_agent_admission(
                 }
             }
         }
-        if monitor_requested_tier.is_none() {
-            if let Some((member_id, prefs)) = &fresh_member_prefs {
-                // Issue #7859: resolve the member exactly as Issues selected it.
-                // A second resolution (`member_profile`) borrowed the first saved
-                // profile for a member with none of its own, so such a member
-                // never matched and its launch was refused on every retry.
-                // Issue #7647: on the project's environment the candidate is
-                // already that environment's tool, traits and runtime options.
-                let tool = config.agent_id.command();
-                let matches = prefs
-                    .member_launch_candidate_with_tool_filter(
-                        member_id,
+        if let Some((member_id, prefs)) = &fresh_member_prefs {
+            // Issue #7859: resolve the member exactly as Issues selected it.
+            // A second resolution (`member_profile`) borrowed the first saved
+            // profile for a member with none of its own, so such a member
+            // never matched and its launch was refused on every retry.
+            // Issue #7647: on the project's environment the candidate is
+            // already that environment's tool, traits and runtime options.
+            let tool = config.agent_id.command();
+            let matches = prefs
+                .member_launch_candidate_with_tool_filter(
+                    member_id,
+                    Some(issue_number),
+                    |candidate| candidate.eq_ignore_ascii_case(tool),
+                )
+                .is_some_and(|profile| {
+                    let profile = crate::execution_environments::candidate_as_started(
+                        prefs,
+                        profile,
                         Some(issue_number),
-                        |candidate| candidate.eq_ignore_ascii_case(tool),
-                    )
-                    .is_some_and(|profile| {
-                        let profile = crate::execution_environments::candidate_as_started(
-                            prefs,
-                            profile,
-                            Some(issue_number),
-                            false,
+                    );
+                    if !profile
+                        .agent_id
+                        .eq_ignore_ascii_case(config.agent_id.command())
+                    {
+                        return false;
+                    }
+                    let (default_model, default_reasoning) =
+                        crate::launch_wizard::default_launch_tuning(
+                            config.agent_id.command(),
+                            profile.model.as_deref(),
                         );
-                        if !profile
-                            .agent_id
-                            .eq_ignore_ascii_case(config.agent_id.command())
-                        {
-                            return false;
-                        }
-                        let (default_model, default_reasoning) =
-                            crate::launch_wizard::default_launch_tuning(
-                                config.agent_id.command(),
-                                profile.model.as_deref(),
-                            );
-                        let mut builder =
-                            gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
-                                .runtime_target(profile.runtime_target)
-                                .fast_mode(
-                                    profile.fast_mode
-                                        && config.agent_id != gwt_agent::AgentId::Codex,
-                                )
-                                .codex_speed(profile.codex_speed);
-                        if let Some(model) = profile.model.or(default_model) {
-                            builder = builder.model(model);
-                        }
-                        if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
-                            builder = builder.reasoning_level(reasoning);
-                        }
-                        let expected = builder.build();
-                        expected.model == config.model
-                            && expected.reasoning_level == config.reasoning_level
-                            && runs_where_selected(
-                                expected.runtime_target,
-                                config,
-                                input.project_root,
-                            )
-                            && expected.fast_mode == config.fast_mode
-                            && expected.codex_speed == config.codex_speed
-                            && config
-                                .permission_decision
-                                .requested_skip_permissions
-                                .unwrap_or(false)
-                                == profile.skip_permissions
-                    });
-                if !matches {
-                    return Err(ISSUE_MONITOR_SPAWN_ADMISSION_STALE.into());
-                }
+                    let mut builder = gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
+                        .runtime_target(profile.runtime_target)
+                        .fast_mode(
+                            profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex,
+                        )
+                        .codex_speed(profile.codex_speed);
+                    if let Some(model) = profile.model.or(default_model) {
+                        builder = builder.model(model);
+                    }
+                    if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
+                        builder = builder.reasoning_level(reasoning);
+                    }
+                    let expected = builder.build();
+                    expected.model == config.model
+                        && expected.reasoning_level == config.reasoning_level
+                        && runs_where_selected(expected.runtime_target, config, input.project_root)
+                        && expected.fast_mode == config.fast_mode
+                        && expected.codex_speed == config.codex_speed
+                        && config
+                            .permission_decision
+                            .requested_skip_permissions
+                            .unwrap_or(false)
+                            == profile.skip_permissions
+                });
+            if !matches {
+                return Err(ISSUE_MONITOR_SPAWN_ADMISSION_STALE.into());
             }
         }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
@@ -3843,67 +3840,6 @@ pub(crate) fn prepare_owner_agent_admission(
     if let Some(issue_number) = issue_monitor_issue_number {
         let feedback = launch_feedback_context.as_mut().expect("Monitor feedback");
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(input.project_root);
-        if let Some(tier) =
-            monitor_requested_tier.filter(|_| !feedback.issue_monitor_review_dispatch)
-        {
-            crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-                let candidates = prefs
-                    .registered_launch_profiles_with_tool_filter(issue_number, |tool| {
-                        tool == config.agent_id.command()
-                    });
-                let tiers = prefs.launch_tiers_for_pool(&candidates);
-                let eligible = tiers.get(usize::from(tier)).is_some_and(|pool| {
-                    pool.iter().any(|profile| {
-                        if selected_agent_member_id.is_some()
-                            && profile.agent_member_id != selected_agent_member_id
-                        {
-                            return false;
-                        }
-                        // The tier's candidate as the selection started it.
-                        let profile = crate::execution_environments::candidate_as_started(
-                            prefs,
-                            profile.clone(),
-                            Some(issue_number),
-                            true,
-                        );
-                        profile
-                            .agent_id
-                            .eq_ignore_ascii_case(config.agent_id.command())
-                            && profile.model == config.model
-                            && profile.reasoning == config.reasoning_level
-                            && runs_where_selected(
-                                profile.runtime_target,
-                                config,
-                                input.project_root,
-                            )
-                            && (profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex)
-                                == config.fast_mode
-                            && profile.codex_speed == config.codex_speed
-                    })
-                });
-                if !prefs.launch_auto || !eligible {
-                    return Err(std::io::Error::other(
-                        "requested Monitor tier/config changed before owner admission",
-                    ));
-                }
-                if let Some(delivery_id) = feedback.issue_monitor_delivery_id.as_deref() {
-                    if !prefs.record_launch_delivery_tier(
-                        issue_number,
-                        delivery_id,
-                        input.materializer_id,
-                        input.window_id,
-                        tier,
-                    ) {
-                        return Err(std::io::Error::other(
-                            "launch tier no longer matches the claimed delivery window",
-                        ));
-                    }
-                }
-                prefs.record_tier_launch(issue_number, tier);
-                Ok(())
-            })
-            .map_err(|error| format!("Could not record Issues launch tier: {error}"))?;
-        }
         if deliver_pending_autonomous_answer {
             crate::preserve_answered_handoff_resume_strategy_from_prefs(&prefs_path, issue_number)
                 .map_err(|error| error.to_string())?;
@@ -5099,7 +5035,6 @@ mod delivery_ack_tests {
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             claim_id: "claim-5694".into(),
             claim_owner: "host/session".into(),
-            selected_tier: None,
             environment_switch: None,
             materializer_id: Some(materializer.into()),
             materializer_pid: Some(std::process::id()),
@@ -5506,7 +5441,7 @@ mod owner_admission_tests {
 
     /// Issue #7647 AC-3: a registered agent starts with the project's
     /// environment, not the tool saved with it, at the Issue's level and
-    /// reasoning, in an automatic tier too (Issue #9052).
+    /// reasoning (Issue #9052).
     #[test]
     fn owner_admits_a_registered_agent_on_the_project_environment() {
         let _env_lock = crate::env_test_lock()
@@ -5568,35 +5503,19 @@ mod owner_admission_tests {
                     crate::issue_monitor::WorkSettingsAuthor::Pm,
                 )
                 .unwrap();
-            prefs.launch_tiers = vec![vec![serde_json::from_value(serde_json::json!({
-                "agent_id":"claude", "model":"sonnet", "reasoning":"low"
-            }))
-            .unwrap()]];
             Ok(())
         })
         .unwrap();
         let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
-        let admit = |tier: Option<u8>, runs_on: gwt_agent::LaunchRuntimeTarget, admitted: bool| {
-            crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-                prefs.launch_auto = tier.is_some();
-                Ok(())
-            })
-            .unwrap();
+        let admit = |runs_on: gwt_agent::LaunchRuntimeTarget, admitted: bool| {
             let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-            let candidate = match tier {
-                Some(tier) => prefs.effective_launch_tiers()[usize::from(tier)][0].clone(),
-                None => prefs.registered_launch_profiles_for_issue(43)[0].clone(),
-            };
+            let candidate = prefs.registered_launch_profiles_for_issue(43)[0].clone();
             assert_eq!(candidate.agent_id, "claude");
             assert_eq!(candidate.agent_member_id.as_deref(), Some(id.as_str()));
-            let started = crate::execution_environments::candidate_as_started(
-                &prefs,
-                candidate,
-                Some(43),
-                tier.is_some(),
-            );
+            let started =
+                crate::execution_environments::candidate_as_started(&prefs, candidate, Some(43));
             assert_eq!(
                 started.reasoning.as_deref(),
                 Some("high"),
@@ -5634,7 +5553,6 @@ mod owner_admission_tests {
                     known_names: &known,
                     metadata: OwnerLaunchMetadata {
                         selected_agent_member_id: Some(id.clone()),
-                        monitor_requested_tier: tier,
                         launch_feedback_context: Some(LaunchFeedbackContext {
                             client_id: "test".into(),
                             title: "test".into(),
@@ -5657,14 +5575,14 @@ mod owner_admission_tests {
             if !admitted {
                 assert!(
                     matches!(result, Err(ref error) if error.contains("changed") || error.contains(ISSUE_MONITOR_SPAWN_ADMISSION_STALE)),
-                    "tier {tier:?}: {:?}",
+                    "{:?}",
                     result.err()
                 );
                 return;
             }
             assert!(
                 result.is_ok(),
-                "tier {tier:?} on {runs_on:?}: the environment's tool must be admitted: {:?}",
+                "on {runs_on:?}: the environment's tool must be admitted: {:?}",
                 result.err()
             );
             assert_eq!(config.env_vars.get("GWT_AGENT_MEMBER_ID"), Some(&id));
@@ -5687,9 +5605,7 @@ mod owner_admission_tests {
                 .unwrap();
         };
         use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
-        for tier in [None, Some(0)] {
-            admit(tier, Host, true);
-        }
+        admit(Host, true);
         // Issue #4777 AC-RUN3: an environment is shared by every project, so
         // one set to Docker starts on the host where a project has no Docker.
         crate::execution_environments::mutate(|store| {
@@ -5698,18 +5614,14 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        for tier in [None, Some(0)] {
-            admit(tier, Host, true);
-        }
+        admit(Host, true);
         std::fs::write(
             root.join("docker-compose.yml"),
             "services:\n  app:\n    image: alpine\n",
         )
         .unwrap();
-        for tier in [None, Some(0)] {
-            admit(tier, Docker, true);
-            admit(tier, Host, false);
-        }
+        admit(Docker, true);
+        admit(Host, false);
     }
 
     /// Issue #7628 AC-1/AC-2: the wizard guard sees only bound panes on the
@@ -5921,7 +5833,7 @@ mod owner_admission_tests {
             "selected with the tool's defaults"
         );
         let selected =
-            crate::execution_environments::candidate_as_started(&prefs, selected, Some(44), false);
+            crate::execution_environments::candidate_as_started(&prefs, selected, Some(44));
         let agent = gwt_agent::resolve_agent_id(&selected.agent_id).expect("registered tool");
         let (default_model, default_reasoning) = crate::launch_wizard::default_launch_tuning(
             &selected.agent_id,
@@ -6219,12 +6131,8 @@ mod owner_admission_tests {
             })
             .unwrap();
             let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-            let profile = crate::execution_environments::candidate_as_started(
-                &prefs,
-                profile,
-                Some(43),
-                false,
-            );
+            let profile =
+                crate::execution_environments::candidate_as_started(&prefs, profile, Some(43));
             let context = crate::LaunchWizardContext {
                 selected_branch: crate::BranchListEntry {
                     name: "work/issue-43".into(),
@@ -6581,7 +6489,6 @@ mod owner_admission_tests {
     }
 
     fn admit_after_prefs_update(
-        requested_tier: Option<u8>,
         update: PrefsUpdate,
     ) -> Result<PreparedOwnerAgentAdmission, String> {
         let home = tempfile::tempdir().unwrap();
@@ -6624,13 +6531,6 @@ mod owner_admission_tests {
             &path,
             &crate::IssueMonitorPrefs {
                 enabled: true,
-                launch_auto: requested_tier.is_some(),
-                launch_tiers: requested_tier.map_or_else(Vec::new, |_| {
-                    vec![vec![serde_json::from_value(serde_json::json!({
-                        "agent_id":"codex", "fast_mode":true, "codex_speed":"fast"
-                    }))
-                    .unwrap()]]
-                }),
                 launch_profile: Some(
                     serde_json::from_value(serde_json::json!({"agent_id":"codex"})).unwrap(),
                 ),
@@ -6647,11 +6547,6 @@ mod owner_admission_tests {
             .working_dir(&repo)
             .branch("work/issue-7016")
             .linked_issue_number(7016)
-            .codex_speed(if requested_tier.is_some() {
-                gwt_agent::CodexSpeed::Fast
-            } else {
-                gwt_agent::CodexSpeed::Off
-            })
             .build();
         let result = tracing::subscriber::with_default(subscriber, || {
             prepare_owner_agent_admission(
@@ -6671,7 +6566,6 @@ mod owner_admission_tests {
                     runtime_handles: &std::collections::HashMap::new(),
                     known_names: &HashSet::new(),
                     metadata: OwnerLaunchMetadata {
-                        monitor_requested_tier: requested_tier,
                         launch_feedback_context: Some(LaunchFeedbackContext {
                             client_id: "fixture".into(),
                             title: "Issues".into(),
@@ -6698,27 +6592,13 @@ mod owner_admission_tests {
 
     #[test]
     fn issue_7016_owner_admission_revalidates_same_decision_prefs_churn() {
-        let result = admit_after_prefs_update(None, |prefs| prefs.priority_order = vec![7]);
+        let result = admit_after_prefs_update(|prefs| prefs.priority_order = vec![7]);
         assert!(result.is_ok(), "owner admission failed: {:?}", result.err());
-        let matching = admit_after_prefs_update(Some(0), |_| {});
-        assert!(
-            matching.is_ok(),
-            "the current Fast tier must be admitted: {:?}",
-            matching.err()
-        );
-        let stale = admit_after_prefs_update(Some(0), |prefs| {
-            prefs.launch_tiers[0][0].codex_speed = gwt_agent::CodexSpeed::Ultrafast;
-        });
-        assert!(
-            matches!(stale, Err(ref error) if error.contains("requested Monitor tier/config changed")),
-            "a tier speed changed after preparation must reject the stale draft: {:?}",
-            stale.err()
-        );
     }
 
     #[test]
     fn issue_7016_owner_admission_preserves_strict_fences_after_prefs_churn() {
-        let result = admit_after_prefs_update(None, |prefs| {
+        let result = admit_after_prefs_update(|prefs| {
             prefs.update_drain = Some(crate::IssueMonitorUpdateDrain {
                 version: "99.0.0".into(),
                 since: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),

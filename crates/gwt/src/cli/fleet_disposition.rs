@@ -663,7 +663,6 @@ fn main() {
                     crate::issue_monitor::IssueMonitorLaunchConfirmation {
                         window_id: "old-window".into(),
                         claim_id: Some("new-claim".into()),
-                        tier: None,
                         delivery_id: None,
                         confirmed_at: "2026-10-23T00:00:00Z".into(),
                     },

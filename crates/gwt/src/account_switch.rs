@@ -3,18 +3,31 @@
 use std::{collections::HashMap, path::Path};
 
 use gwt_agent::{
+    model_connection::{self, LaunchSecret, ModelService},
     AccountSwitch, AccountSwitchReason, AgentId, ExecutionAccount, LaunchConfig, Session,
 };
 use gwt_core::timestamp::UtcTimestamp;
 
 use crate::{
     account_homes::{self, VerifiedCopilot, COPILOT_TOKEN_ENV},
-    execution_environments::{self, Account, Store},
+    execution_environments::{self, model_servers, Account, Store},
+    github_apps::keys::{OsSecretStore, SecretStore},
 };
 
 const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
 const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
     "Cannot resume Claude Code without the original conversation account.";
+
+/// Whether `detail` refuses a conversation for its account. Asking again for
+/// the same conversation gets the same answer; only a new one can start.
+pub(crate) fn refuses_conversation_account(detail: &str) -> bool {
+    [
+        CLAUDE_RESUME_OWNER_UNCONFIRMED,
+        CLAUDE_RESUME_ACCOUNT_MISSING,
+    ]
+    .iter()
+    .any(|refusal| detail.contains(refusal))
+}
 
 /// The account a saved Claude Code conversation was started with. A Claude
 /// conversation resumes only under that account, so a Session that never
@@ -26,7 +39,8 @@ pub(crate) fn claude_conversation_account<'a>(
     session
         .execution_account
         .as_ref()
-        .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
+        .filter(|account| account.env_key == env_key || account.is_model_server())
+        .filter(|account| !account.account_id.trim().is_empty())
         .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)
 }
 
@@ -47,6 +61,8 @@ pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'s
 pub(crate) struct PoolAccountLaunch {
     pub(crate) account: ExecutionAccount,
     pub(crate) copilot: Option<VerifiedCopilot>,
+    /// The key of a model server, for the environment of the process alone.
+    pub(crate) key: Option<LaunchSecret>,
 }
 
 /// Refusals observed in one pane during a switch. Existing sessions outside
@@ -100,6 +116,10 @@ pub(crate) fn pool_account_for_launch(
     let switching = config.execution_account_switch_reason.is_some();
     if switching && config.execution_account_id.is_none() {
         return Err("An account switch requires an exact target account.".into());
+    }
+    if let Some(launch) = model_server_for_launch(config, predecessor, &OsSecretStore::MODEL_KEYS)?
+    {
+        return Ok(Some(launch));
     }
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
         return Ok(None);
@@ -251,7 +271,60 @@ pub(crate) fn pool_account_for_launch(
         }
         config.env_vars.insert(key.to_owned(), value);
     }
-    Ok(Some(PoolAccountLaunch { account, copilot }))
+    Ok(Some(PoolAccountLaunch {
+        account,
+        copilot,
+        key: None,
+    }))
+}
+
+/// Connect a launch to the model server it names, or to the one its
+/// conversation runs on. Work of a server that is gone does not start
+/// anywhere else: the user may have chosen it to keep the work there.
+fn model_server_for_launch(
+    config: &mut LaunchConfig,
+    predecessor: Option<&Session>,
+    keys: &dyn SecretStore,
+) -> Result<Option<PoolAccountLaunch>, String> {
+    let before = predecessor
+        .and_then(|session| session.execution_account.as_ref())
+        .filter(|account| account.is_model_server())
+        .map(|account| account.account_id.as_str());
+    let Some(id) = config
+        .execution_account_id
+        .as_deref()
+        .or(before)
+        .filter(|id| id.starts_with(model_servers::ID_PREFIX))
+    else {
+        return Ok(None);
+    };
+    let servers = model_servers::list().map_err(|error| error.to_string())?;
+    let server = servers
+        .iter()
+        .find(|server| server.id == id)
+        .ok_or("The local model this work runs on is no longer registered.")?;
+    if config.resume_session_id.is_some() && before != Some(id) {
+        return Err("A conversation cannot go on at another account's local model.".into());
+    }
+    if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
+        return Err("A local model can be used only for work outside Docker.".into());
+    }
+    if let Some(reason) = server.not_ready() {
+        return Err(reason.to_string());
+    }
+    let key = model_servers::key_of(keys, server).map_err(|error| error.to_string())?;
+    let forms: Vec<_> = server.formats.iter().map(model_servers::form).collect();
+    let service = ModelService::Server {
+        url: &server.address,
+        forms: &forms,
+    };
+    let model = server.model.as_deref().unwrap_or_default();
+    let key = model_connection::connect(config, &service, key.as_deref(), model)?;
+    Ok(Some(PoolAccountLaunch {
+        account: ExecutionAccount::model_server(&server.id),
+        copilot: None,
+        key,
+    }))
 }
 
 fn execution_account_for_launch(
@@ -385,6 +458,114 @@ pub(crate) fn record_launch_account(
 mod tests {
     use super::*;
     use crate::execution_environments::AccountOrigin;
+
+    struct OneKey;
+
+    impl SecretStore for OneKey {
+        fn put(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("a launch saves no key")
+        }
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            Ok((name == "model-server-work").then(|| "sk-of-the-server".into()))
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            unreachable!("a launch removes no key")
+        }
+    }
+
+    /// runtime-environment-model FR-037, tools-and-accounts AC-009 and AC-011.
+    #[test]
+    fn work_on_a_local_model_starts_and_goes_on_there_only() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let saved = |servers: serde_json::Value| {
+            let path = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = serde_json::json!({"schema_version": 1, "servers": servers});
+            std::fs::write(path, file.to_string()).unwrap();
+        };
+        let server = |id: &str, models: &[&str]| {
+            serde_json::json!({
+                "id": id, "name": id, "address": "http://127.0.0.1:1234", "key_end": "rver",
+                "model": "qwen3-coder", "models": models, "formats": ["anthropic_messages"],
+            })
+        };
+        let start = |config: &mut LaunchConfig, from: Option<&Session>| {
+            model_server_for_launch(config, from, &OneKey)
+        };
+        let new = |agent, id: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
+            config.execution_account_id = id.map(str::to_owned);
+            config
+        };
+        saved(serde_json::json!([server(
+            "model-server-work",
+            &["qwen3-coder"]
+        )]));
+
+        let mut config = new(AgentId::ClaudeCode, Some("model-server-work"));
+        let launch = start(&mut config, None).unwrap().unwrap();
+        assert!(launch.account.is_model_server());
+        assert_eq!(launch.key.unwrap().value, "sk-of-the-server");
+        assert_eq!(
+            config.env_vars["ANTHROPIC_BASE_URL"],
+            "http://127.0.0.1:1234"
+        );
+        assert!(!serde_json::to_string(&config)
+            .unwrap()
+            .contains("sk-of-the-server"));
+
+        // Work that names none is left to the accounts of the makers.
+        for id in [None, Some("claude")] {
+            let mut config = new(AgentId::ClaudeCode, id);
+            assert!(start(&mut config, None).unwrap().is_none());
+            assert!(!config.env_vars.contains_key("ANTHROPIC_BASE_URL"));
+        }
+        // The server speaks no API of Codex.
+        assert!(start(&mut new(AgentId::Codex, Some("model-server-work")), None).is_err());
+
+        // It goes on there, with its conversation and without.
+        let mut session = Session::new(home.path(), "develop", AgentId::ClaudeCode);
+        session.execution_account = Some(launch.account);
+        for conversation in [Some("conversation"), None] {
+            session.agent_session_id = conversation.map(str::to_owned);
+            assert_eq!(claude_conversation_resumable(&session), Ok(()));
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&session);
+            assert_eq!(config.resume_session_id.as_deref(), conversation);
+            assert!(start(&mut config, Some(&session)).unwrap().is_some());
+        }
+        // A launch built elsewhere, like Resume of a Work, is held to it too.
+        for (mode, predecessor) in [
+            (gwt_agent::SessionMode::Resume, Some(session.id.as_str())),
+            (gwt_agent::SessionMode::Continue, Some(session.id.as_str())),
+            (gwt_agent::SessionMode::Normal, None),
+        ] {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .session_mode(mode)
+                .build();
+            crate::session_launch::stay_on_model_server(&mut config, &session);
+            assert_eq!(config.predecessor_session_id.as_deref(), predecessor);
+            assert!(start(&mut config, Some(&session)).unwrap().is_some());
+        }
+        // Another conversation does not come here.
+        let mut foreign = new(AgentId::ClaudeCode, Some("model-server-work"));
+        foreign.resume_session_id = Some("of-another-account".into());
+        assert!(start(&mut foreign, None).is_err());
+
+        // A model or a server that is gone stops the work instead of moving it.
+        saved(serde_json::json!([server(
+            "model-server-work",
+            &["another"]
+        )]));
+        let mut config = crate::session_launch::launch_config_from_persisted_session(&session);
+        assert!(start(&mut config, Some(&session)).is_err());
+        saved(serde_json::json!([]));
+        assert!(start(&mut config, Some(&session)).is_err());
+        assert!(start(&mut config, None).is_err(), "also without its record");
+    }
 
     #[test]
     fn quota_switch_selects_the_next_account_and_waits_for_the_earliest_reset() {
