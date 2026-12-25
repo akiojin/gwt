@@ -5,6 +5,7 @@ members = [
     "crates/gwt-agent",
     "crates/gwt-ai",
     "crates/gwt-clipboard",
+    "crates/gwt-compare",
     "crates/gwt-config",
     "crates/gwt-core",
     "crates/gwt-docker",
@@ -31,6 +32,7 @@ authors = ["akiojin"]
 gwt-agent = { path = "crates/gwt-agent" }
 gwt-ai = { path = "crates/gwt-ai" }
 gwt-clipboard = { path = "crates/gwt-clipboard" }
+gwt-compare = { path = "crates/gwt-compare" }
 gwt-config = { path = "crates/gwt-config" }
 gwt-core = { path = "crates/gwt-core" }
 gwt-docker = { path = "crates/gwt-docker" }
