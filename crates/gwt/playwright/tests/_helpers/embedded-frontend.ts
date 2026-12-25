@@ -80,6 +80,7 @@ const ROOT_MODULES = new Set([
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
   "phone-connection.js",
+  "github-apps.js",
   "project-autonomy.js",
   "qr-code.js",
   "project-execution-policy-model.js",

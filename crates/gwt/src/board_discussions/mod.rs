@@ -28,13 +28,7 @@ use gwt_core::{
     coordination::{self, BoardEntry},
     timestamp::UtcTimestamp,
 };
-use gwt_github::{
-    client::http::{
-        BoardProbe, BoardReplies, BoardTopicDelta, CreatedDiscussion, HttpIssueClient,
-        HttpTransport, ReqwestTransport,
-    },
-    ApiError,
-};
+use gwt_github::{client::http::HttpIssueClient, ApiError};
 use serde::{Deserialize, Serialize};
 
 use engine::{Engine, Remote, Round};
@@ -316,7 +310,7 @@ fn is_due(root: &Path, state: &SyncState, now: UtcTimestamp) -> bool {
 pub fn sync_now(root: &Path, retry: bool) -> Option<SyncReport> {
     let target = target(root)?;
     // Whoever asked for the round, gwt itself reads and files it
-    // (github-identity-separation FR-007, FR-027).
+    // (github-identity-separation FR-007).
     crate::github_apps::identity::act_as_gwtd();
     let category = match &target {
         Ok(target) => target,
@@ -349,91 +343,9 @@ pub fn sync_now(root: &Path, retry: bool) -> Option<SyncReport> {
                 timeout,
             ),
         )
-        .map(|own| Voices {
-            own,
-            speaker: |session: Option<&str>| {
-                let Some(voice) = crate::github_apps::identity::speaker(root, session)? else {
-                    return Ok(None);
-                };
-                let transport = ReqwestTransport::new().map_err(|error| error.to_string())?;
-                let client = HttpIssueClient::with_transport(
-                    transport,
-                    voice.token,
-                    &category.owner,
-                    &category.repo,
-                )
-                .with_budget(voice.budget, gwt_core::github_quota::global());
-                Ok(Some(client))
-            },
-        })
         .map_err(Failure::from)
     };
     Some(sync_with(root, category, retry, connect))
-}
-
-/// gwt reads and files as itself, and each post goes out under the name of the
-/// agent that wrote it (github-identity-separation FR-007).
-struct Voices<R, F> {
-    own: R,
-    /// The client of a session's agent, `None` when the project has one login
-    /// for all, or why the agent cannot write.
-    speaker: F,
-}
-
-impl<T: HttpTransport, F> Remote for Voices<HttpIssueClient<T>, F>
-where
-    F: Fn(Option<&str>) -> Result<Option<HttpIssueClient<T>>, String>,
-{
-    fn probe(&self, after: Option<&str>) -> Result<BoardProbe, ApiError> {
-        self.own.probe(after)
-    }
-    fn topic_delta(
-        &self,
-        number: u64,
-        after: Option<&str>,
-        before: Option<&str>,
-    ) -> Result<Option<BoardTopicDelta>, ApiError> {
-        self.own.topic_delta(number, after, before)
-    }
-    fn replies(&self, thread: &str, after: Option<&str>) -> Result<BoardReplies, ApiError> {
-        self.own.replies(thread, after)
-    }
-    fn category(&self, category: &str) -> Result<Option<String>, ApiError> {
-        self.own.category(category)
-    }
-    fn create_topic(
-        &self,
-        repository_id: &str,
-        category_id: &str,
-        title: &str,
-        body: &str,
-    ) -> Result<CreatedDiscussion, ApiError> {
-        self.own
-            .create_topic(repository_id, category_id, title, body)
-    }
-    fn can_speak(&self, speaker: Option<&str>) -> bool {
-        match (self.speaker)(speaker) {
-            Ok(_) => true,
-            Err(reason) => {
-                tracing::warn!(%reason, "a Board post waits for its agent's GitHub App");
-                false
-            }
-        }
-    }
-    fn comment(
-        &self,
-        speaker: Option<&str>,
-        topic: &str,
-        reply_to: Option<&str>,
-        body: &str,
-    ) -> Result<String, ApiError> {
-        let voice =
-            (self.speaker)(speaker).map_err(|message| ApiError::PermissionDenied { message })?;
-        voice
-            .as_ref()
-            .unwrap_or(&self.own)
-            .comment(speaker, topic, reply_to, body)
-    }
 }
 
 /// The right to run a round, held by one process at a time.
@@ -575,7 +487,7 @@ pub(crate) fn schedule(root: &Path) -> bool {
     is_enabled(root)
 }
 
-/// Send again what was given up on, from a `gwtd` that can write as each agent.
+/// Send again what was given up on, from a `gwtd`, which alone can write as the App.
 pub fn retry_in_gwtd(root: &Path) {
     crate::board_discussion_sync::spawn_sync(root, true);
 }

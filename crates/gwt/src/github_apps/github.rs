@@ -10,7 +10,7 @@ use crate::issue_monitor_review_check::{app_jwt, ReviewCheckCredentials};
 pub const GITHUB_API: &str = "https://api.github.com";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PAGE: usize = 100;
-/// Bounds one listing. An agent's App is installed on one account.
+/// Bounds one listing. An App is installed on one account.
 const MAX_PAGES: usize = 10;
 
 /// A failed call. The text never holds a token, a key or a code.
@@ -96,6 +96,17 @@ impl Installation {
 pub struct GitHubApps {
     api_base: String,
     client: reqwest::blocking::Client,
+}
+
+/// The file in the person's secret gist that names their Apps.
+const NOTE_FILE: &str = "gwt-github-app.json";
+
+#[derive(Debug, Default)]
+pub struct NotedApps {
+    gist: Option<String>,
+    /// The gist holds nothing but gwt's file.
+    only_ours: bool,
+    pub apps: Vec<super::RegisteredApp>,
 }
 
 impl GitHubApps {
@@ -187,6 +198,98 @@ impl GitHubApps {
         Ok(false)
     }
 
+    /// The Apps the person's other computers made, from the secret gist gwt
+    /// keeps with their own `login`.
+    pub fn noted_apps(&self, login: &str) -> Result<NotedApps> {
+        for page in 1..=MAX_PAGES {
+            let rows = self.get(&format!("/gists?per_page={PAGE}&page={page}"), Some(login))?;
+            let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+            let ours = rows.iter().find_map(|row| {
+                let files = row["files"].as_object()?;
+                files.contains_key(NOTE_FILE).then_some(())?;
+                Some((row["id"].as_str()?, files.len()))
+            });
+            if let Some((id, files)) = ours {
+                let gist = self.get(&format!("/gists/{id}"), Some(login))?;
+                let apps = gist["files"][NOTE_FILE]["content"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .and_then(|note| serde_json::from_value(note["apps"].clone()).ok());
+                return Ok(NotedApps {
+                    gist: Some(id.to_string()),
+                    only_ours: files == 1,
+                    apps: apps.unwrap_or_default(),
+                });
+            }
+            if rows.len() < PAGE {
+                break;
+            }
+        }
+        Ok(NotedApps::default())
+    }
+
+    /// Replace what the gist says. Without an App left, gwt's gist goes away.
+    pub fn note_apps(&self, login: &str, noted: &NotedApps) -> Result<()> {
+        let content = json!({
+            "about": "gwt keeps the number of your GitHub App here, so that gwt on your other \
+                      computers can find it. It holds no key. You can delete this gist.",
+            "apps": noted.apps,
+        });
+        let body = json!({
+            "description": "gwt: your GitHub App",
+            "public": false,
+            "files": { NOTE_FILE: { "content": format!("{content:#}\n") } },
+        });
+        let (method, path) = match &noted.gist {
+            Some(id) if noted.apps.is_empty() && noted.only_ours => {
+                (reqwest::Method::DELETE, format!("/gists/{id}"))
+            }
+            Some(id) => (reqwest::Method::PATCH, format!("/gists/{id}")),
+            None if noted.apps.is_empty() => return Ok(()),
+            None => (reqwest::Method::POST, "/gists".to_string()),
+        };
+        self.send(method, &path, Some(login), Some(&body))?;
+        Ok(())
+    }
+
+    /// The App of `account` that wrote to `repository` with gwt last, read with
+    /// the person's `login`. GitHub has no list of an account's Apps, but names
+    /// the App on what it wrote.
+    pub fn app_that_wrote(
+        &self,
+        login: Option<&str>,
+        account: &str,
+        repository: &str,
+    ) -> Result<Option<super::RegisteredApp>> {
+        for path in ["issues/comments?direction=desc&", "issues?state=all&"] {
+            let path = format!("/repos/{repository}/{path}sort=created&per_page={PAGE}");
+            let rows = match self.get(&path, login) {
+                Ok(rows) => rows,
+                Err(error) if error.is_temporary() => return Err(error),
+                // Nothing this login can read says anything about an App.
+                Err(_) => continue,
+            };
+            let found = rows.as_array().into_iter().flatten().find_map(|row| {
+                row["body"]
+                    .as_str()
+                    .filter(|body| body.contains(crate::session_launch::NAMED_ACTIVITY_PREFIX))?;
+                let app = &row["performed_via_github_app"];
+                let text = |value: &Value| value.as_str().map(str::to_string);
+                let found = super::RegisteredApp {
+                    app_id: app["id"].as_u64()?,
+                    name: text(&app["name"])?,
+                    slug: text(&app["slug"])?,
+                    account: text(&app["owner"]["login"])?,
+                };
+                found.account.eq_ignore_ascii_case(account).then_some(found)
+            });
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     /// Exchange the one-time code of a new App for its ID and key.
     pub fn convert(&self, code: &str) -> Result<NewApp> {
         let answer = self.send(
@@ -206,6 +309,21 @@ impl GitHubApps {
             Err(error) if error.status == Some(404) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// The App that `credentials` sign in as.
+    pub fn app(&self, credentials: &AppCredentials) -> Result<super::RegisteredApp> {
+        let app = self.get("/app", Some(&self.jwt(credentials)?))?;
+        let text = |value: &Value| value.as_str().map(str::to_string);
+        (|| {
+            Some(super::RegisteredApp {
+                app_id: app["id"].as_u64().filter(|id| *id == credentials.app_id)?,
+                name: text(&app["name"])?,
+                slug: text(&app["slug"])?,
+                account: text(&app["owner"]["login"])?,
+            })
+        })()
+        .ok_or_else(|| GitHubError::new(Some(200), "the answer names no App"))
     }
 
     pub fn installations(&self, credentials: &AppCredentials) -> Result<Vec<Installation>> {

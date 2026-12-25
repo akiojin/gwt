@@ -57,6 +57,7 @@ import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { GithubAppDialogs, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -114,6 +115,9 @@ const islands = Object.freeze({
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
+  "github-app-dialogs": GithubAppDialogs,
+  "github-apps": GithubApps,
+  "github-identity": GithubIdentity,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

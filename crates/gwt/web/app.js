@@ -99,6 +99,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
+      import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { createNotificationCenter } from "/notification-center.js";
@@ -501,6 +502,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       const projectAgents = createProjectAgents({ projectKey: routeProjectKey, rosterModel, send,
         createCanvas: () => document.createElement("canvas"), onOpenAgents: () => openAgents("ledger") });
+      const githubApps = createGithubApps({ document, window, send });
+      document.body.append(githubApps.element);
+      const githubAppsReplyModel = createUiStateStore(null);
+      githubAppsReplyModel.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
       const projectCrewReplyModel = createUiStateStore(null);
       projectCrewReplyModel.subscribe(reply => reply, reply => projectAgents.answered(reply));
       const tuningController = createMemberTuningModel(routeProjectKey, { onSave: request => {
@@ -1013,7 +1018,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1382,6 +1387,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           resyncProjectIndexSearch(ids);
         }
         releaseNotesWindow.reconnect(replayedReleaseNotesId);
+        githubApps.reconnected();
         bugReport.reconnect();
         syncRunningBranchCleanups();
         requestVisiblePmReports(true);
@@ -1492,6 +1498,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
         projectAgents.connectionLost();
+        githubApps.connectionLost();
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcher = null;
@@ -4935,6 +4942,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           requestAgentRoster();
           return projectAgents.mount(host);
         },
+        mountGithubApps: host => githubApps.mountApps(host),
+        mountGithubIdentity: host => githubApps.mountIdentity(host),
         getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
@@ -5637,6 +5646,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             tuningController.applyRosterTuningSnapshot(event.roster, event.request_id, { accepted });
             break;
           }
+          case "github_apps":
+            githubAppsReplyModel.update(() => event);
+            break;
           case "agent_switch":
             applyAgentSwitchSnapshot(event.snapshot);
             break;

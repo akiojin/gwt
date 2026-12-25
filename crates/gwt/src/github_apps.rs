@@ -1,15 +1,21 @@
-//! One GitHub App for each agent (the spec github-identity-separation).
+//! gwt's own GitHub App (the spec github-identity-separation).
 //!
-//! Adding an agent opens GitHub's registration page with the name and the
+//! The person makes one App and every agent, the PM and gwt itself write with
+//! it, so a pull request of an agent is not the person's own and they can
+//! approve it. Which session wrote is in the body
+//! ([`crate::session_launch::stamp_github_body`]).
+//!
+//! Setting up opens GitHub's registration page with the name and the
 //! permissions filled in; the person presses "Create GitHub App" and
-//! "Install" there and gwt takes the App ID and the key. Deleting the agent
-//! uninstalls the App, deletes the key and opens GitHub's page for deleting
+//! "Install" there and gwt takes the App ID and the key. Another computer
+//! adds a key of the same App. An App is removed only when the person chooses
+//! it: gwt uninstalls it, deletes the key and opens GitHub's page for deleting
 //! the registration, which only the person can finish.
 //!
-//! This module keeps the record of the Apps on this computer. The record
-//! never holds a secret: the key is in the OS credential store ([`keys`]) and
-//! only `gwtd` reads it ([`worker`]). Nothing here changes which account a
-//! project writes with.
+//! This module keeps the record of the App on this computer, one for each
+//! GitHub account that owns repositories. The record never holds a secret:
+//! the key is in the OS credential store ([`keys`]) and only `gwtd` reads it
+//! ([`worker`]). Having an App changes nothing about how a project writes.
 
 pub mod engine;
 pub mod github;
@@ -36,49 +42,23 @@ pub const REGISTRATION_LIFETIME_SECS: u64 = 60 * 60;
 /// GitHub's limit for an App name.
 pub const APP_NAME_MAX: usize = 34;
 
-/// Who writes with the App.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AppHolder {
-    /// One agent of this computer.
-    Member { member_id: String },
-    /// The overall PM and the projects' PMs share one App.
-    Pm,
-    /// gwt's own background work.
-    Gwtd,
-}
-
-impl AppHolder {
-    /// A name for messages when no App records the agent's own.
-    fn default_label(&self) -> &'static str {
-        match self {
-            Self::Member { .. } => "this agent",
-            Self::Pm => "the PM",
-            Self::Gwtd => "gwt",
-        }
-    }
-
-    /// The repository permissions the App needs (FR-006). Administration is
-    /// never asked for here (FR-033).
-    pub fn permissions(&self) -> BTreeMap<&'static str, &'static str> {
-        let write: &[&str] = match self {
-            Self::Member { .. } | Self::Pm => &[
-                "actions",
-                "contents",
-                "discussions",
-                "issues",
-                "pull_requests",
-                "workflows",
-            ],
-            Self::Gwtd => &["contents", "discussions", "issues", "pull_requests"],
-        };
-        write
-            .iter()
-            .map(|name| (*name, "write"))
-            // `checks` and `statuses`: whether CI passed on a pull request.
-            .chain(["checks", "metadata", "statuses"].map(|name| (name, "read")))
-            .collect()
-    }
+/// The repository permissions the App needs (FR-006). Administration is never
+/// asked for (FR-016), and neither is writing checks: that would let gwt pass
+/// the review of its own pull request (FR-003).
+pub fn app_permissions() -> BTreeMap<&'static str, &'static str> {
+    [
+        "actions",
+        "contents",
+        "discussions",
+        "issues",
+        "pull_requests",
+        "workflows",
+    ]
+    .map(|name| (name, "write"))
+    .into_iter()
+    // `checks` and `statuses`: whether CI passed on a pull request.
+    .chain(["checks", "metadata", "statuses"].map(|name| (name, "read")))
+    .collect()
 }
 
 /// The registration page is open and GitHub has not come back yet.
@@ -156,9 +136,6 @@ pub struct AppRemoval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppRecord {
     pub record_id: String,
-    pub holder: AppHolder,
-    /// The holder's name when the App was made. It stays after the agent is gone.
-    pub label: String,
     /// The account that owns the repository the App is for.
     pub account: String,
     #[serde(default)]
@@ -172,11 +149,22 @@ pub struct AppRecord {
     pub app: Option<RegisteredApp>,
     #[serde(default)]
     pub key: KeyState,
+    /// Tells this computer's key apart from the others on GitHub. It is not a
+    /// secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fingerprint: Option<String>,
+    /// The person's gist names the App, so their other computers find it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noted: bool,
     /// The account that commits and posts carry. It is not a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_user_id: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repositories: BTreeMap<String, RepositoryCheck>,
+    /// The projects the person set the App up from, by project key, with their
+    /// repository. They start to write with it once it is ready (FR-028).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starts: BTreeMap<String, String>,
     /// GitHub gave no token, so writing with this App stopped (FR-013).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_stop: Option<WriteStop>,
@@ -191,14 +179,25 @@ pub struct WriteStop {
     pub retry_at: u64,
 }
 
-/// A project that writes with one identity for each agent (FR-028).
+/// Who a project writes to GitHub as (FR-028).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Identity {
+    /// The person's own login.
+    #[default]
+    Login,
+    /// gwt's App of the account that owns the repository.
+    App,
+}
+
+/// A project that writes with the App (FR-028).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeparatedProject {
-    /// `owner/name`, where every App was ready when the person switched.
+pub struct AppProject {
+    /// `owner/name`, where the App was ready when the person switched.
     pub repository: String,
 }
 
-/// Where the setup of one App stands (FR-038).
+/// Where the setup of an App stands (FR-038).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupStatus {
@@ -226,8 +225,7 @@ impl AppRecord {
                 Some(_) => SetupStatus::Waiting,
             };
         };
-        let owner = repository.split('/').next().unwrap_or_default();
-        if !app.account.eq_ignore_ascii_case(owner) {
+        if !app.account.eq_ignore_ascii_case(owner_of(repository)) {
             return SetupStatus::WrongAccount;
         }
         if self.key != KeyState::Stored {
@@ -245,7 +243,8 @@ impl AppRecord {
         }
     }
 
-    fn settings_url(&self, page: &str) -> String {
+    /// The App's own page on GitHub, or the list of the account's Apps.
+    pub fn settings_url(&self, page: &str) -> String {
         let (account, organization) = (self.account_of_app(), self.organization);
         let base = if organization {
             format!("https://github.com/organizations/{account}/settings/apps")
@@ -284,11 +283,15 @@ impl AppRecord {
     }
 }
 
+fn owner_of(repository: &str) -> &str {
+    repository.split('/').next().unwrap_or_default()
+}
+
 pub(crate) fn install_url(slug: &str) -> String {
     format!("https://github.com/apps/{slug}/installations/new")
 }
 
-/// The record of this computer's Apps.
+/// The Apps this computer knows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppLedger {
     pub schema_version: u32,
@@ -301,7 +304,7 @@ pub struct AppLedger {
     /// The projects the person switched, by project key. Every other project
     /// writes with the person's login.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub projects: BTreeMap<String, SeparatedProject>,
+    pub projects: BTreeMap<String, AppProject>,
 }
 
 impl Default for AppLedger {
@@ -316,11 +319,25 @@ impl Default for AppLedger {
 }
 
 impl AppLedger {
-    /// The App `holder` uses. An App being removed is no longer used.
-    pub fn active(&self, holder: &AppHolder) -> Option<&AppRecord> {
+    /// The App of the account that owns `repository`. An App being removed is
+    /// no longer used.
+    pub fn active(&self, repository: &str) -> Option<&AppRecord> {
+        let owner = owner_of(repository);
         self.apps
             .iter()
-            .find(|record| record.removal.is_none() && record.holder == *holder)
+            .find(|record| record.removal.is_none() && record.account.eq_ignore_ascii_case(owner))
+    }
+
+    /// The repositories of the projects that write with the App of `account`.
+    pub fn used_by(&self, account: &str) -> Vec<String> {
+        let used: BTreeSet<_> = self
+            .projects
+            .values()
+            .map(|project| &project.repository)
+            .filter(|repository| owner_of(repository).eq_ignore_ascii_case(account))
+            .cloned()
+            .collect();
+        used.into_iter().collect()
     }
 
     fn record_mut(&mut self, record_id: &str) -> Option<&mut AppRecord> {
@@ -366,13 +383,21 @@ fn save(path: &Path, ledger: &AppLedger) -> io::Result<()> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GithubAppsAction {
     Read,
-    /// Start or continue the setup. The answer names the page to open.
-    SetUp {
-        holder: AppHolder,
-    },
-    /// Ask GitHub again whether the App is ready.
+    /// Start or continue the setup for this project's repository. The answer
+    /// names the page to open.
+    SetUp,
+    /// Look whether another computer made the App already.
+    Find,
+    /// Use the App that another computer made: open the page that takes a key.
+    AddKey,
+    /// Ask GitHub again whether an App is ready.
     Check {
-        holder: AppHolder,
+        #[serde(default)]
+        record_id: Option<String>,
+    },
+    /// Clear an App away. The person confirmed the warning.
+    Remove {
+        record_id: String,
     },
     RetryRemoval {
         record_id: String,
@@ -387,58 +412,23 @@ pub enum GithubAppsAction {
     },
     /// Choose who this project writes to GitHub as (FR-028).
     SetIdentity {
-        /// One identity for each agent, or the person's login for all.
-        separate: bool,
+        identity: Identity,
     },
 }
 
-/// Everyone on this computer who writes to GitHub, with the name shown.
-pub fn known_holders() -> Result<Vec<(AppHolder, String)>, String> {
-    let snapshot =
-        crate::agent_registry::SessionMemberSnapshot::load().map_err(|error| error.to_string())?;
-    let pm = snapshot
-        .dedicated_pm()
-        .map(|member| member.agent_member_id.clone());
-    Ok([
-        (AppHolder::Pm, "pm".to_string()),
-        (AppHolder::Gwtd, "gwtd".to_string()),
-    ]
-    .into_iter()
-    .chain(
-        snapshot
-            .registered_members()
-            .into_iter()
-            .filter(|(member_id, _)| pm.as_ref() != Some(member_id))
-            .map(|(member_id, name)| (AppHolder::Member { member_id }, name)),
-    )
-    .collect())
-}
-
-/// Clear away the Apps of agents that were deleted. Called after a deletion
-/// and when gwt starts; it does nothing on a computer without Apps.
-pub fn follow_deleted_agents() {
-    if !ledger_path().exists() {
-        return;
-    }
-    match crate::agent_registry::SessionMemberSnapshot::load() {
-        Ok(snapshot) => worker::follow_members(
-            snapshot
-                .registered_members()
-                .into_iter()
-                .map(|(member_id, _)| member_id)
-                .collect(),
-        ),
-        Err(error) => {
-            tracing::warn!(%error, "the agents are not known; no GitHub App is removed");
-        }
-    }
-}
-
-/// One holder as the settings screen reads it.
+/// An App as the settings screen reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppHolderView {
-    pub holder: AppHolder,
-    pub label: String,
+pub struct AppView {
+    /// `None` when the account has no App on this computer yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+    /// The account that owns the repositories the App is for.
+    pub account: String,
+    /// The App's name on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The repository `status` is about.
+    pub repository: String,
     pub status: SetupStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_login: Option<String>,
@@ -450,13 +440,21 @@ pub struct AppHolderView {
     /// The GitHub page that repairs the status, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_url: Option<String>,
+    /// The repositories of the projects that write with it on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
+    /// This computer's key, as GitHub lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fingerprint: Option<String>,
+    /// The App's page on GitHub, where its keys are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_url: Option<String>,
 }
 
-/// An App whose agent is gone and that is not cleared away yet (FR-045).
+/// An App that is being removed and is not cleared away yet (FR-045).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftoverAppView {
     pub record_id: String,
-    pub label: String,
     /// The App's name on GitHub, or the name gwt proposed when GitHub never
     /// came back.
     pub name: String,
@@ -477,50 +475,43 @@ pub struct GithubAppsView {
     /// Why this computer cannot use Apps. `None` when it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    /// The project's repository. Empty without a project or a repository.
     pub repository: String,
-    /// The project writes with one identity for each agent. Otherwise it
-    /// writes with the person's login.
-    pub separate: bool,
-    pub holders: Vec<AppHolderView>,
+    /// Who the project writes to GitHub as.
+    pub identity: Identity,
+    /// The App for `repository`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppView>,
+    /// The Apps of other accounts on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<AppView>,
     pub leftovers: Vec<LeftoverAppView>,
 }
 
 impl GithubAppsView {
-    /// What the screen shows for `holders` in `repository`.
+    /// What the screen shows for `repository`.
     pub fn build(
         ledger: &AppLedger,
         repository: &str,
         project_key: Option<&str>,
-        holders: &[(AppHolder, String)],
         unavailable: Option<String>,
         now: u64,
     ) -> Self {
+        let here = ledger.active(repository);
         Self {
             unavailable,
             repository: repository.to_string(),
-            separate: project_key.is_some_and(|key| ledger.projects.contains_key(key)),
-            holders: holders
+            identity: match project_key {
+                Some(key) if ledger.projects.contains_key(key) => Identity::App,
+                _ => Identity::Login,
+            },
+            app: (!repository.is_empty()).then(|| app_view(ledger, here, repository, now)),
+            others: ledger
+                .apps
                 .iter()
-                .map(|(holder, label)| {
-                    let record = ledger.active(holder);
-                    let status = record.map_or(SetupStatus::NotCreated, |record| {
-                        record.status(repository, now)
-                    });
-                    AppHolderView {
-                        holder: holder.clone(),
-                        label: label.clone(),
-                        status,
-                        bot_login: record.and_then(AppRecord::bot_login),
-                        missing_permissions: record
-                            .and_then(|record| record.repositories.get(repository))
-                            .map(|check| check.missing_permissions.clone())
-                            .unwrap_or_default(),
-                        write_stop: record
-                            .and_then(|record| record.write_stop.as_ref())
-                            .map(|stop| stop.reason.clone()),
-                        repair_url: record.and_then(|record| record.repair_url(status)),
-                    }
-                })
+                .filter(|record| record.removal.is_none())
+                .filter(|record| here.is_none_or(|here| here.record_id != record.record_id))
+                .map(|record| app_view(ledger, Some(record), &record.repository, now))
                 .collect(),
             leftovers: ledger
                 .apps
@@ -529,7 +520,6 @@ impl GithubAppsView {
                     let removal = record.removal.as_ref()?;
                     (removal.stage != RemovalStage::Kept).then(|| LeftoverAppView {
                         record_id: record.record_id.clone(),
-                        label: record.label.clone(),
                         name: record
                             .app
                             .as_ref()
@@ -545,6 +535,36 @@ impl GithubAppsView {
                 })
                 .collect(),
         }
+    }
+}
+
+fn app_view(ledger: &AppLedger, record: Option<&AppRecord>, repository: &str, now: u64) -> AppView {
+    let status = record.map_or(SetupStatus::NotCreated, |record| {
+        record.status(repository, now)
+    });
+    let account = record.map_or(owner_of(repository), |record| &record.account);
+    AppView {
+        record_id: record.map(|record| record.record_id.clone()),
+        account: account.to_string(),
+        name: record.and_then(|record| Some(record.app.as_ref()?.name.clone())),
+        repository: repository.to_string(),
+        status,
+        bot_login: record.and_then(AppRecord::bot_login),
+        missing_permissions: record
+            .and_then(|record| record.repositories.get(repository))
+            .map(|check| check.missing_permissions.clone())
+            .unwrap_or_default(),
+        write_stop: record
+            .and_then(|record| record.write_stop.as_ref())
+            .map(|stop| stop.reason.clone()),
+        repair_url: record.and_then(|record| record.repair_url(status)),
+        used_by: ledger.used_by(account),
+        key_fingerprint: record
+            .filter(|record| record.key == KeyState::Stored)
+            .and_then(|record| record.key_fingerprint.clone()),
+        settings_url: record
+            .filter(|record| record.app.is_some())
+            .map(|record| record.settings_url("")),
     }
 }
 

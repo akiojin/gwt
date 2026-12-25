@@ -2,7 +2,7 @@
 //! next one starts, so a restart continues where the last run stopped.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -10,12 +10,15 @@ use gwt_core::operation_deadline::NamedFileLock;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::issue_monitor_review_check::key_fingerprint;
+
 use super::{
+    app_permissions,
     github::{AppCredentials, GitHubApps, GitHubError, Installation},
     install_url,
     keys::SecretStore,
-    load, save, AppHolder, AppLedger, AppRecord, AppRemoval, KeyState, PendingRegistration,
-    RegisteredApp, RemovalStage, RepositoryCheck, SetupStatus, APP_NAME_MAX,
+    load, save, AppLedger, AppRecord, AppRemoval, KeyState, PendingRegistration, RegisteredApp,
+    RemovalStage, RepositoryCheck, SetupStatus, APP_NAME_MAX,
 };
 
 const HOMEPAGE: &str = "https://github.com/akiojin/gwt";
@@ -42,13 +45,15 @@ pub enum NextStep {
     Register(RegistrationForm),
     /// The App exists; open this GitHub page.
     Open { url: String },
+    /// The App exists, but this computer has no key of it.
+    AddKey,
     /// Nothing is left to do.
     Ready,
 }
 
 /// FR-015: gwt cannot sign as an App.
 pub(super) const SIGNATURES_REQUIRED: &str =
-    "This repository accepts only signed commits, which an agent's GitHub App cannot make.";
+    "This repository accepts only signed commits, which a GitHub App cannot make.";
 /// How long a token is used. GitHub ends it after an hour.
 const TOKEN_USED_SECS: u64 = 50 * 60;
 /// Waiting time after GitHub gave no token.
@@ -57,31 +62,26 @@ const TOKEN_RETRY_SECS: u64 = 60;
 /// What a token is for. Each use gets only the permissions it needs (FR-008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenUse {
-    /// Issues, pull requests, comments and CI, through gwt's own commands.
+    /// Issues, pull requests, comments and CI, for an agent that asked gwt.
     Operate,
+    /// gwt's own work: the same and Discussions (FR-007).
+    Service,
     /// `git push`.
     Push,
     /// The agent's own `gh`, which can only read.
     Read,
-    /// One agent's Board post. Only gwtd asks for it (FR-007).
-    Discuss,
 }
 
 impl TokenUse {
-    const ALL: [Self; 4] = [Self::Operate, Self::Push, Self::Read, Self::Discuss];
+    const ALL: [Self; 4] = [Self::Operate, Self::Service, Self::Push, Self::Read];
 
-    pub fn permissions(
-        self,
-        holder: &AppHolder,
-    ) -> std::collections::BTreeMap<&'static str, &'static str> {
-        holder
-            .permissions()
+    pub fn permissions(self) -> BTreeMap<&'static str, &'static str> {
+        app_permissions()
             .into_iter()
             .filter(|(name, _)| match self {
-                // Only gwtd writes Discussions (FR-007).
-                Self::Operate => *name != "discussions" || *holder == AppHolder::Gwtd,
+                Self::Operate => *name != "discussions",
+                Self::Service => true,
                 Self::Push => ["contents", "metadata", "workflows"].contains(name),
-                Self::Discuss => ["discussions", "metadata"].contains(name),
                 // GitHub has no read level for changing CI definitions.
                 Self::Read => *name != "workflows",
             })
@@ -92,9 +92,9 @@ impl TokenUse {
     fn name(self) -> &'static str {
         match self {
             Self::Operate => "operate",
+            Self::Service => "service",
             Self::Push => "push",
             Self::Read => "read",
-            Self::Discuss => "discuss",
         }
     }
 }
@@ -116,9 +116,9 @@ fn token_name(record: &AppRecord, repository: &str, use_: TokenUse) -> String {
     )
 }
 
-fn no_token(label: &str, reason: &str) -> String {
+fn no_token(reason: &str) -> String {
     format!(
-        "Nothing was written to GitHub as {label}: {}. gwt does not use your own login instead.",
+        "Nothing was written to GitHub with gwt's App: {}. gwt does not use your own login instead.",
         reason.trim_end_matches('.')
     )
 }
@@ -127,6 +127,11 @@ pub struct Engine<'a> {
     pub ledger_path: PathBuf,
     pub keys: &'a dyn SecretStore,
     pub github: GitHubApps,
+    /// What only this computer can tell about a repository, before a project
+    /// is switched (FR-029).
+    pub usable: fn(&str) -> Result<(), String>,
+    /// The person's own login, to look for an App made on another computer.
+    pub login: fn() -> Option<String>,
     /// Unix time in seconds.
     pub now: u64,
 }
@@ -150,17 +155,20 @@ impl Engine<'_> {
         save(&self.ledger_path, ledger).map_err(|error| error.to_string())
     }
 
-    /// Start or continue the setup of `holder`'s App for `repository`.
-    pub fn begin(
-        &self,
-        holder: &AppHolder,
-        label: &str,
-        repository: &str,
-    ) -> Result<NextStep, String> {
+    /// Start or continue the setup of the App for `repository`. `project`
+    /// writes with the App as soon as it is ready.
+    pub fn begin(&self, repository: &str, project: Option<&str>) -> Result<NextStep, String> {
         let account = repository_account(repository)?;
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
-        if let Some(record) = ledger.active(holder) {
+        let wanted = ledger
+            .active(repository)
+            .map(|record| record.record_id.clone());
+        if let (Some(record_id), Some(project)) = (wanted, project) {
+            start_with(&mut ledger, &record_id, project, repository);
+            self.save(&ledger)?;
+        }
+        if let Some(record) = ledger.active(repository) {
             match record.status(repository, self.now) {
                 SetupStatus::Ready | SetupStatus::WriteStopped => return Ok(NextStep::Ready),
                 status @ (SetupStatus::NotInstalled | SetupStatus::PermissionsMissing) => {
@@ -168,9 +176,11 @@ impl Engine<'_> {
                         return Ok(NextStep::Open { url });
                     }
                 }
-                // This App cannot be repaired. It is cleared away like the
-                // App of a deleted agent, and a new one takes its place.
-                SetupStatus::KeyMissing | SetupStatus::WrongAccount => {
+                // The App is on GitHub, and another computer may use it.
+                SetupStatus::KeyMissing => return Ok(NextStep::AddKey),
+                // This App can never write here. It is cleared away, and a
+                // new one takes its place.
+                SetupStatus::WrongAccount => {
                     let record_id = record.record_id.clone();
                     request_removal(&mut ledger, &record_id, self.now);
                 }
@@ -179,47 +189,45 @@ impl Engine<'_> {
         }
         // Without a place for the key, the App would be useless on GitHub.
         self.keys.probe()?;
+        if let Some(record_id) = self.adopt(&mut ledger, repository)? {
+            if let Some(project) = project {
+                start_with(&mut ledger, &record_id, project, repository);
+            }
+            self.save(&ledger)?;
+            return Ok(NextStep::AddKey);
+        }
         let organization = self
             .github
             .is_organization(account)
             .map_err(|error| error.to_string())?;
-        let name = self.free_name(label, account);
+        let name = self.free_name(account);
         let state = random_value()?;
         let pending = PendingRegistration {
             state_sha256: sha256(&state),
             started_at: self.now,
         };
-        let record_id = match ledger.active(holder).map(|record| record.record_id.clone()) {
+        let record_id = match ledger
+            .active(repository)
+            .map(|record| record.record_id.clone())
+        {
             Some(record_id) => record_id,
             None => {
                 let record_id = uuid::Uuid::new_v4().to_string();
-                ledger.apps.push(AppRecord {
-                    record_id: record_id.clone(),
-                    holder: holder.clone(),
-                    label: String::new(),
-                    account: String::new(),
-                    organization,
-                    repository: String::new(),
-                    proposed_name: String::new(),
-                    pending: None,
-                    app: None,
-                    key: KeyState::None,
-                    bot_user_id: None,
-                    repositories: Default::default(),
-                    write_stop: None,
-                    removal: None,
-                });
+                ledger
+                    .apps
+                    .push(new_record(&record_id, account, organization, repository));
                 record_id
             }
         };
         let record = ledger.record_mut(&record_id).expect("active record");
-        record.label = label.to_string();
-        record.account = account.to_string();
         record.organization = organization;
         record.repository = repository.to_string();
         record.proposed_name = name.clone();
-        // An earlier page of the same agent can no longer return.
+        // An earlier page for the same account can no longer return.
         record.pending = Some(pending);
+        if let Some(project) = project {
+            start_with(&mut ledger, &record_id, project, repository);
+        }
         self.save(&ledger)?;
         Ok(NextStep::Register(RegistrationForm {
             record_id,
@@ -229,22 +237,139 @@ impl Engine<'_> {
                 "https://github.com/settings/apps/new".to_string()
             },
             state,
-            manifest: manifest(holder, label, &name),
+            manifest: manifest(&name),
         }))
     }
 
-    /// The first proposed name nobody uses, or the unique one when GitHub did
-    /// not say. The person can still change the name on GitHub.
-    fn free_name(&self, label: &str, account: &str) -> String {
-        let [first, second, last] = proposed_names(label, account);
-        for name in [&first, &second] {
-            match self.github.name_is_taken(name) {
-                Ok(true) => continue,
-                Ok(false) => return name.clone(),
-                Err(_) => break,
+    /// Look for the App another computer made, so that this one asks for a key
+    /// instead of a second App (FR-048).
+    pub fn find(&self, repository: &str) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        let mut ledger = self.load()?;
+        match self.adopt(&mut ledger, repository)? {
+            Some(_) => self.save(&ledger),
+            None => Ok(()),
+        }
+    }
+
+    fn adopt(&self, ledger: &mut AppLedger, repository: &str) -> Result<Option<String>, String> {
+        let account = repository_account(repository)?;
+        if ledger.active(repository).is_some_and(|record| {
+            match record.status(repository, self.now) {
+                SetupStatus::NotCreated | SetupStatus::NotReturned => false,
+                // The registration is open here, or the App is known.
+                _ => true,
+            }
+        }) {
+            return Ok(None);
+        }
+        let Some(app) = self
+            .app_elsewhere(account, repository)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        // One the person removed here does not come back by itself.
+        let removed = |record: &AppRecord| {
+            record.removal.is_some()
+                && record
+                    .app
+                    .as_ref()
+                    .is_some_and(|known| known.app_id == app.app_id)
+        };
+        if ledger.apps.iter().any(removed) {
+            return Ok(None);
+        }
+        let organization = self
+            .github
+            .is_organization(account)
+            .map_err(|error| error.to_string())?;
+        let known = ledger
+            .active(repository)
+            .map(|record| record.record_id.clone());
+        let record_id = known.unwrap_or_else(|| {
+            let record_id = uuid::Uuid::new_v4().to_string();
+            ledger
+                .apps
+                .push(new_record(&record_id, account, organization, repository));
+            record_id
+        });
+        let record = ledger.record_mut(&record_id).expect("active record");
+        record.organization = organization;
+        record.pending = None;
+        record.proposed_name = app.name.clone();
+        record.app = Some(app);
+        record.key = KeyState::Missing;
+        Ok(Some(record_id))
+    }
+
+    /// The App another computer made: the person's gist names it, or it wrote to
+    /// this repository.
+    fn app_elsewhere(
+        &self,
+        account: &str,
+        repository: &str,
+    ) -> Result<Option<RegisteredApp>, GitHubError> {
+        let login = (self.login)();
+        let noted = match login.as_deref().map(|login| self.github.noted_apps(login)) {
+            Some(Err(error)) if error.is_temporary() && error.status != Some(403) => {
+                return Err(error)
+            }
+            // A login that may not read gists leaves the other way.
+            Some(Ok(noted)) => noted.apps,
+            _ => Vec::new(),
+        };
+        let named = noted
+            .into_iter()
+            .find(|app| app.account.eq_ignore_ascii_case(account));
+        // The person can delete an App on GitHub without gwt. Its name is free
+        // then, and the note says nothing any more.
+        if let Some(app) = named {
+            if self.github.name_is_taken(&app.slug).unwrap_or(true) {
+                return Ok(Some(app));
             }
         }
-        last
+        self.github
+            .app_that_wrote(login.as_deref(), account, repository)
+    }
+
+    /// Name the App in the person's gist, or take it out. Only finding it from
+    /// another computer depends on this, so a failure stops nothing.
+    fn note(&self, app: &RegisteredApp, keep: bool) -> bool {
+        let written = (|| {
+            let login = (self.login)()?;
+            let mut noted = self.github.noted_apps(&login).ok()?;
+            let before = noted.apps.clone();
+            noted.apps.retain(|known| {
+                if keep {
+                    !known.account.eq_ignore_ascii_case(&app.account)
+                } else {
+                    known.app_id != app.app_id
+                }
+            });
+            if keep {
+                noted.apps.push(app.clone());
+            }
+            if noted.apps == before {
+                return Some(());
+            }
+            self.github.note_apps(&login, &noted).ok()
+        })()
+        .is_some();
+        if !written {
+            tracing::warn!("the person's gist does not name the GitHub App as it is now");
+        }
+        written
+    }
+
+    /// The proposed name, or a unique one when it is taken or GitHub did not
+    /// say. The person can still change the name on GitHub.
+    fn free_name(&self, account: &str) -> String {
+        let [first, unique] = proposed_names(account);
+        match self.github.name_is_taken(&first) {
+            Ok(false) => first,
+            Ok(true) | Err(_) => unique,
+        }
     }
 
     /// GitHub came back with the code of a new App. Returns the page where
@@ -300,7 +425,12 @@ impl Engine<'_> {
         record.key = KeyState::Missing;
         self.save(&ledger)?;
         self.keys.put(&key_name, &app.pem)?;
-        ledger.record_mut(&record_id).expect("saved record").key = KeyState::Stored;
+        let record = ledger.record_mut(&record_id).expect("saved record");
+        record.key = KeyState::Stored;
+        record.key_fingerprint = key_fingerprint(&app.pem).ok();
+        if let Some(app) = record.app.clone().filter(|_| account_matches) {
+            record.noted = self.note(&app, true);
+        }
         self.save(&ledger)?;
         if !account_matches {
             return Err(
@@ -312,6 +442,103 @@ impl Engine<'_> {
         Ok(NextStep::Open {
             url: install_url(&slug),
         })
+    }
+
+    /// Use an App that another computer made, with a key the person created on
+    /// GitHub for this one (FR-048). Nothing is recorded unless GitHub accepts
+    /// the key as that App.
+    pub fn add_key(
+        &self,
+        repository: &str,
+        project: Option<&str>,
+        app_id: u64,
+        key: &str,
+    ) -> Result<NextStep, String> {
+        let account = repository_account(repository)?;
+        let record_id = {
+            let _lock = self.exclusive()?;
+            let mut ledger = self.load()?;
+            let known = ledger.active(repository).cloned();
+            if known
+                .as_ref()
+                .and_then(|record| record.app.as_ref())
+                .is_some_and(|app| app.app_id != app_id)
+            {
+                return Err(format!(
+                    "gwt already uses another App for {account} on this computer. Remove that one first."
+                ));
+            }
+            self.keys.probe()?;
+            let app = self
+                .github
+                .app(&AppCredentials {
+                    app_id,
+                    private_key_pem: key.to_string(),
+                })
+                .map_err(|error| match error.status {
+                    Some(401 | 404) => {
+                        "GitHub does not accept this key for this App ID.".to_string()
+                    }
+                    _ => error.to_string(),
+                })?;
+            if !app.account.eq_ignore_ascii_case(account) {
+                return Err(format!("This App does not belong to {account}."));
+            }
+            let organization = self
+                .github
+                .is_organization(account)
+                .map_err(|error| error.to_string())?;
+            let mut record = known.unwrap_or_else(|| {
+                new_record(
+                    &uuid::Uuid::new_v4().to_string(),
+                    account,
+                    organization,
+                    repository,
+                )
+            });
+            record.pending = None;
+            record.proposed_name = app.name.clone();
+            record.app = Some(app);
+            record.key = KeyState::Stored;
+            record.key_fingerprint = key_fingerprint(key).ok();
+            self.keys.put(record.key_name(), key)?;
+            let record_id = record.record_id.clone();
+            match ledger.record_mut(&record_id) {
+                Some(known) => *known = record,
+                None => ledger.apps.push(record),
+            }
+            self.save(&ledger)?;
+            record_id
+        };
+        self.check(&record_id, Some(repository))?;
+        let next = self.begin(repository, project)?;
+        self.start_projects(&record_id)?;
+        Ok(next)
+    }
+
+    /// Switch the projects the App was set up from, now that it is ready. What
+    /// keeps one from switching is said once.
+    pub fn start_projects(&self, record_id: &str) -> Result<(), String> {
+        let mut ledger = self.load()?;
+        let Some(record) = ledger.record_mut(record_id).cloned() else {
+            return Ok(());
+        };
+        let mut kept = Ok(());
+        for (project, repository) in &record.starts {
+            if record.status(repository, self.now) != SetupStatus::Ready {
+                continue;
+            }
+            {
+                let _lock = self.exclusive()?;
+                let mut ledger = self.load()?;
+                if let Some(record) = ledger.record_mut(record_id) {
+                    record.starts.remove(project);
+                }
+                self.save(&ledger)?;
+            }
+            kept = kept.and(self.switch(project, repository));
+        }
+        kept
     }
 
     /// Ask GitHub whether the App can write to `repository`.
@@ -338,15 +565,32 @@ impl Engine<'_> {
             return self.save(&ledger);
         };
         record.key = KeyState::Stored;
-        let slug = record.app.as_ref().expect("checked App").slug.clone();
-        let installation = self
+        let installation = match self
             .github
             .repository_installation(&credentials, &repository)
+        {
+            // The person deleted this computer's key on GitHub. Another key
+            // of the same App repairs it.
+            Err(error) if error.status == Some(401) => {
+                record.key = KeyState::Missing;
+                return self.save(&ledger);
+            }
+            answer => answer.map_err(|error| error.to_string())?,
+        };
+        // The person can rename the App on GitHub.
+        let app = self
+            .github
+            .app(&credentials)
             .map_err(|error| error.to_string())?;
+        let slug = app.slug.clone();
+        if record.app.as_ref() != Some(&app) || !record.noted {
+            record.noted = self.note(&app, true);
+            record.app = Some(app);
+        }
         let check = match &installation {
             Some(installation) if !installation.suspended => RepositoryCheck {
                 installed: true,
-                missing_permissions: missing_permissions(&record.holder, installation),
+                missing_permissions: missing_permissions(installation),
                 checked_at: self.now,
             },
             _ => RepositoryCheck {
@@ -383,36 +627,28 @@ impl Engine<'_> {
         self.save(&ledger)
     }
 
-    /// A token of `holder`'s App for `repository`, for one kind of use. The
-    /// same token serves for 50 minutes, so an agent asks GitHub for at most
-    /// one in that time (NF-001).
-    pub fn token(
-        &self,
-        holder: &AppHolder,
-        repository: &str,
-        use_: TokenUse,
-    ) -> Result<String, String> {
+    /// A token of the App for `repository`, for one kind of use. The same token
+    /// serves everyone for 50 minutes, so GitHub is asked for at most one in
+    /// that time (NF-001).
+    pub fn token(&self, repository: &str, use_: TokenUse) -> Result<String, String> {
         let usable = |ledger: &AppLedger| {
             let record = ledger
-                .active(holder)
-                .ok_or_else(|| no_token(holder.default_label(), "it has no GitHub App"))?;
+                .active(repository)
+                .ok_or_else(|| no_token("it is not set up for this repository"))?;
             match record.status(repository, self.now) {
                 SetupStatus::Ready => {}
                 SetupStatus::WriteStopped => {
                     let stop = record.write_stop.as_ref().expect("stopped App");
                     if stop.retry_at > self.now {
                         let wait = (stop.retry_at - self.now).div_ceil(60);
-                        return Err(no_token(
-                            &record.label,
-                            &format!("{} gwt tries again in {wait} min", stop.reason),
-                        ));
+                        return Err(no_token(&format!(
+                            "{} gwt tries again in {wait} min",
+                            stop.reason
+                        )));
                     }
                 }
                 _ => {
-                    return Err(no_token(
-                        &record.label,
-                        "its GitHub App is not ready for this repository",
-                    ))
+                    return Err(no_token("it is not ready for this repository"));
                 }
             }
             Ok(record.clone())
@@ -458,44 +694,33 @@ impl Engine<'_> {
                     retry_at: self.now + TOKEN_RETRY_SECS,
                 });
                 self.save(&ledger)?;
-                Err(no_token(&record.label, &reason))
+                Err(no_token(&reason))
             }
         }
     }
 
-    /// Let the project write with one identity for each agent (FR-029).
-    /// GitHub confirms every one of `holders` first; nobody is switched alone.
-    pub fn separate(
-        &self,
-        project_key: &str,
-        repository: &str,
-        holders: &[(AppHolder, String)],
-    ) -> Result<(), String> {
+    /// Let the project write with the App (FR-029). GitHub confirms it first.
+    pub fn use_app(&self, project_key: &str, repository: &str) -> Result<(), String> {
         repository_account(repository)?;
-        let mut missing = Vec::new();
-        for (holder, label) in holders {
-            let record_id = self
-                .load()?
-                .active(holder)
-                .map(|record| record.record_id.clone());
-            if let Some(record_id) = &record_id {
-                self.check(record_id, Some(repository))?;
-            }
-            let ready = self
-                .load()?
-                .active(holder)
-                .is_some_and(|record| record.status(repository, self.now) == SetupStatus::Ready);
-            if !ready {
-                missing.push(label.as_str());
-            }
+        let record_id = self
+            .load()?
+            .active(repository)
+            .map(|record| record.record_id.clone())
+            .ok_or("gwt has no GitHub App for this repository yet.")?;
+        self.check(&record_id, Some(repository))?;
+        let ready = self
+            .load()?
+            .active(repository)
+            .is_some_and(|record| record.status(repository, self.now) == SetupStatus::Ready);
+        if !ready {
+            return Err("The GitHub App is not ready for this repository yet.".to_string());
         }
-        if !missing.is_empty() || holders.is_empty() {
-            return Err(format!(
-                "Not everyone has a working GitHub App for this repository yet: {}.",
-                missing.join(", ")
-            ));
-        }
-        let token = self.token(&AppHolder::Gwtd, repository, TokenUse::Operate)?;
+        self.switch(project_key, repository)
+    }
+
+    fn switch(&self, project_key: &str, repository: &str) -> Result<(), String> {
+        (self.usable)(repository)?;
+        let token = self.token(repository, TokenUse::Service)?;
         if self
             .github
             .requires_signed_commits(&token, repository)
@@ -507,7 +732,7 @@ impl Engine<'_> {
         let mut ledger = self.load()?;
         ledger.projects.insert(
             project_key.to_string(),
-            super::SeparatedProject {
+            super::AppProject {
                 repository: repository.to_string(),
             },
         );
@@ -516,7 +741,7 @@ impl Engine<'_> {
 
     /// Let the project write with the person's login again (FR-031). Needs
     /// nothing from GitHub, so it works whatever is broken.
-    pub fn rejoin(&self, project_key: &str) -> Result<(), String> {
+    pub fn use_login(&self, project_key: &str) -> Result<(), String> {
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
         if ledger.projects.remove(project_key).is_some() {
@@ -548,7 +773,7 @@ impl Engine<'_> {
             &credentials,
             installation.id,
             Some(repository),
-            &json!(use_.permissions(&record.holder)),
+            &json!(use_.permissions()),
         )
     }
 
@@ -584,28 +809,27 @@ impl Engine<'_> {
             }))
     }
 
-    /// Start clearing away the Apps of agents that are no longer in
-    /// `members`. Returns whether any App waits for its next step.
-    pub fn remove_absent(&self, members: &BTreeSet<String>) -> Result<bool, String> {
+    /// The person chose to remove this App (FR-005, FR-041). Its projects go
+    /// back to the person's login, as the warning said.
+    pub fn remove(&self, record_id: &str) -> Result<(), String> {
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
-        let absent: Vec<_> = ledger
-            .apps
-            .iter()
+        let account = ledger
+            .record_mut(record_id)
             .filter(|record| record.removal.is_none())
-            .filter(|record| match &record.holder {
-                AppHolder::Member { member_id } => !members.contains(member_id),
-                AppHolder::Pm | AppHolder::Gwtd => false,
-            })
-            .map(|record| record.record_id.clone())
-            .collect();
-        for record_id in &absent {
-            request_removal(&mut ledger, record_id, self.now);
+            .map(|record| (record.account.clone(), record.app.clone()))
+            .ok_or("This App is not in use.")?;
+        // Another computer must not find an App that is going away.
+        if let (_, Some(app)) = &account {
+            self.note(app, false);
         }
-        if !absent.is_empty() {
-            self.save(&ledger)?;
-        }
-        Ok(ledger.apps.iter().any(|record| self.due(record)))
+        let account = account.0;
+        ledger.projects.retain(|_, project| {
+            !super::owner_of(&project.repository).eq_ignore_ascii_case(&account)
+        });
+        request_removal(&mut ledger, record_id, self.now);
+        self.save(&ledger)?;
+        self.advance_locked(record_id)
     }
 
     fn due(&self, record: &AppRecord) -> bool {
@@ -862,15 +1086,14 @@ fn settle(removal: &mut AppRemoval) {
     removal.error = None;
 }
 
-fn missing_permissions(holder: &AppHolder, installation: &Installation) -> Vec<String> {
+fn missing_permissions(installation: &Installation) -> Vec<String> {
     let has = |name: &str, level: &str| {
         installation
             .permissions
             .get(name)
             .is_some_and(|granted| granted == level || granted == "write" || granted == "admin")
     };
-    holder
-        .permissions()
+    app_permissions()
         .into_iter()
         .filter(|(name, level)| !has(name, level))
         .map(|(name, _)| name.to_string())
@@ -900,55 +1123,58 @@ fn is_code(code: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
-fn manifest(holder: &AppHolder, label: &str, name: &str) -> Value {
-    let description = match holder {
-        AppHolder::Member { .. } => format!("gwt agent: {label}"),
-        AppHolder::Pm => "gwt Project Manager".to_string(),
-        AppHolder::Gwtd => "gwt background work".to_string(),
-    };
+fn new_record(record_id: &str, account: &str, organization: bool, repository: &str) -> AppRecord {
+    AppRecord {
+        record_id: record_id.to_string(),
+        account: account.to_string(),
+        organization,
+        repository: repository.to_string(),
+        proposed_name: String::new(),
+        pending: None,
+        app: None,
+        key: KeyState::None,
+        key_fingerprint: None,
+        noted: false,
+        bot_user_id: None,
+        repositories: Default::default(),
+        starts: Default::default(),
+        write_stop: None,
+        removal: None,
+    }
+}
+
+fn start_with(ledger: &mut AppLedger, record_id: &str, project: &str, repository: &str) {
+    if !ledger.projects.contains_key(project) {
+        if let Some(record) = ledger.record_mut(record_id) {
+            record
+                .starts
+                .insert(project.to_string(), repository.to_string());
+        }
+    }
+}
+
+fn manifest(name: &str) -> Value {
     json!({
         "name": name,
         "url": HOMEPAGE,
-        "description": description,
+        "description": "gwt writes Issues, pull requests, comments and commits with this App.",
         "public": false,
         // GitHub wants an address even for a webhook that is off.
         "hook_attributes": { "url": HOMEPAGE, "active": false },
         "default_events": [],
-        "default_permissions": holder.permissions(),
+        "default_permissions": app_permissions(),
     })
 }
 
 /// Names to try, in this order. The last one is unique for practical purposes.
-pub(crate) fn proposed_names(label: &str, account: &str) -> [String; 3] {
-    let words = |text: &str| {
-        text.to_ascii_lowercase()
-            .split(|letter: char| !letter.is_ascii_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
-    };
-    let base = match words(label) {
-        base if base.is_empty() => "agent".to_string(),
-        base => base,
-    };
-    let fit = |tail: String| {
-        let room = APP_NAME_MAX.saturating_sub(tail.len());
-        let head = base[..base.len().min(room)].trim_end_matches('-');
-        let name = format!("{head}{tail}");
-        name[..name.len().min(APP_NAME_MAX)]
-            .trim_matches('-')
-            .to_string()
+pub(crate) fn proposed_names(account: &str) -> [String; 2] {
+    let fit = |tail: &str| {
+        let room = APP_NAME_MAX - "gwt-".len() - tail.len();
+        let account = &account[..account.len().min(room)];
+        format!("gwt-{}{tail}", account.trim_matches('-'))
     };
     let random = uuid::Uuid::new_v4().simple().to_string();
-    [
-        fit("-gwt".to_string()),
-        // An account name of up to 39 letters leaves room for the agent's.
-        fit(format!(
-            "-gwt-{}",
-            words(account).chars().take(16).collect::<String>()
-        )),
-        fit(format!("-gwt-{}", &random[..8])),
-    ]
+    [fit(""), fit(&format!("-{}", &random[..8]))]
 }
 
 fn sha256(value: &str) -> String {

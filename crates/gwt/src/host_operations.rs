@@ -406,7 +406,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("GetPmRepair", CHOOSE_PM),
     (
         "GithubApps",
-        "Set up or remove an agent's GitHub App in gwt's agent settings. GitHub asks the user to confirm it.",
+        "Set up, use or remove gwt's GitHub App in gwt's settings. GitHub asks the user to confirm it.",
     ),
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),

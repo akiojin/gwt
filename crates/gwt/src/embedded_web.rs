@@ -183,6 +183,8 @@ root_js_modules! {
     "attachment-upload.js" => "uploadAttachmentFile",
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
+    // gwt's GitHub App. app.js imports it.
+    "github-apps.js" => "createGithubApps",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.

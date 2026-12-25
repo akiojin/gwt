@@ -5,7 +5,6 @@
 //! token or code.
 
 use std::{
-    collections::BTreeSet,
     io::Write as _,
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
@@ -18,7 +17,7 @@ use super::{
     engine::{path_or_default, Engine, NextStep},
     github::{GitHubApps, GITHUB_API},
     keys::OsSecretStore,
-    seat, AppHolder, RemovalStage,
+    seat, RemovalStage,
 };
 
 /// `gwtd __internal github-app`.
@@ -29,9 +28,20 @@ const MAX_REQUEST_BYTES: usize = 256 * 1024;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Begin {
-        holder: AppHolder,
-        label: String,
         repository: String,
+        /// The project that writes with the App once it is ready.
+        project_key: Option<String>,
+    },
+    /// Look whether another computer made the App already.
+    Find {
+        repository: String,
+    },
+    /// A key the person made for this computer. It goes no further than here.
+    AddKey {
+        repository: String,
+        project_key: Option<String>,
+        app_id: u64,
+        key: String,
     },
     /// GitHub came back from the registration page.
     Complete {
@@ -43,9 +53,9 @@ pub enum Request {
         #[serde(default)]
         repository: Option<String>,
     },
-    /// Clear away the Apps of agents that are not in `members`.
-    RemoveAbsent {
-        members: BTreeSet<String>,
+    /// The person confirmed that this App is removed.
+    Remove {
+        record_id: String,
     },
     AdvanceDue,
     Advance {
@@ -57,14 +67,13 @@ pub enum Request {
     KeepRegistration {
         record_id: String,
     },
-    /// The project writes with one identity for each agent from now on.
-    Separate {
+    /// The project writes with the App from now on.
+    UseApp {
         project_key: String,
         repository: String,
-        holders: Vec<(AppHolder, String)>,
     },
     /// The project writes with the person's login again.
-    Rejoin {
+    UseLogin {
         project_key: String,
     },
 }
@@ -92,37 +101,38 @@ impl From<Result<Option<NextStep>, String>> for Answer {
 pub fn run(engine: &Engine<'_>, request: Request) -> Answer {
     match request {
         Request::Begin {
-            holder,
-            label,
             repository,
-        } => engine.begin(&holder, &label, &repository).map(Some),
+            project_key,
+        } => engine.begin(&repository, project_key.as_deref()).map(Some),
+        Request::Find { repository } => engine.find(&repository).map(|()| None),
+        Request::AddKey {
+            repository,
+            project_key,
+            app_id,
+            key,
+        } => engine
+            .add_key(&repository, project_key.as_deref(), app_id, &key)
+            .map(Some),
         Request::Complete { state, code } => engine.complete(&state, &code).map(Some),
         Request::Check {
             record_id,
             repository,
         } => engine
             .check(&record_id, repository.as_deref())
+            .and_then(|()| engine.start_projects(&record_id))
             .map(|()| None),
-        Request::RemoveAbsent { members } => engine.remove_absent(&members).and_then(|due| {
-            if due {
-                engine.advance_due()?;
-            }
-            Ok(None)
-        }),
+        Request::Remove { record_id } => engine.remove(&record_id).map(|()| None),
         Request::AdvanceDue => engine.advance_due().map(|()| None),
         Request::Advance { record_id } => engine.advance(&record_id).map(|()| None),
         Request::ConfirmDeleted { record_id } => engine.confirm_deleted(&record_id).map(|()| None),
         Request::KeepRegistration { record_id } => {
             engine.keep_registration(&record_id).map(|()| None)
         }
-        Request::Separate {
+        Request::UseApp {
             project_key,
             repository,
-            holders,
-        } => engine
-            .separate(&project_key, &repository, &holders)
-            .map(|()| None),
-        Request::Rejoin { project_key } => engine.rejoin(&project_key).map(|()| None),
+        } => engine.use_app(&project_key, &repository).map(|()| None),
+        Request::UseLogin { project_key } => engine.use_login(&project_key).map(|()| None),
     }
     .into()
 }
@@ -143,15 +153,10 @@ pub fn answer(input: &str) -> Answer {
     if input.len() > MAX_REQUEST_BYTES {
         return refuse("The request is too large.");
     }
-    // The parser's error could quote the request, which can hold a code.
+    // The parser's error could quote the request, which can hold a code or a key.
     let Ok(request) = serde_json::from_str(input) else {
         return refuse("The request could not be read.");
     };
-    if let Request::Separate { repository, .. } = &request {
-        if let Err(reason) = seat::usable_here(repository) {
-            return refuse(&reason);
-        }
-    }
     let github = match GitHubApps::new(GITHUB_API) {
         Ok(github) => github,
         Err(error) => return refuse(&error),
@@ -161,6 +166,8 @@ pub fn answer(input: &str) -> Answer {
             ledger_path: path_or_default(None),
             keys: &OsSecretStore,
             github,
+            usable: seat::usable_here,
+            login: || gwt_github::client::http::gh_auth_token().ok(),
             now: unix_now(),
         },
         request,
@@ -228,29 +235,16 @@ fn call_child(request: &Request) -> Result<Answer, String> {
     serde_json::from_slice(&output.stdout).map_err(|_| FAILED.to_string())
 }
 
-/// Clear away the Apps of deleted agents. Without any App on this computer
-/// this reads one missing file and does nothing else. `members` is every
-/// agent of this computer; an empty list means that it is not known.
-pub fn follow_members(members: BTreeSet<String>) {
-    let waits = |ledger: super::AppLedger| {
-        ledger.apps.iter().any(|record| match &record.removal {
-            Some(removal) => removal.stage < RemovalStage::DeleteRegistration,
-            None => {
-                matches!(&record.holder, AppHolder::Member { member_id } if !members.contains(member_id))
-            }
-        })
-    };
-    if members.is_empty() || !super::load(&super::ledger_path()).is_ok_and(waits) {
+/// Go on with removals that did not finish, in the background. Without one
+/// this reads one file and does nothing else.
+pub fn continue_removals() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if next_retry().is_none() || RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
-    static RUNNING: AtomicBool = AtomicBool::new(false);
     let _ = std::thread::Builder::new()
         .name("gwt-github-app-removal".into())
-        .spawn(move || {
-            log_failure(&call(&Request::RemoveAbsent { members }));
-            if RUNNING.swap(true, Ordering::AcqRel) {
-                return;
-            }
+        .spawn(|| {
             // Ends by itself once only the person's step is left.
             while let Some(wait) = next_retry() {
                 std::thread::sleep(wait);

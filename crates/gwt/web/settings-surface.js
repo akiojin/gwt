@@ -838,6 +838,8 @@ export function createSettingsSurface({
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
   createProjectAutonomyControl = null,
   phoneConnection = null,
+  mountGithubApps = null,
+  mountGithubIdentity = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1580,6 +1582,10 @@ export function createSettingsSurface({
         body.notificationSettings = null;
         body.projectAgents?.unmount();
         body.projectAgents = null;
+        body.githubIdentity?.unmount();
+        body.githubIdentity = null;
+        body.githubApps?.unmount();
+        body.githubApps = null;
         body.releasePhoneConnection?.();
         body.releasePhoneConnection = null;
         body.projectAutonomyControl?.unmount?.();
@@ -1804,7 +1810,8 @@ export function createSettingsSurface({
         const setupError = setupPart(createNode("p", "settings-status settings-card-error"), "error");
         setupError.setAttribute("role", "alert");
         setupCard.append(setupError);
-        machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard);
+        const githubAppsHost = createDiv();
+        machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard, githubAppsHost);
 
         const agentLimit = createNode("input", "settings-input");
         agentLimit.type = "number";
@@ -1958,9 +1965,10 @@ export function createSettingsSurface({
         const controls = createDiv();
         controls.dataset.settingsIssuesControls = "";
         const agentsHost = createDiv();
+        const identityHost = createDiv();
         const environments = createDiv();
         environments.dataset.settingsEnvironments = "";
-        panelIssues.append(controls, agentsHost, environments);
+        panelIssues.append(controls, agentsHost, identityHost, environments);
         if (project?.project_root) {
           const select = createNode("select", "settings-select");
           select.dataset.projectEnvironmentSet = "";
@@ -2017,6 +2025,7 @@ export function createSettingsSurface({
             ? phoneConnection?.mount(body.querySelector("[data-settings-phone]")) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
+          if (event.detail.section === "general") body.githubApps ??= mountGithubApps?.(githubAppsHost) || null;
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
             mountEnvironmentSets?.(windowData, machinePanels.environment);
           }
@@ -2027,6 +2036,7 @@ export function createSettingsSurface({
           if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
             body.projectAgents ??= mountProjectAgents?.(agentsHost) || null;
+            body.githubIdentity ??= mountGithubIdentity?.(identityHost) || null;
             send({ kind: "get_project_environment_set" });
           }
         });

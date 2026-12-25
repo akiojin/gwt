@@ -1,14 +1,17 @@
-//! The three pages the browser visits during the setup (FR-033, FR-035).
+//! The pages the browser visits during the setup (FR-033, FR-035, FR-048).
 //!
 //! gwt's own page sends the filled-in registration to GitHub, because GitHub
 //! takes it only as a form. GitHub then returns to this computer twice: with
 //! the code of the new App, and after the installation. What the second
 //! return says is not used; gwt asks GitHub itself.
+//!
+//! On another computer the person makes a key of the same App on GitHub and
+//! hands the file to the key page.
 
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 use super::{
@@ -20,9 +23,12 @@ use super::{
 pub const NEW_PATH: &str = "/github-app/new";
 pub const CREATED_PATH: &str = "/github-app/created";
 pub const INSTALLED_PATH: &str = "/github-app/installed";
+pub const KEY_PATH: &str = "/github-app/key";
+/// A key file is under 4 KB; the form around it adds little.
+pub const MAX_KEY_FORM_BYTES: usize = 64 * 1024;
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; \
-     script-src 'unsafe-inline'; form-action https://github.com; base-uri 'none'; \
+     script-src 'unsafe-inline'; form-action 'self' https://github.com; base-uri 'none'; \
      frame-ancestors 'none'";
 
 /// What the browser gets.
@@ -35,36 +41,87 @@ pub enum Reply {
     Redirect(String),
 }
 
+/// What a one-time address stands for.
+enum Purpose {
+    Register(RegistrationForm),
+    /// Take a key for the App of this repository's owner.
+    AddKey {
+        repository: String,
+        project_key: Option<String>,
+        app: Option<KnownApp>,
+    },
+}
+
+/// The App gwt already knows, so the person only makes the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownApp {
+    pub app_id: u64,
+    pub name: String,
+    /// The App's page on GitHub.
+    pub url: String,
+}
+
+impl Purpose {
+    /// A new page for the same thing replaces the earlier one.
+    fn subject(&self) -> (&str, bool) {
+        match self {
+            Self::Register(form) => (&form.record_id, false),
+            Self::AddKey { repository, .. } => (repository, true),
+        }
+    }
+}
+
 struct Opened {
-    form: RegistrationForm,
+    purpose: Purpose,
     opened_at: u64,
 }
 
-/// Forms waiting for the browser. They live only in this process.
-fn forms() -> &'static Mutex<HashMap<String, Opened>> {
-    static FORMS: OnceLock<Mutex<HashMap<String, Opened>>> = OnceLock::new();
-    FORMS.get_or_init(Mutex::default)
+impl Opened {
+    fn expired(&self) -> bool {
+        unix_now().saturating_sub(self.opened_at) >= REGISTRATION_LIFETIME_SECS
+    }
+}
+
+/// Pages waiting for the browser. They live only in this process.
+fn pages() -> MutexGuard<'static, HashMap<String, Opened>> {
+    static PAGES: OnceLock<Mutex<HashMap<String, Opened>>> = OnceLock::new();
+    PAGES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn ticket_for(purpose: Purpose) -> Result<String, String> {
+    let ticket = random_value()?;
+    let mut pages = pages();
+    pages.retain(|_, opened| !opened.expired() && opened.purpose.subject() != purpose.subject());
+    pages.insert(
+        ticket.clone(),
+        Opened {
+            purpose,
+            opened_at: unix_now(),
+        },
+    );
+    Ok(ticket)
 }
 
 /// Keep `form` for the browser and return the path that shows it.
 pub fn open(form: RegistrationForm) -> Result<String, String> {
-    let ticket = random_value()?;
-    let now = unix_now();
-    let mut forms = forms()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    forms.retain(|_, opened| {
-        now.saturating_sub(opened.opened_at) < REGISTRATION_LIFETIME_SECS
-            && opened.form.record_id != form.record_id
-    });
-    forms.insert(
-        ticket.clone(),
-        Opened {
-            form,
-            opened_at: now,
-        },
-    );
-    Ok(format!("{NEW_PATH}?ticket={ticket}"))
+    ticket_for(Purpose::Register(form)).map(|ticket| format!("{NEW_PATH}?ticket={ticket}"))
+}
+
+/// The path of the page that takes a key for `repository`'s App.
+pub fn open_key(
+    repository: &str,
+    project_key: Option<&str>,
+    app: Option<KnownApp>,
+) -> Result<String, String> {
+    ticket_for(Purpose::AddKey {
+        repository: repository.to_string(),
+        project_key: project_key.map(str::to_string),
+        app,
+    })
+    .map(|ticket| format!("{KEY_PATH}?ticket={ticket}"))
 }
 
 /// The address GitHub returns to: the one this browser just reached gwt at,
@@ -81,24 +138,21 @@ fn return_base(peer: SocketAddr, host: Option<&str>) -> Option<String> {
 const NOT_THIS_COMPUTER: &str =
     "Open gwt in a browser on the computer it runs on, and start the setup there.";
 
+const NO_LONGER_VALID: &str = "This page is no longer valid. Start the setup again from gwt.";
+
 /// The page that sends the registration to GitHub.
 pub fn new_app(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Reply {
     let Some(base) = return_base(peer, host) else {
         return page("GitHub App setup", NOT_THIS_COMPUTER);
     };
-    let forms = forms()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(opened) = ticket
-        .and_then(|ticket| forms.get(ticket))
-        .filter(|opened| unix_now().saturating_sub(opened.opened_at) < REGISTRATION_LIFETIME_SECS)
+    let pages = pages();
+    let Some(Purpose::Register(form)) = ticket
+        .and_then(|ticket| pages.get(ticket))
+        .filter(|opened| !opened.expired())
+        .map(|opened| &opened.purpose)
     else {
-        return page(
-            "GitHub App setup",
-            "This page is no longer valid. Start the setup again from gwt.",
-        );
+        return page("GitHub App setup", NO_LONGER_VALID);
     };
-    let form = &opened.form;
     let mut manifest = form.manifest.clone();
     manifest["redirect_url"] = format!("{base}{CREATED_PATH}").into();
     manifest["setup_url"] = format!("{base}{INSTALLED_PATH}?app={}", form.record_id).into();
@@ -152,6 +206,174 @@ pub fn created(
     }
 }
 
+const KEY_TITLE: &str = "Add a key for this computer";
+
+/// The page that takes a key the person made on GitHub.
+pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Reply {
+    if return_base(peer, host).is_none() {
+        return page(KEY_TITLE, NOT_THIS_COMPUTER);
+    }
+    let pages = pages();
+    let Some((ticket, repository, app)) = ticket.and_then(|ticket| {
+        let opened = pages.get(ticket).filter(|opened| !opened.expired())?;
+        match &opened.purpose {
+            Purpose::AddKey {
+                repository, app, ..
+            } => Some((ticket, repository, app)),
+            Purpose::Register(_) => None,
+        }
+    }) else {
+        return page(KEY_TITLE, NO_LONGER_VALID);
+    };
+    const MAKE: &str = "make a new private key there. GitHub saves a file.";
+    let (steps, number) = match app {
+        Some(app) => (
+            format!(
+                "<li>Open <a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">{name}</a> \
+                 on GitHub and {MAKE}</li><li>Choose that file here.</li>",
+                url = escape(&app.url),
+                name = escape(&app.name),
+            ),
+            String::new(),
+        ),
+        None => (
+            format!(
+                "<li>On GitHub, open <a href=\"https://github.com/settings/apps\" \
+                 target=\"_blank\" rel=\"noreferrer\">your GitHub Apps</a> (for an organization, \
+                 its settings), choose the App and {MAKE}</li>\
+                 <li>Enter the App ID from the same page and choose that file.</li>"
+            ),
+            "<p><label>App ID<br><input name=\"app_id\" inputmode=\"numeric\" required \
+             pattern=\"[0-9]+\" autocomplete=\"off\"></label></p>"
+                .to_string(),
+        ),
+    };
+    Reply::Page {
+        html: document(
+            KEY_TITLE,
+            &format!(
+                "<p>Use the GitHub App you already have for <b>{repository}</b>. Every computer \
+                 has its own key, so a lost computer costs you only that key.</p>\
+                 <ol>{steps}</ol>\
+                 <form method=\"post\" enctype=\"multipart/form-data\" action=\"{KEY_PATH}\">\
+                 <input type=\"hidden\" name=\"ticket\" value=\"{ticket}\">{number}\
+                 <p><label>Private key file (.pem)<br><input type=\"file\" name=\"key\" \
+                 accept=\".pem\" required></label></p>\
+                 <button type=\"submit\">Add the key</button></form>",
+                repository = escape(repository),
+                ticket = escape(ticket),
+            ),
+        ),
+        content_security_policy: CONTENT_SECURITY_POLICY,
+    }
+}
+
+/// The person sent a key. The one-time value is used up only by a key GitHub
+/// accepted, so a wrong file can be corrected on the same page.
+pub fn key_sent(
+    peer: SocketAddr,
+    host: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+    call: impl FnOnce(Request) -> Answer,
+) -> Reply {
+    if return_base(peer, host).is_none() {
+        return page(KEY_TITLE, NOT_THIS_COMPUTER);
+    }
+    let fields = content_type.map_or_else(HashMap::new, |kind| form_fields(kind, body));
+    let field = |name: &str| fields.get(name).map(|value| value.trim());
+    let Some((ticket, repository, project_key, known)) = field("ticket").and_then(|ticket| {
+        let pages = pages();
+        let opened = pages.get(ticket).filter(|opened| !opened.expired())?;
+        match &opened.purpose {
+            Purpose::AddKey {
+                repository,
+                project_key,
+                app,
+            } => Some((
+                ticket.to_string(),
+                repository.clone(),
+                project_key.clone(),
+                app.as_ref().map(|app| app.app_id),
+            )),
+            Purpose::Register(_) => None,
+        }
+    }) else {
+        return page(KEY_TITLE, NO_LONGER_VALID);
+    };
+    let (Some(app_id), Some(key)) = (
+        known.or_else(|| field("app_id")?.parse().ok()),
+        field("key").filter(|key| is_private_key(key)),
+    ) else {
+        return page(
+            KEY_TITLE,
+            if known.is_some() {
+                "This is not a private key. Go back and choose the .pem file GitHub saved."
+            } else {
+                "The App ID or the file is not right. Go back, enter the number shown as App ID \
+                 and choose the .pem file GitHub saved."
+            },
+        );
+    };
+    let answer = call(Request::AddKey {
+        repository,
+        project_key,
+        app_id,
+        key: format!("{key}\n"),
+    });
+    if let Some(error) = answer.error {
+        return page("The key was not added", &error);
+    }
+    pages().remove(&ticket);
+    match answer.next {
+        Some(NextStep::Open { url }) => Reply::Page {
+            html: document(
+                "The key was added",
+                &format!(
+                    "<p>Delete the file GitHub saved; gwt keeps the key in this computer's \
+                     credential store.</p><p><a href=\"{}\">Continue on GitHub</a></p>",
+                    escape(&url)
+                ),
+            ),
+            content_security_policy: CONTENT_SECURITY_POLICY,
+        },
+        _ => page(
+            "The key was added",
+            "Delete the file GitHub saved; gwt keeps the key in this computer's credential \
+             store. Then return to gwt.",
+        ),
+    }
+}
+
+fn is_private_key(text: &str) -> bool {
+    text.starts_with("-----BEGIN RSA PRIVATE KEY-----")
+        && text.ends_with("-----END RSA PRIVATE KEY-----")
+        && text.is_ascii()
+}
+
+/// The text fields and files of a small `multipart/form-data` body, by name.
+/// Anything that is not text is left out.
+fn form_fields(content_type: &str, body: &[u8]) -> HashMap<String, String> {
+    let boundary = content_type
+        .strip_prefix("multipart/form-data")
+        .and_then(|rest| rest.split_once("boundary="))
+        .map(|(_, value)| value.split(';').next().unwrap_or(value).trim_matches('"'))
+        .filter(|boundary| !boundary.is_empty());
+    let (Some(boundary), Ok(body)) = (boundary, std::str::from_utf8(body)) else {
+        return HashMap::new();
+    };
+    body.split(&format!("--{boundary}"))
+        .filter_map(|part| {
+            let (head, value) = part.split_once("\r\n\r\n")?;
+            let name = head.split("name=\"").nth(1)?.split('"').next()?;
+            Some((
+                name.to_string(),
+                value.strip_suffix("\r\n").unwrap_or(value).to_string(),
+            ))
+        })
+        .collect()
+}
+
 /// GitHub returned after the installation. `app` only says which App to ask
 /// GitHub about.
 pub fn installed(
@@ -175,7 +397,7 @@ pub fn installed(
     }
     page(
         "Return to gwt",
-        "gwt asked GitHub about the installation. The agent's settings show the result.",
+        "gwt asked GitHub about the installation. gwt's settings show the result.",
     )
 }
 

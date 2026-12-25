@@ -38,9 +38,6 @@ struct GitHub {
     lose_answer: Cell<bool>,
     refuse: RefCell<Option<ApiError>>,
     refuse_writes: RefCell<Option<ApiError>>,
-    /// The session whose agent has no working App.
-    silenced: RefCell<Option<String>>,
-    speakers: RefCell<Vec<Option<String>>>,
     disabled: Cell<bool>,
     read_only: Cell<bool>,
     /// The activity order does not notice new replies.
@@ -305,19 +302,8 @@ impl Remote for &GitHub {
         })
     }
 
-    fn can_speak(&self, speaker: Option<&str>) -> bool {
-        speaker.is_none() || *self.silenced.borrow() != speaker.map(String::from)
-    }
-
-    fn comment(
-        &self,
-        speaker: Option<&str>,
-        topic: &str,
-        reply_to: Option<&str>,
-        body: &str,
-    ) -> Result<String, ApiError> {
+    fn comment(&self, topic: &str, reply_to: Option<&str>, body: &str) -> Result<String, ApiError> {
         self.call("comment")?;
-        self.speakers.borrow_mut().push(speaker.map(String::from));
         self.write(|| {
             let updated = self.tick();
             let id = format!("C_{updated}");
@@ -610,13 +596,12 @@ fn lost_answers_are_looked_up_instead_of_posted_twice() {
             }
             fn comment(
                 &self,
-                speaker: Option<&str>,
                 topic: &str,
                 reply_to: Option<&str>,
                 body: &str,
             ) -> Result<String, ApiError> {
                 self.arm();
-                (&self.0).comment(speaker, topic, reply_to, body)
+                (&self.0).comment(topic, reply_to, body)
             }
         }
         let first = sync_with(a.root(), &Machine::target(), false, || {
@@ -643,7 +628,7 @@ fn a_crash_after_sending_does_not_repeat_the_post() {
     item.attempts = 1;
     a.outbox().update(&item).unwrap();
     let body = wire::encode(&entry, None, a.root()).unwrap();
-    (&&github).comment(None, "D_1", None, &body).unwrap();
+    (&&github).comment("D_1", None, &body).unwrap();
     a.settle(&github);
     assert_eq!(github.posts(), 2);
     // And the same crash before GitHub got it: the post is sent.
@@ -673,7 +658,7 @@ fn two_machines_opening_the_same_topic_at_once_settle_on_the_older() {
         a.root(),
     )
     .unwrap();
-    (&&github).comment(None, "D_2", None, &late).unwrap();
+    (&&github).comment("D_2", None, &late).unwrap();
     b.settle(&github);
     b.post(BoardEntryKind::Decision, "from b", None);
     b.settle(&github);
@@ -835,38 +820,6 @@ fn a_refused_post_is_set_aside_and_the_others_go_on() {
     a.settle(&github);
     assert!(a.waiting().is_empty());
     assert_eq!(github.posts(), 2);
-}
-
-/// github-identity-separation FR-007, FR-026: each post goes out as the agent
-/// that wrote it, and one agent without a working App holds up nobody else.
-#[test]
-fn a_post_goes_out_as_its_agent() {
-    let (github, a) = (GitHub::default(), Machine::new());
-    let of = |session: Option<&str>, body: &str| {
-        let draft = Machine::draft(BoardEntryKind::Decision, body, None);
-        let mut entry = draft.finalize().unwrap();
-        entry.origin_session_id = session.map(String::from);
-        coordination::post_entry(a.root(), entry.clone()).unwrap();
-        a.outbox().file_post(&entry).unwrap();
-    };
-    *github.silenced.borrow_mut() = Some("one".into());
-    of(Some("one"), "from one");
-    of(Some("two"), "from two");
-    of(None, "from gwt");
-    a.settle(&github);
-    let spoken = |github: &GitHub| std::mem::take(&mut *github.speakers.borrow_mut());
-    let mut heard = spoken(&github);
-    heard.sort();
-    assert_eq!(heard, [None, Some("two".into())]);
-    assert_eq!(
-        a.waiting(),
-        [(OutboxState::Queued, Some("no_permission".to_string()))]
-    );
-    *github.silenced.borrow_mut() = None;
-    a.settle(&github);
-    assert_eq!(spoken(&github), [Some("one".into())]);
-    assert!(a.waiting().is_empty());
-    assert_eq!(github.posts(), 3);
 }
 
 #[test]

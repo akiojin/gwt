@@ -322,26 +322,64 @@ fn load_credentials() -> Option<ReviewCheckCredentials> {
     None
 }
 
+fn rsa_key(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(
+            pem.lines()
+                .filter(|line| !line.starts_with("-----"))
+                .collect::<String>(),
+        )
+        .map_err(|error| format!("App private key is not PEM: {error}"))?;
+    if pem.contains("RSA PRIVATE KEY") {
+        ring::signature::RsaKeyPair::from_der(&der)
+    } else {
+        ring::signature::RsaKeyPair::from_pkcs8(&der)
+    }
+    .map_err(|error| format!("App private key rejected: {error}"))
+}
+
+/// The fingerprint GitHub lists beside an App's key: the SHA-256 of its public
+/// half. It tells keys apart and is not a secret.
+pub(crate) fn key_fingerprint(pem: &str) -> Result<String, String> {
+    fn tagged(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let content = parts.concat();
+        let length = content.len().to_be_bytes();
+        let used = &length[length.iter().take_while(|byte| **byte == 0).count()..];
+        let mut der = vec![tag];
+        if content.len() < 0x80 {
+            der.push(content.len() as u8);
+        } else {
+            der.push(0x80 | used.len() as u8);
+            der.extend_from_slice(used);
+        }
+        der.extend(content);
+        der
+    }
+    /// `rsaEncryption` without parameters, as an AlgorithmIdentifier's content.
+    const RSA: &[u8] = &[
+        0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    ];
+    let key = rsa_key(pem)?;
+    let public = tagged(
+        0x30,
+        &[
+            &tagged(0x30, &[RSA]),
+            &tagged(0x03, &[&[0], key.public().as_ref()]),
+        ],
+    );
+    let digest = ring::digest::digest(&ring::digest::SHA256, &public);
+    Ok(format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD.encode(digest)
+    ))
+}
+
 /// The RS256 JWT a GitHub App authenticates with.
 pub(crate) fn app_jwt(
     credentials: &ReviewCheckCredentials,
     now_secs: u64,
 ) -> Result<String, String> {
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(
-            credentials
-                .private_key_pem
-                .lines()
-                .filter(|line| !line.starts_with("-----"))
-                .collect::<String>(),
-        )
-        .map_err(|error| format!("App private key is not PEM: {error}"))?;
-    let key = if credentials.private_key_pem.contains("RSA PRIVATE KEY") {
-        ring::signature::RsaKeyPair::from_der(&der)
-    } else {
-        ring::signature::RsaKeyPair::from_pkcs8(&der)
-    }
-    .map_err(|error| format!("App private key rejected: {error}"))?;
+    let key = rsa_key(&credentials.private_key_pem)?;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     // GitHub allows ten minutes; the start is backdated for clock drift.
     let claims = serde_json::json!({

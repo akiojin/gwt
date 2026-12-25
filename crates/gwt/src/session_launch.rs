@@ -341,7 +341,7 @@ pub enum GithubWriterRole {
 }
 
 /// Enough of a session ID to find the session.
-fn short_session(id: &str) -> String {
+pub(crate) fn short_session(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
