@@ -1802,6 +1802,17 @@ export function createKnowledgeKanbanSurface({
       // always-visible quick-register input. One popover serves every Issue
       // window; it is created on first use and reused.
       let issueNewPopover = null;
+      // The title sent and not yet answered, and the one a failure gives back.
+      let registeringTitle = "";
+      let unregisteredTitle = "";
+
+      function applyIssueRegistrationResult({ level, issue_number: number }) {
+        if (!registeringTitle) return;
+        if (number == null && level === "error") unregisteredTitle = registeringTitle;
+        else if (number == null) return;
+        registeringTitle = "";
+        issueNewPopover?.returnTitle();
+      }
 
       function ensureIssueNewPopover() {
         if (issueNewPopover) return issueNewPopover;
@@ -1872,6 +1883,8 @@ export function createKnowledgeKanbanSurface({
             title: value,
             launch,
           });
+          registeringTitle = value;
+          unregisteredTitle = "";
           close();
         };
         backdrop.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -1911,13 +1924,17 @@ export function createKnowledgeKanbanSurface({
 
         issueNewPopover = {
           open() {
-            title.value = "";
+            title.value = unregisteredTitle;
             similar.replaceChildren();
             returnFocus = document.activeElement;
             backdrop.classList.add("open");
             backdrop.removeAttribute("aria-hidden");
             releaseTrap = createFocusTrap(dialog, { document });
             title.focus();
+          },
+          // The refusal can arrive after the form is open again.
+          returnTitle() {
+            if (backdrop.classList.contains("open") && !title.value) title.value = unregisteredTitle;
           },
           close,
         };
@@ -3437,9 +3454,12 @@ export function createKnowledgeKanbanSurface({
                 button.title = projectedWork.close_blocked_reason;
                 button.setAttribute("aria-label", `${label} unavailable: ${projectedWork.close_blocked_reason}`);
               } else {
-                button.addEventListener("click", () =>
-                  send({ kind: "close_work", work_id: projectedWork.id, close_kind: closeKind }),
-                );
+                button.addEventListener("click", () => {
+                  // Discarded work cannot be continued, so a stray press must not decide it.
+                  if (closeKind === "discarded"
+                    && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+                  send({ kind: "close_work", work_id: projectedWork.id, close_kind: closeKind });
+                });
               }
               actions.appendChild(button);
             }
@@ -6794,6 +6814,7 @@ export function createKnowledgeKanbanSurface({
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox,
         applyPmDecisions,
