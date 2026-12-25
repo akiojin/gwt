@@ -35,8 +35,8 @@ pub use source::{
     UsageSourceDescriptor, UsageSourceRegistry,
 };
 pub use types::{
-    CodexCredits, LimitObservation, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot,
-    UsageState, UsageWindow, WindowKind,
+    CodexCredits, LimitObservation, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
+    UsageSnapshot, UsageState, UsageWindow, WindowKind,
 };
 
 // Resolve the offset at this instant so local calendar operations respect

@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, SystemTime},
 };
 
@@ -14,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     claude, codex,
-    consumption::{self, ConsumptionEvent, ProviderConsumption},
+    consumption::{self, ConsumptionEvent, EventSpan, ProviderConsumption},
     incremental::{JsonlCache, ListedFile},
     model_context, ProviderUsage, SessionUsage, UsageProvider, UsageState,
 };
@@ -23,6 +24,8 @@ struct CodexTranscript {
     session: SessionUsage,
     account: Option<(codex::CodexAccount, Option<UtcTimestamp>)>,
     events: Vec<ConsumptionEvent>,
+    /// Of `events`, until the next line.
+    span: OnceLock<EventSpan>,
     last_event_total: Option<Value>,
     observed_at: Option<UtcTimestamp>,
     incomplete: bool,
@@ -34,6 +37,7 @@ impl Default for CodexTranscript {
             session: codex::parse_codex_session("", ""),
             account: None,
             events: Vec::new(),
+            span: OnceLock::new(),
             last_event_total: None,
             observed_at: None,
             incomplete: false,
@@ -42,7 +46,12 @@ impl Default for CodexTranscript {
 }
 
 impl CodexTranscript {
+    fn span(&self) -> EventSpan {
+        *self.span.get_or_init(|| EventSpan::of(&self.events))
+    }
+
     fn apply(&mut self, line: &str) {
+        self.span.take();
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
@@ -94,6 +103,8 @@ impl CodexTranscript {
 struct ClaudeTranscript {
     session: SessionUsage,
     events: Vec<ConsumptionEvent>,
+    /// Of `events`, until the next line.
+    span: OnceLock<EventSpan>,
     /// The answer behind each of `events`. A continued conversation copies
     /// earlier answers into its own transcript.
     event_answers: Vec<Option<u64>>,
@@ -117,6 +128,7 @@ impl Default for ClaudeTranscript {
         Self {
             session: claude::parse_claude_transcript("", ""),
             events: Vec::new(),
+            span: OnceLock::new(),
             event_answers: Vec::new(),
             recent_answers: claude::RecentAnswers::default(),
             observed_at: None,
@@ -126,7 +138,12 @@ impl Default for ClaudeTranscript {
 }
 
 impl ClaudeTranscript {
+    fn span(&self) -> EventSpan {
+        *self.span.get_or_init(|| EventSpan::of(&self.events))
+    }
+
     fn apply(&mut self, line: &str) {
+        self.span.take();
         let next = claude::parse_claude_transcript("", line);
         if next.state != UsageState::Ok {
             return;
@@ -389,8 +406,10 @@ impl UsageCache {
                     consumption::session_telemetry(
                         usage.provider,
                         &summary.events,
+                        summary.span(),
                         summary.observed_at,
                         summary.incomplete,
+                        usage.active,
                         now,
                     )
                 }),
@@ -401,8 +420,10 @@ impl UsageCache {
                     consumption::session_telemetry(
                         usage.provider,
                         &summary.events,
+                        summary.span(),
                         summary.observed_at,
                         summary.incomplete,
+                        usage.active,
                         now,
                     )
                 }),
