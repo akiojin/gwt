@@ -617,11 +617,6 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
           { id: "shared-a", title: "Project A", project_root: project, kind: "git" },
           { id: "shared-b", title: "Project B", project_root: second, kind: "git" },
         ], active_tab_id: "shared-a", recent_projects: [] }));
-        // The two live processes share one member across distinct projects.
-        // Set the independent machine allowance without adding a second identity.
-        const machinePath = join(home, ".gwt/machine-state/agent-settings.json");
-        const machine = JSON.parse(await readFile(machinePath, "utf8"));
-        await writeFile(machinePath, JSON.stringify({ ...machine, mode: "manual", manual_limit: 2 }));
       },
     });
     const secondPage = await page.context().newPage().catch(async error => {
@@ -630,7 +625,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     });
     const errors = capture(page), secondErrors = capture(secondPage);
     const theme = info.project.name.includes("light") ? "light" : "dark";
-    const openAgents = async (target: Page) => target.locator('[data-destination=agents]').click();
+    const openAgents = (target: Page) => chooseInNavigation(target, '[data-destination=agents]');
     let secondOwner: { pid: number; birth: number } | undefined;
     let secondWindow: AgentWindow | undefined;
     try {
@@ -646,6 +641,12 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       expect(before.error).toBeNull();
       expect(before.members).toHaveLength(1);
       const memberId = before.members.find(member => member.agent_id === "codex")!.agent_member_id;
+      // The two live processes share one member across distinct projects.
+      // The first roster read registers as many members as the machine allows,
+      // so raise the allowance only after that single member exists.
+      const machinePath = join(fixture.home, ".gwt/machine-state/agent-settings.json");
+      const machine = JSON.parse(await readFile(machinePath, "utf8"));
+      await writeFile(machinePath, JSON.stringify({ ...machine, mode: "manual", manual_limit: 2 }));
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondKey), { enableTestBridge: true });
       await openAgents(secondPage);
       expect((await readRoster(secondPage)).members.some(member => member.agent_member_id === memberId)).toBe(true);
@@ -663,8 +664,9 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       secondOwner = { pid, birth };
       expect(second.session_id).not.toBe(first.session_id);
       // A's local census did not change: the shared update must arrive without
-      // reentering Agents or explicitly reading its roster.
-      await expect(firstRow.locator("[data-assignment-project]")).toHaveCount(2);
+      // reentering Agents or explicitly reading its roster. Rebuilds caused by
+      // another project are paced to one per ten seconds (Issue #8121).
+      await expect(firstRow.locator("[data-assignment-project]")).toHaveCount(2, { timeout: 20_000 });
       for (const [session, issue] of [[first.session_id, firstIssue], [second.session_id, secondIssue]] as const) {
         const record = await sessionRecord(fixture.home, session);
         expect(tomlString(record, "agent_member_id")).toBe(memberId);
@@ -692,9 +694,14 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await firstRow.scrollIntoViewIfNeeded();
       await expect(firstRow).toBeVisible();
       await attachScreenshot(page, info, `shared-projects-${theme}`);
+      // The other project's assignment leads to that exact project.
+      await firstRow.locator(`[data-assignment-project="${secondKey}"]`).click();
+      await expect(page).toHaveURL(url => url.pathname.split("/")[2] === secondKey);
+      await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
+      await openAgents(page);
       await sendLiveGwtEvent(page, { kind: "close_window", id: first.id });
       const secondRow = secondPage.locator(`.roster-row[data-member-id="${memberId}"]`);
-      await expect(secondRow.locator("[data-assignment-project]")).toHaveCount(1);
+      await expect(secondRow.locator("[data-assignment-project]")).toHaveCount(1, { timeout: 20_000 });
       await expect(secondRow.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · Recorded (Running|Idle|Waiting)$/);
       await expect.poll(async () => (await readRoster(page)).members.find(member => member.agent_member_id === memberId)?.assignment ?? null)
         .toBeNull();
@@ -703,6 +710,25 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await liveCodexWindow(secondPage, second.session_id);
       await expect.poll(async () => assignments(await readRoster(secondPage)).map(assignment => assignment.project_key))
         .toEqual([secondKey]);
+      await sendLiveGwtEvent(secondPage, { kind: "close_window", id: second.id });
+      await expect.poll(async () => assignments(await readRoster(secondPage))).toEqual([]);
+      secondWindow = undefined;
+      // Both projects still show the same person and saved settings after an app restart.
+      const person = async (target: Page) => {
+        const { agent_member_id, agent_id, name, saved_implementation_core } =
+          (await readRoster(target)).members.find(member => member.agent_member_id === memberId)!;
+        return { agent_member_id, agent_id, name, saved_implementation_core };
+      };
+      const beforeRestart = await person(page);
+      expect(await person(secondPage)).toEqual(beforeRestart);
+      await page.goto("about:blank");
+      await secondPage.goto("about:blank");
+      const restarted = await fixture.restart();
+      for (const [target, key] of [[page, firstKey], [secondPage, secondKey]] as const) {
+        await gotoLiveGwt(target, liveGwtProjectUrl(restarted, key), { enableTestBridge: true });
+        await openAgents(target);
+        expect(await person(target)).toEqual(beforeRestart);
+      }
       expect(errors).toEqual([]);
       expect(secondErrors).toEqual([]);
     } finally {
