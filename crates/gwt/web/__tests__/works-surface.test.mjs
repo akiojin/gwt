@@ -77,6 +77,12 @@ test("A work asked for before its live activity arrives opens once it does, unle
   assert.equal(plain.surface.element.querySelector(".works-full").hidden, true, "an ordinary open does not wait");
 });
 
+test("An agent that Works has no row for has no terminal identity here, even before its terminal opens", async () => {
+  // The Issue output of a just started agent asks with no terminal root yet.
+  const f = await fixture();
+  assert.equal(f.surface.nativeIdentity("just-started", undefined), null);
+});
+
 test("Works preserves same-identity full presentation across unavailable activity and clear, revoking input before render", async () => {
   const f = await fixture(null, projectCatalog(), undefined, true);
   f.surface.openWork(live[0]);

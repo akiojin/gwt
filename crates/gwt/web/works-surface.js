@@ -707,7 +707,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }),
   ];
   return { element, prepareWorkspaceReconciliation, applyResults,
-    nativeIdentity: (id, root) => { const entry = entries.get(id); return entry?.terminal === root ? targetFor(entry.work) : null; },
+    nativeIdentity: (id, root) => { const entry = entries.get(id); return entry && entry.terminal === root ? targetFor(entry.work) : null; },
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false),
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),

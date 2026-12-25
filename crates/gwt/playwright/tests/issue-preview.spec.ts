@@ -82,7 +82,7 @@ test.describe("Issue preview placement", () => {
   test("the Issue preview stays read-only while Monitor takes input for the same agent", async ({ page }, info) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    const preview = page.locator(".issue-preview .terminal-text-preview");
+    const preview = page.locator(".issue-preview .issue-preview-terminal .terminal-root");
     const inputs = () => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
     await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
     await page.evaluate(() => window.__emitAgentOutput("ISSUE LIVE OUTPUT"));
@@ -120,7 +120,8 @@ test.describe("Issue preview placement", () => {
       window.__patchLiveAgent("tab-issue::agent-preview", { window_id: "tab-issue::new-agent", session_id: "new-session", runtime_incarnation: 2 });
     });
     await page.evaluate(() => window.__emitAgentOutput("NEW AGENT LIVE PREVIEW", "tab-issue::new-agent"));
-    await expect(page.locator(".issue-preview .terminal-text-preview")).toContainText("NEW AGENT LIVE PREVIEW");
+    await expect(page.locator(".issue-preview")).toHaveAttribute("data-window-id", "tab-issue::new-agent");
+    await expect(page.locator(".issue-preview .issue-preview-terminal .terminal-root")).toContainText("NEW AGENT LIVE PREVIEW");
     await openWorks(page);
     await expect(page.locator('.work-row[data-window-id="tab-issue::new-agent"] .work-name')).toHaveText("Dune");
   });

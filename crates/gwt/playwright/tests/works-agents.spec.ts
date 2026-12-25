@@ -1118,6 +1118,8 @@ test.describe("Works and Agents approved baseline", () => {
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-approved-400.png") });
+    // The roster itself has no tabs: Past is on the project's agent history.
+    await openRail(page, "agents");
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await openRail(page, "works");

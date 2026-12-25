@@ -67,7 +67,7 @@ test.describe("Issues touch navigation", () => {
     const heights = async () => (await controlSizes()).map(size => size.height);
     await row(page, 1).locator(".knowledge-row-select").click();
     await expect(detail).toContainText("Description for #1");
-    await expect(controls).toHaveCount(10);
+    await expect(controls).toHaveCount(9);
     const desktopHeights = await heights();
     await page.setViewportSize({ width: 601, height: 900 });
     expect(await heights(), "601px retains desktop control heights").toEqual(desktopHeights);
@@ -81,14 +81,14 @@ test.describe("Issues touch navigation", () => {
       await expect(root).toHaveAttribute("data-view-mode", "list");
       await row(page, 1).locator(".knowledge-row-select").tap();
       await expect(detail).toContainText("Description for #1");
-      await expect(controls).toHaveCount(10);
+      await expect(controls).toHaveCount(9);
       const main = (await root.locator(".workspace-toolbar-main").boundingBox())!;
       const actions = (await root.locator(".workspace-toolbar-actions").boundingBox())!;
       expect(actions.y, "toolbar actions do not cover the mode tabs").toBeGreaterThanOrEqual(main.y + main.height);
       expect(await root.locator(".issue-list-filters").evaluate(node => node.scrollWidth <= node.clientWidth),
         "the filters fit their row").toBe(true);
       const sizes = await controlSizes();
-      expect(sizes).toHaveLength(10);
+      expect(sizes).toHaveLength(9);
       for (const size of sizes) {
         expect(size.width, `${size.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(size.height, `${size.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1457,7 +1457,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
 test("Issues list bursts render once while controls remain synchronous", async ({ page }) => {
   // The board can mount before its independently delivered live census.
   // Freeze rendering only after that initial authoritative snapshot is applied.
-  await expect(row(page, 5).locator(".issue-agent-status")).toHaveCount(1);
+  await expect(column(page, "active").locator('[data-issue-number="5"]')).toHaveCount(1);
   const result = await page.evaluate(() => {
     const board = document.querySelector(".issue-queue-board")!;
     const originalRaf = window.requestAnimationFrame;
