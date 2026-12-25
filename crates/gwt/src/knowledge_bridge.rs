@@ -1063,7 +1063,9 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
     })
 }
 
-fn load_cache_summaries(cache: &Cache) -> Result<std::sync::Arc<Vec<IssueSummary>>, String> {
+fn load_cache_summaries(
+    cache: &Cache,
+) -> Result<std::sync::Arc<Vec<std::sync::Arc<IssueSummary>>>, String> {
     match cache.list_summaries() {
         Ok(entries) => Ok(entries),
         Err(gwt_github::CacheError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1075,7 +1077,7 @@ fn load_cache_summaries(cache: &Cache) -> Result<std::sync::Arc<Vec<IssueSummary
 
 fn build_work_item_view(
     kind: KnowledgeKind,
-    summaries: &[IssueSummary],
+    summaries: &[std::sync::Arc<IssueSummary>],
     linked_branches: HashMap<u64, Vec<String>>,
     selected_number: Option<u64>,
 ) -> KnowledgeBridgeView {
