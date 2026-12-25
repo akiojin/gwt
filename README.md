@@ -1195,14 +1195,15 @@ macOS); the terminal's hover hint also shows these modifiers.
 
 ## Issue surface and Issues
 
-Open **Issues** from the rail to browse cached GitHub Issues in four columns:
-Backlog, Queued, Active, and Done. Each row preserves its execution state and
-actions. Drag Backlog items into Queued to schedule them, drag them back to remove
-them, or reorder items within Queued. Selecting multiple items sends one queue
-change. Active and Done follow the execution lifecycle and cannot be changed by
-dragging. Queued items show who added them.
+Open **Issues** from the rail to browse cached GitHub Issues in one list, grouped
+by what each one waits for. Each row preserves its execution state and actions.
+Select issues and choose **Add to queue**, **Move to front**, or **Remove from
+queue**; the whole selection goes in one queue change. **Move up** and **Move
+down** in the menu of a queued issue change its place. Running and finished
+issues follow the execution lifecycle and are not moved by hand. Queued issues
+show who added them.
 
-Move an Issue to Backlog to exclude it from this host's automatic launch queue.
+Remove an Issue from the queue to exclude it from this host's automatic launch queue.
 The `hold` label has no effect on queue admission, readiness, dependencies, or
 launches. Raw feedback and Issues from untrusted authors still require source
 triage; their rows show **Needs triage** with the exclusion reason.

@@ -2371,11 +2371,6 @@ export function createKnowledgeKanbanSurface({
           clearTimeout(state.pendingSearchTimer);
           state.pendingSearchTimer = null;
         }
-        if (state?.queueColumnNoticeTimer) {
-          clearTimeout(state.queueColumnNoticeTimer);
-          state.queueColumnNoticeTimer = null;
-          state.queueColumnNotice = null;
-        }
         // AS-17.2: window destroy invalidates the silent retry owner.
         invalidateKnowledgeSemanticRetry(state);
         if (state) {
@@ -3806,8 +3801,6 @@ export function createKnowledgeKanbanSurface({
         feedback.textContent = state.queueFeedback || "";
         const board = list.querySelector(".issue-queue-board") || createNode("div", "issue-queue-board");
         if (!board.parentNode) list.prepend(feedback, board);
-        // Drop handlers read this current snapshot, never a previous render's array.
-        state.queueBoardEntries = entries;
         state.queueSelection ??= new Set();
         const groups = Object.fromEntries(ISSUE_LIST_GROUPS.map(group => [group.key, []]));
         const movable = new Set();
@@ -3832,9 +3825,7 @@ export function createKnowledgeKanbanSurface({
           const items = shown.includes(phase) ? groups[phase] : [];
           if (phase === "queued") items.sort((a,b) => a.queue_position - b.queue_position);
           // The queue keeps its heading while empty: it says why nothing starts.
-          // The other side stays while there is a queued row to drag out to it.
-          const keepsHeading = !state.query.trim() && entries.length > 0 &&
-            (phase === "queued" || (phase === "backlog" && groups.queued.length > 0));
+          const keepsHeading = phase === "queued" && !state.query.trim() && entries.length > 0;
           column.hidden = !shown.includes(phase) || (!items.length && !keepsHeading);
           let heading = column.querySelector("h3");
           let body = column.querySelector(".issue-queue-items");
@@ -3858,16 +3849,6 @@ export function createKnowledgeKanbanSurface({
             if (rule.textContent !== text) rule.textContent = text;
             rule.dataset.held = String(Boolean(held));
           }
-          const noticeText = state.queueColumnNotice?.phase === phase ? state.queueColumnNotice.message : "";
-          let notice = column.querySelector(".issue-queue-column-notice");
-          if (noticeText) {
-            if (!notice) {
-              notice = createNode("div", "issue-queue-column-notice");
-              notice.setAttribute("role", "status");
-              (rule || heading).after(notice);
-            }
-            if (notice.textContent !== noticeText) notice.textContent = noticeText;
-          } else notice?.remove();
           if (phase === "backlog" && items.some((entry,index) => index >= 5 &&
               (entry.number === focusedNumber || entry.number === state.selectedNumber))) state.backlogExpanded = true;
           const collapsed = phase === "backlog" && !state.backlogExpanded && !state.query.trim();
@@ -3961,118 +3942,20 @@ export function createKnowledgeKanbanSurface({
                 selection.addEventListener("click", event => event.stopPropagation());
                 selection.append(checkbox);
                 row.prepend(selection);
-                row.draggable = true;
-                row.addEventListener("dragstart", event => {
-                  event.dataTransfer?.setData("text/plain", String(entry.number));
-                });
               }
               return row;
             },
           });
           let empty = column.querySelector(".knowledge-empty");
-          if (!items.length && (phase === "queued" || phase === "backlog")) {
+          if (!items.length && phase === "queued") {
             if (!empty) {
               empty = createNode("div", "knowledge-empty");
               column.appendChild(empty);
             }
-            empty.textContent = phase === "backlog" ? "Every open issue is in the queue or already started."
-              : "Nothing will launch until an issue is queued. Select issues below and add them to the queue.";
+            empty.textContent = "Nothing will launch until an issue is queued. Select issues below and add them to the queue.";
           } else empty?.remove();
-          if (column.parentNode) continue;
-          const refuses = phase !== "queued" && phase !== "backlog";
-          // The two sides of the queue light up while a row is over them; the
-          // other headings refuse with dropEffect=none and explain at their top.
-          const hover = event => {
-            column.dataset.dropState = refuses ? "reject" : "accept";
-            if (refuses) {
-              if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
-              showQueueColumnNotice(windowId, state, phase);
-              return;
-            }
-            event.preventDefault();
-            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-          };
-          column.addEventListener("dragenter", hover);
-          column.addEventListener("dragover", hover);
-          column.addEventListener("dragleave", event => {
-            if (!column.contains(event.relatedTarget)) delete column.dataset.dropState;
-          });
-          column.addEventListener("drop", event => {
-            event.preventDefault();
-            delete column.dataset.dropState;
-            const explain = message => {
-              state.queueFeedback = message;
-              issueWindowViewModel.update(() => ({windowId}));
-            };
-            const raw = event.dataTransfer?.getData("text/plain") || "";
-            const number = /^\d+$/.test(raw) ? Number(raw) : NaN;
-            if (!Number.isSafeInteger(number) || number <= 0) {
-              explain("Drop an issue into Waiting to start or Not in the queue.");
-              return;
-            }
-            const currentEntries = state.queueBoardEntries || [];
-            const entry = currentEntries.find(item => item.number === number);
-            if (!entry) {
-              explain(`Issue #${number} is no longer in this list. Refresh and try again.`);
-              return;
-            }
-            if (refuses) {
-              showQueueColumnNotice(windowId, state, phase);
-              return;
-            }
-            const origin = issueQueueColumnForEntry(entry, windowId);
-            if (origin !== "backlog" && origin !== "queued") {
-              explain("Running and done issues cannot be moved into the queue.");
-              return;
-            }
-            let message;
-            if (phase === "queued" && origin === "queued") {
-              const target = event.target?.closest?.("[data-issue-number]");
-              const queued = canonicalQueuedKnowledgeEntries(state);
-              const targetIndex = queued.findIndex(item => item.number === Number(target?.dataset.issueNumber));
-              message = {kind:"issue_monitor_queue_move", issue_number:number, position:targetIndex < 0 ? Math.max(0, queued.length - 1) : targetIndex};
-            } else if (origin !== phase) {
-              const numbers = state.queueSelection.has(number)
-                ? currentEntries.filter(item => state.queueSelection.has(item.number) && issueQueueColumnForEntry(item, windowId) === origin).map(item => item.number)
-                : [number];
-              message = {kind:phase === "queued" ? "issue_monitor_queue_push" : "issue_monitor_queue_remove", issue_numbers:numbers};
-            } else {
-              explain(`Issue #${number} is already in ${label}.`);
-              return;
-            }
-            sendIssueQueueChange(windowId, state, message);
-          });
-          board.appendChild(column);
+          if (!column.parentNode) board.appendChild(column);
         }
-        if (!board.dataset.dragEndWired) {
-          board.dataset.dragEndWired = "true";
-          board.addEventListener("dragend", () => {
-            for (const column of board.querySelectorAll("[data-drop-state]")) delete column.dataset.dropState;
-          });
-        }
-      }
-
-      const QUEUE_COLUMN_REFUSAL_REASONS = Object.freeze({
-        needs: "An issue appears here while it waits for a person. Answer it to move it on.",
-        error: "An issue appears here when its agent fails. Use Return to queue on the issue.",
-        stopped: "An issue appears here while it waits for something else. The issue says what it waits for.",
-        active: "The system controls issues while an implementation agent runs. To stop one, use Stop agent on its row.",
-        done: "Landed issues cannot be moved. Start new work with a fresh launch.",
-      });
-      const QUEUE_COLUMN_NOTICE_MS = 4000;
-
-      // The refusal stays readable after the drag ends, then clears itself so it
-      // is never mistaken for a lasting state (approved mock: about 4 seconds).
-      function showQueueColumnNotice(windowId, state, phase) {
-        const changed = state.queueColumnNotice?.phase !== phase;
-        state.queueColumnNotice = { phase, message: QUEUE_COLUMN_REFUSAL_REASONS[phase] };
-        clearTimeout(state.queueColumnNoticeTimer);
-        state.queueColumnNoticeTimer = setTimeout(() => {
-          state.queueColumnNoticeTimer = null;
-          state.queueColumnNotice = null;
-          issueWindowViewModel.update(() => ({windowId}));
-        }, QUEUE_COLUMN_NOTICE_MS);
-        if (changed) issueWindowViewModel.update(() => ({windowId}));
       }
 
       function kanbanEmptyMessage(state, phase) {

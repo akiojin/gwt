@@ -418,8 +418,9 @@ test("AC34 launch-failed and queued stale windows never advertise a live pane", 
 async function confirm(page: Page, numbers: number[], extra = {}) {
   await page.evaluate(({numbers, extra}) => (window as any).__queueConfirm(numbers, extra), {numbers, extra});
 }
-async function drag(page: Page, number: number, target: Locator) {
-  await row(page, number).dragTo(target);
+async function moveSelected(page: Page, action: "Add to queue" | "Move to front" | "Remove from queue", ...numbers: number[]) {
+  for (const number of numbers) await row(page, number).getByRole("checkbox").check();
+  await page.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: action, exact: true }).click();
 }
 async function titleMetrics(title: Locator) {
   let metrics: { height: number; lineHeight: number; fits: boolean } | null = null;
@@ -1829,7 +1830,7 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await expect(detail.getByRole("button", { name: "Close issue", exact: true })).toHaveCount(0);
 });
 
-test("selected issues are moved from the bar without dragging", async ({ page }) => {
+test("selected issues are moved from the bar", async ({ page }) => {
   await row(page, 1).getByRole("checkbox").check();
   await row(page, 2).getByRole("checkbox").check();
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -1982,10 +1983,8 @@ test("the urgent mark and PM demotion preserve assignment provenance", async ({p
   }
 });
 
-test("bulk drag and reorder wait for confirmation, forbidden and rejected changes retain cards", async ({ page }) => {
-  await row(page,1).getByRole("checkbox").check();
-  await row(page,2).getByRole("checkbox").check();
-  await drag(page,1,column(page,"queued").locator("h3"));
+test("bulk moves and reorder wait for confirmation, rejected changes retain cards", async ({ page }) => {
+  await moveSelected(page,"Add to queue",1,2);
   await expect.poll(()=>messages(page)).toEqual([{kind:"issue_monitor_queue_push",issue_numbers:[1,2]}]);
   await expect(column(page,"backlog").locator('[data-issue-number="1"]')).toHaveCount(1);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
@@ -1993,57 +1992,27 @@ test("bulk drag and reorder wait for confirmation, forbidden and rejected change
   await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1, Issue #2: added to the queue.");
   await confirm(page,[3,4,1,2]);
   await expect(column(page,"queued").locator(".knowledge-row")).toHaveCount(4);
-  await row(page,1).getByRole("checkbox").uncheck();
-  await row(page,2).getByRole("checkbox").uncheck();
-  await drag(page,2,row(page,3));
-  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_move",issue_number:2,position:0});
+  await expect(row(page,2)).not.toHaveAttribute("draggable");
+  await row(page,2).locator(".knowledge-row-menu summary").click();
+  await row(page,2).locator('[data-action="move-up"]').click();
+  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_move",issue_number:2,position:2});
   await expect(column(page,"queued").locator(".knowledge-row").first()).toHaveAttribute("data-issue-number","3");
   await confirm(page,[2,3,4,1]);
   await expect(column(page,"queued").locator(".knowledge-row").first()).toHaveAttribute("data-issue-number","2");
-  await drag(page,2,column(page,"backlog").locator("h3"));
+  await moveSelected(page,"Remove from queue",2);
   await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_remove",issue_numbers:[2]});
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"remove",issue_numbers:[2],error:null}));
   await confirm(page,[3,4,1]);
   await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: removed from the queue.");
   await expect(column(page,"backlog").locator('[data-issue-number="2"]')).toHaveCount(1);
-  const before=(await messages(page)).length;
-  await drag(page,2,column(page,"active").locator("h3"));
-  await expect(column(page,"active").locator(".issue-queue-column-notice")).toContainText("The system controls issues");
-  expect((await messages(page)).length).toBe(before);
-  await drag(page,2,column(page,"queued").locator("h3"));
+  await moveSelected(page,"Add to queue",2);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"push",issue_numbers:[2],error:"Queue change rejected: queue is unavailable"}));
   await expect(column(page,"backlog").locator('[data-issue-number="2"]')).toHaveCount(1);
   await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: Queue change rejected: queue is unavailable");
   await confirm(page,[3,4,1]);
   await expect(page.locator(".issue-queue-feedback")).toContainText("queue is unavailable");
-});
-
-test("Issue #4499 drag response: accepting columns light up, Active/Done refuse with a column-top reason that clears", async ({ page }, info) => {
-  const card = row(page, 1);
-  await card.scrollIntoViewIfNeeded();
-  const start = await card.boundingBox();
-  await page.mouse.move(start!.x + 20, start!.y + 10);
-  await page.mouse.down();
-  for (const phase of ["queued", "active"]) {
-    const heading = await column(page, phase).locator("h3").boundingBox();
-    await page.mouse.move(heading!.x + 20, heading!.y + 5, { steps: 8 });
-    await expect(column(page, phase)).toHaveAttribute("data-drop-state", phase === "queued" ? "accept" : "reject");
-  }
-  await expect(column(page, "queued")).not.toHaveAttribute("data-drop-state", /.+/);
-  const refusing = await column(page, "active").evaluate(element => getComputedStyle(element).borderTopColor);
-  const idle = await column(page, "backlog").evaluate(element => getComputedStyle(element).borderTopColor);
-  expect(refusing, "the refusing column is drawn in a distinct color").not.toBe(idle);
-  await page.mouse.up();
-  const notice = column(page, "active").locator(".issue-queue-column-notice");
-  await expect(notice).toHaveText("The system controls issues while an implementation agent runs. To stop one, use Stop agent on its row.");
-  const refusalShot = info.outputPath(`drag-refusal-${info.project.name}.png`);
-  await page.screenshot({ path: refusalShot });
-  await info.attach(`drag-refusal-${info.project.name}`, { path: refusalShot, contentType: "image/png" });
-  await expect(column(page, "active")).not.toHaveAttribute("data-drop-state", /.+/);
-  await expect(notice).toHaveCount(0, { timeout: 7000 });
-  expect(await messages(page)).toEqual([]);
 });
 
 test("Issue #4499 hold labels preserve queue controls while source exclusions explain triage", async ({ page }) => {
@@ -2074,28 +2043,16 @@ test("Issue #4499 hold labels preserve queue controls while source exclusions ex
 
   await expect(row(page, 1).locator(".knowledge-row-badge")).toHaveText("Open");
   await expect(row(page, 3).locator(".knowledge-row-badge")).toHaveText("Queued");
-  await drag(page, 1, column(page, "queued").locator("h3"));
+  await moveSelected(page, "Add to queue", 1);
   await expect.poll(async () => (await messages(page)).at(-1)).toEqual({ kind: "issue_monitor_queue_push", issue_numbers: [1] });
   await confirm(page, [3, 1]);
   await expect(column(page, "queued").locator('[data-issue-number="1"]')).toBeVisible();
   await expect(row(page, 1).locator(".knowledge-row-badge")).toHaveText("Queued");
-  await drag(page, 3, column(page, "backlog").locator("h3"));
+  await moveSelected(page, "Remove from queue", 3);
   await expect.poll(async () => (await messages(page)).at(-1)).toEqual({ kind: "issue_monitor_queue_remove", issue_numbers: [3] });
   await confirm(page, [1]);
   await expect(column(page, "backlog").locator('[data-issue-number="3"]')).toBeVisible();
   await expect(row(page, 3).locator(".knowledge-row-badge")).toHaveText("Open");
-});
-
-test("Issue #4499 a card missing at drop time explains why it cannot move", async ({ page }) => {
-  const transfer = await page.evaluateHandle(() => new DataTransfer());
-  await row(page,1).dispatchEvent("dragstart",{dataTransfer:transfer});
-  await page.evaluate(() => (window as any).__queueSetEntries([{number:2,title:"Remaining issue",state:"open",labels:[]}]));
-  await expect(row(page,1)).toHaveCount(0);
-  const before = (await messages(page)).length;
-  await column(page,"queued").dispatchEvent("drop",{dataTransfer:transfer});
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1 is no longer in this list. Refresh and try again.");
-  expect((await messages(page)).length).toBe(before);
-  await transfer.dispose();
 });
 
 test("Issue #7988: Issues switches send nothing until the first status confirms their values", async ({ page }) => {

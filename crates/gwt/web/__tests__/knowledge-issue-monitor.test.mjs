@@ -1562,7 +1562,7 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
   }
 });
 
-test("Issue queue drops include hold-labeled cards and retain server projection", async (t) => {
+test("Issue queue moves include hold-labeled cards and retain server projection", async (t) => {
   const { body, surface, load, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
@@ -1571,99 +1571,16 @@ test("Issue queue drops include hold-labeled cards and retain server projection"
   assert.equal(body.querySelector('[data-issue-number="1"] .knowledge-row-badge').textContent, "Open");
   assert.equal(body.querySelector('[data-issue-number="3"] .knowledge-row-badge').textContent, "Queued");
   for (const number of [1,2]) body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`).click();
-  const drop=(column,number)=> { const event=new window.Event("drop",{bubbles:true,cancelable:true}); event.dataTransfer={getData:()=>String(number)}; body.querySelector(`[data-queue-column="${column}"]`).dispatchEvent(event); };
   const before=sent.length;
-  drop("queued",1);
+  body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.equal(sent.length,before+1);
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_push",issue_numbers:[1,2]});
   assert.ok(body.querySelector('[data-queue-column="backlog"] [data-issue-number="1"]'));
-  drop("active",1);
-  assert.equal(sent.length,before+1);
-  assert.match(body.querySelector('[data-queue-column="active"] .issue-queue-column-notice').textContent,
-    /system controls.*Stop agent/i);
-  drop("backlog",3);
+  body.querySelector('[data-issue-number="3"] [data-action="queue-select"]').click();
+  body.querySelector('[data-action="bulk-queue-remove"]').click();
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_remove",issue_numbers:[3]});
-});
-
-test("Issue #4499 queue drops explain missing cards, invalid data and unchanged columns", async (t) => {
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
-    request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const drop = (phase, raw) => {
-    const event = new window.Event("drop", {bubbles:true,cancelable:true});
-    event.dataTransfer = {getData:() => raw};
-    body.querySelector(`[data-queue-column="${phase}"]`).dispatchEvent(event);
-  };
-  const before = sent.length;
-  drop("queued", "99");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #99.*no longer.*Refresh/i);
-  drop("queued", "1-not-an-issue");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Drop an issue into Waiting to start/i);
-  drop("backlog", "1");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*already.*Not in the queue/);
-  assert.equal(sent.length, before, "invalid and unchanged drops send no queue mutation");
-});
-
-test("Issue #4499 drag response matches the approved mock: accept/reject affordance and a column-top reason that clears in 4s", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
-    request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const column = phase => body.querySelector(`[data-queue-column="${phase}"]`);
-  const fire = (target, type) => {
-    const event = new window.Event(type, {bubbles:true,cancelable:true});
-    event.dataTransfer = {dropEffect:"move", types:["text/plain"], getData:() => "1"};
-    target.dispatchEvent(event);
-    return event;
-  };
-  const notice = phase => column(phase).querySelector(".issue-queue-column-notice");
-  const before = sent.length;
-
-  for (const phase of ["backlog", "queued"]) {
-    fire(column(phase), "dragenter");
-    assert.equal(column(phase).dataset.dropState, "accept", `${phase} shows it accepts the card`);
-    const over = fire(column(phase), "dragover");
-    assert.equal(over.defaultPrevented, true, `${phase} allows the drop`);
-    assert.equal(over.dataTransfer.dropEffect, "move");
-    fire(column(phase), "dragleave");
-    assert.equal(column(phase).dataset.dropState, undefined, `${phase} clears the affordance on leave`);
-  }
-
-  const overActive = fire(column("active"), "dragover");
-  assert.equal(overActive.dataTransfer.dropEffect, "none", "Active refuses the drop with dropEffect=none");
-  assert.equal(overActive.defaultPrevented, false, "Active does not become a drop target");
-  assert.equal(column("active").dataset.dropState, "reject", "Active shows the rejection color");
-  assert.ok(notice("active"), "the reason is shown in the refused column");
-  assert.equal(column("active").querySelector(".issue-queue-heading").nextElementSibling, notice("active"),
-    "the reason sits under the heading");
-  assert.equal(notice("active").getAttribute("role"), "status");
-  assert.match(notice("active").textContent, /system controls.*while an implementation agent runs.*Stop agent/i);
-  fire(column("active"), "dragleave");
-  assert.equal(column("active").dataset.dropState, undefined);
-  assert.ok(notice("active"), "the reason outlives the drag so the user can read it");
-
-  fire(column("done"), "drop");
-  assert.equal(notice("active"), null, "only the last refused column explains itself");
-  assert.match(notice("done").textContent, /Landed issues cannot be moved.*fresh launch/i);
-  assert.equal(sent.length, before, "refused columns never send a queue mutation");
-
-  t.mock.timers.tick(3999);
-  assert.ok(notice("done"), "the reason stays for about four seconds");
-  t.mock.timers.tick(1);
-  assert.equal(notice("done"), null, "the reason clears itself after about four seconds");
-
-  fire(column("queued"), "dragenter");
-  fire(body.querySelector('[data-issue-number="1"]'), "dragend");
-  assert.equal(column("queued").dataset.dropState, undefined, "ending the drag clears every affordance");
-  const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  for (const selector of ['[data-drop-state="accept"]', '[data-drop-state="reject"]', ".issue-queue-column-notice {"]) {
-    const rule = css.split("\n").find(line => line.includes(selector));
-    assert.ok(rule, `${selector} is styled`);
-    assert.match(rule, /var\(--color-state-/, `${selector} uses Operator state tokens`);
-    assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|rgb\(/i, `${selector} has no raw colors`);
-  }
+  assert.equal([...body.querySelectorAll(".knowledge-row")].some(row => row.draggable || row.hasAttribute("draggable")), false,
+    "rows are moved by their buttons, never by dragging");
 });
 
 test("Issue #4499 queue receipts show accepted changes and exact server refusal reasons", async (t) => {
@@ -1671,9 +1588,8 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
     request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const event = new window.Event("drop", {bubbles:true,cancelable:true});
-  event.dataTransfer = {getData:() => "1"};
-  body.querySelector('[data-queue-column="queued"]').dispatchEvent(event);
+  body.querySelector('[data-issue-number="1"] [data-action="queue-select"]').click();
+  body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.deepEqual(sent.at(-1), {kind:"issue_monitor_queue_push",issue_numbers:[1]});
   surface.applyIssueMonitorQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1],
     error:"Queue change rejected: queue is unavailable" });
@@ -1701,9 +1617,7 @@ test("terminal queue broadcasts control membership, provenance and confirmed ord
   const queued=()=>[...body.querySelectorAll('[data-queue-column="queued"] .knowledge-row')].map(row=>Number(row.dataset.issueNumber));
   assert.deepEqual(queued(),[2,1]);
   assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Earlier version/);
-  const event=new window.Event("drop",{bubbles:true,cancelable:true});
-  event.dataTransfer={getData:()=>"1"};
-  body.querySelector('[data-queue-column="queued"] [data-issue-number="2"]').dispatchEvent(event);
+  body.querySelector('[data-queue-column="queued"] [data-issue-number="1"] [data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_move",issue_number:1,position:0});
   assert.deepEqual(queued(),[2,1],"server confirmation controls order");
   surface.applyIssueMonitorStatus({terminal_queue:[{number:1,queued_by:"operator"},{number:2,queued_by:"auto-refill"}]});
@@ -1883,18 +1797,6 @@ test("Issue #4862 a live pane wins over an earlier terminal preview", async (t) 
     assert.ok(active, `the live ${placement.kind} pane must outrank the earlier error preview`);
     assert.equal(active.querySelector(".knowledge-row-badge").textContent, "Running");
   }
-});
-
-test("queue drag uses terminal positions when a queued issue is not cached", async (t) => {
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[knowledgeEntry(1,"queued",2),knowledgeEntry(2,"queued",3)],refresh_enabled:true});
-  surface.applyIssueMonitorStatus({terminal_queue:[99,1,2].map(number=>({number,queued_by:"operator"}))});
-  const drop=new window.Event("drop",{bubbles:true,cancelable:true});
-  drop.dataTransfer={getData:()=>"2"};
-  body.querySelector('[data-queue-column="queued"] [data-issue-number="1"]').dispatchEvent(drop);
-  assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_move",issue_number:2,position:1});
 });
 
 test("queue row move preserves uncached predecessors and waits for server order", async (t) => {

@@ -2404,7 +2404,8 @@ request.catch(() => {});
       await expect(metric).toHaveText("Active 0 · 0 issues · PM 0", { timeout: 60_000 });
       const row = issues.locator(`[data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
-      await row.dragTo(issues.locator('[data-queue-column="queued"] h3'));
+      await row.getByRole("checkbox").check();
+      await issues.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
       const activity = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -3562,7 +3563,7 @@ request.catch(() => {});
     expect(errors, "zero console/page errors including owned fixture cleanup").toEqual([]);
   });
 
-  test("Backlog drag launches once and Blocked generation stays stopped after app restart", async ({ page }, info) => {
+  test("Adding to the queue launches once and Blocked generation stays stopped after app restart", async ({ page }, info) => {
     const fixture = await startIssueQueueLaunchFixture(info, { page });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -3580,11 +3581,11 @@ request.catch(() => {});
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
       const backlog = issues.locator('[data-queue-column="backlog"]');
-      const queued = issues.locator('[data-queue-column="queued"]');
       const row = backlog.locator(`[data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
       expect(await fixture.launches(), "Backlog alone must not admit a launch").toEqual([]);
-      await row.dragTo(queued.locator("h3"));
+      await row.getByRole("checkbox").check();
+      await issues.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length,
         { timeout: 90_000, message: "real provider process launched by queue admission" }).toBe(1);
       const launch = (await fixture.launches())[0];

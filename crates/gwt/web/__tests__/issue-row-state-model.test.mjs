@@ -426,20 +426,14 @@ function visibleActions(row) {
     .map((button) => button.dataset.action);
 }
 
-test("Issue #4804 queue drops honor the current project's live window without Work", async t => {
+test("Issue #4804 queue moves honor the current project's live window without Work", async t => {
   const fixture = await makeFixture({ workspaceWindows: [agentWindow("live", 4804)] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(4804), knowledgeEntry(4805)]);
-  const queued = fixture.body.querySelector('[data-queue-column="queued"]');
-  const drop = number => {
-    const event = new fixture.window.Event("drop", { bubbles: true, cancelable: true });
-    event.dataTransfer = { getData: () => String(number) };
-    queued.dispatchEvent(event);
-  };
-  drop(4804);
-  assert.deepEqual(fixture.sent.filter(message => message.kind === "issue_monitor_queue_push"), [],
-    "an active Issue cannot be queued while its Work projection is absent");
-  drop(4805);
+  const select = number => fixture.body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`);
+  assert.equal(select(4804), null, "an active Issue cannot be queued while its Work projection is absent");
+  select(4805).click();
+  fixture.body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.deepEqual(fixture.sent.filter(message => message.kind === "issue_monitor_queue_push")
     .map(message => message.issue_numbers), [[4805]], "an unrelated backlog Issue can still be queued");
 });
