@@ -1602,7 +1602,7 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
     );
     assert!(
         js.contains("function shouldShowRuntimeStatus(windowData)")
-            && js.contains("runtimeChip.hidden = !shouldShowRuntimeStatus(windowData)"),
+            && js.contains("shown: shouldShowRuntimeStatus(windowData)"),
         "expected non-terminal panels to hide runtime status chips",
     );
 }
@@ -1679,7 +1679,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowHeaders\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 
