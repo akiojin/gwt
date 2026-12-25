@@ -1163,7 +1163,9 @@ jobs:
         shell: bash
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/feedback-ownership.log"
-          grep -Fq 'test result: ok. 41 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/feedback-ownership.log"
+          # A floor, not an exact count: a new test must not hold back a release candidate.
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/feedback-ownership.log")"
+          [[ "${passed:-0}" -ge 43 ]]
       - name: Run native fleet orphan process handle contracts
         shell: bash
         run: |
@@ -1177,7 +1179,8 @@ jobs:
         shell: bash
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/diagnostic-issuer.log"
-          grep -Fq 'test result: ok. 7 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/diagnostic-issuer.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/diagnostic-issuer.log")"
+          [[ "${passed:-0}" -ge 7 ]]
         timeout-minutes: 5
       - name: Run targeted issue cache refresh regression
         run: node scripts/ci-windows-tests.mjs run-lib gwt lib gwt issue_cache::tests::targeted_issue_refresh_writes_one_snapshot_without_marking_full_cache_fresh -- --exact
