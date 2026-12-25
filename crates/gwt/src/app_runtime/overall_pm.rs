@@ -28,6 +28,9 @@ const START_PAUSE: Duration = Duration::from_secs(60);
 /// How long the owner's words wait for a PM in the middle of a turn before
 /// they are typed in anyway. Every supported tool then takes them up itself.
 const OWNER_WAIT: Duration = Duration::from_secs(120);
+/// How often to ask whether the overall PM has to leave a contract with little
+/// left.
+const LIMIT_CHECK_PAUSE: Duration = Duration::from_secs(30);
 
 const OVERALL_PM_OFF: &str = "The overall Project Manager is off on this machine.";
 
@@ -65,6 +68,8 @@ pub(crate) struct OverallPmRuntime {
     sequence: u64,
     /// When the overall PM was last asked to start.
     start_asked: Option<Instant>,
+    /// When it was last asked whether the overall PM has to move.
+    limit_checked: Option<Instant>,
 }
 
 impl ProjectTabRuntime {
@@ -117,7 +122,8 @@ impl AppRuntime {
         if !observed.enabled {
             return self.stop_overall_pm();
         }
-        let events = self.keep_overall_pm_running(switched_on);
+        let mut events = self.keep_overall_pm_running(switched_on);
+        events.extend(self.move_overall_pm_off_its_limit());
         self.release_unseen(observed.due.unseen);
         self.hand_out_deliveries(observed.due.waiting);
         events
@@ -164,6 +170,34 @@ impl AppRuntime {
                 PmEnsureTrigger::Automatic
             },
         )
+    }
+
+    /// Between two replies, take the overall PM to another contract or tool
+    /// before its limit stops it, or because it did (FR-033). A project's PM
+    /// does so with its own rounds, which the overall PM has none of.
+    fn move_overall_pm_off_its_limit(&mut self) -> Vec<OutboundEvent> {
+        let checked = self.overall_pm.limit_checked;
+        if checked.is_some_and(|at| at.elapsed() < LIMIT_CHECK_PAUSE) {
+            return Vec::new();
+        }
+        let Some(tab) = self.overall_pm_tab() else {
+            return Vec::new();
+        };
+        let root = tab.project_root.clone();
+        let Some(key) = self.project_key_for_tab(&tab.id) else {
+            return Vec::new();
+        };
+        let between_replies = !self.overall_pm.handing_out.contains_key(key.as_str())
+            && self.pm_window_for_key(key.as_str()).is_some_and(|window| {
+                self.pm_takes_input(&window, false)
+                    || (self.window_quota_wait(&window).is_some()
+                        && !self.person_is_typing(&window))
+            });
+        if !between_replies {
+            return Vec::new();
+        }
+        self.overall_pm.limit_checked = Some(Instant::now());
+        self.move_pm_off_its_limit(&root).unwrap_or_default()
     }
 
     /// Stop the overall PM only. Its registration and conversation stay, so
@@ -282,13 +316,7 @@ impl AppRuntime {
     /// A PM at a permission question must never get text: it could answer the
     /// question. Text the person is typing is left alone too.
     fn pm_takes_input(&self, window_id: &str, overdue: bool) -> bool {
-        let Some(runtime) = self.runtimes.get(window_id) else {
-            return false;
-        };
-        if runtime
-            .has_unsent_user_input
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if !self.runtimes.contains_key(window_id) || self.person_is_typing(window_id) {
             return false;
         }
         match self.window_status(window_id) {
@@ -296,6 +324,14 @@ impl AppRuntime {
             Some(WindowProcessStatus::Running) => overdue,
             _ => false,
         }
+    }
+
+    pub(super) fn person_is_typing(&self, window_id: &str) -> bool {
+        self.runtimes.get(window_id).is_some_and(|runtime| {
+            runtime
+                .has_unsent_user_input
+                .load(std::sync::atomic::Ordering::Acquire)
+        })
     }
 
     fn send_delivery(&mut self, window_id: &str, delivery: Delivery) -> Vec<OutboundEvent> {
@@ -633,6 +669,10 @@ fn overall_attachments(
 
 #[cfg(test)]
 impl AppRuntime {
+    pub(super) fn forget_overall_pm_limit_check(&mut self) {
+        self.overall_pm.limit_checked = None;
+    }
+
     pub(super) fn overall_pm_in_flight_is_empty(&self) -> bool {
         self.overall_pm.handing_out.is_empty()
     }

@@ -1504,11 +1504,24 @@ impl AppRuntime {
     /// Issue #9052 (launch-resolver FR-026): between two replies, take the
     /// Project Manager off a contract with little left, or a tool that already
     /// answers with a smaller model, while another place can take it.
-    fn move_pm_off_its_limit(&mut self, project_root: &Path) -> Option<Vec<OutboundEvent>> {
+    pub(super) fn move_pm_off_its_limit(
+        &mut self,
+        project_root: &Path,
+    ) -> Option<Vec<OutboundEvent>> {
         let prefs =
             pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
                 .ok()?;
         let registration = prefs.registration.as_ref()?;
+        let stopped = self
+            .live_pm_window_id(&registration.session_id)
+            .and_then(|window| self.window_quota_wait(&window));
+        if let Some(limit) = stopped {
+            gwt::conversation_move::note_limit(
+                &registration.session_id,
+                limit.returns_at,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+        }
         let running = Self::pm_runs_on(&self.sessions_dir, &registration.session_id)?;
         let (next, one_more_reply) = pm_registry::project_manager_next_place(
             project_root,
@@ -1554,9 +1567,14 @@ impl AppRuntime {
         Some(pm_registry::ProjectManagerRuns {
             tool: session.agent_id.command().to_string(),
             account: session.execution_account.map(|account| account.account_id),
+            // One that stands at its limit cannot answer at all.
             lowered: session
                 .model_substitution
-                .is_some_and(|substitution| substitution.used.is_some()),
+                .is_some_and(|substitution| substitution.used.is_some())
+                || gwt::conversation_move::is_at_limit(
+                    session_id,
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                ),
         })
     }
 
@@ -2277,6 +2295,20 @@ impl AppRuntime {
         now: &str,
         standing_durable_work: Option<bool>,
     ) -> Vec<OutboundEvent> {
+        // A PM that its limit stopped cannot take up a round, so it does not
+        // wait for one before it moves.
+        let stopped = self
+            .pm_session_for_root(project_root)
+            .and_then(|session| self.live_pm_window_id(session))
+            .is_some_and(|window| {
+                self.window_quota_wait(&window).is_some() && !self.person_is_typing(&window)
+            });
+        if let Some(events) = stopped
+            .then(|| self.move_pm_off_its_limit(project_root))
+            .flatten()
+        {
+            return events;
+        }
         let decision = match self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
             project_root,
             monitor,
