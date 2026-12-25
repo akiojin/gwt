@@ -64,8 +64,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/window-command-error.test.mjs \
   crates/gwt/web/__tests__/gui-english-copy.test.mjs \
   crates/gwt/web/__tests__/pm-settings-panel.test.mjs \
-  crates/gwt/web/__tests__/board-surface.test.mjs \
-  crates/gwt/web/__tests__/board-lane.test.mjs \
   crates/gwt/web/__tests__/focus-trap.test.mjs \
   crates/gwt/web/__tests__/kanban-structure.test.mjs \
   crates/gwt/web/__tests__/quiet-work-ui-contract.test.mjs \
@@ -137,8 +135,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \
+  crates/gwt/web/__tests__/message-storage.test.mjs \
   crates/gwt/web/__tests__/window-runtime-state.test.mjs \
   crates/gwt/web/__tests__/agent-avatar.test.mjs \
-  crates/gwt/web/__tests__/board-incremental.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-execution-environment.test.mjs \
   crates/gwt/web/__tests__/terminal-input-commit.test.mjs

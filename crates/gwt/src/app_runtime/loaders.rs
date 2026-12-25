@@ -18,7 +18,7 @@ use super::{
     OutboundEvent, UserEvent, WindowPreset,
 };
 
-/// Entries a Logs window retains (`maxLogEntries` in `board-logs-surface.js`).
+/// Entries a Logs window retains (`maxLogEntries` in `logs-surface.js`).
 /// Sending more only blocks the GUI event loop and is dropped on receipt.
 const LOG_SNAPSHOT_ENTRIES: usize = 1000;
 

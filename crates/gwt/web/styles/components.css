@@ -110,7 +110,6 @@ body {
 :root[data-theme] .workspace-overview-row,
 :root[data-theme] .workspace-detail-agent,
 :root[data-theme] .workspace-detail-event,
-:root[data-theme] .board-panel,
 :root[data-theme] .logs-panel,
 :root[data-theme] .knowledge-panel {
   min-width: 0;
@@ -1648,7 +1647,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .need-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .knowledge-row-select { padding: var(--space-3); gap: var(--space-0-5) var(--space-2); }
 }
-
 
 /* ============================================================
    Shared app header and footer (Issue 7740, SPEC 7007 slice F-1)

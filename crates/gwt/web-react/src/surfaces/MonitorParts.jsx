@@ -34,7 +34,7 @@ export function SessionFacts({ issue, onOpenIssue, facts = [], open = [] }) {
   );
 }
 
-export function SessionActions({ ready, onOpen, onAnswer, onTalk, onOpenIssue, onBoard, terminalOpen = false }) {
+export function SessionActions({ ready, onOpen, onAnswer, onTalk, onOpenIssue, terminalOpen = false }) {
   return (
     <div className="monitor-actions">
       {onAnswer && <button type="button" className="wizard-button is-compact primary" data-action="answer" onClick={onAnswer}>Answer</button>}
@@ -42,7 +42,6 @@ export function SessionActions({ ready, onOpen, onAnswer, onTalk, onOpenIssue, o
         disabled={!ready} onClick={onOpen}>{ready ? "Open session" : "Syncing terminal…"}</button>}
       {onTalk && <button type="button" className="wizard-button is-compact" data-action="talk" onClick={onTalk}>Talk</button>}
       {onOpenIssue && <button type="button" className="wizard-button is-compact" data-action="open-issue" onClick={onOpenIssue}>Open issue</button>}
-      {onBoard && <button type="button" className="wizard-button is-compact" data-action="open-board" onClick={onBoard}>Board</button>}
     </div>
   );
 }

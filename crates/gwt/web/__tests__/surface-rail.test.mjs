@@ -36,14 +36,13 @@ test("surfaceForPreset folds every window preset into one of the four surfaces",
     codex: "works",
     shell: "settings",
     console: "settings",
-    board: "board",
     settings: "settings",
     branches: "issues",
     profile: "settings",
     logs: "settings",
     file_tree: "settings",
     pr: "issues",
-    memo: "board",
+    memo: "settings",
   };
   for (const [preset, surface] of Object.entries(cases)) {
     assert.equal(surfaceForPreset(preset), surface, `preset ${preset}`);
@@ -57,7 +56,6 @@ test("surfaceForWindow puts the PM apart from the agents by its role marker", as
   const { surfaceForWindow } = await importSurfaceRail();
   assert.equal(surfaceForWindow({ preset: "claude", is_pm: true }), "pm");
   assert.equal(surfaceForWindow({ preset: "claude", is_pm: false }), "works");
-  assert.equal(surfaceForWindow({ preset: "board" }), "board");
   assert.equal(surfaceForWindow({ preset: "settings", settingsSection: "issues" }), "settings");
   assert.equal(surfaceForWindow({ preset: "settings", settingsSection: "system" }), "settings");
   assert.equal(surfaceForWindow(null), null);

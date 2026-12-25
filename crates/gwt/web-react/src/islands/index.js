@@ -1,11 +1,8 @@
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
-import { BoardFrame } from "../surfaces/BoardFrame.jsx";
-import { BoardToolbar, BoardWorks } from "../surfaces/BoardToolbar.jsx";
+import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
-import { BoardComposer } from "../surfaces/BoardComposer.jsx";
-import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
@@ -98,16 +95,12 @@ const islands = Object.freeze({
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
+  "message-storage": MessageStorage,
   "logs-window": LogsWindow,
   "agent-kanban": AgentKanban,
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
   "monitor-view": MonitorView,
-  "board-frame": BoardFrame,
-  "board-toolbar": BoardToolbar,
-  "board-works": BoardWorks,
-  "board-composer": BoardComposer,
-  "board-timeline": BoardTimeline,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,

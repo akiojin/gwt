@@ -205,7 +205,6 @@
   cursor: pointer;
 }
 .agent-history__issue:hover { text-decoration: underline; }
-.works-surface :is(.work-open, .work-board) { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
 .work-tail {
   position: relative;
   min-width: 0;
@@ -456,11 +455,6 @@
   /* Checkbox inputs also match the shared form's last-child min-width reset. */
   .agents-surface :is(button, input, select, textarea),
   :root[data-theme] .agents-surface input.settings-checkbox { min-width: 44px; min-height: 44px; }
-  /* T-005wo: each Works row's Open terminal (28px) and member name link
-     (24px) kept their desktop text-button size. The full header's name link
-     gets the same target and already sits in
-     the 44px control row from T-005h, so the header stays three rows. */
-  .works-surface :is(.work-open, .work-board, button.work-name) { min-width: 44px; min-height: 44px; }
 }
 /* Whole mock, Monitor: counts, four views, the list with the chosen agent's
    detail beside it, and one open session. */
@@ -521,7 +515,6 @@
 .work-body > .monitor-avatar { position: absolute; inset: var(--space-3) auto auto var(--space-3); }
 .work-body > .work-who { padding-inline-start: calc(28px + var(--space-3)); }
 .work-body > .work-who { flex-flow: row wrap; }
-.work-who > :not(.work-open, .work-board) { flex: 1 1 100%; }
 .work-who > .work-reason { flex-basis: 100%; }
 .work-row[data-selected] { background: var(--color-accent-soft); }
 .works-group {

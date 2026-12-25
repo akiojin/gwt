@@ -1,7 +1,7 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
-const PRESETS = { issues: "issue", board: "board", settings: "settings" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
 const HOSTED = ["chat", "needs", "agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
 

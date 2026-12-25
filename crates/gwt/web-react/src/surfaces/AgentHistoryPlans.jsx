@@ -300,7 +300,7 @@ function PastContributors({ contributors, complete, projectName, repository, dat
         ))}
       </div>
       <HistoryScope projectName={projectName} repository={repository} />
-      <p className="roster-description">Previous contributors recorded in sessions and Board. Times are in your local time.</p>
+      <p className="roster-description">Previous contributors recorded in sessions and messages. Times are in your local time.</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>

@@ -28,7 +28,7 @@ const FRAME = {
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
   ".project-screens__tab": ["chat", "needs", "issues"],
-  "#project-more": ["works", "history", "board", "specs", "index", "branches", "logs", "profile", "project-settings"],
+  "#project-more": ["works", "history", "specs", "index", "branches", "logs", "profile", "project-settings"],
 };
 const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination], ${part}[data-destination]`)].map(node => node.dataset.destination);
 
@@ -51,7 +51,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "board", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -164,9 +164,9 @@ test("a project's tabs mark its screen, and More names the screen it leads to", 
   assert.equal(item("needs").querySelector(".app-head__count").textContent, "3");
   assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 decisions waiting");
   assert.equal(more.textContent, "More");
-  chrome.setActiveSurface("board");
+  chrome.setActiveSurface("branches");
   await settle();
-  assert.equal(more.textContent, "Board");
+  assert.equal(more.textContent, "Branches");
   assert.equal(more.getAttribute("aria-current"), "page");
   assert.equal(menu.hidden, true);
   await click(more);

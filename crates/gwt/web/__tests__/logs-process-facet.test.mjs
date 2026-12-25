@@ -9,24 +9,21 @@ import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // SPEC-3064 Phase 3 (E6c): the Logs renderers moved from app.js into
-// board-logs-surface.js; source-pattern asserts scan both files so the
+// logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
-const boardLogsSurfaceSource = readFileSync(
-  resolve(here, "../board-logs-surface.js"),
+const logsSurfaceSource = readFileSync(
+  resolve(here, "../logs-surface.js"),
   "utf8",
 );
 const appSource = [
   readFileSync(resolve(here, "../app.js"), "utf8"),
-  boardLogsSurfaceSource,
+  logsSurfaceSource,
 ].join("\n");
 const indexSource = readFileSync(resolve(here, "../index.html"), "utf8");
 
 
-async function importBoardLogsSurface() {
-  const source = boardLogsSurfaceSource.replace(
-    'from "/board-surface.js"',
-    `from "${pathToFileURL(resolve(here, "../board-surface.js")).href}"`,
-  ).replace('from "/ui-state-store.js"',
+async function importLogsSurface() {
+  const source = logsSurfaceSource.replace('from "/ui-state-store.js"',
     `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
     `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(
@@ -34,21 +31,15 @@ async function importBoardLogsSurface() {
   );
 }
 
-function createLogsSurface(createBoardLogsSurface) {
+function createFixture(createLogsSurface) {
   let activeProjectScope = "scope-alpha";
-  const surface = createBoardLogsSurface({
+  const surface = createLogsSurface({
     send() {},
-    createNode() {},
-    createKnowledgeMarkdownBody() {},
     windowMap: new Map(),
     focusWindowLocally() {},
-    pushAlertToast() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    activeWorkspace: () => ({ windows: [] }),
-    activeProjectTab: () => ({ project_scope: activeProjectScope }),
     projectWindowContextById: () => ({ tab: { project_scope: activeProjectScope } }),
-    getActiveWorkProjection: () => null,
   });
   return {
     surface,
@@ -99,8 +90,8 @@ test("index.html does not duplicate the Logs window scaffold", () => {
 });
 
 test("broadcast live logs append only to the Logs state with matching project scope", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { surface, selectProject } = createLogsSurface(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { surface, selectProject } = createFixture(createLogsSurface);
 
   selectProject("scope-alpha");
   const alphaState = surface.ensureLogState("logs-alpha");
@@ -114,7 +105,7 @@ test("broadcast live logs append only to the Logs state with matching project sc
     message: "beta-only",
   };
 
-  surface.applyBoardLogsReceiveEvent({
+  surface.applyLogsReceiveEvent({
     kind: "log_entry_appended",
     entry: betaEntry,
   });
@@ -128,15 +119,15 @@ test("broadcast live logs append only to the Logs state with matching project sc
 });
 
 test("unscoped machine live logs do not append to project Logs states", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { surface, selectProject } = createLogsSurface(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { surface, selectProject } = createFixture(createLogsSurface);
 
   selectProject("scope-alpha");
   const alphaState = surface.ensureLogState("logs-alpha");
   selectProject("scope-beta");
   const betaState = surface.ensureLogState("logs-beta");
 
-  surface.applyBoardLogsReceiveEvent({
+  surface.applyLogsReceiveEvent({
     kind: "log_entry_appended",
     entry: {
       id: "machine-event",

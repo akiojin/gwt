@@ -190,7 +190,6 @@ function WorkIdentity({ row }) {
       <button type="button" className="work-open" disabled={!row.ready} onClick={row.onOpen}>
         {row.ready ? "Open terminal" : "Syncing terminal…"}
       </button>
-      <button type="button" className="work-board" hidden={!row.hasBoard} onClick={row.onBoard}>Board</button>
     </>
   );
 }

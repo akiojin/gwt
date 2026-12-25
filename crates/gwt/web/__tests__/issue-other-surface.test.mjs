@@ -817,11 +817,11 @@ test("Workspace detail surfaces an active bound execution as clear without recov
   assert.equal(diagnosis.querySelector(".workspace-execution-recovery-list"), null);
 });
 
-test("Workspace detail Board refs can focus the matching Board entry", () => {
+test("a Work's messages open in the Logs", () => {
   const fixture = createFixture();
   const focused = [];
   const surface = createSurface(fixture, sampleProjection(), {
-    focusBoardEntry: (entryId) => focused.push(entryId),
+    focusLogMessage: (entryId) => focused.push(entryId),
   });
 
   surface.renderInto(fixture.body, fixture.windowData.id);

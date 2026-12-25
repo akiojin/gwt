@@ -212,7 +212,7 @@ export function createIssueOtherSurface({
   openWorkspaceCleanup,
   send,
   windowMap,
-  focusBoardEntry,
+  focusLogMessage,
   launchPending,
   continueWork,
   onChanged,
@@ -1068,12 +1068,12 @@ export function createIssueOtherSurface({
     if (list.length === 0) return false;
     const wrap = createNode("div", "workspace-board-ref-list");
     for (const ref of list) {
-      if (typeof focusBoardEntry === "function") {
+      if (typeof focusLogMessage === "function") {
         const button = createNode("button", "workspace-board-ref", ref);
         button.type = "button";
         button.dataset.action = "focus-board-entry";
         button.dataset.boardEntryId = ref;
-        button.addEventListener("click", () => focusBoardEntry(ref));
+        button.addEventListener("click", () => focusLogMessage(ref));
         wrap.appendChild(button);
       } else {
         wrap.appendChild(createNode("span", "workspace-board-ref", ref));

@@ -25,6 +25,8 @@ import { shortIdentifier } from "./time-format.js";
 //   the Profile surface, mounted when their tab opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
 //   when their tab opens for the first time. Returns the mounted island.
+// - mountMessageStorage(host): where the open project keeps the messages
+//   between its agents, mounted the same way.
 // - mountProjectAgents(host): the agents of the open project, mounted like the
 //   notifications.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
@@ -121,7 +123,7 @@ const MACHINE_SETTINGS_TABS = [
   ["pm", "PM"],
   ["work", "Work"],
   ["environment", "Environment variables"],
-  ["board", "Notifications & Board"],
+  ["board", "Notifications & messages"],
   ["metrics", "Measurement"],
   ["system", "System"],
 ];
@@ -756,6 +758,7 @@ export function createSettingsSurface({
   renderPmEnvironments = null,
   mountEnvironmentSets = null,
   mountNotificationSettings = null,
+  mountMessageStorage = null,
   mountProjectAgents = null,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
@@ -1471,6 +1474,8 @@ export function createSettingsSurface({
         body.themeControl = null;
         body.notificationSettings?.unmount();
         body.notificationSettings = null;
+        body.messageStorage?.unmount();
+        body.messageStorage = null;
         body.projectAgents?.unmount();
         body.projectAgents = null;
         body.githubIdentity?.unmount();
@@ -1764,10 +1769,11 @@ export function createSettingsSurface({
 
         // FR-018: the rows and their state belong to the notification surface.
         const notificationHost = createDiv("settings-notifications");
+        const messagesHost = createDiv();
         machinePanels.board.append(
           notificationHost,
-          createNode("h3", "settings-card-title", "Board"),
-          card(systemSlot("board")),
+          createNode("h3", "settings-card-title", "Messages between agents"),
+          card(systemSlot("board"), messagesHost),
         );
 
         const measurement = settingsSwitch(document, { label: "Always-on measurement" });
@@ -1929,6 +1935,7 @@ export function createSettingsSurface({
           }
           if (event.detail.section === "board") {
             body.notificationSettings ??= mountNotificationSettings?.(notificationHost) || null;
+            body.messageStorage ??= mountMessageStorage?.(messagesHost) || null;
           }
           // "Saved" belongs to the tab it was saved on.
           if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
@@ -2185,7 +2192,7 @@ export function createSettingsSurface({
         });
         const languageRow = settingsRow(document, {
           title: "Output Language",
-          help: "Used for narrative outputs (Work summaries and Board post bodies). "
+          help: "Used for narrative outputs (work summaries and messages between agents). "
             + "Settings UI text and gwtd subcommands stay English.",
           labelFor: "settings-system-language",
           controls: [select],
@@ -2373,10 +2380,10 @@ export function createSettingsSurface({
           controls: [jobsInput],
         }));
 
-        // Slack and Teams are no longer offered as the Board's place. A computer
-        // that still keeps it there sees that, and can bring it back here.
+        // Slack and Teams are no longer offered for the messages. A computer
+        // that still keeps them there sees that, and can bring it back here.
         const remoteBoard = { slack: "Slack", teams: "Teams" }[state.boardProvider];
-        const keepHere = createNode("button", "wizard-button", "Keep the Board on this computer");
+        const keepHere = createNode("button", "wizard-button", "Keep them on this computer");
         keepHere.type = "button";
         keepHere.dataset.action = "board-keep-here";
         keepHere.addEventListener("click", () => {
@@ -2392,8 +2399,8 @@ export function createSettingsSurface({
         const boardRow = settingsRow(document, {
           title: "Stored in",
           help: remoteBoard
-            ? `The Board is still kept in ${remoteBoard}, which gwt no longer offers. The saved ${remoteBoard} settings stay as they are.`
-            : "Posts are kept on this computer.",
+            ? `The messages are still kept in ${remoteBoard}, which gwt no longer offers. The saved ${remoteBoard} settings stay as they are.`
+            : "The messages are kept on this computer.",
           controls: remoteBoard ? [keepHere] : [],
         });
 

@@ -114,9 +114,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
-      // SPEC-3064 Phase 3 (E6c): the Board & Logs window surface (and its
-      // board-surface.js helper imports) moved to /board-logs-surface.js.
-      import { createBoardLogsSurface } from "/board-logs-surface.js";
+      import { createLogsSurface } from "/logs-surface.js";
+      import { createMessageStorage } from "/message-storage.js";
       // SPEC-3064 Phase 3 (E6d): the Knowledge Bridge (Kanban) window surface
       // moved to /knowledge-kanban-surface.js.
       import {
@@ -264,7 +263,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           environments: () => openExecutionEnvironments(),
           agents: () => openAgents("ledger"),
           bug: () => bugReport.open(),
-          ...Object.fromEntries(["chat", "needs", "issues", "works", "board", "branches", "settings", "updates"]
+          ...Object.fromEntries(["chat", "needs", "issues", "works", "branches", "settings", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openAgents("project"),
@@ -409,17 +408,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             "ensureWindow",
             "mountWindowBody",
             "renderWorkspace",
-          ]),
-        }),
-        boardStateMap: Object.freeze({
-          owner: "board-surface",
-          mutatedBy: Object.freeze([
-            "ensureBoardState",
-            "renderBoard",
-            "requestBoard",
-            "requestOlderBoardEntries",
-            "submitBoardEntry",
-            "focusBoardEntry",
           ]),
         }),
         logStateMap: Object.freeze({
@@ -885,7 +873,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         knowledgeKindForPreset,
         // These live in surfaces whose factories run after this one, so close
         // over the bindings instead of passing consts that are not set yet.
-        focusBoardEntry: (entryId) => focusBoardEntry(entryId),
+        focusLogMessage: (messageId) => focusLogMessage(messageId),
         openSpec: (id) => {
           projectSpecs.openSpec(id);
           openSurface("specs");
@@ -961,9 +949,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         if (preset === "profile") {
           return "profile";
-        }
-        if (preset === "board") {
-          return "board";
         }
         if (preset === "logs") {
           return "logs";
@@ -1300,7 +1285,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       function resyncSocketSurfaces() {
         if (!socketProjectKey) return;
         const ids = (activeWorkspace()?.windows || []).map((entry) => entry.id);
-        resyncBoardLogs(ids);
+        resyncLogs(ids);
         syncRunningBranchCleanups([...ids, REPOSITORY_SCREEN_ID]);
         resyncKnowledge(ids);
         resyncProfile(ids);
@@ -1397,7 +1382,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           resyncSettings();
           // frontend_ready omits these snapshots; release reads lost with the old client.
           const ids = (activeWorkspace()?.windows || []).map(entry => entry.id);
-          resyncBoardLogs(ids);
+          resyncLogs(ids);
           resyncProfile(ids);
           resyncProjectIndexSearch(ids);
         }
@@ -1801,7 +1786,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // legacy deserialization alias), and the surface lists Works.
           work: "Issue",
           workspace: "Issue",
-          board: "Board",
         };
         return labels[preset] || presetLabel(preset);
       }
@@ -2069,9 +2053,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
-            syncCurrentProjectWorkspaceIds(
-              deriveCurrentProjectWorkspaceIds(tab?.workspace || {}),
-            );
             publishWindowCatalog();
           },
         );
@@ -3806,15 +3787,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                 ["Launch", "issue context"],
               ],
             };
-          case "board":
-            return {
-              heading: "Coordination",
-              rows: [
-                ["Backlog", "4 cards"],
-                ["Doing", "2 cards"],
-                ["Blocked", "0 cards"],
-              ],
-            };
           default:
             return {
               heading: "Work",
@@ -4046,81 +4018,25 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
-      // SPEC-3064 Phase 3 (E6c): the Board & Logs window surface (board/log
-      // state maps, Work-id tracking for the Board Work filter, board chat
-      // + logs rendering, both window mounts, and the board_* / log_*
-      // receive bodies) moved to /board-logs-surface.js. app.js keeps the
-      // receive() case arms, the frontendUnits registry entries, the
-      // renderAppState / active_work_projection sync call sites, and the
-      // window-cleanup call sites, wired through this factory.
+      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage } = createMessageStorage({ send, projectRoot: () => activeProjectTab()?.project_root || "" });
       const {
-        boardStateMap,
         logStateMap,
-        ensureBoardState,
         ensureLogState,
-        requestBoard,
-        resyncBoardLogs,
-        requestOlderBoardEntries,
         requestLogs,
-        renderBoard,
         renderLogs,
-        submitBoardEntry,
-        focusBoardEntry,
-        focusBoardWork,
-        handleBoardHookEvent,
+        resyncLogs,
+        focusLogMessage,
         appendLiveLogEntry,
         jumpToUnreadLogs,
-        cacheActiveWorkProjectionWorkspaceIds,
-        deriveCurrentProjectWorkspaceIds,
-        syncCurrentProjectWorkspaceIds,
-        refreshBoardCurrentWorkspaceId,
-        refreshBoardWorks,
-        mountBoardWindow,
         mountLogsWindow,
-        applyBoardLogsReceiveEvent,
-        applyProjectBoardConfigEventToBoard,
-      } = createBoardLogsSurface({
+        applyLogsReceiveEvent,
+      } = createLogsSurface({
         send,
-        onOpenOriginAgent: (sessionId) => {
-          const target = (activeWorkspace().windows || []).find(data => data.session_id === sessionId);
-          if (target) frameWindow(target.id);
-          else {
-            openSurface("works");
-            worksSurface.showList();
-          }
-        },
-        createNode,
         windowMap,
         focusWindowLocally,
-        // SPEC #3206 — board-mention notices render through the shared alerts
-        // stack and are recorded into the notification center history
-        // (FR-011). Both bindings are created below; the arrow defers to them.
-        pushAlertToast: (notice) => {
-          const id = notificationCenter.record({ kind: "board-mention", category: "info", target: { type: "surface", surface: "board" }, ...notice });
-          showNoticeCard({ ...notice, onActivate: () => notificationCenter.activate(id) });
-        },
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusOrSpawnPreset,
-        activeWorkspace,
-        activeProjectTab,
-        getActiveWorkProjection: () => activeWorkProjection,
         projectWindowContextById,
-        boardAvatars: () => {
-          const members = rosterModel.read().members;
-          return {
-            version: members.map(({ name, avatar }) => `${name}:${avatar?.preset_id || avatar?.image?.length || ""}`).join("|"),
-            find: entry => {
-              const name = String(entry.origin_agent_name || "").trim();
-              const member = members.find(item => item.assignment?.session_id && item.assignment.session_id === entry.origin_session_id)
-                || (name && members.find(item => item.name === name));
-              return member ? agentAvatar(member) : null;
-            },
-          };
-        },
-        askProjectManager: text => {
-          keepHomeQuote(window, { project: activeProjectKey(), text });
-          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
-        },
         openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         copyText: text => writeClipboardText(text),
       });
@@ -4347,7 +4263,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         send,
         windowMap,
         workspaceWindowById,
-        focusBoardEntry,
+        focusLogMessage,
         launchPending,
         continueWork: (workId) =>
           continueWorkDispatcher.dispatch(workId),
@@ -4727,7 +4643,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         element.classList.remove(
           "surface-terminal",
           "surface-agent-kanban",
-          "surface-board",
           "surface-logs",
           "surface-knowledge",
           "surface-settings",
@@ -4777,16 +4692,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           return;
         }
 
-        if (surface === "board") {
-          // SPEC-3064 Phase 3 (E6c): the Board window mount moved to the
-          // board & logs surface.
-          mountBoardWindow(windowData, body);
-          return;
-        }
-
         if (surface === "logs") {
-          // SPEC-3064 Phase 3 (E6c): the Logs window mount moved to the
-          // board & logs surface.
           mountLogsWindow(windowData, body);
           return;
         }
@@ -4911,6 +4817,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderPmEnvironments: renderPmExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
         mountNotificationSettings: host => notificationSettings.mount(host),
+        mountMessageStorage,
         mountProjectAgents: host => {
           requestAgentRoster();
           return projectAgents.mount(host);
@@ -5185,12 +5092,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     });
                     renderedIssueWindowHeaderKeys.delete(windowId);
                     disposeProfileWindow(windowId);
-                    boardStateMap.get(windowId)?.toolbarIsland?.unmount();
-                    boardStateMap.get(windowId)?.worksIsland?.unmount();
-                    boardStateMap.get(windowId)?.timelineIsland?.unmount();
-                    boardStateMap.get(windowId)?.composerIsland?.unmount();
-                    boardStateMap.get(windowId)?.frameIsland?.unmount();
-                    boardStateMap.delete(windowId);
                     logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
                     disposeIndexSearchWindow(windowId);
@@ -5336,11 +5237,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
       });
 
-      const runtimeHookModel = createUiStateStore(null);
-      runtimeHookModel.subscribe(state => state, state => {
-        if (state) frontendUnits.boardSurface.handleRuntimeHookEvent(state);
-      });
-
       const issueMonitorNotificationModel = createUiStateStore(null);
       issueMonitorNotificationModel.subscribe(event => event, event => {
         if (!event) return;
@@ -5435,16 +5331,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         render: renderLaunchWizard,
       });
 
-      const boardSurface = Object.freeze({
-        ensureBoardState,
-        requestBoard,
-        requestOlderBoardEntries,
-        renderBoard,
-        submitBoardEntry,
-        focusBoardEntry,
-        handleRuntimeHookEvent: handleBoardHookEvent,
-      });
-
       const logsSurface = Object.freeze({
         ensureLogState,
         requestLogs,
@@ -5473,7 +5359,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         workspaceWindowManager,
         terminalHost,
         launchWizardSurface,
-        boardSurface,
         logsSurface,
         agentKanbanSurface,
         pmSettingsPanel,
@@ -5483,12 +5368,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       function renderActiveWorkProjection(snapshot) {
         if (!snapshot) return;
         activeWorkProjection = snapshot.projection;
-        cacheActiveWorkProjectionWorkspaceIds(activeWorkProjection);
-        syncCurrentProjectWorkspaceIds(
-          deriveCurrentProjectWorkspaceIds(activeWorkspace() || {}),
-        );
-        refreshBoardCurrentWorkspaceId();
-        refreshBoardWorks();
         workspaceOverviewSurface.renderWindows();
         scheduleKnowledgeRelatedWorkRefresh();
         recomputeOperatorTelemetry();
@@ -5769,19 +5648,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "profile_snapshot":
             applyProfileReceiveEvent(event);
             break;
-          // SPEC-3064 Phase 3 (E6c): board/log snapshot, history paging,
-          // and live append state live in the board & logs surface.
-          case "board_entries":
-          case "board_history_page":
           case "log_entries":
           case "log_messages":
           case "log_entry_appended":
           case "log_stream_gap":
-            applyBoardLogsReceiveEvent(event);
+            applyLogsReceiveEvent(event);
             break;
           case "project_board_config":
-            // SPEC-2963 FR-030: per-project Board routing → Board window chip.
-            applyProjectBoardConfigEventToBoard(event);
+            applyProjectMessagesConfig(event);
             break;
           // SPEC-3064 Phase 3 (E6d): knowledge bridge state and rendering
           // live in the knowledge kanban surface.
@@ -5801,11 +5675,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "profile_error":
             applyProfileReceiveEvent(event);
             break;
-          // SPEC-3064 Phase 3 (E6c): board/log error state and rendering
-          // live in the board & logs surface.
-          case "board_error":
           case "log_error":
-            applyBoardLogsReceiveEvent(event);
+            applyLogsReceiveEvent(event);
             break;
           // SPEC-3064 Phase 3 (E6d): knowledge bridge state and rendering
           // live in the knowledge kanban surface.
@@ -5869,11 +5740,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             // SPEC-2359 US-80: duplicate-work advisory results for the Plan
             // Agent work-registration prompt.
             workAdvisoryResultModel.update(() => ({ ...event }));
-            break;
-          case "runtime_hook_event":
-            runtimeHookModel.update(() => ({
-              event: event.event ? { kind: event.event.kind, project_root: event.event.project_root } : null,
-            }));
             break;
           case "update_state":
             if (event.state === "available" || event.state === "up_to_date") {
@@ -6201,10 +6067,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectKey: routeProjectKey,
         summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
-        onOpenBoard: boardWork => {
-          const id = focusOrSpawnPreset("board", { boardWork });
-          if (id) focusBoardWork(id, boardWork);
-        },
         document,
         windowCatalogModel,
         activityModel: agentActivityModel,
@@ -6681,7 +6543,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             initialSurfaceSelected = true;
             windowCatalogModel.update(state => ({ ...state, pendingSurface: null }));
             requestWindowFrame(target.id);
-            if (pending.boardWork) focusBoardWork(target.id, pending.boardWork);
             return;
           }
         }
@@ -6827,7 +6688,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         else focusOrSpawnPreset("shell");
       }
 
-      function focusOrSpawnPreset(preset, { surfaceOwner = null, boardWork = null } = {}) {
+      function focusOrSpawnPreset(preset, { surfaceOwner = null } = {}) {
         preset = normalizeSurfacePreset(preset);
         const allWindows = activeWorkspace().windows || [];
         const existing = isSingletonSurfacePreset(preset)
@@ -6844,7 +6705,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         };
         if (surfaceOwner) message.surface_owner = surfaceOwner;
         windowCatalogModel.update(state => ({ ...state, pendingSurface: {
-          preset, surfaceOwner, boardWork, tabId: state.catalog.appState.active_tab_id,
+          preset, surfaceOwner, tabId: state.catalog.appState.active_tab_id,
         } }));
         frontendUnits.socketTransport.send(message);
         return null;
@@ -6858,9 +6719,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             // The shared PM settings controller owns this route. Keeping an
             // explicit arm prevents an "unknown" diagnostic without stopping
             // other command-bus observers.
-            return;
-          case "open-board":
-            focusOrSpawnPreset("board");
             return;
           case "open-git":
             focusOrSpawnPreset("work");

@@ -1201,7 +1201,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
     [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
   assert.deepEqual(groups, [
-    ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
+    ["General", "PM", "Work", "Environment variables", "Notifications & messages", "Measurement", "System"],
     ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
     ["This project", "Hook Center"],
   ]);
@@ -1501,12 +1501,12 @@ test("renderSystemPanel exposes Codex managed hook trust opt-in", () => {
   );
 });
 
-test("Slack and Teams are not offered; a Board still kept there names it and can come back", () => {
+test("Slack and Teams are not offered; messages still kept there name it and can come back", () => {
   const { surface, body, sent, flush } = createSettingsHarness();
   surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   const slot = () => body.querySelector('[data-system-settings-slot="board"]');
-  assert.match(slot().textContent, /Posts are kept on this computer/);
+  assert.match(slot().textContent, /messages are kept on this computer/);
   assert.equal(slot().querySelector("button, select, input"), null);
   assert.ok(!sent.some(message => message.kind === "get_board_auth_status"));
   surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "teams", language: "ja" });

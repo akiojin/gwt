@@ -31,7 +31,7 @@ async function fixture() {
   const parking = document.createDocumentFragment();
   const windows = [
     { id: "issues", preset: "issue" },
-    { id: "board", preset: "board" },
+    { id: "issues", preset: "issue" },
     { id: "settings", preset: "settings" },
     { id: "a", preset: "agent" },
     { id: "b", preset: "codex" },
@@ -107,9 +107,9 @@ test("catalog bursts reconcile once, local navigation stays synchronous and disp
   const { controller, model, frames, flush, windows, elements, document, agentHosts } = await fixture();
   const settings = document.createElement("select");
   settings.innerHTML = '<option value="Normal" disabled>Normal</option><option value="Continue" selected>Continue</option>';
-  elements.get("board").appendChild(settings);
-  controller.show("board");
-  const second = { id: "second-board", preset: "board" };
+  elements.get("issues").appendChild(settings);
+  controller.show("issues");
+  const second = { id: "second-issues", preset: "issue" };
   const element = document.createElement("div");
   controller.park(element);
   elements.set(second.id, element);
@@ -125,7 +125,7 @@ test("catalog bursts reconcile once, local navigation stays synchronous and disp
   assert.equal(settings.value, "Continue", "host sync must preserve embedded settings choices");
   assert.equal(settings.options[0].hasAttribute("disabled"), true);
   assertParked(element);
-  assert.equal(controller.containsWindow("board"), true, "the view on screen stays while another of its kind arrives");
+  assert.equal(controller.containsWindow("issues"), true, "the view on screen stays while another of its kind arrives");
   assert.equal(document.getElementById("split-surfaces").dataset.catalogVersion, "50");
   assert.equal(agentHosts.length, notifications + 1, "the latest catalog reconciles once");
   model.update(state => ({ ...state, unrelated: 1 }));
@@ -166,7 +166,7 @@ test("a missing surface requests the existing launcher once and mounts the arriv
   controller.show("settings");
   controller.sync();
   assert.equal(document.querySelector(".split-pane__empty").textContent, "Opening Settings…");
-  controller.show("board");
+  controller.show("issues");
   assert.equal(document.querySelector(".split-pane__empty").hidden, true);
   controller.show("settings");
   assert.deepEqual(opened, ["settings"], "leaving and returning preserves the in-flight launch");
@@ -256,14 +256,14 @@ test("showWindow selects any classified view by id without geometry or tab-group
   }
   const input = document.createElement("textarea");
   elements.get(secondary.id).appendChild(input);
-  controller.show("board");
+  controller.show("issues");
   assert.equal(controller.showWindow(secondary.id), true);
   assert.equal(controller.activeSurface(), "settings");
   assert.equal(controller.containsWindow(secondary.id), true);
   assert.equal(elements.get(secondary.id).hidden, false);
   model.update(() => ({ catalog: { version: 1 } }));
   assert.equal(controller.containsWindow(secondary.id), true, "metadata sync preserves explicit selection");
-  controller.show("board");
+  controller.show("issues");
   assertParked(elements.get(secondary.id));
   assert.equal(controller.showWindow(secondary.id), true);
   assert.equal(elements.get(secondary.id).querySelector("textarea"), input);
@@ -279,7 +279,7 @@ test("showWindow selects any classified view by id without geometry or tab-group
 
 test("inactive live views stay in a hidden inert cache outside the pane", async () => {
   const { controller, document, elements } = await fixture();
-  controller.show("board");
+  controller.show("issues");
   const cache = document.querySelector("#split-surfaces > .surface-cache");
   assert.equal(cache.getAttribute("aria-hidden"), "true");
   assert.equal(cache.closest(".split-pane"), null);
@@ -287,7 +287,7 @@ test("inactive live views stay in a hidden inert cache outside the pane", async 
   controller.show("settings");
   assert.equal(elements.get("settings").closest(".split-pane").hidden, false);
   assertParked(elements.get("issues"));
-  assertParked(elements.get("board"));
+  assertParked(elements.get("issues"));
 });
 
 test("Settings and Issues preserve drafts across surface and section changes", async () => {

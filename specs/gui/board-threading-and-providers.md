@@ -2,7 +2,7 @@
 id: board-threading-and-providers
 title: Board スレッド化 — スレッド形式（深さ1）と正本 GitHub Discussions
 area: gui
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -182,3 +182,4 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - v4 r2（2026-12-25、#7007）：FR-026 のスレッド形式と、FR-030 によるレーン表示の置き換えを画面に反映した。画面の要件は board-window の FR-038〜FR-047 が持つ。投稿先の選択（FR-018〜FR-022）は、投稿の宛て先として残している。要件の文面は変えていない。
 - v4 r1（2026-12-25、#8149）：掲示板の元を GitHub Discussions だけとする決定（2026-12-04、2026-12-10）に合わせ、用語の LocalProvider、対象外、シナリオ 8・9、依存仕様に残っていた Slack・Teams と Local 正本の記述に、廃止・読み替えを明記した。製品に残る設定を消すことは、本版では定めていない。
 - v5 r1（2026-12-25、#8149）意味変更。掲示板の元を選ぶ設定を製品から外した（オーナー決定 2026-12-25「掲示板のSlackとTeamsは外します／保存した設定は残ります」）。AC-008・AC-016 を廃止とし、後継を board-remote-discussion-sync の FR-033・AC-029 とした。
+- v6 r1（2026-12-25、#7007）：意味変更。掲示板の画面を無くした（board-window v8）ので、表示だけを定めた要件（FR-009〜FR-021、FR-026 の表示形式）は廃止済みとする。投稿の宛て先と返信の保存の形（FR-022・FR-023・FR-026 の深さ 1）、正本の定め（FR-027）は有効である。

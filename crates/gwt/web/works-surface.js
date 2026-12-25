@@ -123,7 +123,7 @@ function drawFleet(document, svg, data) {
 const PREVIEW_LINES = 3;
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle,
-  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
+  summaryModel, workProjectionModel, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
   issueQuestion = () => "", issueTitle = () => "", getIssuePanels = () => null, scheduleModel = null, onOpenIssue, onAnswer, onTalkToPm,
   onOpenHistory = () => {}, onOpenAgents, onOpenShell, onCopyOutput, onAttachFiles, onTerminalKey }) {
   const element = document.createElement("section");
@@ -263,7 +263,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       reason: questionFor(work) || reasonFor(work),
       onOpen: () => openWork(target),
       onOpenIssue: issue && onOpenIssue ? () => onOpenIssue(issue) : null,
-      onBoard: boardWork(work) ? () => openBoard(exactWork(target)) : null,
       onAnswer: questionFor(work) && onAnswer ? () => onAnswer() : null,
       onTalk: work.assignment.is_pm && onTalkToPm ? () => onTalkToPm() : null };
   }
@@ -358,26 +357,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (!work) { if (wait) awaited = target; return false; }
     showFull(work); onLayout(); onFocus(work.data.id); return true;
   }
-  function boardWork(work) {
-    if (!onOpenBoard || !work?.ready || work.retained || !work.assignment.session_id) return null;
-    const projection = workProjectionModel?.read()?.projection;
-    if (projection?.local_agent_activity?.project_key !== work.projectKey) return null;
-    const ownsSession = item => item.id && item.agents?.some(agent =>
-      agent.session_id === work.assignment.session_id && (!agent.window_id || agent.window_id === work.data.id));
-    const matches = (projection?.active_works || []).flatMap(item => {
-      const children = (item.works || []).filter(ownsSession);
-      return children.length ? children : ownsSession(item) ? [item] : [];
-    });
-    return matches.length === 1 ? matches[0] : null;
-  }
-  function openBoard(work) {
-    const current = boardWork(work);
-    if (!current) return;
-    const ids = new Set();
-    const links = workProjectionModel.read().projection.board_predecessors;
-    for (let id = current.id; typeof id === "string" && id && !ids.has(id); id = links?.[id]) ids.add(id);
-    onOpenBoard({ ids: [...ids], title: current.title || nameFor(work) });
-  }
   let nextRowKey = 0;
   function createEntry(work) {
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
@@ -405,10 +384,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       id: work.data.id, rowKey: entry.rowKey, rowRef: entry.rowRef,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
-      reason, ready: work.ready, hasBoard: Boolean(boardWork(work)),
+      reason, ready: work.ready,
       avatar: avatarFor(work), selected: work.data.id === detailId,
       onOpen: () => openWork(targetFor(work)), onSelect: () => selectRow(work),
-      onBoard: () => openBoard(exactWork(targetFor(work))),
       state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
       model: modelFor(work, t), warnings: number(t.warning_count),
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
@@ -686,10 +664,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     activityModel.subscribeFrame(state => state, value => { if (value !== renderedActivity) render(false); }),
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     scheduleModel?.subscribeFrame(state => state, () => { if (view === "history") updateView(); }),
-    workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
-      rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
-      updateOverview(renderedActivity);
-    }),
   ];
   return { element, prepareWorkspaceReconciliation,
     nativeIdentity: (id, root) => { const entry = entries.get(id); return entry && entry.terminal === root ? targetFor(entry.work) : null; },

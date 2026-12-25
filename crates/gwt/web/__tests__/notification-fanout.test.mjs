@@ -25,7 +25,7 @@ import { createNotificationCenter } from "../notification-center.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-const boardLogsSource = readFileSync(resolve(here, "../board-logs-surface.js"), "utf8");
+const boardLogsSource = readFileSync(resolve(here, "../logs-surface.js"), "utf8");
 const kanbanSource = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8");
 const completionSource = readFileSync(
   resolve(here, "../agent-completion-notifications.js"),
@@ -384,20 +384,6 @@ test("authoritative snapshots prune attention before rendering, independently of
   assert.doesNotMatch(prune, /windowMap|notificationCenter/);
   assert.ok(body.indexOf(prune) < body.indexOf("if (incomingRuntimeStatus)"), "Hub catalog removal also prunes attention");
   assert.ok(body.indexOf(prune) < body.indexOf("applyStatus(window.id"));
-});
-
-test("board mention keeps its 8s alert and records history at the pushAlertToast seam", () => {
-  // Controller side (board-logs-surface.js) is untouched: still fires the
-  // same singleton 8s notice through the injected pushAlertToast seam.
-  assert.match(boardLogsSource, /id:\s*"board-mention",\s*\n\s*level:\s*"info"/);
-  assert.match(boardLogsSource, /timeoutMs:\s*8000/);
-  // Display side (app.js) fans the same notice out to alerts + history.
-  const seam = appSource.match(/pushAlertToast:\s*\(notice\)\s*=>\s*\{[\s\S]*?\n\s*\},/)?.[0];
-  assert.ok(seam, "pushAlertToast seam is a block that fans out");
-  assert.match(seam, /showNoticeCard\(\{ \.\.\.notice, onActivate: \(\) => notificationCenter\.activate\(id\) \}\)/);
-  const calls = recordCalls(seam);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0], /kind:\s*"board-mention"/);
 });
 
 test("history records are additive: every record() passes a kind and the controllers stay untouched (FR-016)", () => {
