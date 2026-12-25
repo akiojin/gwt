@@ -627,6 +627,17 @@ test("Agents add and rest actions target a member and Past shows measured contri
   assert.equal(f.surface.element.querySelectorAll(".roster-past .roster-stat").length, 4);
 });
 
+test("Issue #4777 AC-HO1/AC-HO2: Past names its project and separates another repository's issues", async () => {
+  const f = await fixture();
+  const panel = f.surface.element.querySelector(".roster-past");
+  const author = { ...f.rosterModel.read().past_contributors[0], session_id: "author", other_repository_issue_numbers: [4000] };
+  f.rosterModel.update(state => ({ ...state, project_name: "Alpha", repository: "acme/alpha", past_contributors: [author] }));
+  f.flush();
+  assert.equal(panel.querySelector("[data-history-scope]").textContent, "Project Alpha · acme/alpha");
+  assert.equal(f.surface.element.querySelector(".agent-history [data-history-scope]").textContent, "Project Alpha · acme/alpha");
+  assert.equal(panel.querySelector('td[data-label="Issues"]').textContent, "#4000, #4000 (another repository)");
+});
+
 test("Past keeps a contributor row across updates and releases the panel contents on disposal", async () => {
   const f = await fixture();
   const panel = f.surface.element.querySelector(".roster-past");

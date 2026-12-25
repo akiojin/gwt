@@ -5322,7 +5322,7 @@ pub fn refresh_start_gate_for_scan(
 /// the source on every attempt, and one Git spawn costs seconds on a loaded
 /// Windows host. A Nested Bare + Worktree layout root reads its bare child's
 /// config. Unresolvable layouts and non-GitHub URLs keep the Git path.
-fn configured_github_owner_and_repo(project_root: &Path) -> Option<(String, String)> {
+pub fn configured_github_owner_and_repo(project_root: &Path) -> Option<(String, String)> {
     if gwt_git::repository::git_health::cached_metadata_failure(project_root).is_some() {
         return None;
     }
