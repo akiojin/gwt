@@ -173,7 +173,7 @@ test.describe("Launch Wizard — execution environment and launch-only overrides
     const environment = modal.locator(".launch-environment");
     await expect(environment).toBeVisible();
     await expect(environment).toHaveAttribute("data-priority", "2");
-    await expect(environment).toContainText("Execution environment · Codex 1");
+    await expect(environment).toContainText("Account · Codex 1");
     await expect(environment).toContainText("Number 2 of 2 on this project's list.");
     await expect(environment.locator(".launch-environment__skipped")).toHaveText(
       "1. Claude Code 1 — Claude Code is not installed on this machine.",
@@ -182,7 +182,7 @@ test.describe("Launch Wizard — execution environment and launch-only overrides
     const override = modal.locator(".launch-override-note");
     await expect(override).toBeVisible();
     await expect(override).toContainText("apply to this launch only");
-    await expect(override).toContainText("saved traits stay as they are");
+    await expect(override).toContainText("which stay as they are");
 
     await testInfo.attach(`execution-environment-${testInfo.project.name}`, {
       body: await modal.screenshot(),

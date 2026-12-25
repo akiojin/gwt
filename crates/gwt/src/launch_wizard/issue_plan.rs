@@ -1,50 +1,52 @@
 //! Issue #7771 (SPEC #7007 mock v3): a new launch that starts work on an
-//! Issue is planned in three stages — Issue & assignee, Launch plan,
-//! Confirm — after the start method is chosen.
+//! Issue is planned in three stages — Issue & tool, Launch plan, Confirm —
+//! after the start method is chosen.
 //!
-//! The stages are the wizard's existing phases shown differently: the
-//! assignee stage is the Settings phase, the plan stage is the Runtime phase
-//! and the confirm stage is the Confirm phase. Every other launch keeps the
-//! settings form.
+//! The stages are the wizard's existing phases shown differently: the tool
+//! stage is the Settings phase, the plan stage is the Runtime phase and the
+//! confirm stage is the Confirm phase. Every other launch keeps the settings
+//! form.
 
 use super::*;
 
-const STAGE_ASSIGNEE: &str = "assignee";
+const STAGE_TOOL: &str = "tool";
 const STAGE_PLAN: &str = "plan";
 const STAGE_CONFIRM: &str = "confirm";
 
-/// The first line of the personality text, which is what a row has room for.
-fn personality_excerpt(traits: &crate::agent_names::AgentTraits) -> Option<String> {
-    traits
-        .personality
-        .as_deref()
-        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
-        .map(str::to_string)
+fn tool_name(tool: &str) -> String {
+    gwt_agent::resolve_agent_id(tool).map_or_else(
+        || tool.to_string(),
+        |agent| agent.display_name().to_string(),
+    )
 }
 
 impl LaunchWizardState {
-    /// Offer `candidates` as the assignee of this launch, which then plans
-    /// the Issue's agent in three stages. A launch with no Issue, a mode that
-    /// is not a new launch on a branch, or an empty roster keeps the settings
-    /// form.
-    pub fn enable_issue_plan(&mut self, candidates: Vec<LaunchWizardAssigneeCandidate>) {
+    /// Offer `tools` for this launch, which then plans the Issue's work in
+    /// three stages and starts in `place`. A launch with no Issue, a mode that
+    /// is not a new launch on a branch, or no tools keeps the settings form.
+    pub fn enable_issue_plan(
+        &mut self,
+        place: Option<String>,
+        tools: Vec<LaunchWizardToolCandidate>,
+    ) {
         let applies = self.linked_issue_number.is_some()
             && matches!(
                 self.wizard_mode,
                 LaunchWizardMode::Branch | LaunchWizardMode::Knowledge
             )
             && !self.preserve_profile_launch_preferences;
-        self.assignee_candidates = if applies { candidates } else { Vec::new() };
-        // Roster order is the default (SPEC #7007 item 190).
-        self.selected_assignee_id = self
-            .assignee_candidates
+        self.issue_tools = if applies { tools } else { Vec::new() };
+        self.issue_place = place.filter(|_| applies);
+        // The first one that can start is the default, and gwt's own choice
+        // comes before every tool.
+        self.issue_tool = self
+            .issue_tools
             .iter()
-            .find(|candidate| candidate.unavailable_reason.is_none())
-            .map(|candidate| candidate.agent_member_id.clone());
+            .position(|candidate| candidate.unavailable_reason.is_none());
     }
 
     pub(super) fn issue_plan_enabled(&self) -> bool {
-        !self.assignee_candidates.is_empty()
+        !self.issue_tools.is_empty()
     }
 
     /// Whether the three stages are what the wizard is showing: the user
@@ -57,30 +59,28 @@ impl LaunchWizardState {
             && self.start_method_selected
     }
 
-    fn selected_assignee(&self) -> Option<&LaunchWizardAssigneeCandidate> {
-        let id = self.selected_assignee_id.as_deref()?;
-        self.assignee_candidates
-            .iter()
-            .find(|candidate| candidate.agent_member_id == id)
+    fn selected_issue_tool(&self) -> Option<&LaunchWizardToolCandidate> {
+        self.issue_tools.get(self.issue_tool?)
     }
 
-    /// The registered agent this launch reserves. `None` for every launch
-    /// that does not go through the three stages.
-    pub fn issue_plan_assignee_id(&self) -> Option<&str> {
+    /// The place this launch takes. `None` for every launch that does not go
+    /// through the three stages.
+    pub fn issue_plan_place(&self) -> Option<&str> {
         self.issue_plan_active()
-            .then_some(self.selected_assignee_id.as_deref())
+            .then_some(self.issue_place.as_deref())
             .flatten()
     }
 
     pub(super) fn issue_plan_blocks_submit(&self) -> bool {
-        self.issue_plan_active() && self.selected_assignee().is_none()
+        self.issue_plan_active() && self.selected_issue_tool().is_none()
     }
 
-    pub(super) fn select_assignee(&mut self, agent_member_id: &str) {
-        let Some(candidate) = self
-            .assignee_candidates
+    pub(super) fn select_issue_tool(&mut self, tool: Option<&str>) {
+        let Some((index, candidate)) = self
+            .issue_tools
             .iter()
-            .find(|candidate| candidate.agent_member_id == agent_member_id)
+            .enumerate()
+            .find(|(_, candidate)| candidate.tool.as_deref() == tool)
         else {
             return;
         };
@@ -88,15 +88,15 @@ impl LaunchWizardState {
             self.error = Some(reason);
             return;
         }
-        self.selected_assignee_id = Some(agent_member_id.to_string());
-        self.apply_assignee_profile();
+        self.issue_tool = Some(index);
+        self.apply_issue_tool_profile();
     }
 
-    /// Start the selected agent on the tool, model and reasoning the Issue's
-    /// work gets. Nobody chooses a model here (agent-presets FR-032).
-    pub(super) fn apply_assignee_profile(&mut self) {
+    /// Start on the tool, model and reasoning the Issue's work gets. Nobody
+    /// chooses a model here (agent-presets FR-032).
+    pub(super) fn apply_issue_tool_profile(&mut self) {
         let Some(profile) = self
-            .selected_assignee()
+            .selected_issue_tool()
             .and_then(|candidate| candidate.profile.clone())
         else {
             return;
@@ -115,7 +115,7 @@ impl LaunchWizardState {
             WizardPhase::Confirm => Some(STAGE_CONFIRM),
             WizardPhase::Runtime => Some(STAGE_PLAN),
             WizardPhase::Settings if self.runtime_resolution_pending => Some(STAGE_PLAN),
-            WizardPhase::Settings => Some(STAGE_ASSIGNEE),
+            WizardPhase::Settings => Some(STAGE_TOOL),
             WizardPhase::Path => None,
         }
     }
@@ -128,7 +128,7 @@ impl LaunchWizardState {
 
     pub(super) fn issue_plan_primary_action_label(&self) -> Option<&'static str> {
         self.issue_plan_stage().map(|stage| match stage {
-            STAGE_ASSIGNEE => "Continue to launch plan",
+            STAGE_TOOL => "Continue to launch plan",
             STAGE_PLAN => "Continue to confirm",
             _ => "Start",
         })
@@ -136,8 +136,8 @@ impl LaunchWizardState {
 
     pub(super) fn issue_plan_progress_steps_view(&self) -> Vec<LaunchWizardProgressStepView> {
         let stage = self.issue_plan_stage();
-        let assignee = match stage {
-            Some(STAGE_ASSIGNEE) => "active",
+        let tool = match stage {
+            Some(STAGE_TOOL) => "active",
             Some(_) => "done",
             None => "pending",
         };
@@ -161,7 +161,7 @@ impl LaunchWizardState {
             }
         };
         vec![
-            step(STAGE_ASSIGNEE, "Issue & assignee", assignee, None),
+            step(STAGE_TOOL, "Issue & tool", tool, None),
             step(
                 STAGE_PLAN,
                 "Launch plan",
@@ -181,28 +181,41 @@ impl LaunchWizardState {
         if !self.issue_plan_enabled() {
             return None;
         }
-        let selected = self.selected_assignee_id.as_deref();
         Some(LaunchWizardIssuePlanView {
             stage: self.issue_plan_stage().map(str::to_string),
             issue_number: self.linked_issue_number?,
-            assignees: self
-                .assignee_candidates
+            tools: self
+                .issue_tools
                 .iter()
-                .map(|candidate| {
-                    let is_selected = selected == Some(candidate.agent_member_id.as_str());
-                    LaunchWizardAssigneeView {
-                        agent_member_id: candidate.agent_member_id.clone(),
-                        name: candidate.name.clone(),
-                        selected: is_selected,
+                .enumerate()
+                .map(|(index, candidate)| {
+                    let starts = candidate.profile.as_ref().map(|profile| {
+                        [
+                            candidate
+                                .tool
+                                .is_none()
+                                .then(|| format!("Now {}", tool_name(&profile.agent_id))),
+                            profile.model.clone(),
+                            profile.reasoning.clone(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                    });
+                    LaunchWizardToolView {
+                        tool: candidate.tool.clone(),
+                        name: candidate
+                            .tool
+                            .as_deref()
+                            .map_or_else(|| "Let gwt choose".to_string(), tool_name),
+                        selected: self.issue_tool == Some(index),
                         available: candidate.unavailable_reason.is_none(),
-                        status: candidate.unavailable_reason.clone().unwrap_or_else(|| {
-                            if is_selected {
-                                "Assigned to this launch".to_string()
-                            } else {
-                                "Can take this launch".to_string()
-                            }
-                        }),
-                        personality: personality_excerpt(&candidate.traits),
+                        status: candidate
+                            .unavailable_reason
+                            .clone()
+                            .or(starts)
+                            .unwrap_or_default(),
                     }
                 })
                 .collect(),
@@ -225,29 +238,16 @@ impl LaunchWizardState {
         })
     }
 
-    /// The Issue and its assignee, which lead the confirm stage's summary.
+    /// The Issue, which leads the confirm stage's summary.
     pub(super) fn issue_plan_summary_view(&self) -> Vec<LaunchWizardSummaryView> {
-        if !self.issue_plan_active() {
-            return Vec::new();
-        }
-        let mut summary = Vec::new();
-        if let Some(number) = self.linked_issue_number {
-            summary.push(LaunchWizardSummaryView {
+        self.linked_issue_number
+            .filter(|_| self.issue_plan_active())
+            .map(|number| LaunchWizardSummaryView {
                 label: "Issue".to_string(),
                 value: format!("#{number}"),
-            });
-        }
-        if let Some(candidate) = self.selected_assignee() {
-            let parts = [
-                Some(candidate.name.clone()),
-                personality_excerpt(&candidate.traits),
-            ];
-            summary.push(LaunchWizardSummaryView {
-                label: "Assignee".to_string(),
-                value: parts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
-            });
-        }
-        summary
+            })
+            .into_iter()
+            .collect()
     }
 }
 
@@ -257,7 +257,6 @@ mod tests {
 
     use super::super::test_support::*;
     use super::*;
-    use crate::agent_names::{AgentTraits, TraitReasoningLevel, TraitSpeed};
 
     fn profile(agent_id: &str, reasoning: Option<&str>) -> LaunchWizardPreviousProfile {
         LaunchWizardPreviousProfile {
@@ -276,43 +275,39 @@ mod tests {
         }
     }
 
-    fn candidates() -> Vec<LaunchWizardAssigneeCandidate> {
+    fn candidates() -> Vec<LaunchWizardToolCandidate> {
+        let codex = LaunchWizardPreviousProfile {
+            codex_speed: gwt_agent::CodexSpeed::Ultrafast,
+            ..profile("codex", Some("high"))
+        };
         vec![
-            LaunchWizardAssigneeCandidate {
-                agent_member_id: "busy".to_string(),
-                name: "Busy Agent".to_string(),
-                traits: AgentTraits::default(),
-                unavailable_reason: Some("Working on #7007 now.".to_string()),
-                profile: Some(profile("claude", None)),
-            },
-            LaunchWizardAssigneeCandidate {
-                agent_member_id: "oda".to_string(),
-                name: "Oda Yohei".to_string(),
-                traits: AgentTraits {
-                    reasoning_level: Some(TraitReasoningLevel::Max),
-                    speed: Some(TraitSpeed::Fastest),
-                    personality: Some("Focus on implementation.\nSecond line.".to_string()),
-                    ..Default::default()
-                },
+            LaunchWizardToolCandidate {
+                tool: None,
                 unavailable_reason: None,
-                profile: Some(LaunchWizardPreviousProfile {
-                    codex_speed: gwt_agent::CodexSpeed::Ultrafast,
-                    ..profile("codex", Some("high"))
-                }),
+                profile: Some(codex.clone()),
             },
-            LaunchWizardAssigneeCandidate {
-                agent_member_id: "ando".to_string(),
-                name: "Ando Kenji".to_string(),
-                traits: AgentTraits {
-                    reasoning_level: Some(TraitReasoningLevel::Standard),
-                    speed: None,
-                    personality: None,
-                    ..Default::default()
-                },
+            LaunchWizardToolCandidate {
+                tool: Some("claude".to_string()),
                 unavailable_reason: None,
                 profile: Some(profile("claude", None)),
+            },
+            LaunchWizardToolCandidate {
+                tool: Some("codex".to_string()),
+                unavailable_reason: None,
+                profile: Some(codex),
+            },
+            LaunchWizardToolCandidate {
+                tool: Some("grok".to_string()),
+                unavailable_reason: Some("Grok Build is at its usage limit.".to_string()),
+                profile: None,
             },
         ]
+    }
+
+    fn choose(tool: Option<&str>) -> LaunchWizardAction {
+        LaunchWizardAction::SetIssueTool {
+            tool: tool.map(str::to_string),
+        }
     }
 
     fn issue_wizard() -> LaunchWizardState {
@@ -329,7 +324,7 @@ mod tests {
             Default::default(),
         );
         state.mark_runtime_context_unresolved();
-        state.enable_issue_plan(candidates());
+        state.enable_issue_plan(Some("place".to_string()), candidates());
         state
     }
 
@@ -396,18 +391,14 @@ mod tests {
         assert_eq!(
             rail(&state),
             vec![
-                (
-                    "assignee".into(),
-                    "Issue & assignee".into(),
-                    "pending".into()
-                ),
+                ("tool".into(), "Issue & tool".into(), "pending".into()),
                 ("plan".into(), "Launch plan".into(), "pending".into()),
                 ("confirm".into(), "Confirm".into(), "pending".into()),
             ]
         );
 
         configure(&mut state);
-        assert_eq!(stage(&state).as_deref(), Some("assignee"));
+        assert_eq!(stage(&state).as_deref(), Some("tool"));
         let view = state.view();
         assert_eq!(view.primary_action_label, "Continue to launch plan");
         assert!(view.primary_action_enabled);
@@ -455,12 +446,12 @@ mod tests {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(labels[..2], ["Issue", "Assignee"]);
+        assert_eq!(labels[..2], ["Issue", "Branch"]);
         assert_eq!(view.launch_summary[0].value, "#5561");
-        assert_eq!(
-            view.launch_summary[1].value,
-            "Oda Yohei · Focus on implementation."
-        );
+        assert!(view
+            .launch_summary
+            .iter()
+            .any(|item| item.label == "Agent" && item.value == "Codex"));
 
         state.apply(LaunchWizardAction::Submit);
         let Some(LaunchWizardCompletion::Launch(request)) = state.completion.take() else {
@@ -472,63 +463,69 @@ mod tests {
         assert_eq!(config.agent_id, gwt_agent::AgentId::Codex);
         assert_eq!(config.linked_issue_number, Some(5561));
         assert_eq!(config.branch.as_deref(), Some("work/issue-5561"));
-        assert_eq!(state.issue_plan_assignee_id(), Some("oda"));
+        assert_eq!(state.issue_plan_place(), Some("place"));
     }
 
     #[test]
-    fn stage_one_offers_registered_agents_with_their_traits() {
+    fn stage_one_offers_the_tools_and_lets_gwt_choose_at_first() {
         let mut state = issue_wizard();
         configure(&mut state);
         let plan = state.view().issue_plan.expect("issue plan");
-        // Roster order is the default: the first agent that can take the
-        // launch is chosen, and a busy one ahead of it is not.
         assert_eq!(
-            plan.assignees
+            plan.tools
                 .iter()
-                .map(|agent| (agent.name.as_str(), agent.selected, agent.available))
+                .map(|tool| (
+                    tool.name.as_str(),
+                    tool.selected,
+                    tool.available,
+                    tool.status.as_str()
+                ))
                 .collect::<Vec<_>>(),
             vec![
-                ("Busy Agent", false, false),
-                ("Oda Yohei", true, true),
-                ("Ando Kenji", false, true),
+                ("Let gwt choose", true, true, "Now Codex · high"),
+                ("Claude Code", false, true, ""),
+                ("Codex", false, true, "high"),
+                (
+                    "Grok Build",
+                    false,
+                    false,
+                    "Grok Build is at its usage limit."
+                ),
             ]
         );
-        assert_eq!(plan.assignees[0].status, "Working on #7007 now.");
-        let oda = &plan.assignees[1];
-        assert_eq!(oda.personality.as_deref(), Some("Focus on implementation."));
-        let ando = &plan.assignees[2];
-        assert_eq!(ando.personality, None);
-        // The Issue's work decides the tool and its tuning; the plan has
+        // The Issue's work decides the model and its reasoning; the plan has
         // nothing that overrides them.
         assert_eq!(state.agent_id, "codex");
         assert_eq!(state.reasoning, "high");
         assert_eq!(state.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
 
-        state.apply(LaunchWizardAction::SetAgentMember {
-            agent_member_id: "ando".to_string(),
-        });
-        assert_eq!(state.issue_plan_assignee_id(), Some("ando"));
+        state.apply(choose(Some("claude")));
         assert_eq!(state.agent_id, "claude");
         assert_eq!(state.codex_speed, gwt_agent::CodexSpeed::Off);
+        assert_eq!(state.issue_plan_place(), Some("place"));
 
-        state.apply(LaunchWizardAction::SetAgentMember {
-            agent_member_id: "busy".to_string(),
-        });
-        assert_eq!(state.issue_plan_assignee_id(), Some("ando"));
-        assert_eq!(state.error.as_deref(), Some("Working on #7007 now."));
+        state.apply(choose(Some("grok")));
+        assert_eq!(state.agent_id, "claude");
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Grok Build is at its usage limit.")
+        );
+
+        state.apply(choose(None));
+        assert_eq!(state.agent_id, "codex");
     }
 
     #[test]
-    fn stage_one_cannot_continue_without_an_agent_that_can_take_the_launch() {
+    fn stage_one_cannot_continue_without_a_tool_that_can_start() {
         let mut state = issue_wizard();
-        state.enable_issue_plan(candidates().into_iter().take(1).collect());
+        state.enable_issue_plan(None, candidates().into_iter().skip(3).collect());
         configure(&mut state);
         assert!(!state.view().primary_action_enabled);
         state.apply(LaunchWizardAction::Submit);
         assert!(state.completion.is_none());
         assert_eq!(
             state.error.as_deref(),
-            Some("Choose a registered agent that can take this launch")
+            Some("No tool can start this work now")
         );
     }
 
@@ -552,11 +549,9 @@ mod tests {
         let mut state = issue_wizard();
         to_plan_stage(&mut state, false);
         state.apply(LaunchWizardAction::Back);
-        assert_eq!(stage(&state).as_deref(), Some("assignee"));
-        // Changing the assignee does not change where the session runs.
-        state.apply(LaunchWizardAction::SetAgentMember {
-            agent_member_id: "ando".to_string(),
-        });
+        assert_eq!(stage(&state).as_deref(), Some("tool"));
+        // Changing the tool does not change where the session runs.
+        state.apply(choose(Some("claude")));
         state.apply(LaunchWizardAction::Submit);
         assert!(state.completion.is_none());
         assert_eq!(stage(&state).as_deref(), Some("plan"));
@@ -566,7 +561,7 @@ mod tests {
         state.apply(LaunchWizardAction::GotoStep {
             phase: WizardPhase::Settings,
         });
-        assert_eq!(stage(&state).as_deref(), Some("assignee"));
+        assert_eq!(stage(&state).as_deref(), Some("tool"));
         state.apply(LaunchWizardAction::Back);
         assert!(state.view().show_start_methods);
         assert_eq!(stage(&state), None);
@@ -585,7 +580,7 @@ mod tests {
             Vec::new(),
         );
         state.mark_runtime_context_unresolved();
-        state.enable_issue_plan(candidates());
+        state.enable_issue_plan(Some("place".to_string()), candidates());
         configure(&mut state);
         assert!(!state.view().show_branch_controls);
         state.apply(LaunchWizardAction::Submit);
@@ -657,15 +652,15 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_without_an_issue_or_a_roster_keeps_the_settings_form() {
+    fn a_launch_without_an_issue_or_a_tool_keeps_the_settings_form() {
         let mut no_issue = LaunchWizardState::open_with(
             context(branch("feature/current"), "feature/current"),
             sample_agent_options(),
             Vec::new(),
         );
-        no_issue.enable_issue_plan(candidates());
-        let mut no_roster = issue_wizard();
-        no_roster.enable_issue_plan(Vec::new());
+        no_issue.enable_issue_plan(None, candidates());
+        let mut no_tools = issue_wizard();
+        no_tools.enable_issue_plan(None, Vec::new());
         let mut start_work = LaunchWizardState::open_start_work_with_previous_profile(
             context(branch("develop"), "develop"),
             "develop".to_string(),
@@ -673,9 +668,9 @@ mod tests {
             Vec::new(),
             None,
         );
-        start_work.enable_issue_plan(candidates());
+        start_work.enable_issue_plan(None, candidates());
 
-        for mut state in [no_issue, no_roster, start_work] {
+        for mut state in [no_issue, no_tools, start_work] {
             state.mark_runtime_context_unresolved();
             assert!(state
                 .view()
@@ -687,7 +682,7 @@ mod tests {
             assert!(view.issue_plan.is_none());
             assert!(view.show_agent_settings);
             assert_eq!(view.progress_steps.len(), 4);
-            assert_eq!(state.issue_plan_assignee_id(), None);
+            assert_eq!(state.issue_plan_place(), None);
         }
     }
 }
