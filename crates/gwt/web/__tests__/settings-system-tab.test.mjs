@@ -62,7 +62,7 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, mountProjectsFolder, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   if (createDeveloperMode) Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   // linkedom exposes HTMLSelectElement.value as getter-only.
@@ -82,6 +82,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
   const developerMode = createDeveloperMode?.({ replies: createUiStateStore(null), send: message => { sent.push(message); return "sent"; } });
   const surface = factory({
     developerMode,
+    mountProjectsFolder,
     scheduleFrame: frameScheduler,
     send: message => { const result = onSend?.(message); sent.push(message); return result; },
     createNode(tag, className, text) {
@@ -1203,7 +1204,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   assert.deepEqual(groups, [
     ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
     ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
-    ["This project", "Hook Center"],
+    ["This project", "Team", "Hook Center"],
   ]);
   assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
   const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]
@@ -1267,6 +1268,19 @@ test("the terminal shell and measurement settings save one field and follow the 
   surface.applyMachineSettings({ ...MACHINE, error: "this shell is not available on this computer" });
   assert.match(surface.systemSettingsModel.read().statusMessage, /not saved: this shell is not available/);
   assert.equal(setting("measurement").checked, true, "a refused change shows the saved state");
+});
+
+test("where new projects go has its row in General and leaves with the window", () => {
+  const mounted = [];
+  const { surface, body } = createSettingsHarness({ mountProjectsFolder: host => {
+    mounted.push(host);
+    return { unmount: () => mounted.pop() };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(mounted.length, 1);
+  assert.ok(mounted[0].closest('[data-settings-panel="general"]'));
+  surface.disposeSettingsBody(body);
+  assert.equal(mounted.length, 0);
 });
 
 test("a saved shell that is gone and a retention set in the config file stay visible", () => {

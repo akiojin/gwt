@@ -14,6 +14,8 @@
 //! used only after GitHub confirms that it is private.
 
 pub mod issue_work;
+pub mod own_machines;
+pub mod panel;
 pub mod questions;
 pub mod team;
 

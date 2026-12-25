@@ -53,6 +53,7 @@ const ROOT_MODULES = new Set([
   "initial-setup.js",
   "open-project.js",
   "project-execution-environments.js",
+  "projects-folder.js",
   "project-specs.js",
   "project-themes.js",
   "repository-screen.js",
@@ -143,6 +144,7 @@ const ROOT_MODULES = new Set([
   "release-notes-window.js",
   "bug-report.js",
   "developer-mode.js",
+  "team-settings.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",

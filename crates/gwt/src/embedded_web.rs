@@ -158,6 +158,8 @@ root_js_modules! {
     "bug-report.js" => "createBugReport",
     // SPEC developer-mode: Settings > Measurement. app.js imports it.
     "developer-mode.js" => "createDeveloperMode",
+    // SPEC team-work-on-github: Project settings > Team. app.js imports it.
+    "team-settings.js" => "createTeamSettings",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -281,6 +283,7 @@ root_js_modules! {
     // (project tabs + close-tab confirm, recent projects + open-project
     // menu, picker/onboarding, maximized viewport
     // sync, clone/migration modal glue) extracted from app.js.
+    "projects-folder.js" => "createProjectsFolder",
     "project-shell-surface.js" => "createProjectShellSurface",
     // Issue #4777 T-1 — the rail picks Issues / Agents / Board / Settings and
     // presses the surface of the focused window. app.js imports it at module
