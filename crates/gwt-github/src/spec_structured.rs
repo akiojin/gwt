@@ -25,6 +25,36 @@ pub const CANONICAL_SECTION_HEADINGS: [&str; 6] = [
     "Success Criteria",
 ];
 
+/// The heading each canonical section has in a specification written in
+/// Japanese, the language `spec_validate` asks for.
+const JAPANESE_SECTION_HEADINGS: [(&str, &str); 6] = [
+    ("Background", "背景"),
+    ("User Stories", "ユーザーシナリオと受け入れシナリオ"),
+    ("Edge Cases", "エッジケース"),
+    ("Functional Requirements", "機能要件"),
+    ("Non-Functional Requirements", "非機能要件"),
+    ("Success Criteria", "成功基準"),
+];
+
+/// The canonical section a heading of the body names, in either language. A
+/// remark in parentheses may follow, as `spec_validate` allows.
+fn canonical_heading(heading: &str) -> Option<&'static str> {
+    let names = |name: &str| {
+        heading
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+    };
+    CANONICAL_SECTION_HEADINGS
+        .into_iter()
+        .find(|canonical| *canonical == heading)
+        .or_else(|| {
+            JAPANESE_SECTION_HEADINGS
+                .into_iter()
+                .find(|(_, japanese)| names(japanese))
+                .map(|(canonical, _)| canonical)
+        })
+}
+
 /// Free-text block accepted either as one string or as a paragraph list.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -156,17 +186,29 @@ pub fn render_structured_spec(title: &str, structured: &StructuredSpecInput) -> 
 /// patch replaces the first occurrence and the later one stays readable.
 pub fn merge_structured_spec(existing: &str, patch: &StructuredSpecInput) -> String {
     let mut blocks = spec_blocks(existing);
+    let is_canonical = |heading: &str| CANONICAL_SECTION_HEADINGS.contains(&heading);
+    let headings = || blocks.iter().filter_map(|block| block.heading.as_deref());
+    let japanese = headings().any(|heading| canonical_heading(heading).is_some())
+        && !headings().any(is_canonical);
     for (heading, value) in rendered_sections_for_patch(patch) {
-        let position = blocks
-            .iter()
-            .position(|block| block.heading.as_deref() == Some(heading));
+        let position = blocks.iter().position(|block| {
+            block.heading.as_deref().and_then(canonical_heading) == Some(heading)
+        });
         match (position, value) {
-            (Some(position), Some(text)) => blocks[position].text = text,
+            (Some(position), Some(text)) => {
+                let block = &mut blocks[position];
+                let kept = block.heading.as_deref().unwrap_or(heading);
+                block.text = with_heading(&text, heading, kept);
+            }
             (Some(position), None) => {
                 blocks.remove(position);
             }
             (None, Some(text)) => {
                 let rank = canonical_rank(heading);
+                let written = JAPANESE_SECTION_HEADINGS
+                    .into_iter()
+                    .find(|(canonical, _)| japanese && *canonical == heading)
+                    .map_or(heading, |(_, japanese)| japanese);
                 let position = blocks
                     .iter()
                     .rposition(|block| {
@@ -179,8 +221,8 @@ pub fn merge_structured_spec(existing: &str, patch: &StructuredSpecInput) -> Str
                 blocks.insert(
                     position,
                     SpecBlock {
-                        heading: Some(heading.to_string()),
-                        text,
+                        heading: Some(written.to_string()),
+                        text: with_heading(&text, heading, written),
                     },
                 );
             }
@@ -196,12 +238,21 @@ pub fn merge_structured_spec(existing: &str, patch: &StructuredSpecInput) -> Str
     parts.join("\n\n").trim_end().to_string() + "\n"
 }
 
+/// `section` under the heading `written` instead of the canonical one it was
+/// rendered with.
+fn with_heading(section: &str, canonical: &str, written: &str) -> String {
+    match section.strip_prefix(&format!("## {canonical}")) {
+        Some(content) => format!("## {written}{content}"),
+        None => section.to_string(),
+    }
+}
+
 /// Position of `heading` in the canonical order. Unknown headings sort last,
 /// so a new canonical section never lands behind one of them.
 fn canonical_rank(heading: &str) -> usize {
     CANONICAL_SECTION_HEADINGS
         .iter()
-        .position(|canonical| *canonical == heading)
+        .position(|canonical| Some(*canonical) == canonical_heading(heading))
         .unwrap_or(CANONICAL_SECTION_HEADINGS.len())
 }
 
@@ -294,18 +345,19 @@ pub fn split_structured_spec(existing: &str) -> (String, BTreeMap<String, String
     let mut known_sections: BTreeMap<String, String> = BTreeMap::new();
     let mut unknown_sections = Vec::new();
     for block in spec_blocks(existing) {
-        match block.heading {
-            Some(heading) if CANONICAL_SECTION_HEADINGS.contains(&heading.as_str()) => {
+        let canonical = block.heading.as_deref().and_then(canonical_heading);
+        match (canonical, block.heading) {
+            (Some(heading), _) => {
                 known_sections
-                    .entry(heading)
+                    .entry(heading.to_string())
                     .and_modify(|section| {
                         section.push_str("\n\n");
                         section.push_str(&block.text);
                     })
                     .or_insert_with(|| block.text.clone());
             }
-            Some(_) => unknown_sections.push(block.text),
-            None => {}
+            (None, Some(_)) => unknown_sections.push(block.text),
+            (None, None) => {}
         }
     }
 

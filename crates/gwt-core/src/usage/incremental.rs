@@ -174,8 +174,8 @@ impl<T: Default> CachedFile<T> {
                 self.tail.extend_from_slice(part);
                 if part.last() == Some(&b'\n') {
                     if !self.tail_applied {
-                        let line = std::str::from_utf8(&self.tail)
-                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                        // One damaged character must not hide the other lines.
+                        let line = String::from_utf8_lossy(&self.tail);
                         apply(&mut self.value, line.trim_end_matches(['\r', '\n']));
                     }
                     self.tail.clear();
@@ -189,11 +189,10 @@ impl<T: Default> CachedFile<T> {
                 "file truncated",
             ));
         }
-        let tail = match std::str::from_utf8(&self.tail) {
-            Ok(tail) => tail,
-            // A provider can pause in the middle of a UTF-8 character too.
-            Err(error) if error.error_len().is_none() => return Ok(true),
-            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+        // A provider can pause in the middle of a character. A damaged one is
+        // replaced once the line is complete.
+        let Ok(tail) = std::str::from_utf8(&self.tail) else {
+            return Ok(true);
         };
         // Existing provider readers accept a complete final JSON value even
         // without a newline. Defer incomplete JSON until later appended bytes.
@@ -324,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_non_file_and_invalid_utf8_do_not_serve_stale_values() {
+    fn missing_and_non_file_paths_do_not_serve_stale_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         fs::write(&path, "1\n").unwrap();
@@ -337,13 +336,20 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         fs::write(&path, "2\n").unwrap();
         assert_eq!(read(&mut cache, &path), Some(vec![2]));
-        append(&path, "3\n");
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(&[0xff])
-            .unwrap();
-        assert_eq!(read(&mut cache, &path), None);
+    }
+
+    /// One damaged character used to hide the whole conversation.
+    #[test]
+    fn a_damaged_character_hides_only_its_own_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, b"1\n\xff\n2\n").unwrap();
+        let mut cache = JsonlCache::default();
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2]));
+        append(&path, b"\xff");
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2]));
+        append(&path, b"\n3\n");
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2, 3]));
+        assert_eq!(cache.bytes_read(), fs::metadata(&path).unwrap().len());
     }
 }

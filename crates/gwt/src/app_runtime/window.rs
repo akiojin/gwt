@@ -684,7 +684,12 @@ impl AppRuntime {
     /// window simply re-broadcasts the authoritative `Stopped` status.
     pub(crate) fn stop_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
         let Some(runtime) = self.runtimes.get(id) else {
-            return Vec::new();
+            // Nothing runs behind this window. Say what it is instead of
+            // leaving the request unanswered.
+            let Some(status) = self.window_status(id) else {
+                return Vec::new();
+            };
+            return self.status_events(id, status, self.window_details.get(id).cloned());
         };
         if runtime.exit_confirmed && runtime.status == WindowProcessStatus::Stopped {
             return self.apply_owner_status_projection(id, WindowProcessStatus::Stopped, None);

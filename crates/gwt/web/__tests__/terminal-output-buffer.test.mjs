@@ -124,7 +124,7 @@ test("RAW project capacity includes issued writes until their own callback compl
 });
 
 function staleHarness(options = {}) {
-  const scheduler = manualScheduler(), shown = new Set(), writes = [], failures = [], dropped = [], refreshes = [];
+  const scheduler = manualScheduler(), shown = new Set(), writes = [], failures = [], dropped = [], refreshes = [], timers = [];
   const batcher = createTerminalOutputBatcher({
     schedule: scheduler.schedule,
     maxPendingBytesPerWindow: 6,
@@ -136,9 +136,10 @@ function staleHarness(options = {}) {
     onError: (error, id) => failures.push(id),
     onStale: id => dropped.push(id),
     onNeedsSnapshot: id => refreshes.push(id),
+    setTimer: callback => timers.push(callback),
     ...options,
   });
-  return { scheduler, shown, writes, failures, dropped, refreshes, batcher };
+  return { scheduler, shown, writes, failures, dropped, refreshes, timers, batcher };
 }
 
 test("a terminal nobody looks at drops its backlog and asks for one snapshot when shown", () => {
@@ -173,6 +174,20 @@ test("a hidden terminal whose snapshot still waits drops that snapshot with its 
   shown.add("hidden");
   assert.equal(batcher.enqueue("hidden", "i"), false);
   assert.deepEqual(refreshes, ["hidden"], "output reaching a shown terminal also asks");
+});
+
+test("a snapshot that never comes ends in the recovery of a failed terminal", () => {
+  const { shown, failures, refreshes, timers, batcher } = staleHarness();
+  for (const id of ["answered", "silent"]) {
+    batcher.enqueue(id, "abcdef");
+    batcher.enqueue(id, "g");
+    shown.add(id);
+    batcher.schedulePending(id);
+  }
+  assert.deepEqual(refreshes, ["answered", "silent"]);
+  batcher.beginSnapshot("answered");
+  timers.forEach(callback => callback());
+  assert.deepEqual(failures, ["silent"]);
 });
 
 test("a full project drops the largest hidden backlog before it fails a shown terminal", () => {

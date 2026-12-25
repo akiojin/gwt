@@ -1743,8 +1743,20 @@ fn dedupe_launch_profile_pool(
         .collect()
 }
 
-/// Lazily built [`IssueMonitorState::prefs`] shared by the rows of one pass.
-pub(crate) type SharedPrefs = std::cell::OnceCell<IssueMonitorPrefs>;
+/// What the rows of one read-only pass share, each read at most once.
+#[derive(Default)]
+pub(crate) struct SharedPrefs {
+    /// [`IssueMonitorState::prefs`].
+    prefs: std::cell::OnceCell<IssueMonitorPrefs>,
+    /// When GitHub answers this machine again, while it refuses.
+    github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+}
+
+impl SharedPrefs {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -10320,7 +10332,7 @@ impl IssueMonitorState {
     /// The saved-configuration snapshot for one read-only pass. Building it
     /// clones every ledger, so rows of the same pass share the first one.
     fn shared_prefs<'a>(&self, shared: &'a SharedPrefs) -> &'a IssueMonitorPrefs {
-        shared.get_or_init(|| self.prefs())
+        shared.prefs.get_or_init(|| self.prefs())
     }
 
     /// Finalize a numerical cap change inside its existing prefs transaction.

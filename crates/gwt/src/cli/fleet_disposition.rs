@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, path::Path};
 
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -461,7 +461,7 @@ fn terminate_orphan_process_tree(row: &Value, target: &FleetTarget) -> Result<Va
 }
 
 fn config_error(message: impl Into<String>) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(message.into()))
+    SpecOpsError::Operation(message.into())
 }
 
 #[cfg(test)]
