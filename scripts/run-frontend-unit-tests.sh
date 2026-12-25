@@ -40,9 +40,9 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/hook-center-panel.test.mjs \
   crates/gwt/web/__tests__/index-status-controller.test.mjs \
   crates/gwt/web/__tests__/index-works-scope.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-intake.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-agent-setup.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-agent-settings-sets.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-surface.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-holder.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-page.test.mjs \
   crates/gwt/web/__tests__/operator-chrome-structure.test.mjs \
   crates/gwt/web/__tests__/operator-shell-runtime.test.mjs \
   crates/gwt/web/__tests__/provider-usage-surface.test.mjs \
@@ -101,11 +101,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/settings-issues.test.mjs \
   crates/gwt/web/__tests__/settings-agent-backends-tab.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-backend-picker.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-hermes-options.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-controls.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-model-fallback.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-pool-impact.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-issue-plan.test.mjs \
+  crates/gwt/web/__tests__/launch-controls.test.mjs \
   crates/gwt/web/__tests__/socket-receive-dispatcher.test.mjs \
   crates/gwt/web/__tests__/ui-state-store.test.mjs \
   crates/gwt/web/__tests__/ui-content.test.mjs \
@@ -118,7 +114,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/ui-trace-profiler.test.mjs \
   crates/gwt/web/__tests__/ui-trace-wiring.test.mjs \
   crates/gwt/web/__tests__/interaction-guard.test.mjs \
-  crates/gwt/web/__tests__/wizard-interaction-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/agent-completion-notifications.test.mjs \
   crates/gwt/web/__tests__/project-page-metadata.test.mjs \
   crates/gwt/web/__tests__/toast-host.test.mjs \
@@ -141,5 +136,4 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/message-storage.test.mjs \
   crates/gwt/web/__tests__/window-runtime-state.test.mjs \
   crates/gwt/web/__tests__/agent-avatar.test.mjs \
-  crates/gwt/web/__tests__/launch-wizard-execution-environment.test.mjs \
   crates/gwt/web/__tests__/terminal-input-commit.test.mjs

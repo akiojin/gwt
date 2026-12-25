@@ -3942,7 +3942,8 @@ export function createKnowledgeKanbanSurface({
           menu => menu.closest(".issue-split-pair")?.dataset.issueNumber));
         // Keep the native disclosure connected while cache projections refresh;
         // replacing it between pointerdown and pointerup loses the user's click.
-        const other = list.querySelector(".issue-other-group");
+        const group = list.querySelector(".issue-other-group");
+        const other = Array.from(list.children).find(child => group && child.contains(group)) ?? null;
         for (const child of Array.from(list.childNodes)) if (child !== other) child.remove();
         if (splitMode) {
           const pairs = filteredIssueEntries(state).filter(issueHasLocalAgent)

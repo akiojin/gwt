@@ -96,22 +96,23 @@ exit 1
 
     await page.locator('[data-destination="environments"]').click();
     const surface = page.locator(".exec-env");
-    const rows = surface.locator('[data-environment^="codex"]');
-    const defaultRow = surface.locator('[data-environment="codex"]');
-    const addedRow = surface.locator('[data-environment="codex-2"]');
-    const order = () => rows.evaluateAll(items => items.map(item => item.getAttribute("data-environment")));
-    await expect(defaultRow).toContainText("Codex × ChatGPT sign-in");
+    const rows = surface.locator('[data-account^="codex"]');
+    const defaultRow = surface.locator('[data-account="codex"]');
+    const addedRow = surface.locator('[data-account="codex-2"]');
+    const order = () => rows.evaluateAll(items => items.map(item => item.getAttribute("data-account")));
+    await expect(defaultRow).toContainText(/OpenAI ChatGPT.*Codex/);
 
-    await surface.getByRole("button", { name: "Add an execution environment" }).click();
-    const tools = surface.getByRole("group", { name: "Tool" });
-    await expect(tools.getByRole("radio", { name: /^Antigravity CLI/ })).toBeDisabled();
+    await surface.getByRole("button", { name: "Add account" }).click();
+    const maker = (tool: string) => surface.locator(`[data-maker="${tool}"]`);
+    await expect(maker("agy")).toBeDisabled();
     if (process.platform === "darwin") {
-      await tools.getByRole("radio", { name: "GitHub Copilot" }).check();
+      await maker("gh").click();
       await expect(surface.getByLabel("GitHub login")).toBeVisible();
       await expect(surface.getByLabel("Fine-grained personal access token")).toHaveAttribute("type", "password");
-      await expect(surface.getByRole("button", { name: "Save sign-in" })).toBeVisible();
+      await expect(surface.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+      await surface.getByRole("button", { name: "← Choose another" }).click();
     }
-    await tools.getByRole("radio", { name: "Codex" }).check();
+    await maker("codex").click();
     await expect(surface.getByLabel("Fine-grained personal access token")).toHaveCount(0);
     await surface.getByRole("button", { name: "Start sign-in" }).click();
     const terminal = page.getByRole("dialog", { name: /^Sign in to / });
@@ -133,15 +134,12 @@ exit 1
     await terminal.getByRole("button", { name: "Done" }).click();
     await expect(addedRow).not.toContainText("Sign-in needed");
 
-    await addedRow.getByRole("button", { name: "Move Codex 2 up" }).click();
+    await addedRow.getByRole("button", { name: "Use Codex 2 earlier" }).click();
     await expect.poll(order).toEqual(["codex-2", "codex"]);
-    await addedRow.getByRole("button", { name: "Move Codex 2 down" }).click();
+    await addedRow.getByRole("button", { name: "Use Codex 2 later" }).click();
     await expect.poll(order).toEqual(["codex", "codex-2"]);
     const details = surface.getByRole("button", { name: "Details for Codex 2" });
-    const back = surface.getByRole("button", { name: "← Execution environments" });
-    await details.click();
-    await surface.getByRole("button", { name: "Use this sign-in first" }).click();
-    await back.click();
+    await addedRow.getByRole("button", { name: "Use Codex 2 earlier" }).click();
     await expect.poll(order).toEqual(["codex-2", "codex"]);
     const active = surface.locator("[data-account-session]").filter({ hasText: "Using Codex 1" });
     await expect(active).toHaveCount(1);

@@ -1993,10 +1993,12 @@ impl AppRuntime {
         if open_other_set {
             let project_root = self.tab(&session.tab_id)?.project_root.clone();
             let profile = sets.profiles.get(sets.active)?.clone();
+            let answered_actions = session.wizard.answered_actions;
             session.wizard = self.issue_monitor_settings_wizard(
                 project_root,
                 gwt::LaunchWizardPreviousProfiles::from_profile(Some(profile.into())),
             );
+            session.wizard.answered_actions = answered_actions;
             sets.opened_as = session.wizard.preview_launch_profile();
             // A runtime resolution still in flight belongs to the form that
             // was just replaced and must not land on this one.
@@ -7355,6 +7357,7 @@ impl AppRuntime {
         let Some(mut session) = self.take_launch_wizard(context) else {
             return Vec::new();
         };
+        session.wizard.answered_actions += 1;
         if session.wizard.agent_update_pending()
             && !matches!(action, gwt::LaunchWizardAction::Cancel)
         {

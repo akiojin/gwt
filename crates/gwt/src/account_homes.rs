@@ -127,7 +127,7 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Enter a fine-grained token in Execution environments to sign in to Copilot.",
+                "Enter a fine-grained token in Accounts to sign in to Copilot.",
             ));
         }
         _ => unreachable!("supported pool tool"),

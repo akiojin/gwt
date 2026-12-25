@@ -32,6 +32,7 @@ import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
+import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
@@ -48,6 +49,7 @@ import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
@@ -89,6 +91,7 @@ const islands = Object.freeze({
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-detail": IssueDetail,
+  "issue-other": IssueOther,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-host": TerminalHost,
@@ -143,6 +146,7 @@ const islands = Object.freeze({
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
+  "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,
 });
 

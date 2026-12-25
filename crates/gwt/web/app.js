@@ -95,9 +95,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // index-settings-panel / custom-agent-env-editor imports) moved to
       // /settings-surface.js.
       import { createSettingsSurface } from "/settings-surface.js";
-      // SPEC-3064 Phase 3 (E5): the Launch Wizard surface (and its
-      // launch-controls / interaction-guard imports) moved to
-      // /launch-wizard-surface.js.
+      // SPEC-3064 Phase 3 (E5): the launch wizard lives in
+      // /launch-wizard-surface.js; React draws it.
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
@@ -427,19 +426,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         wizardState: Object.freeze({
           owner: "launch-wizard-surface",
           state: Object.freeze([
-            "launchWizard",
-            "launchWizardOpenError",
-            "wizardWasOpen",
-            "wizardBranchDraft",
-            "wizardBranchBackendValue",
+            "wizard",
+            "openError",
+            "pending",
+            "branch",
+            "request",
           ]),
           mutatedBy: Object.freeze([
             "openIssueLaunchWizard",
-            "closeLaunchWizardLocal",
             "sendWizardAction",
-            "renderLaunchWizard",
-            "flushWizardBranchDraft",
-            "syncWizardDraftState",
+            "applyLaunchWizardStateEvent",
+            "applyLaunchWizardOpenErrorEvent",
           ]),
         }),
         projectState: Object.freeze({
@@ -508,7 +505,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const worksTelemetryModel = createUiStateStore({ sessions: [] });
       const sessionUsageModel = createUiStateStore([]);
       // Issue #7741: the execution environment definitions and the last refusal.
-      const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
+      const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null, look: null });
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
@@ -2828,28 +2825,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
 
-      function appendMeta(container, value) {
-        if (!value) return;
-        container.appendChild(createNode("span", "", value));
-      }
-
-      function createWorkspacePrMeta(projection) {
-        if (!projection?.pr_number) return null;
-        const item = createNode("span", "workspace-pr-meta");
-        const label = `PR #${projection.pr_number}`;
-        if (projection.pr_url) {
-          const link = createNode("a", "workspace-pr-link", label);
-          link.href = projection.pr_url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          item.appendChild(link);
-        } else {
-          item.appendChild(createNode("span", "", label));
-        }
-        appendMeta(item, projection.pr_state);
-        return item;
-      }
-
       function applyStatus(windowId, status, detail, source = "snapshot", retryable = false) {
         return traceMeasure(
           UI_TRACE_EVENT.applyStatus,
@@ -4150,30 +4125,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
         agentStatusLabel,
-        appendMeta,
-        createWorkspacePrMeta,
-        createNode,
         getActiveWorkProjection: () => activeWorkProjection,
         openWorkspaceCleanup,
         send,
         windowMap,
-        workspaceWindowById,
         focusLogMessage,
         launchPending,
         continueWork: (workId) =>
           continueWorkDispatcher.dispatch(workId),
       });
-      // SPEC-3064 Phase 3 (E5): the Launch Wizard surface (wizard state,
-      // interaction guard, field builders, state transitions,
-      // renderLaunchWizard, chrome listeners, Esc-close path) moved to
-      // /launch-wizard-surface.js. app.js keeps openIssueLaunchWizard /
-      // sendWizardAction (transport helpers), the receive() case arms, and
-      // the frontendUnits registry entries, wired through this factory.
+      // The Launch Wizard keeps its own state and draws itself; app.js keeps the
+      // transport helpers and the receive() case arms.
       const {
         visibilityModel: launchWizardVisibilityModel,
-        syncWizardDraftState,
-        flushWizardBranchDraft,
-        renderLaunchWizard,
         openLaunchAgentPendingWizard,
         applyLaunchWizardStateEvent,
         applyLaunchWizardOpenErrorEvent,
@@ -4181,9 +4145,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         resyncWorkAdvisory,
         handleLaunchWizardTransportChange,
         handleWizardEscapeKeydown,
-        installWizardChrome,
       } = createLaunchWizardSurface({
-        createNode,
+        document,
         sendWizardAction,
         requestWorkAdvisory,
       });
@@ -4661,7 +4624,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         new CustomEvent("settings:open", { detail: { target } }));
       const toolActions = {
         agents: () => openAgents("ledger"),
-        tools: () => openToolSettings("supported-agents"),
+        tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
       };
@@ -4703,6 +4666,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         requestFullIndexStatusRefresh,
         setSettingsStatus,
         supportedAgentsModel,
+        supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
         mountToolNavigation,
@@ -5227,14 +5191,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         replaceTerminalSnapshot,
       });
 
-      const launchWizardSurface = Object.freeze({
-        openIssueLaunchWizard,
-        sendAction: sendWizardAction,
-        syncDraftState: syncWizardDraftState,
-        flushBranchDraft: flushWizardBranchDraft,
-        render: renderLaunchWizard,
-      });
-
       const logsSurface = Object.freeze({
         ensureLogState,
         requestLogs,
@@ -5262,7 +5218,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectWorkspaceShell,
         workspaceWindowManager,
         terminalHost,
-        launchWizardSurface,
         logsSurface,
         agentKanbanSurface,
         pmSettingsPanel,
@@ -5461,6 +5416,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "execution_environments":
             applyExecutionEnvironments(event.view);
             executionEnvironmentsModel.update(state => ({ ...state, view: event.view, agentPriorityPending: null, agentPriorityError: null }));
+            break;
+          case "model_server_look":
+            executionEnvironmentsModel.update(state => ({ ...state, look: event }));
             break;
           case "pool_account_login_started":
           case "pool_account_login_output":
@@ -5831,10 +5789,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Installed here so the menu Esc listener keeps registering before the
       // global Esc handler below.
       installProjectShellChrome();
-      // SPEC-3064 Phase 3 (E5): the wizard chrome listeners (footer
-      // Cancel/Back/Submit + the wizardBody/wizardModal interaction-guard
-      // wiring) moved into the launch wizard surface.
-      installWizardChrome();
       // Issue #2698 PR 4 — apply the same interaction-guard pattern
       // to the System Settings Output Language `<select>`. Settings
       // windows can stack and reflow, so we delegate from the
@@ -6105,7 +6059,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
+        document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {
@@ -6121,7 +6075,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             dispose: () => { input.dispose(); terminal.dispose(); },
           };
         },
-        onOpenToolManagement: toolActions.tools,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },

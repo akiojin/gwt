@@ -681,3 +681,36 @@ async function installBackend(page: Page, preset: string) {
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureSocket });
   }, { preset, projectKey });
 }
+
+test("news of a work keeps the row, the focus, what was opened and the place in the list", async ({ page }) => {
+  await boot(page);
+  const other = page.locator("details.issue-other-group");
+  await other.locator("summary").click();
+  await row(page, "other-paused").click();
+  await expect(row(page, "other-paused")).toHaveAttribute("aria-selected", "true");
+  const search = page.locator(".knowledge-search");
+  const resume = other.locator('[data-action="resume-session"]');
+  await resume.focus();
+  await page.evaluate(() => {
+    const list = document.querySelector("details.issue-other-group")!.closest(".knowledge-list")! as HTMLElement;
+    list.style.maxHeight = "160px"; list.style.overflowY = "auto";
+    list.scrollTop = 40;
+    (window as any).__otherBefore = { list, top: list.scrollTop, row: document.querySelector('[data-workspace-id="other-paused"]'), focused: document.activeElement };
+  });
+  await page.evaluate(() => {
+    const fixture = window as any, projection = structuredClone(fixture.__otherProjection);
+    projection.active_works.find((work: any) => work.id === "other-paused").title = "Renamed while open";
+    fixture.__otherEmit({ kind: "active_work_projection", projection });
+  });
+  await expect(row(page, "other-paused")).toContainText("Renamed while open");
+  expect(await page.evaluate(() => {
+    const before = (window as any).__otherBefore;
+    return {
+      row: before.row === document.querySelector('[data-workspace-id="other-paused"]'),
+      focus: before.focused === document.activeElement && before.focused !== document.body,
+      top: before.list.scrollTop === before.top,
+    };
+  })).toEqual({ row: true, focus: true, top: true });
+  await expect(row(page, "other-paused")).toHaveAttribute("aria-selected", "true");
+  await expect(search).toHaveValue("");
+});

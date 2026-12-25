@@ -1,4 +1,5 @@
 import { shortIdentifier } from "./time-format.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (the tabs of SPEC settings-and-profiles
 // FR-024), the customAgentsModel /
@@ -1332,12 +1333,8 @@ export function createSettingsSurface({
           renderProjectSettings(body);
         }
       });
-      const supportedAgentsModel = createUiStateStore({
-        agents: null,
-        autoUpdate: false,
-        autoUpdateDraft: null,
-        maintenanceByAgent: {},
-      }, { scheduleFrame });
+      const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
+      const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
       const renderedSupportedAgentPanels = new WeakMap();
 
       function supportedAgentPanelOptions() {
@@ -1346,21 +1343,8 @@ export function createSettingsSurface({
           autoUpdate: state.autoUpdateDraft ?? state.autoUpdate,
           maintenanceByAgent: new Map(Object.entries(state.maintenanceByAgent)),
           send(message) {
-            if (message.kind === "maintain_supported_agent") {
-              supportedAgentsModel.update(current => ({
-                ...current,
-                maintenanceByAgent: {
-                  ...current.maintenanceByAgent,
-                  [message.agent_id]: {
-                    pending: true,
-                    message: message.action === "install" ? "Installing…" : "Updating…",
-                  },
-                },
-              }));
-              renderSupportedAgentPanels();
-            } else if (message.kind === "set_agent_auto_update") {
-              supportedAgentsModel.update(current => ({ ...current, autoUpdateDraft: message.enabled === true }));
-            }
+            supportedAgents.begin(message);
+            if (message.kind === "maintain_supported_agent") renderSupportedAgentPanels();
             send(message);
           },
         };
@@ -1379,31 +1363,11 @@ export function createSettingsSurface({
       }
 
       function applySupportedAgentList(event) {
-        supportedAgentsModel.update(state => {
-          const maintenanceByAgent = { ...state.maintenanceByAgent };
-          delete maintenanceByAgent[""];
-          if (event.maintenance_pending) {
-            maintenanceByAgent[""] = { pending: true, message: "Agent maintenance is in progress." };
-          } else {
-            for (const [id, result] of Object.entries(maintenanceByAgent)) {
-              if (result.pending) delete maintenanceByAgent[id];
-            }
-          }
-          return {
-            agents: event.agents,
-            autoUpdate: event.auto_update === true,
-            autoUpdateDraft: null,
-            maintenanceByAgent,
-          };
-        });
+        supportedAgentsModel.update(state => supportedAgentsListed(state, event));
       }
 
       function applySupportedAgentMaintenance(event) {
-        supportedAgentsModel.update(state => ({
-          ...state,
-          autoUpdateDraft: event.agent_id === "" && event.success === false ? null : state.autoUpdateDraft,
-          maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event },
-        }));
+        supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
       }
 
       supportedAgentsModel.subscribeFrame(state => state, () => renderSupportedAgentPanels());
@@ -2762,6 +2726,7 @@ export function createSettingsSurface({
         applyExecutionEnvironmentError,
         customAgentsModel,
         supportedAgentsModel,
+        supportedAgents,
         agentBackendsModel,
         applyAgentBackendsReceiveEvent,
         systemSettingsModel,

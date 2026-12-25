@@ -399,6 +399,14 @@ test.describe("Home conversation with the Project Manager", () => {
       await expect(lost).toContainText("does not reach gwt");
       await expect(lost.locator("button")).toHaveCount(0);
       expect(await log.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      if (width === 390) {
+        // The mark sits by the icon's corner and moves nothing.
+        const home = page.locator('.app-tabs .app-head__item[title^="Home:"]');
+        const mark = (await home.locator(".task-mark").boundingBox())!, label = (await home.locator(".app-head__label").boundingBox())!;
+        expect(mark.y + mark.height).toBeLessThanOrEqual(label.y);
+        const other = (await page.locator(".app-tabs .app-head__item .app-head__label").nth(1).boundingBox())!;
+        expect(Math.abs(label.y - other.y)).toBeLessThan(1);
+      }
       await page.screenshot({ path: testInfo.outputPath(`chat-notices-${width}.png`) });
       await page.evaluate(() => (window as any).__homeReachable(true));
       await expect(log.locator('[data-chat-notice="past"]').filter({ hasText: "Connected again" })).toHaveCount(1, { timeout: 15_000 });

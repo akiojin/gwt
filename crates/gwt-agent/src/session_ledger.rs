@@ -975,6 +975,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         write_session(tmp.path(), "first");
         write_session(tmp.path(), "second");
+        #[cfg(unix)]
         age_directory(tmp.path(), 10);
         let mut listed = 0;
         let rows = sweep_shared(tmp.path(), true, |_| {

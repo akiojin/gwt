@@ -218,6 +218,10 @@ fn a_chosen_model_stays_when_the_server_drops_it() {
         (Some("large"), None)
     );
 
+    assert_eq!(rename(&added.id, " Desk ").expect("rename").name, "Desk");
+    let host = address.split("://").nth(1).unwrap();
+    assert_eq!(rename(&added.id, " ").expect("rename").name, host);
+
     behaviour.lock().unwrap().models = vec!["small"];
     let gone = refresh(&keys, &added.id).expect("refresh");
     assert_eq!(gone.model.as_deref(), Some("large"));

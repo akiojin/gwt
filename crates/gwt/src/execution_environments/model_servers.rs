@@ -145,6 +145,11 @@ pub fn look(address: &str, key: Option<&str>) -> Result<EndpointLook> {
     Ok(look_at_endpoint(&EndpointAddress::parse(address)?, key)?)
 }
 
+/// Whether a key would go to another computer without encryption.
+pub fn sends_in_clear(address: &str) -> bool {
+    EndpointAddress::parse(address).is_ok_and(|address| address.sends_in_clear())
+}
+
 /// Saves a server that answers. Its key goes to `keys` first, so that no
 /// saved row claims a key that is not there.
 pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServer> {
@@ -155,9 +160,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
     let root = address.root().to_owned();
     let mut server = ModelServer {
         id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
-        name: given(Some(new.name))
-            .unwrap_or_else(|| root.split("://").nth(1).unwrap_or(&root))
-            .to_owned(),
+        name: given(Some(new.name)).map_or_else(|| host_of(&root), str::to_owned),
         address: root,
         key_end: key.map(end_of),
         model,
@@ -178,6 +181,10 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         let _ = keys.delete(&server.id);
     }
     saved
+}
+
+fn host_of(root: &str) -> String {
+    root.split("://").nth(1).unwrap_or(root).to_owned()
 }
 
 /// Every saved server, in the order they were added.
@@ -226,6 +233,13 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
 pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
     let model = given(Some(model)).ok_or(ModelServerError::ModelName)?;
     edit(id, |server| server.model = Some(model.to_owned()))
+}
+
+/// Names the server; an empty name is its address again.
+pub fn rename(id: &str, name: &str) -> Result<ModelServer> {
+    edit(id, |server| {
+        server.name = given(Some(name)).map_or_else(|| host_of(&server.address), str::to_owned);
+    })
 }
 
 /// Forgets the server and its key. The key goes first: a key without a row

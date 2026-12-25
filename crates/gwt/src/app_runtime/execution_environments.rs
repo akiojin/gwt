@@ -13,14 +13,15 @@ use std::{
 use super::*;
 use base64::Engine;
 use gwt::account_homes;
-use gwt::execution_environments::{self as environments, Store};
+use gwt::execution_environments::{self as environments, model_servers, Store};
 use gwt::protocol::{
     AccountSignInView, ExecutionAccountView, ExecutionEnvironmentProjectView,
     ExecutionEnvironmentViaOptionView, ExecutionEnvironmentView, ExecutionEnvironmentsView,
-    LaterEnvironmentProjectView, OpeningEnvironments, PmExecutionEnvironmentsView,
-    PoolAccountDeletionImpact, PoolAccountDirection, PoolAccountProviderView,
-    PoolAccountSessionView, PoolExecutionAccountView, ProjectExecutionEnvironmentView,
-    ProjectExecutionEnvironmentsView,
+    LaterEnvironmentProjectView, ModelServerAction, ModelServerLookView, ModelServerToolView,
+    ModelServerView, OpeningEnvironments, PmExecutionEnvironmentsView, PoolAccountDeletionImpact,
+    PoolAccountDirection, PoolAccountProviderView, PoolAccountSessionView,
+    PoolExecutionAccountView, ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView,
+    SecretInput,
 };
 use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
@@ -203,6 +204,7 @@ pub(crate) fn execution_environments_view(
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
         accounts_off: store.accounts_off.clone(),
+        model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -218,6 +220,9 @@ pub(crate) fn execution_environments_view(
                 tool: account.tool.clone(),
                 tool_name: tool_name(&account.tool),
                 service_name: service_name(&account.tool),
+                key_end: account.api_key_end.clone(),
+                given_name: account.has_given_name().then(|| account.name.clone()),
+                email: None,
                 sign_in: match signed_in(account) {
                     Some(true) => AccountSignInView::SignedIn,
                     Some(false) => AccountSignInView::SignedOut,
@@ -241,6 +246,69 @@ pub(crate) fn execution_environments_view(
                 sign_ins_only: !project.prefs.takes_later_environments(),
             })
             .collect(),
+    }
+}
+
+fn model_server_tools(
+    tools: &[&str],
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<ModelServerToolView> {
+    tools
+        .iter()
+        .map(|tool| ModelServerToolView {
+            tool: (*tool).to_owned(),
+            name: tool_name(tool),
+            installed: installed(tool),
+        })
+        .collect()
+}
+
+fn model_server_view(
+    server: model_servers::ModelServer,
+    installed: &dyn Fn(&str) -> bool,
+) -> ModelServerView {
+    ModelServerView {
+        tools: model_server_tools(&server.tools(), installed),
+        not_ready: server.not_ready().map(|reason| reason.to_string()),
+        id: server.id,
+        name: server.name,
+        address: server.address,
+        key_end: server.key_end,
+        model: server.model,
+        models: server.models,
+    }
+}
+
+/// Everything but a look, which changes nothing and has an answer of its own.
+fn change_model_server(
+    keys: &dyn gwt::github_apps::keys::SecretStore,
+    action: ModelServerAction,
+) -> Result<(), model_servers::ModelServerError> {
+    use ModelServerAction as Action;
+    match action {
+        Action::Look { .. } => Ok(()),
+        Action::Add {
+            address,
+            name,
+            key,
+            model,
+        } => model_servers::add(
+            keys,
+            &model_servers::NewModelServer {
+                address: &address,
+                name: &name,
+                key: key.as_ref().map(SecretInput::expose),
+                model: model.as_deref(),
+            },
+        )
+        .map(|_| ()),
+        Action::ChooseModel { id, model } => model_servers::choose_model(&id, &model).map(|_| ()),
+        Action::Refresh { id } => model_servers::refresh(keys, &id).map(|_| ()),
+        Action::SetKey { id, key } => {
+            model_servers::set_key(keys, &id, key.as_ref().map(SecretInput::expose)).map(|_| ())
+        }
+        Action::Rename { id, name } => model_servers::rename(&id, &name).map(|_| ()),
+        Action::Delete { id } => model_servers::delete(keys, &id),
     }
 }
 
@@ -638,6 +706,16 @@ impl AppRuntime {
                         }
                     },
                 );
+                view.model_servers = match model_servers::list() {
+                    Ok(servers) => servers
+                        .into_iter()
+                        .map(|server| model_server_view(server, &is_installed))
+                        .collect(),
+                    Err(error) => {
+                        tracing::warn!(%error, "the local models could not be read");
+                        Vec::new()
+                    }
+                };
                 for environment in &mut view.environments {
                     environment.settings_problem =
                         environments::tool_settings_problem(&environment.via_tool);
@@ -685,6 +763,7 @@ impl AppRuntime {
                         tool: tool.to_owned(),
                         tool_name: tool_name(tool),
                         service_name: service_name(tool),
+                        api_key: gwt::setup_checks::ApiKeyWay::of(tool),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
@@ -706,6 +785,11 @@ impl AppRuntime {
                         .as_ref()
                         .and_then(|state| state.identity.clone())
                         .or_else(|| account.sign_in_identity.clone());
+                    row.email = account_homes::account_email(
+                        &account.tool,
+                        account.credential_home.as_deref().map(Path::new),
+                    )
+                    .filter(|_| !account.uses_api_key());
                     row.sign_in_blocked_reason =
                         account_homes::pool_login_refusal(account).map(str::to_owned);
                     row.delete_blocked_reason = store
@@ -757,6 +841,59 @@ impl AppRuntime {
             root.unwrap_or_default()
         );
         self.spawn_execution_environments_refresh(client_id, context, || Ok(()), Some(key))
+    }
+
+    /// Ask a server what it offers, for the form that adds it.
+    fn look_at_model_server(
+        &self,
+        client_id: &str,
+        address: String,
+        key: Option<SecretInput>,
+    ) -> Vec<OutboundEvent> {
+        let agent_cache = self.launch_wizard_cache.clone();
+        let proxy = self.proxy.clone();
+        let (reply_to, asked) = (client_id.to_owned(), address.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let look = model_servers::look(&address, key.as_ref().map(SecretInput::expose));
+            let installed = installed_tools(&agent_cache);
+            let is_installed = |tool: &str| {
+                installed
+                    .iter()
+                    .any(|id| gwt_agent::resolve_agent_id(id) == gwt_agent::resolve_agent_id(tool))
+            };
+            let (look, error) = match look {
+                Ok(look) => (
+                    Some(ModelServerLookView {
+                        tools: model_server_tools(
+                            &model_servers::tools_for(&look.formats),
+                            &is_installed,
+                        ),
+                        models: look.models,
+                        sends_in_clear: model_servers::sends_in_clear(&address),
+                    }),
+                    None,
+                ),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to,
+                BackendEvent::ModelServerLook {
+                    address,
+                    look,
+                    error,
+                },
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ModelServerLook {
+                    address: asked,
+                    look: None,
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
     }
 
     fn refresh_execution_environments_after(
@@ -980,6 +1117,15 @@ impl AppRuntime {
                         &login,
                         token.expose(),
                     )
+                });
+            }
+            FrontendEvent::ModelServer {
+                action: ModelServerAction::Look { address, key },
+            } => return self.look_at_model_server(client_id, address, key),
+            FrontendEvent::ModelServer { action } => {
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    change_model_server(&gwt::github_apps::keys::OsSecretStore::MODEL_KEYS, action)
+                        .map_err(std::io::Error::other)
                 });
             }
             FrontendEvent::SaveApiKeyAccount { tool, key } => {
@@ -1603,6 +1749,7 @@ mod tests {
         for event in [
             serde_json::json!({"kind": "save_copilot_account", "login": "fixture-user", "token": secret}),
             serde_json::json!({"kind": "save_api_key_account", "tool": "claude", "key": secret}),
+            serde_json::json!({"kind": "model_server", "action": {"kind": "add", "address": "http://localhost:1", "key": secret}}),
         ] {
             let event: FrontendEvent = serde_json::from_value(event).unwrap();
             assert!(!format!("{event:?}").contains(secret));
@@ -1760,6 +1907,29 @@ mod tests {
             },
             &|account| (account.tool != "grok").then_some(account.tool == "claude"),
         )
+    }
+
+    #[test]
+    fn a_local_model_says_what_it_can_do_and_never_shows_its_key() {
+        let server: model_servers::ModelServer = serde_json::from_value(serde_json::json!({
+            "id": "local:1", "name": "localhost:1234", "address": "http://localhost:1234",
+            "key_end": "abcd", "model": "gone", "models": ["qwen3"], "formats": ["anthropic_messages"],
+        }))
+        .unwrap();
+        let view =
+            serde_json::to_value(model_server_view(server, &|tool| tool == "claude")).unwrap();
+        assert_eq!(
+            view["tools"],
+            serde_json::json!([
+                {"tool": "claude", "name": "Claude Code", "installed": true},
+                {"tool": "qwen", "name": "Qwen Code", "installed": false},
+            ])
+        );
+        assert_eq!(view["key_end"], "abcd");
+        assert!(view["not_ready"]
+            .as_str()
+            .unwrap()
+            .contains("no longer lists"));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says
