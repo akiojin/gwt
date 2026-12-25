@@ -1671,6 +1671,7 @@ pub struct AgentKanbanLaunchTarget {
 
 #[derive(Debug, Clone)]
 pub(super) struct PreparedIssueMonitorLaunchFailure {
+    session_mode: gwt_agent::SessionMode,
     retryable: bool,
     monitor: Option<gwt::IssueMonitorState>,
     error: Option<gwt::runtime_daemon_events::IssueMonitorControlPublishError>,
@@ -3329,6 +3330,18 @@ fn commit_local_issue_monitor_effect_result(
         tracing::warn!(%error, "local Issues claim mutation did not complete cleanly");
     }
 
+    let record_refusal =
+        |latest: &mut gwt::IssueMonitorState, what: &str, error: &OwnerMutationError| {
+            if matches!(
+                error,
+                OwnerMutationError::PreSubmit(gwt_github::client::ApiError::Unauthorized)
+            ) {
+                latest.record_launch_auth_required(now_text);
+            } else {
+                latest.record_scan_error(now_text, format!("{what}: {error}"));
+            }
+        };
+
     let key = effect.attempt_key();
     try_rebase_mutate_and_persist_issue_monitor_state_without_authority_fence(
         prefs_path,
@@ -3431,10 +3444,7 @@ fn commit_local_issue_monitor_effect_result(
                         error @ OwnerMutationError::PreSubmit(_),
                     )),
                 ) => {
-                    latest.record_scan_error(
-                        now_text,
-                        format!("Issues claim cleanup failed: {error}"),
-                    );
+                    record_refusal(latest, "Issues claim cleanup failed", &error);
                     latest.retry_pending_effect(&key);
                     2
                 }
@@ -3444,10 +3454,7 @@ fn commit_local_issue_monitor_effect_result(
                         error @ OwnerMutationError::PreSubmit(_),
                     )),
                 ) if current => {
-                    latest.record_scan_error(
-                        now_text,
-                        format!("Issues claim acquisition failed: {error}"),
-                    );
+                    record_refusal(latest, "Issues claim acquisition failed", &error);
                     latest.retry_pending_effect(&key);
                     2
                 }
@@ -3460,10 +3467,7 @@ fn commit_local_issue_monitor_effect_result(
                         error @ OwnerMutationError::PreSubmit(_),
                     )),
                 ) => {
-                    latest.record_scan_error(
-                        now_text,
-                        format!("Issues revoked claim cleanup failed: {error}"),
-                    );
+                    record_refusal(latest, "Issues revoked claim cleanup failed", &error);
                     latest.complete_pending_effect(&key);
                     1
                 }
@@ -5145,11 +5149,9 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
                 &prefs_path,
                 &mut monitor,
                 |latest| {
-                    if error_for_commit.contains("deadline") {
-                        latest.record_scan_error(now, error_for_commit);
-                    } else {
-                        latest.record_launch_auth_required(now.to_string());
-                    }
+                    // A refused sign-in is settled on its own effect. Whatever
+                    // is left here is local and says so in its own words.
+                    latest.record_scan_error(now, error_for_commit);
                 },
             )
             .map_err(|commit_error| {
@@ -5258,7 +5260,7 @@ impl AppRuntime {
                 &old.project_root,
                 false,
             );
-            self.invalidate_project_caches(&old.project_root);
+            self.forget_project_caches(&old.project_root);
         }
         self.project_states.retain(|_, state| {
             state.context.tab_id != tab_id || Some(&state.context) == context.as_ref()
@@ -5327,7 +5329,24 @@ impl AppRuntime {
         }
     }
 
-    fn invalidate_project_caches(&mut self, project_root: &Path) {
+    /// The owner changed something in an open project. Lists read on demand are
+    /// dropped. What a background scan found stays until the next scan
+    /// replaces it: nothing would fill it in again before that, so dropping it
+    /// on every hook took the merged, cleanup, and PR title marks away.
+    fn invalidate_project_snapshots(&mut self, project_root: &Path) {
+        self.startup_worktree_inventories
+            .retain(|root, _| !same_worktree_path(root, project_root));
+        if let Ok(mut cache) = self.knowledge_related_snapshot.lock() {
+            cache.evict(project_root);
+        }
+        if let Ok(mut cache) = self.knowledge_monitor_snapshot.lock() {
+            cache.evict(project_root);
+        }
+    }
+
+    /// Forget everything held for a project whose tab closed or was replaced.
+    fn forget_project_caches(&mut self, project_root: &Path) {
+        self.invalidate_project_snapshots(project_root);
         self.work_dirty_branches
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_live_process_branches
@@ -5345,8 +5364,6 @@ impl AppRuntime {
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_ai_summaries
             .retain(|root, _| !same_worktree_path(root, project_root));
-        self.startup_worktree_inventories
-            .retain(|root, _| !same_worktree_path(root, project_root));
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5356,12 +5373,6 @@ impl AppRuntime {
         self.local_worktree_branches
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
-        if let Ok(mut cache) = self.knowledge_related_snapshot.lock() {
-            cache.evict(project_root);
-        }
-        if let Ok(mut cache) = self.knowledge_monitor_snapshot.lock() {
-            cache.evict(project_root);
-        }
     }
 
     #[cfg(test)]
@@ -6053,6 +6064,13 @@ impl AppRuntime {
     /// claims whose window-creation deadline would run during that wait.
     pub(crate) fn issue_monitor_materializer_ready(&self) -> bool {
         self.deferred_issue_monitor_launches.is_none()
+    }
+
+    /// An agent began or ended work on a branch, so what the last scan said
+    /// about it is old. The scan answers from its memo when nothing moved, and
+    /// it leaves the PR titles, which cost network, to the project open.
+    fn rescan_work_branches(&self, project_root: &Path) {
+        self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
     }
 
     #[cfg(test)]
@@ -7100,6 +7118,7 @@ impl AppRuntime {
             Err(error) => (None, Some(error), false, false),
         };
         PreparedIssueMonitorLaunchFailure {
+            session_mode,
             retryable,
             monitor,
             committed,
@@ -7149,6 +7168,7 @@ impl AppRuntime {
         prepared: PreparedIssueMonitorLaunchFailure,
     ) -> (Vec<OutboundEvent>, bool) {
         let PreparedIssueMonitorLaunchFailure {
+            session_mode,
             retryable,
             monitor,
             error,
@@ -7240,7 +7260,7 @@ impl AppRuntime {
                     delivery_id.to_string(),
                     IssueMonitorLaunchDeliveryState::LaunchFailed {
                         message: message.to_string(),
-                        session_mode: gwt_agent::SessionMode::Normal,
+                        session_mode,
                         retryable,
                         fresh_execution,
                     },
@@ -9499,11 +9519,7 @@ impl AppRuntime {
         );
         if let Err(error) = execution {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-            if error.contains("deadline") {
-                monitor.record_scan_error(now, error.clone());
-            } else {
-                monitor.record_launch_auth_required(now);
-            }
+            monitor.record_scan_error(now, error.clone());
             tracing::warn!(error = %error, "local Issues claim execution unavailable");
         }
 
@@ -16778,6 +16794,9 @@ impl AppRuntime {
                 })
                 .map(|(id, _)| id.clone())
         };
+        if matches!(&event, OwnerEvent::AgentStarted { .. }) {
+            self.rescan_work_branches(&context.project_root);
+        }
         match event {
             OwnerEvent::ProjectExecutionStatus { status } => {
                 if status.project_key != context.project_key.as_str()
@@ -17045,7 +17064,9 @@ impl AppRuntime {
                         }
                     }
                 }
-                self.active_agent_sessions.remove(&id);
+                if self.active_agent_sessions.remove(&id).is_some() {
+                    self.rescan_work_branches(&context.project_root);
+                }
                 self.schedule_sign_in_removal();
                 let mut events = Vec::new();
                 if let Some(snapshot) = final_snapshot {
@@ -17176,7 +17197,7 @@ impl AppRuntime {
                 BackendEvent::AgentSwitch { snapshot },
             )],
             OwnerEvent::Invalidated | OwnerEvent::AgentStarted { .. } => {
-                self.invalidate_project_caches(&context.project_root);
+                self.invalidate_project_snapshots(&context.project_root);
                 if let Some(state) = self.project_state(context) {
                     state
                         .active_work_projection_payload_cache
@@ -17188,7 +17209,7 @@ impl AppRuntime {
                 self.queue_owner_inventory(context, Some(connection_id), None, None)
             }
             OwnerEvent::Hook { event } => {
-                self.invalidate_project_caches(&context.project_root);
+                self.invalidate_project_snapshots(&context.project_root);
                 if event.kind == gwt::RuntimeHookEventKind::CoordinationEvent
                     && event.source_event.as_deref()
                         == Some(gwt::daemon_runtime::PM_STATUS_CHANGED_SOURCE_EVENT)
@@ -18137,15 +18158,18 @@ impl AppRuntime {
                             Some("owner connection is unavailable".into()),
                         );
                     };
-                    let Some(identity) = client.identity() else {
-                        return Vec::new();
-                    };
-                    if self
+                    let accepted = self
                         .project_state(&context)
-                        .and_then(|state| state.project_owner_identity.as_ref())
-                        .is_some_and(|accepted| accepted != identity)
-                    {
-                        return Vec::new();
+                        .and_then(|state| state.project_owner_identity.as_ref());
+                    if client.identity().is_none_or(|identity| {
+                        accepted.is_some_and(|accepted| accepted != identity)
+                    }) {
+                        return self.owner_replaced_during_launch_events(
+                            &context,
+                            &window_id,
+                            snapshot.session_id.clone(),
+                            session,
+                        );
                     }
                     let latest_pm_launch = self.project_state_mut(&context).is_some_and(|state| {
                         state.pending_pm_launches.remove(&window_id);
@@ -18201,7 +18225,7 @@ impl AppRuntime {
                                 )
                             });
                         if pm_cache_changed || refreshed_pm_cache {
-                            self.invalidate_project_caches(&context.project_root);
+                            self.invalidate_project_snapshots(&context.project_root);
                             self.invalidate_workspace_projection_patch(&context.tab_id);
                             events.push(self.workspace_state_broadcast(&context));
                             events.extend(
@@ -18861,7 +18885,7 @@ impl AppRuntime {
         let detail = runtime.detail.clone();
         self.runtimes.insert(window_id.to_string(), runtime);
         let status_events = self.apply_owner_status_projection(window_id, snapshot.status, detail);
-        self.invalidate_project_caches(&context.project_root);
+        self.invalidate_project_snapshots(&context.project_root);
         let mut events = vec![self.workspace_state_broadcast(context)];
         if let Some(terminal) = terminal {
             events.push(
@@ -19400,6 +19424,46 @@ impl AppRuntime {
         events
     }
 }
+
+impl AppRuntime {
+    /// The project owner was replaced while a window was starting. No later
+    /// answer names this launch, so settle the window here. It keeps the
+    /// session id, which lets the inventory give the pane back when the new
+    /// owner does hold it.
+    fn owner_replaced_during_launch_events(
+        &mut self,
+        context: &ProjectContext,
+        window_id: &str,
+        session_id: Option<String>,
+        session: Option<gwt_agent::Session>,
+    ) -> Vec<OutboundEvent> {
+        let accepted = self
+            .project_state(context)
+            .and_then(|state| state.project_owner_identity.as_ref());
+        if self
+            .runtimes
+            .get(window_id)
+            .is_some_and(|runtime| Some(&runtime.owner_identity) == accepted)
+        {
+            // The inventory of the new owner already holds this window.
+            return Vec::new();
+        }
+        tracing::warn!(%window_id, "project owner changed during a launch");
+        let mut events = self.apply_owner_terminal_launch_projection(
+            context,
+            window_id,
+            session_id,
+            session,
+            WindowProcessStatus::Error,
+            Some(OWNER_REPLACED_DURING_LAUNCH.into()),
+        );
+        events.extend(self.queue_owner_inventory(context, None, None, None));
+        events
+    }
+}
+
+const OWNER_REPLACED_DURING_LAUNCH: &str =
+    "The project's background process was replaced while this window was starting. Start the window again.";
 
 fn monitor_stale_retry_delay() -> Duration {
     Duration::from_secs(gwt::project_runtime::installation::MONITOR_STALE_RETRY_SECS)

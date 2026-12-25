@@ -194,14 +194,27 @@ pub fn normalize_recent_projects(
         .collect()
 }
 
-/// Issue #1678: drop recent project entries whose paths no longer exist on
-/// disk. Called once at load time so subsequent `persist()` writes a clean
+/// Issue #1678: drop recent project entries whose folders were deleted. A
+/// folder that is only out of reach stays (see [`recent_project_was_deleted`]).
+/// Called once at load time so subsequent `persist()` writes a clean
 /// list back. A separate function (rather than baked into `dedupe_*`) so
 /// tests and callers can exercise the path predicate without filesystem.
 pub fn prune_missing_recent_projects(
     entries: Vec<gwt::RecentProjectEntry>,
 ) -> Vec<gwt::RecentProjectEntry> {
-    prune_missing_recent_projects_with(entries, std::path::Path::exists)
+    prune_missing_recent_projects_with(entries, |path| !recent_project_was_deleted(path))
+}
+
+/// A missing folder is a deleted one only when the place that held it can still
+/// be read and holds something else. An unplugged disk takes the parent with
+/// it, or leaves its mount point empty.
+fn recent_project_was_deleted(path: &Path) -> bool {
+    if !matches!(path.try_exists(), Ok(false)) {
+        return false;
+    }
+    path.parent()
+        .and_then(|parent| std::fs::read_dir(parent).ok())
+        .is_some_and(|mut entries| entries.next().is_some())
 }
 
 pub fn prune_missing_recent_projects_with(
@@ -1232,6 +1245,37 @@ mod tests {
         assert_eq!(pruned.len(), 2);
         assert_eq!(pruned[0].title, "alive a");
         assert_eq!(pruned[1].title, "alive b");
+    }
+
+    #[test]
+    fn prune_missing_recent_projects_keeps_projects_on_an_unplugged_disk() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let work = temp.path().join("work");
+        std::fs::create_dir_all(work.join("alive")).expect("alive project");
+        let mount = temp.path().join("mount");
+        std::fs::create_dir(&mount).expect("empty mount point");
+        let entry = |path: PathBuf| gwt::RecentProjectEntry {
+            title: path.display().to_string(),
+            path,
+            kind: gwt::ProjectKind::Git,
+        };
+        let kept = [
+            work.join("alive"),
+            temp.path().join("unplugged/project"),
+            mount.join("project"),
+        ];
+        let mut entries: Vec<_> = kept.iter().cloned().map(entry).collect();
+        entries.push(entry(work.join("deleted")));
+
+        let pruned = super::prune_missing_recent_projects(entries);
+
+        assert_eq!(
+            pruned
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>(),
+            kept
+        );
     }
 
     #[test]
