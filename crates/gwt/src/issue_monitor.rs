@@ -98,12 +98,8 @@ pub use start_gate::{
 };
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
 mod work_settings;
-pub(crate) use tiers::record_work_done_tier_landing;
-pub use tiers::{
-    IssueMonitorConfirmedLaunchTier, IssueMonitorTierFacts, IssueMonitorTierLandingStats,
-    IssueMonitorTierProfileProjection, IssueMonitorTierRecord, IssueMonitorTierSelection,
-    IssueMonitorTierSelectionProjection,
-};
+pub(crate) use tiers::record_work_done_landing;
+use tiers::RetiredTiers;
 pub use work_settings::{
     first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
     IssueWorkSettingsRecord, WorkSettingsAuthor,
@@ -154,14 +150,6 @@ const WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE: &str =
 
 const LEGACY_GIT_LAUNCH_FAILURE_PREFIX: &str =
     "Current branch is unavailable: Git error: Not a git repository: ";
-
-/// Agent presets FR-013: retries retain the chosen effort. Keep the attempt
-/// argument for callers reporting the historical failure count.
-pub fn tier_for(_attempts: u32, is_spec: bool, floor: u8, tier_count: u8) -> u8 {
-    floor
-        .max(u8::from(is_spec))
-        .min(tier_count.saturating_sub(1))
-}
 
 pub(crate) fn normalize_issue_monitor_provider(raw: &str) -> Option<String> {
     gwt_agent::resolve_agent_id(raw).map(|id| id.command().to_ascii_lowercase())
@@ -1286,14 +1274,16 @@ pub struct IssueMonitorPrefs {
     /// [`Self::launch_profile_pool`] / [`Self::set_launch_profile_pool`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_profiles: Vec<IssueMonitorLaunchProfile>,
-    #[serde(default)]
-    pub launch_auto: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub launch_tiers: Vec<Vec<IssueMonitorLaunchProfile>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tier_overrides: BTreeMap<u64, u8>,
+    /// The four settings of the retired automatic tiers. They are kept as they
+    /// were saved, and nothing reads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_auto: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_tiers: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_tiers: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_overrides: Option<serde_json::Value>,
     /// What each Issue's work starts with, decided per Issue.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
@@ -1646,10 +1636,10 @@ impl Default for IssueMonitorPrefs {
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             launch_profile: None,
             launch_profiles: Vec::new(),
-            launch_auto: false,
-            launch_tiers: Vec::new(),
-            issue_tiers: BTreeMap::new(),
-            tier_overrides: BTreeMap::new(),
+            launch_auto: None,
+            launch_tiers: None,
+            issue_tiers: None,
+            tier_overrides: None,
             work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
@@ -1742,8 +1732,20 @@ fn dedupe_launch_profile_pool(
         .collect()
 }
 
-/// Lazily built [`IssueMonitorState::prefs`] shared by the rows of one pass.
-pub(crate) type SharedPrefs = std::cell::OnceCell<IssueMonitorPrefs>;
+/// What the rows of one read-only pass share, each read at most once.
+#[derive(Default)]
+pub(crate) struct SharedPrefs {
+    /// [`IssueMonitorState::prefs`].
+    prefs: std::cell::OnceCell<IssueMonitorPrefs>,
+    /// When GitHub answers this machine again, while it refuses.
+    github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+}
+
+impl SharedPrefs {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -1784,8 +1786,6 @@ impl IssueMonitorPrefs {
                     .then_some(self.max_active_agents),
             "auto_close_merged_issues": self.auto_close_merged_issues,
             "launch_profiles": self.launch_profile_pool(),
-            "launch_auto": self.launch_auto,
-            "launch_tiers": self.launch_tiers,
             "execution_environments": self.execution_environments,
             "update_drain": self.update_drain.as_ref().map(|drain| serde_json::json!({
                 "version": drain.version,
@@ -2144,8 +2144,6 @@ pub struct IssueMonitorLaunchedIssue {
 pub struct IssueMonitorLaunchConfirmation {
     pub window_id: String,
     pub claim_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<u8>,
     /// Issue #3712 AC-1: the delivery this ACK consumed. The pending delivery
     /// is gone once the GUI ACKs, but the PM still has to be able to name it:
     /// `stop_only` asks for claim, delivery, and window, and the status row
@@ -2397,9 +2395,6 @@ pub struct PendingIssueMonitorLaunchDelivery {
     pub dependency_observations: Vec<IssueMonitorDependencyObservation>,
     pub delivery_id: String,
     pub issue_number: u64,
-    /// Selected for this exact materializer/window, never inferred from history.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_tier: Option<u8>,
     /// Preferred and admitted tools. A switch is reported only on this delivery's ACK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_switch: Option<(String, String)>,
@@ -4704,16 +4699,6 @@ pub struct IssueMonitorStatusView {
     /// decision boundary (phase, attempts, needs-human) is observable.
     #[serde(default)]
     pub autonomous_issues: Vec<AutonomousIssueSummary>,
-    /// SPEC #4777 T-7b.1: historical selections and policy minimums, without
-    /// inferring the tier or liveness of a current launch from issue history.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tier_facts: Vec<IssueMonitorTierFacts>,
-    /// Current configuration observation required by per-Issue tier controls.
-    #[serde(default)]
-    pub tier_config_token: String,
-    /// Effective automatic pools for the runtime's cached read-only selection.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub launch_tiers: Vec<Vec<IssueMonitorLaunchProfile>>,
     /// Issue #3628 (AC-5): the fleet has run nothing for longer than the
     /// blackout window while work was runnable.
     ///
@@ -5797,10 +5782,6 @@ pub struct IssueMonitorInboxSummary {
     /// readiness remains retryable, so fixing the SPEC clears this reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_human_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_tier: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing_tier: Option<u8>,
     pub state: MonitorInboxState,
     #[serde(default)]
     pub github_state: IssueMonitorIssueState,
@@ -5909,8 +5890,6 @@ pub struct IssueMonitorInboxSummary {
     pub attempts: u32,
     #[serde(default)]
     pub non_agent_attempts: u32,
-    #[serde(default)]
-    pub tier_input: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_failure_message: Option<String>,
     /// Issue #4207 AC-4: which mechanism failed this row.
@@ -5996,8 +5975,6 @@ pub struct AutonomousIssueSummary {
     pub attempts: u32,
     #[serde(default)]
     pub non_agent_attempts: u32,
-    #[serde(default)]
-    pub tier_input: u32,
     pub needs_human: bool,
     /// Issue #3478 (AC-9): why the issue is parked, in operator-facing English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6175,13 +6152,7 @@ pub struct IssueMonitorState {
     #[serde(default)]
     launch_profiles: Vec<IssueMonitorLaunchProfile>,
     #[serde(default)]
-    launch_auto: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    launch_tiers: Vec<Vec<IssueMonitorLaunchProfile>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    tier_overrides: BTreeMap<u64, u8>,
+    retired_tiers: RetiredTiers,
     work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
 
     #[serde(skip, default = "default_launch_usage_threshold_percent")]
@@ -7777,10 +7748,6 @@ impl AutonomousIssueRecord {
                 .as_ref()
                 .map(|dispatch| format!("{hold}: the review is not dispatched: {}", dispatch.reason)),
         }
-    }
-
-    pub fn tier_input(&self) -> u32 {
-        self.attempts.saturating_sub(self.non_agent_attempts)
     }
 
     /// A fresh record for `issue_number` with no attempts, holds, or snapshot.
@@ -9868,10 +9835,7 @@ impl IssueMonitorState {
             environments_known: None,
             environments_off: None,
             launch_profiles: Vec::new(),
-            launch_auto: false,
-            launch_tiers: Vec::new(),
-            issue_tiers: BTreeMap::new(),
-            tier_overrides: BTreeMap::new(),
+            retired_tiers: RetiredTiers::default(),
             work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
@@ -9968,10 +9932,7 @@ impl IssueMonitorState {
         state.legacy_git_launch_failure_migration_version =
             prefs.legacy_git_launch_failure_migration_version;
         state.launch_profiles = prefs.launch_profile_pool();
-        state.launch_auto = prefs.launch_auto;
-        state.launch_tiers = prefs.launch_tiers.clone();
-        state.issue_tiers = prefs.issue_tiers.clone();
-        state.tier_overrides = prefs.tier_overrides.clone();
+        state.retired_tiers = RetiredTiers::of(&prefs);
         state.work_settings = prefs.work_settings.clone();
         state.launch_usage_threshold_percent = prefs.launch_usage_threshold_percent;
         state.allowed_labels = normalize_issue_monitor_allowed_labels(prefs.allowed_labels);
@@ -10189,10 +10150,10 @@ impl IssueMonitorState {
                 .legacy_git_launch_failure_migration_version,
             launch_profile: self.launch_profiles.first().cloned(),
             launch_profiles: self.launch_profiles.clone(),
-            launch_auto: self.launch_auto,
-            launch_tiers: self.launch_tiers.clone(),
-            issue_tiers: self.issue_tiers.clone(),
-            tier_overrides: self.tier_overrides.clone(),
+            launch_auto: self.retired_tiers.launch_auto.clone(),
+            launch_tiers: self.retired_tiers.launch_tiers.clone(),
+            issue_tiers: self.retired_tiers.issue_tiers.clone(),
+            tier_overrides: self.retired_tiers.tier_overrides.clone(),
             work_settings: self.work_settings.clone(),
             launch_usage_threshold_percent: self.launch_usage_threshold_percent,
             provider_quota_holds: self.provider_quota_holds.clone(),
@@ -10317,7 +10278,7 @@ impl IssueMonitorState {
     /// The saved-configuration snapshot for one read-only pass. Building it
     /// clones every ledger, so rows of the same pass share the first one.
     fn shared_prefs<'a>(&self, shared: &'a SharedPrefs) -> &'a IssueMonitorPrefs {
-        shared.get_or_init(|| self.prefs())
+        shared.prefs.get_or_init(|| self.prefs())
     }
 
     /// Finalize a numerical cap change inside its existing prefs transaction.
@@ -11223,10 +11184,6 @@ impl IssueMonitorState {
                 .saturating_add(attempt.saturating_sub(previous))
                 .min(attempt);
         }
-        if classification == IssueMonitorFailureClass::Unknown {
-            let record = self.issue_tiers.entry(issue_number).or_default();
-            record.unknown_failures = record.unknown_failures.saturating_add(1);
-        }
         attempt
     }
 
@@ -11678,30 +11635,7 @@ impl IssueMonitorState {
                 return false;
             }
         }
-        if self.launch_auto {
-            let holds = parse_rfc3339_utc(now).map_or_else(
-                || self.provider_quota_holds.clone(),
-                |now| self.admission_provider_quota_holds(now),
-            );
-            let is_spec = self
-                .inbox_item(issue_number)
-                .map(|item| item.issue.is_spec())
-                .unwrap_or_else(|| {
-                    self.pending_launch_deliveries.iter().any(|delivery| {
-                        delivery.issue_number == issue_number
-                            && delivery.linked_issue_kind == LinkedIssueKind::Spec
-                    })
-                });
-            if self
-                .shared_prefs(prefs)
-                .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
-                    select_launch_profile(pool, &holds, None, now)
-                })
-                .is_none()
-            {
-                return false;
-            }
-        } else if !self.launch_profiles.is_empty() {
+        if !self.launch_profiles.is_empty() {
             let pool = self
                 .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(issue_number);
@@ -13895,7 +13829,7 @@ impl IssueMonitorState {
     }
 
     pub fn has_launch_profile(&self) -> bool {
-        self.launch_auto || !self.launch_profiles.is_empty()
+        !self.launch_profiles.is_empty()
     }
 
     /// SPEC #3914 FR-001: the ordered launch candidate pool.
@@ -13907,26 +13841,7 @@ impl IssueMonitorState {
     /// [`IssueMonitorPrefs::set_launch_profile_pool`]).
     pub fn set_launch_profile_pool(&mut self, pool: Vec<IssueMonitorLaunchProfile>) {
         self.launch_profiles = dedupe_launch_profile_pool(pool);
-        self.compensate_permission_blocked_launch_deliveries(false);
-    }
-
-    /// Re-evaluate unowned deliveries when the effective tier policy changes.
-    pub(crate) fn set_launch_tiers(
-        &mut self,
-        auto: bool,
-        tiers: Vec<Vec<IssueMonitorLaunchProfile>>,
-    ) {
-        self.launch_auto = auto;
-        self.launch_tiers = tiers;
-        self.compensate_permission_blocked_launch_deliveries(true);
-    }
-
-    pub(crate) fn set_issue_minimum_launch_tier(&mut self, number: u64, tier: u8) {
-        let minimum = self.tier_overrides.entry(number).or_default();
-        *minimum = (*minimum).max(tier);
-        if self.launch_auto {
-            self.compensate_permission_blocked_launch_deliveries(true);
-        }
+        self.compensate_permission_blocked_launch_deliveries();
     }
 
     pub fn launch_usage_threshold_percent(&self) -> u8 {
@@ -13978,13 +13893,8 @@ impl IssueMonitorState {
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
         self.launch_profiles = disk.launch_profile_pool();
-        self.launch_auto = disk.launch_auto;
-        self.launch_tiers = disk.launch_tiers.clone();
-        self.tier_overrides = disk.tier_overrides.clone();
+        self.retired_tiers = RetiredTiers::of(disk);
         self.work_settings = disk.work_settings.clone();
-        for (number, record) in &disk.issue_tiers {
-            self.issue_tiers.entry(*number).or_default().merge(record);
-        }
         self.launch_usage_threshold_percent = disk.launch_usage_threshold_percent;
         self.autonomous_mode = disk.autonomous_mode;
         self.autonomous_mode_set = disk.autonomous_mode_set;
@@ -14315,17 +14225,13 @@ impl IssueMonitorState {
         let profile = profile.clone();
         self.launch_profiles =
             dedupe_launch_profile_pool(std::mem::take(&mut self.launch_profiles));
-        self.compensate_permission_blocked_launch_deliveries(false);
+        self.compensate_permission_blocked_launch_deliveries();
         Ok(profile)
     }
 
     /// Profile writers commit this compensation under the prefs lock, before
     /// publication can replay an unusable unowned delivery to a GUI.
-    fn compensate_permission_blocked_launch_deliveries(&mut self, reevaluate_auto: bool) {
-        // Manual profile writers leave Auto's effective tiers unchanged.
-        if self.launch_auto && !reevaluate_auto {
-            return;
-        }
+    fn compensate_permission_blocked_launch_deliveries(&mut self) {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let blocked = self
             .pending_launch_deliveries
@@ -14531,32 +14437,11 @@ impl IssueMonitorState {
     ) -> Option<crate::cli::permission_readiness::PermissionReadinessRecord> {
         let now_instant = parse_rfc3339_utc(now)?;
         let holds = self.admission_provider_quota_holds(now_instant);
-        let select =
-            |pool: &[IssueMonitorLaunchProfile]| select_launch_profile(pool, &holds, None, now);
-        let automatic = if self.launch_auto {
-            let is_spec = self
-                .inbox_item(issue_number)
-                .map(|item| item.issue.is_spec())
-                .unwrap_or_else(|| {
-                    // Cold settings writers have only the durable delivery.
-                    self.pending_launch_deliveries.iter().any(|delivery| {
-                        delivery.issue_number == issue_number
-                            && delivery.linked_issue_kind == LinkedIssueKind::Spec
-                    })
-                });
-            self.prefs()
-                .select_auto_launch_profile(issue_number, is_spec, None, select)
-        } else {
-            None
-        };
         let registered = self
             .prefs()
             .registered_launch_profiles_for_issue(issue_number);
-        let profile = if self.launch_auto {
-            &automatic.as_ref()?.profile
-        } else {
-            registered.get(select(&registered).selected?)?
-        };
+        let profile =
+            registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
         let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
@@ -17100,33 +16985,13 @@ impl IssueMonitorState {
     /// so one provider's hold does not hold the queue while another is free
     /// (#7171). Where none is named, each keeps the tool of its saved profile.
     fn saved_launch_providers(&self) -> Vec<String> {
-        let names_agent = self
-            .launch_profiles
-            .first()
-            .is_some_and(|profile| profile.agent_member_id.is_some());
-        if names_agent || !self.launch_auto {
-            let store = crate::execution_environments::load().ok();
-            if let Some(tools) = self.agent_roster.as_ref().and_then(|_| {
+        let store = crate::execution_environments::load().ok();
+        self.agent_roster
+            .as_ref()
+            .and_then(|_| {
                 environments::agent_environment_tools(&self.execution_environments, store.as_ref())
-            }) {
-                return tools;
-            }
-        }
-        if names_agent {
-            return launch_pool_providers(&self.launch_profiles);
-        }
-        if self.launch_auto {
-            launch_pool_providers(
-                &self
-                    .prefs()
-                    .effective_launch_tiers()
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            launch_pool_providers(&self.launch_profiles)
-        }
+            })
+            .unwrap_or_else(|| launch_pool_providers(&self.launch_profiles))
     }
 
     /// SPEC #3914 FR-008: the queue-wide hold. Only when every provider in
@@ -17602,13 +17467,6 @@ impl IssueMonitorState {
             .filter(|(terminal, _)| *terminal != &host)
             .map(|(_, queue)| queue.entries.len())
             .sum();
-        let prefs = self.prefs();
-        let launch_tiers = if self.launch_auto {
-            prefs.effective_launch_tiers()
-        } else {
-            Vec::new()
-        };
-        let auto_tier_count = self.launch_auto.then_some(launch_tiers.len());
         IssueMonitorStatusView {
             verification_capacity: None,
             agent_roster_capacity: self
@@ -17671,11 +17529,9 @@ impl IssueMonitorState {
             } else {
                 IssueMonitorLaunchProfileSource::Saved
             },
-            launch_profile_summary: if let Some(count) = auto_tier_count {
-                format!("Auto ({count} tiers)")
-            } else {
-                issue_monitor_launch_profile_pool_summary(&self.launch_profiles)
-            },
+            launch_profile_summary: issue_monitor_launch_profile_pool_summary(
+                &self.launch_profiles,
+            ),
             autonomous_mode: self.autonomous_mode,
             automatic_start_notice: self.start_turns_automatic_on(),
             quota_hold,
@@ -17686,9 +17542,6 @@ impl IssueMonitorState {
             effective_launch_profile: self.effective_launch_profile_at(now),
             provider_quota_holds: self.active_provider_quota_holds_at(now),
             usage_threshold_percent: self.launch_usage_threshold_percent,
-            tier_facts: self.tier_facts(auto_tier_count),
-            tier_config_token: prefs.config_token(),
-            launch_tiers,
             autonomous_issues: self
                 .autonomous_records
                 .values()
@@ -17701,7 +17554,6 @@ impl IssueMonitorState {
                         phase,
                         attempts: record.attempts,
                         non_agent_attempts: record.non_agent_attempts,
-                        tier_input: record.tier_input(),
                         needs_human,
                         needs_human_reason: needs_human
                             .then(|| self.failed_issues.get(&record.issue_number).cloned())
@@ -18194,14 +18046,6 @@ impl IssueMonitorState {
                         // escalation gate reads, so "this row has burned N
                         // passes on one refusal" is answerable from the
                         // snapshot instead of from the daemon's lossy ring.
-                        launch_tier: self
-                            .issue_tiers
-                            .get(&item.issue.number)
-                            .and_then(|record| record.launch_tier),
-                        landing_tier: self
-                            .issue_tiers
-                            .get(&item.issue.number)
-                            .and_then(|record| record.landing_tier),
                         attempts: self
                             .autonomous_records
                             .get(&item.issue.number)
@@ -18210,10 +18054,6 @@ impl IssueMonitorState {
                             .autonomous_records
                             .get(&item.issue.number)
                             .map_or(0, |record| record.non_agent_attempts),
-                        tier_input: self
-                            .autonomous_records
-                            .get(&item.issue.number)
-                            .map_or(0, AutonomousIssueRecord::tier_input),
                         last_failure_message: self
                             .autonomous_records
                             .get(&item.issue.number)
@@ -24624,7 +24464,6 @@ impl IssueMonitorState {
                     dependency_observations,
                     delivery_id,
                     issue_number,
-                    selected_tier: None,
                     environment_switch: None,
                     branch_name,
                     linked_issue_kind,
@@ -24723,7 +24562,6 @@ impl IssueMonitorState {
         }
         let mut launched_claim_id = None;
         let mut consumed_delivery_id = None;
-        let mut confirmed_tier = None;
         let mut consumed_delivery_index = None;
         if let Some(delivery_id) = delivery_id {
             match self.match_pending_launch_delivery(issue_number, delivery_id) {
@@ -24737,7 +24575,6 @@ impl IssueMonitorState {
                     }
                     launched_claim_id = Some(delivery.claim_id.clone());
                     consumed_delivery_id = Some(delivery.delivery_id.clone());
-                    confirmed_tier = delivery.selected_tier;
                     consumed_delivery_index = Some(index);
                 }
                 PendingLaunchDeliveryMatch::Missing | PendingLaunchDeliveryMatch::Mismatched => {
@@ -24773,9 +24610,6 @@ impl IssueMonitorState {
                     intent.reason = None;
                 }
             }
-        }
-        if let Some(confirmation) = self.launch_confirmations.get_mut(&issue_number) {
-            confirmation.tier = confirmed_tier;
         }
         true
     }
@@ -24862,11 +24696,11 @@ impl IssueMonitorState {
             return false;
         };
         // A pre-spawn reservation may outlive its attempt while a manual pane
-        // reuses the same ID. Only an already-materialized window proves tier.
+        // reuses the same ID. Only an already-materialized window
+        // proves the switch.
         if delivery.materializer_window_id.as_deref() != Some(materializer_window_id)
             || delivery.materialized_window_id.as_deref() != Some(materializer_window_id)
         {
-            delivery.selected_tier = None;
             delivery.environment_switch = None;
         }
         if delivery.materializer_id.as_deref() == Some(materializer_id) {
@@ -24998,7 +24832,6 @@ impl IssueMonitorState {
                 IssueMonitorLaunchConfirmation {
                     window_id: window_id.clone(),
                     claim_id: claim_id.clone(),
-                    tier: None,
                     delivery_id: delivery_id.clone(),
                     confirmed_at: confirmed_at.map(str::to_string).unwrap_or_else(|| {
                         gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_nanos()
@@ -26913,8 +26746,7 @@ impl IssueMonitorState {
                     .filter(|delivery| delivery.materializer_id.is_none())
                     .map(|delivery| delivery.issue_number),
             )
-            // A healthy lower tier cannot honor an Issue's higher tier floor.
-            // The remaining candidate must also be able to run unattended.
+            // The remaining candidate must be able to run unattended.
             .filter(|issue_number| {
                 every_pool_provider_held
                     || !self.retry_ready_for_saved_profile(*issue_number, now)
@@ -33165,8 +32997,6 @@ mod tests {
                     .into(),
                     needs_human_reason: None,
                     dependency: None,
-                    launch_tier: None,
-                    landing_tier: None,
                     issue_number: 42,
                     state: MonitorInboxState::BlockedByClaim,
                     github_state: IssueMonitorIssueState::Open,
@@ -33209,7 +33039,6 @@ mod tests {
                     duplicate_launch_refusal: None,
                     attempts: 0,
                     non_agent_attempts: 0,
-                    tier_input: 0,
                     last_failure_message: None,
                     failure_kind: None,
                     pane_hold_reason: None,
@@ -36450,8 +36279,8 @@ mod tests {
         ]})).unwrap());
         assert!(crate::agent_names::validate_registered_profiles(&prefs, &profiles).is_ok());
         assert_eq!(
-            prefs.effective_launch_tiers(),
-            vec![profiles.to_vec()],
+            prefs.effective_launch_profiles(),
+            profiles.to_vec(),
             "ordinary saved candidates keep each person's model"
         );
         let mut wrong = profiles[0].clone();
@@ -36821,33 +36650,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_tiers_hold_when_only_a_lower_tier_is_available() {
-        let mut monitor = launched_monitor(42, "tab-1::agent-42");
-        let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
-        prefs.launch_tiers = vec![
-            vec![test_launch_profile("codex")],
-            vec![test_launch_profile("claude")],
-        ];
-        prefs.record_tier_launch(42, 1);
-        prefs
-            .provider_quota_holds
-            .insert("claude".to_string(), "2026-09-30T00:00:00Z".to_string());
-        monitor.rebase_daemon_driver_prefs(&prefs);
-        assert!(!monitor.retry_ready_for_saved_profile(42, "2026-09-29T00:00:00Z"));
-    }
-
-    #[test]
     fn a_claim_attempt_goes_on_once_the_usage_limit_has_reset() {
         let now = "2026-10-23T00:00:00Z";
         let mut monitor = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             IssueMonitorPrefs {
                 enabled: true,
-                launch_auto: true,
                 max_active_agents: 2,
                 max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-                launch_tiers: vec![vec![test_launch_profile("claude")]],
+                launch_profiles: vec![test_launch_profile("claude")],
                 ..Default::default()
             },
         );
@@ -36883,21 +36694,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_tiers_recheck_provider_availability_after_claim_acquisition() {
+    fn provider_availability_is_rechecked_after_claim_acquisition() {
         let now = "2026-10-23T00:00:00Z";
-        let mut prefs = IssueMonitorPrefs {
+        let prefs = IssueMonitorPrefs {
             enabled: true,
             autonomous_mode: true,
-            launch_auto: true,
             max_active_agents: 2,
             max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-            launch_tiers: vec![
-                vec![test_launch_profile("codex")],
-                vec![test_launch_profile("claude")],
-            ],
+            launch_profiles: vec![test_launch_profile("claude")],
             ..Default::default()
         };
-        prefs.record_tier_launch(42, 1);
         let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
         monitor.set_gui_connected(true);
         monitor.terminal_queue_push(&[42], "test", now);
@@ -36925,14 +36731,6 @@ mod tests {
                 now,
             ),
             IssueMonitorProviderUsageLimitOutcome::Held
-        );
-        assert!(
-            !monitor.launch_admission_is_held_at(now),
-            "the lower tier remains healthy"
-        );
-        assert!(
-            monitor.retry_ready_for_saved_profile(43, now),
-            "other Issues can still use it"
         );
         assert!(!monitor.retry_ready_for_saved_profile(42, now));
         let queued = monitor.queued_issue_numbers();
@@ -36989,21 +36787,19 @@ mod tests {
             IssueMonitorLaunchSessionStrategy::FreshRequired
         );
         assert_eq!(monitor.attempt_count(42), 1);
-        assert_eq!(monitor.prefs().issue_tiers[&42].floor, 1);
     }
 
     #[test]
-    fn auto_tiers_classify_failures_without_changing_the_retry_ladder() {
+    fn classified_failures_do_not_change_the_retry_ladder() {
         let mut monitor = launched_monitor(42, "tab-1::agent-42");
         let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
         prefs.autonomous_mode = true;
         monitor.rebase_daemon_driver_prefs(&prefs);
         monitor.autonomous_tuning.max_attempts = 4;
-        for (classification, expected_tier) in [
-            (IssueMonitorFailureClass::Infrastructure, 0),
-            (IssueMonitorFailureClass::Unknown, 0),
-            (IssueMonitorFailureClass::Agent, 0),
+        for classification in [
+            IssueMonitorFailureClass::Infrastructure,
+            IssueMonitorFailureClass::Unknown,
+            IssueMonitorFailureClass::Agent,
         ] {
             monitor.record_classified_autonomous_failure(
                 42,
@@ -37011,260 +36807,80 @@ mod tests {
                 classification,
                 "2026-09-29T00:00:00Z",
             );
-            let selected = monitor
-                .prefs()
-                .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
-                })
-                .unwrap();
-            assert_eq!(selected.tier, expected_tier);
         }
         let record = monitor.autonomous_record(42).unwrap();
-        assert_eq!(record.attempts, 3);
-        assert_eq!(record.non_agent_attempts, 2);
-        assert_eq!(record.tier_input(), 1);
+        assert_eq!((record.attempts, record.non_agent_attempts), (3, 2));
         assert_eq!(
             record.retry_not_before.as_deref(),
             Some("2026-09-29T00:04:00Z")
         );
-        let status = monitor.status_view();
-        let summary = &status.autonomous_issues[0];
-        let facts = serde_json::to_value(&status).unwrap();
-        assert_eq!(facts["tier_facts"][0]["agent_failures"], 1);
-        assert_eq!(facts["tier_facts"][0]["next_minimum_tier"], 0);
-        assert_eq!(
-            (
-                summary.attempts,
-                summary.non_agent_attempts,
-                summary.tier_input
-            ),
-            (3, 2, 1)
-        );
+        let summary = &monitor.status_view().autonomous_issues[0];
+        assert_eq!((summary.attempts, summary.non_agent_attempts), (3, 2));
         let inbox = &monitor.agent_status().inbox[0];
-        assert_eq!(
-            (inbox.attempts, inbox.non_agent_attempts, inbox.tier_input),
-            (3, 2, 1)
-        );
-        let decoded: IssueMonitorPrefs =
-            serde_json::from_str(&serde_json::to_string(&monitor.prefs()).unwrap()).unwrap();
-        let mut restored = test_monitor_with_prefs(IssueMonitorConfig::default(), decoded);
-        assert_eq!(restored.autonomous_record(42).unwrap().tier_input(), 1);
-        restored.record_merged(42);
-        assert_eq!(restored.prefs().tier_landing_stats().unknown_failures, 1);
-        restored.rebase_daemon_driver_prefs(&monitor.prefs());
-        assert_eq!(restored.prefs().tier_landing_stats().unknown_failures, 1);
+        assert_eq!((inbox.attempts, inbox.non_agent_attempts), (3, 2));
     }
 
+    /// Issue #4774, retired by the owner on 2026-12-10: a project that had the
+    /// automatic tiers on starts work from its own profiles, and its saved
+    /// values stay in the file.
     #[test]
-    fn auto_tiers_admit_unconfigured_project_and_preserve_reasoning_on_retry() {
-        let mut monitor = launched_monitor(42, "tab-1::agent-42");
-        let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
-        prefs.autonomous_mode = true;
-        monitor.rebase_daemon_driver_prefs(&prefs);
+    fn saved_automatic_tiers_choose_nothing_and_stay_saved() {
+        let now = "2026-12-25T00:00:00Z";
+        let mut saved = serde_json::to_value(IssueMonitorPrefs {
+            enabled: true,
+            launch_profiles: vec![test_launch_profile("claude")],
+            ..Default::default()
+        })
+        .unwrap();
+        for (name, value) in [
+            ("launch_auto", serde_json::json!(true)),
+            (
+                "launch_tiers",
+                serde_json::json!([[{"agent_id": "codex", "model": "tier-model"}]]),
+            ),
+            (
+                "issue_tiers",
+                serde_json::json!({"42": {"floor": 1, "launch_tier": 1, "landing_tier": null}}),
+            ),
+            ("tier_overrides", serde_json::json!({"42": 2})),
+        ] {
+            saved[name] = value;
+        }
+        let prefs: IssueMonitorPrefs = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(prefs.current_launch_tools(), ["claude"]);
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs.clone());
+        assert_eq!(monitor.saved_launch_providers(), ["claude"]);
+        monitor
+            .provider_quota_holds
+            .insert("claude".into(), "2099-01-01T00:00:00Z".into());
+        monitor.record_candidate(issue(42));
         assert!(
-            monitor.has_launch_profile(),
-            "auto supplies a launch profile without manual configuration"
+            !monitor.retry_ready_for_saved_profile(42, now),
+            "no tier offers another tool"
         );
-        let choose = |prefs: IssueMonitorPrefs| {
-            prefs
-                .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
-                })
-                .unwrap()
-        };
-        let initial = choose(monitor.prefs());
-        assert_eq!(initial.tier, 0);
-        monitor.record_autonomous_failure(42, "agent exited", "2026-09-29T00:00:00Z");
-        let retry = choose(monitor.prefs());
-        assert_eq!(retry.tier, initial.tier);
-        assert_eq!(retry.profile.reasoning, initial.profile.reasoning);
-        assert_ne!(monitor.status_view().state, "settings_required");
-        assert_ne!(
-            monitor.status_view().launch_profile_summary,
-            "configure before auto start"
-        );
-        assert_eq!(
-            monitor.inbox_item(42).unwrap().state,
-            MonitorInboxState::Queued
-        );
-    }
-
-    #[test]
-    fn auto_tier_landing_is_observable_and_survives_rebase() {
-        let mut monitor = launched_monitor(42, "tab-1::agent-42");
-        let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
-        prefs.record_tier_launch(42, 0);
-        monitor.rebase_daemon_driver_prefs(&prefs);
-        monitor.apply_merged_terminal_state(42);
-        assert_eq!(monitor.prefs().issue_tiers[&42].landing_tier, None);
-        assert_eq!(monitor.prefs().tier_landing_stats().landed_issues, 0);
-        // Only a successful exact Work done mutation supplies this durable observation.
-        let mut landed = monitor.prefs();
-        landed.issue_tiers.get_mut(&42).unwrap().landing_tier = Some(0);
-        monitor.rebase_daemon_driver_prefs(&landed);
-        let row = serde_json::to_value(monitor.agent_status()).unwrap();
-        let row = row["inbox"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["issue_number"] == 42)
-            .unwrap();
-        assert_eq!(row["launch_tier"], 0);
-        assert_eq!(row["landing_tier"], 0);
-        let stats = monitor.prefs().tier_landing_stats();
-        assert_eq!(stats.landed_issues, 1);
-        assert_eq!(stats.lowest_tier_landing_rate, Some(1.0));
-        monitor.rebase_daemon_driver_prefs(&prefs);
-        assert_eq!(monitor.prefs().issue_tiers[&42].landing_tier, Some(0));
-    }
-
-    #[test]
-    fn auto_tiers_preserve_manual_pool_and_supply_defaults() {
-        let mut prefs = IssueMonitorPrefs::default();
-        prefs.set_launch_profile_pool(vec![test_launch_profile("codex")]);
-        assert_eq!(
-            prefs.effective_launch_tiers(),
-            vec![prefs.launch_profile_pool()]
-        );
-        prefs.launch_auto = true;
-        let tiers = prefs.effective_launch_tiers();
-        assert_eq!(tiers.len(), 3);
-        assert!(tiers.iter().all(|tier| tier.len() >= 2));
-        assert_eq!(prefs.launch_profile_pool()[0].agent_id, "codex");
-    }
-
-    #[test]
-    fn auto_tiers_skip_held_tier_and_retain_floor_after_attempt_reset() {
-        let mut prefs = IssueMonitorPrefs {
-            launch_auto: true,
-            launch_tiers: vec![
-                vec![test_launch_profile(" CODEX ")],
-                vec![test_launch_profile("claude-code")],
-            ],
+        let mut other =
+            test_monitor_with_prefs(IssueMonitorConfig::default(), IssueMonitorPrefs::default());
+        assert!(!other.has_launch_profile());
+        other.rebase_daemon_driver_prefs(&prefs);
+        for kept in [monitor.prefs(), other.prefs()] {
+            let kept = serde_json::to_value(kept).unwrap();
+            for name in [
+                "launch_auto",
+                "launch_tiers",
+                "issue_tiers",
+                "tier_overrides",
+            ] {
+                assert_eq!(kept[name], saved[name], "{name}");
+            }
+        }
+        let only_automatic = IssueMonitorPrefs {
+            launch_auto: Some(serde_json::json!(true)),
             ..Default::default()
         };
-        for tier in &prefs.launch_tiers {
-            crate::cli::issue::validate_monitor_profiles_set(tier, None).unwrap();
-        }
-        prefs = serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
-        let available = vec!["codex".to_string(), "claude".to_string()];
-        let holds = BTreeMap::from([("codex".to_string(), "2026-09-30T00:00:00Z".to_string())]);
-        let select = |pool: &[IssueMonitorLaunchProfile]| {
-            select_launch_profile(pool, &holds, None, "2026-09-29T00:00:00Z")
-        };
-        let choice = prefs
-            .select_auto_launch_profile(42, false, Some(&available), select)
-            .unwrap();
-        assert_eq!(choice.tier, 1);
-        assert_eq!(choice.profile.agent_id, "claude");
-        let previous =
-            crate::LaunchWizardPreviousProfiles::from_profile(Some(choice.profile.into()));
-        assert!(previous.profile_for("claude").is_some());
-        prefs.record_tier_launch(42, choice.tier);
-        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
-        monitor.record_attempt(42);
-        monitor.clear_autonomous_record(42);
-        let roundtrip: IssueMonitorPrefs =
-            serde_json::from_str(&serde_json::to_string(&monitor.prefs()).unwrap()).unwrap();
-        assert_eq!(roundtrip.issue_tiers[&42].floor, 1);
-        let facts = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(facts["tier_facts"][0]["recorded_launch_tier"], 1);
-        assert_eq!(facts["tier_facts"][0]["history_floor"], 1);
-        assert_eq!(facts["tier_facts"][0]["agent_failures"], 0);
         assert!(
-            facts["tier_facts"][0]["next_minimum_tier"].is_null(),
-            "no inbox means unknown spec eligibility"
+            !test_monitor_with_prefs(IssueMonitorConfig::default(), only_automatic)
+                .has_launch_profile()
         );
-        let choice = roundtrip
-            .select_auto_launch_profile(42, false, None, |pool| {
-                select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
-            })
-            .unwrap();
-        assert_eq!(choice.tier, 1);
-    }
-
-    #[test]
-    fn tier_facts_project_minimums_without_claiming_running_tiers() {
-        let mut monitor = launched_monitor(42, "tab-1::agent-42");
-        let mut prefs = monitor.prefs();
-        prefs.launch_auto = true;
-        prefs.record_tier_launch(42, 0);
-        prefs.tier_overrides.insert(42, 0);
-        prefs.tier_overrides.insert(7, 2);
-        monitor.rebase_daemon_driver_prefs(&prefs);
-        let mut backlog_issue = issue(99);
-        backlog_issue.labels.clear();
-        scan_issue_monitor_candidates(&mut monitor, &[backlog_issue], "2026-09-29T00:00:00Z");
-        assert!(monitor.inbox_item(99).is_none());
-        assert!(!monitor.terminal_queue_contains(99));
-        assert!(!monitor.queue.contains(&99));
-        let before = monitor.prefs();
-        let wire = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(wire["tier_facts"].as_array().unwrap().len(), 3);
-        let backlog = &wire["tier_facts"][2];
-        assert_eq!(backlog["issue_number"], 99);
-        assert_eq!(backlog["is_spec"], false);
-        assert_eq!(backlog["tier_count"], 3);
-        assert_eq!(backlog["next_minimum_tier"], 0);
-        assert!(backlog.get("next_launch").is_none());
-        assert!(backlog["next_launch_unavailable_reason"]
-            .as_str()
-            .is_some_and(|reason| !reason.is_empty()));
-        assert!(backlog.get("confirmed_launch").is_none());
-        assert!(backlog.get("recorded_launch_tier").is_none());
-        assert!(backlog.get("minimum_tier_override").is_none());
-        assert_eq!(wire["tier_config_token"], before.config_token());
-        assert_eq!(
-            wire["launch_tiers"],
-            serde_json::json!(before.effective_launch_tiers())
-        );
-        assert_eq!(wire["tier_facts"][0]["issue_number"], 7);
-        assert!(wire["tier_facts"][0]["recorded_launch_tier"].is_null());
-        assert!(wire["tier_facts"][0]["next_minimum_tier"].is_null());
-        let facts = &wire["tier_facts"][1];
-        assert_eq!(facts["issue_number"], 42);
-        assert_eq!(facts["recorded_launch_tier"], 0);
-        assert_eq!(facts["minimum_tier_override"], 0);
-        assert_eq!(facts["history_floor"], 0);
-        assert_eq!(facts["next_minimum_tier"], 0);
-        assert!(facts.get("running_tier").is_none());
-        assert_eq!(monitor.prefs(), before, "projection never mutates policy");
-
-        monitor.inbox[0].issue.body = Some(format!(
-            "<!-- gwt-spec id={} version=1 -->\n{}",
-            monitor.inbox[0].issue.number,
-            monitor.inbox[0].issue.body.as_deref().unwrap_or_default()
-        ));
-        let wire = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(wire["tier_facts"][1]["next_minimum_tier"], 1);
-        monitor.issue_tiers.get_mut(&42).unwrap().floor = 9;
-        let wire = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(wire["tier_facts"][1]["next_minimum_tier"], 2);
-        monitor.launch_auto = false;
-        let wire = serde_json::to_value(monitor.status_view()).unwrap();
-        assert!(wire["tier_facts"][1]["next_minimum_tier"].is_null());
-        assert!(wire["tier_facts"][1].get("tier_count").is_none());
-        assert!(wire.get("launch_tiers").is_none());
-        assert_eq!(wire["tier_facts"][1]["history_floor"], 9);
-    }
-
-    #[test]
-    fn auto_tier_ignores_attempts_and_uses_spec_floor_and_caps_at_top() {
-        for (attempts, is_spec, floor, expected) in [
-            (0, false, 0, 0),
-            (1, false, 0, 0),
-            (2, false, 0, 0),
-            (3, false, 0, 0),
-            (0, true, 0, 1),
-            (1, true, 0, 1),
-            (2, true, 0, 1),
-            (0, false, 2, 2),
-            (1, false, 2, 2),
-        ] {
-            assert_eq!(tier_for(attempts, is_spec, floor, 3), expected);
-        }
     }
 
     #[test]
@@ -37283,37 +36899,32 @@ mod tests {
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
 
-        for launch_auto in [false, true] {
-            let mut prefs = IssueMonitorPrefs {
-                enabled: true,
-                launch_auto,
-                max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-                launch_tiers: vec![vec![unsupported.clone()]],
-                ..IssueMonitorPrefs::default()
-            };
-            prefs.set_launch_profile_pool(vec![unsupported.clone()]);
-            let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
-            monitor.set_gui_connected(true);
-            monitor.terminal_queue_push(&[42], "test", now);
-            monitor.record_candidate(issue(42));
-            assert!(!monitor.retry_ready_for_saved_profile(42, now));
-            assert_eq!(
-                monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
-                0
-            );
-            assert_eq!(monitor.queued_issue_numbers(), vec![42]);
-            assert_eq!(monitor.attempt_count(42), 0);
-            assert_eq!(monitor.active_count(), 0);
-            assert!(monitor.pending_effects().is_empty());
+        let mut prefs = IssueMonitorPrefs {
+            enabled: true,
+            max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+            ..IssueMonitorPrefs::default()
+        };
+        prefs.set_launch_profile_pool(vec![unsupported.clone()]);
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
+        monitor.set_gui_connected(true);
+        monitor.terminal_queue_push(&[42], "test", now);
+        monitor.record_candidate(issue(42));
+        assert!(!monitor.retry_ready_for_saved_profile(42, now));
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
+            0
+        );
+        assert_eq!(monitor.queued_issue_numbers(), vec![42]);
+        assert_eq!(monitor.attempt_count(42), 0);
+        assert_eq!(monitor.active_count(), 0);
+        assert!(monitor.pending_effects().is_empty());
 
-            monitor.set_launch_profile_pool(vec![hermes.clone()]);
-            monitor.launch_tiers = vec![vec![hermes.clone()]];
-            assert!(monitor.retry_ready_for_saved_profile(42, now));
-            assert_eq!(
-                monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
-                1
-            );
-        }
+        monitor.set_launch_profile_pool(vec![hermes.clone()]);
+        assert!(monitor.retry_ready_for_saved_profile(42, now));
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
+            1
+        );
     }
 
     #[test]
@@ -39047,19 +38658,14 @@ mod tests {
 
     #[test]
     fn provider_hold_restores_fresh_required_from_an_unclaimed_delivery() {
-        let mut prefs = IssueMonitorPrefs {
+        let prefs = IssueMonitorPrefs {
             enabled: true,
             autonomous_mode: true,
-            launch_auto: true,
             max_active_agents: 4,
             max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-            launch_tiers: vec![
-                vec![test_launch_profile("codex")],
-                vec![test_launch_profile("claude")],
-            ],
+            launch_profiles: vec![test_launch_profile("claude")],
             ..IssueMonitorPrefs::default()
         };
-        prefs.record_tier_launch(43, 1);
         let mut monitor = test_monitor_with_prefs(
             IssueMonitorConfig {
                 enabled: true,
@@ -39069,7 +38675,7 @@ mod tests {
             prefs,
         );
         monitor.set_gui_connected(true);
-        for number in [42, 43, 44] {
+        for number in [42, 43] {
             monitor.terminal_queue_push(&[number], "test", "2026-08-01T00:00:00Z");
             monitor.record_candidate(issue(number));
         }
@@ -39089,18 +38695,9 @@ mod tests {
             IssueMonitorLaunchSessionStrategy::FreshRequired
         );
         let cancelled_delivery = monitor.pending_launch_delivery_id(43).unwrap();
-        assert!(monitor.apply_confirmed_claim(
-            44,
-            "claim-44",
-            "host/session",
-            "claim-effect-44",
-            "2026-08-22T02:00:00Z",
-        ));
 
-        // A restart restores deliveries before the inbox. An initial SPEC
-        // still requires tier 1 even without recorded attempts or tier history.
+        // A restart restores deliveries before the inbox.
         let mut cold_prefs = monitor.prefs();
-        cold_prefs.issue_tiers.remove(&43);
         cold_prefs
             .autonomous_records
             .iter_mut()
@@ -39148,12 +38745,14 @@ mod tests {
             "tab-1::agent-43",
             |_| false,
         ));
-        assert_eq!(cold.take_pending_launch_requests()[0].issue_number, 44);
+        assert!(cold.take_pending_launch_requests().is_empty());
 
         // An unheld fallback can still be unable to run unattended. Revoke
         // the unowned delivery before a GUI can materialize that fallback.
         let mut unsupported = monitor.clone();
-        unsupported.launch_tiers[1].push(test_launch_profile("openclaw"));
+        unsupported
+            .launch_profiles
+            .push(test_launch_profile("openclaw"));
         unsupported.try_hold_provider_usage_limit(
             42,
             "tab-1::agent-42",
@@ -39188,10 +38787,7 @@ mod tests {
             "tab-1::agent-43",
             |_| false,
         ));
-        assert_eq!(
-            unsupported.take_pending_launch_requests()[0].issue_number,
-            44
-        );
+        assert!(unsupported.take_pending_launch_requests().is_empty());
         assert_eq!(
             unsupported.prepare_claim_effects_with_observations(
                 "host/session",
@@ -39217,7 +38813,6 @@ mod tests {
             "2026-08-22T02:01:00Z",
         );
 
-        assert!(!monitor.launch_admission_is_held_at("2026-08-22T02:01:00Z"));
         assert_eq!(monitor.pending_launch_delivery_id(43), None);
         assert_eq!(
             monitor.inbox_item(43).unwrap().state,
@@ -39229,7 +38824,6 @@ mod tests {
             AutonomousPhase::Idle
         );
         assert_eq!(monitor.attempt_count(43), 1);
-        assert_eq!(monitor.prefs().issue_tiers[&43].floor, 1);
         assert_eq!(
             monitor.prefs().queued_launch_session_strategies.get(&43),
             Some(&IssueMonitorLaunchSessionStrategy::FreshRequired)
@@ -39248,12 +38842,7 @@ mod tests {
             "tab-1::agent-43",
             |_| false,
         ));
-        let requests = monitor.take_pending_launch_requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].issue_number, 44,
-            "the healthy lower tier still launches"
-        );
+        assert!(monitor.take_pending_launch_requests().is_empty());
         let release = monitor.pending_effects()[0].attempt_key();
         assert!(monitor.mark_pending_effect_attempting(&release));
         monitor.complete_pending_effect(&release).unwrap();
@@ -50099,21 +49688,12 @@ mod tests {
             "tab-1::agent-42",
             Some("launch:effect-42"),
         ));
-        // The selected tier belongs to this exact pre-spawn delivery, not max history.
         let mut wire = serde_json::to_value(monitor.prefs()).unwrap();
-        wire["pending_launch_deliveries"][0]["selected_tier"] = serde_json::json!(0);
         wire["pending_launch_deliveries"][0]["environment_switch"] =
             serde_json::json!(["claude", "codex"]);
-        wire["issue_tiers"]["42"] =
-            serde_json::json!({"floor": 2, "launch_tier": 2, "landing_tier": null});
         monitor = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             serde_json::from_value(wire).unwrap(),
-        );
-        assert!(
-            serde_json::to_value(monitor.status_view()).unwrap()["tier_facts"]
-                .as_array()
-                .is_none_or(|rows| rows.iter().all(|row| row.get("confirmed_launch").is_none()))
         );
         assert!(monitor.mark_launch_delivery_materialized(
             42,
@@ -50160,49 +49740,14 @@ mod tests {
             "the consumed delivery claim becomes the durable window generation"
         );
         assert_eq!(acked.pending_launch_deliveries[0].issue_number, 43);
-        let confirmed = serde_json::json!({
-            "tier": 0, "window_id": "tab-1::agent-42", "delivery_id": "launch:effect-42"
-        });
-        let mut restored = test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            serde_json::from_value(serde_json::to_value(&acked).unwrap()).unwrap(),
-        );
-        let facts = serde_json::to_value(restored.status_view()).unwrap()["tier_facts"].clone();
-        assert_eq!(
-            facts
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["issue_number"] == 42)
-                .unwrap()["confirmed_launch"],
-            confirmed
-        );
+        let mut restored = test_monitor_with_prefs(IssueMonitorConfig::default(), acked.clone());
         let before = restored.prefs();
         assert!(!restored.complete_active_launch_delivery(42, "wrong", Some("launch:effect-42")));
         assert_eq!(
             restored.prefs(),
             before,
-            "stale ACK cannot change the observed tier"
+            "stale ACK cannot change the launch"
         );
-        restored
-            .launched_claims
-            .insert(42, "successor-claim".into());
-        assert!(restored
-            .tier_facts(None)
-            .iter()
-            .all(|row| serde_json::to_value(row)
-                .unwrap()
-                .get("confirmed_launch")
-                .is_none()));
-        restored = test_monitor_with_prefs(IssueMonitorConfig::default(), acked.clone());
-        restored.record_agent_issue_failed(42, "agent failed");
-        assert!(restored
-            .tier_facts(None)
-            .iter()
-            .all(|row| serde_json::to_value(row)
-                .unwrap()
-                .get("confirmed_launch")
-                .is_none()));
 
         assert!(monitor.complete_active_launch_delivery(43, "tab-1::legacy-43", None));
         assert!(!monitor.prefs().launched_claims.contains_key(&43));
@@ -50259,7 +49804,8 @@ mod tests {
             |pid| pid == 101,
         ));
         let mut wire = serde_json::to_value(monitor.prefs()).unwrap();
-        wire["pending_launch_deliveries"][0]["selected_tier"] = serde_json::json!(0);
+        wire["pending_launch_deliveries"][0]["environment_switch"] =
+            serde_json::json!(["claude", "codex"]);
         monitor = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             serde_json::from_value(wire).unwrap(),
@@ -50275,9 +49821,9 @@ mod tests {
             |_| false
         ));
         assert_eq!(
-            unmaterialized.prefs().pending_launch_deliveries[0].selected_tier,
+            unmaterialized.prefs().pending_launch_deliveries[0].environment_switch,
             None,
-            "an unmaterialized reservation cannot prove the adopted pane's tier"
+            "an unmaterialized reservation cannot prove the adopted pane's switch"
         );
         assert!(monitor.mark_launch_delivery_materialized(
             42,
@@ -50296,9 +49842,9 @@ mod tests {
         ));
         assert_eq!(
             serde_json::to_value(monitor.prefs()).unwrap()["pending_launch_deliveries"][0]
-                ["selected_tier"],
-            0,
-            "same-window recovery preserves the selected tier"
+                ["environment_switch"],
+            serde_json::json!(["claude", "codex"]),
+            "same-window recovery preserves the switch"
         );
         let mut recovered_same_window =
             test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
@@ -50332,21 +49878,9 @@ mod tests {
             "tab-a::agent-1",
             |_| false
         ));
-        assert_eq!(
-            recovered_same_window.prefs().pending_launch_deliveries[0].selected_tier,
-            Some(0)
-        );
-        let mut materialized = monitor.prefs();
-        assert!(
-            !materialized.record_launch_delivery_tier(
-                42,
-                "launch:effect-42",
-                "gui-a",
-                "tab-a::agent-1",
-                2
-            ),
-            "selection cannot overwrite an already materialized profile"
-        );
+        assert!(recovered_same_window.prefs().pending_launch_deliveries[0]
+            .environment_switch
+            .is_some());
         assert!(!monitor.claim_launch_delivery(
             42,
             "launch:effect-42",
@@ -50373,12 +49907,9 @@ mod tests {
         ));
         let recovered = monitor.prefs().pending_launch_deliveries.remove(0);
         assert_eq!(recovered.materializer_id.as_deref(), Some("gui-b"));
-        assert!(
-            serde_json::to_value(&recovered)
-                .unwrap()
-                .get("selected_tier")
-                .is_none(),
-            "retargeted windows cannot inherit the prior tier"
+        assert_eq!(
+            recovered.environment_switch, None,
+            "retargeted windows cannot inherit the prior switch"
         );
         assert_eq!(recovered.materializer_pid, Some(202));
         assert_eq!(

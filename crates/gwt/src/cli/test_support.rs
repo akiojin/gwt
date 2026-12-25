@@ -259,8 +259,8 @@ fn main() -> ExitCode {
             println!("run log {run_id}");
             return ExitCode::SUCCESS;
         }
-        [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews" => {
-            println!("[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]");
+        [api, _, _, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews?per_page=100" => {
+            println!("[[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]]");
             return ExitCode::SUCCESS;
         }
         [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12" => {

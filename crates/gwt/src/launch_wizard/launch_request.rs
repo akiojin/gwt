@@ -1030,51 +1030,48 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            for in_auto in [false, true] {
-                let candidate = serde_json::from_value(serde_json::json!({
-                    "agent_id": "claude", "runtime_target": "Docker",
-                    "docker_service": "app", "docker_lifecycle_intent": "Restart",
-                }))
-                .unwrap();
-                let started = crate::execution_environments::candidate_as_started(
-                    &prefs, candidate, None, in_auto,
-                );
-                let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
-                let mut state = LaunchWizardState::open_with_previous_profiles(
-                    context(branch("feature/gui"), "feature/gui"),
-                    sample_agent_options(),
-                    Vec::new(),
-                    previous.clone(),
-                );
-                state.use_profile_launch_preferences();
-                // The project's Docker setup is read after the launch opens,
-                // and the service's state is never known by then.
-                state.mark_runtime_context_unresolved();
-                state.apply_runtime_context(LaunchWizardHydration {
-                    selected_branch: None,
-                    normalized_branch_name: "feature/gui".into(),
-                    worktree_path: None,
-                    quick_start_root: home.path().to_path_buf(),
-                    docker_context: Some(DockerWizardContext {
-                        services: vec!["web".into(), "app".into(), "db".into()],
-                        suggested_service: Some("web".into()),
-                    }),
-                    docker_service_status: gwt_docker::ComposeServiceStatus::Unknown,
-                    agent_options: sample_agent_options(),
-                    quick_start_entries: Vec::new(),
-                    previous_profiles: Some(previous),
-                    open_branch_candidates: Vec::new(),
-                });
-                let config = state.build_launch_config().expect("launch config");
-                assert_eq!(
-                    (
-                        config.docker_service.as_deref().unwrap(),
-                        config.docker_lifecycle_intent
-                    ),
-                    expected,
-                    "{service:?} {lifecycle:?} {in_auto}"
-                );
-            }
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "runtime_target": "Docker",
+                "docker_service": "app", "docker_lifecycle_intent": "Restart",
+            }))
+            .unwrap();
+            let started =
+                crate::execution_environments::candidate_as_started(&prefs, candidate, None);
+            let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
+            let mut state = LaunchWizardState::open_with_previous_profiles(
+                context(branch("feature/gui"), "feature/gui"),
+                sample_agent_options(),
+                Vec::new(),
+                previous.clone(),
+            );
+            state.use_profile_launch_preferences();
+            // The project's Docker setup is read after the launch opens,
+            // and the service's state is never known by then.
+            state.mark_runtime_context_unresolved();
+            state.apply_runtime_context(LaunchWizardHydration {
+                selected_branch: None,
+                normalized_branch_name: "feature/gui".into(),
+                worktree_path: None,
+                quick_start_root: home.path().to_path_buf(),
+                docker_context: Some(DockerWizardContext {
+                    services: vec!["web".into(), "app".into(), "db".into()],
+                    suggested_service: Some("web".into()),
+                }),
+                docker_service_status: gwt_docker::ComposeServiceStatus::Unknown,
+                agent_options: sample_agent_options(),
+                quick_start_entries: Vec::new(),
+                previous_profiles: Some(previous),
+                open_branch_candidates: Vec::new(),
+            });
+            let config = state.build_launch_config().expect("launch config");
+            assert_eq!(
+                (
+                    config.docker_service.as_deref().unwrap(),
+                    config.docker_lifecycle_intent
+                ),
+                expected,
+                "{service:?} {lifecycle:?}"
+            );
         }
     }
 

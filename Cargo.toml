@@ -141,8 +141,10 @@ pulldown-cmark = "0.13.6"
 ammonia = "4.1.4"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# Fat LTO with one codegen unit kept the macOS runner on one core for about an
+# hour per release. The comparison is in docs/build-profiles.md.
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"
 

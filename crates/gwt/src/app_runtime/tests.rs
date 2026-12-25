@@ -2175,6 +2175,7 @@ fn sample_runtime_with_events(
         terminal_convergence_scan_in_flight: false,
         update_drain_scan_in_flight: false,
         update_drain_host_blockers: None,
+        github_limit: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
@@ -13292,6 +13293,8 @@ mod registry_sessions_tests;
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod runtime_projection_loss_tests;
 #[cfg(test)]
 mod session_history_tests;
 #[cfg(test)]

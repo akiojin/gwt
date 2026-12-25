@@ -29,6 +29,7 @@ mod feedback_owner_bootstrap;
 mod feedback_supervisor;
 mod fleet;
 mod fleet_disposition;
+mod error_mapping;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
@@ -81,7 +82,7 @@ mod workflow;
 pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 /// Private fixed-binary feedback roles run before normal CLI initialization.
 /// Invalid frames and unsupported platforms fail without diagnostics or hooks.
@@ -114,7 +115,8 @@ pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
 pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
-use gwt_github::{ApiError, SpecOpsError};
+use error_mapping::{io_as_api_error, serde_as_api_error};
+use gwt_github::SpecOpsError;
 pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
@@ -766,14 +768,6 @@ pub fn run<E: CliEnv>(env: &mut E, cmd: CliCommand) -> Result<i32, SpecOpsError>
     Ok(code)
 }
 
-fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
-}
-
-fn serde_as_api_error(err: serde_json::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
-}
-
 #[cfg(test)]
 pub(crate) fn fake_gh_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -944,9 +938,6 @@ mod tests {
             crate::cli::issue::issue_state_label(IssueState::Closed),
             "CLOSED"
         );
-        assert!(io_as_api_error(io::Error::other("boom"))
-            .to_string()
-            .contains("boom"));
         assert!(crate::cli::pr::edit_or_create_repo_guard("", "repo").is_err());
         assert!(crate::cli::pr::edit_or_create_repo_guard("akiojin", "gwt").is_ok());
     }

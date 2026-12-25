@@ -282,23 +282,52 @@ pub fn acceptance_source(snapshot: &IssueSnapshot) -> Result<String, ApiError> {
 /// The saved certification a settlement may still use. An unreadable one
 /// certifies nothing.
 fn unsettled_certification(project_root: &Path, issue_number: u64) -> Option<IssueCertification> {
+    saved_certification(project_root, issue_number).filter(|certification| !certification.settled)
+}
+
+fn saved_certification(project_root: &Path, issue_number: u64) -> Option<IssueCertification> {
+    load_certification(project_root, issue_number).unwrap_or_else(|error| {
+        tracing::warn!(issue_number, %error, "Issue certification is unreadable");
+        None
+    })
+}
+
+/// Whether the certification that completed the Issue already holds each of
+/// these judgments, so a repeated request changes nothing.
+pub fn already_judged(
+    project_root: &Path,
+    issue_number: u64,
+    judged: &[CertifiedCriterion],
+) -> bool {
     load_certification(project_root, issue_number)
-        .unwrap_or_else(|error| {
-            tracing::warn!(issue_number, %error, "Issue certification is unreadable");
-            None
+        .ok()
+        .flatten()
+        .filter(IssueCertification::completed_its_issue)
+        .is_some_and(|saved| {
+            judged.iter().all(|new| {
+                saved.criteria.iter().any(|old| {
+                    old.id == new.id
+                        && old.text == new.text
+                        && old.met == new.met
+                        && old.evidence == new.evidence
+                        && old.handed_to == new.handed_to
+                })
+            })
         })
-        .filter(|certification| !certification.settled)
 }
 
 /// Add the earlier judgments that `judged` does not replace, so criteria can
 /// be certified one at a time. A judgment of an older wording is dropped.
+/// While the Issue stays closed, the ones that closed it still stand.
 pub fn keep_earlier_judgments(
     project_root: &Path,
     issue_number: u64,
     criteria: &AcceptanceCriteria,
+    still_closed: bool,
     judged: &mut Vec<CertifiedCriterion>,
 ) {
-    let earlier = unsettled_certification(project_root, issue_number)
+    let earlier = saved_certification(project_root, issue_number)
+        .filter(|saved| !saved.settled || (still_closed && saved.completed != Some(false)))
         .into_iter()
         .flat_map(|certification| certification.criteria)
         .filter(|earlier| {

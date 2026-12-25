@@ -578,7 +578,8 @@ test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed
   await expectGridConverged(page);
 
   await screen.hover();
-  await page.mouse.wheel(0, -600);
+  // One notch moves a few lines, however far its delta reaches.
+  for (let notch = 0; notch < 8; notch++) await page.mouse.wheel(0, -600);
   await expect.poll(async () => { const { baseY, viewportY } = await metrics(page); return baseY - viewportY; }).toBeGreaterThan(5);
   const box = (await screen.boundingBox())!;
   await page.mouse.move(box.x + 4, box.y + box.height / 2);
