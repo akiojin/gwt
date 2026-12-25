@@ -128,6 +128,37 @@ impl PollState {
     }
 }
 
+/// Backoff for one version whose automatic download failed. Discovery
+/// publishes each version once, so nothing else starts that download again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticDownloadRetry {
+    version: String,
+    failure_count: usize,
+}
+
+impl AutomaticDownloadRetry {
+    /// Record a failed download. Another version starts from the first wait.
+    pub fn after_failure(previous: Option<&Self>, version: &str) -> Self {
+        let failures = previous
+            .filter(|retry| retry.version == version)
+            .map_or(0, |retry| retry.failure_count);
+        Self {
+            version: version.to_string(),
+            failure_count: failures.saturating_add(1),
+        }
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Wait before the next attempt, capped like the update check.
+    pub fn wait(&self) -> Duration {
+        let idx = self.failure_count.saturating_sub(1);
+        POLL_INTERVAL_LADDER[idx.min(POLL_INTERVAL_LADDER.len() - 1)]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupUpdateAction {
     Publish,
@@ -975,6 +1006,7 @@ fn should_apply_pending_at_bootstrap(pending_version: &str, current_version: &st
 
 #[cfg(test)]
 mod poll_state_tests {
+    use super::AutomaticDownloadRetry;
     use super::{commit_pending_manifest_with_ops, PollState, UpdateApplyOps, UtcTimestamp};
     use gwt_core::update::{InstallerKind, PendingUpdateManifest, PreparedPayload};
     use std::path::{Path, PathBuf};
@@ -1079,6 +1111,20 @@ mod poll_state_tests {
         let (should, next) = state.on_success_available("9.19.0");
         assert!(should);
         assert_eq!(next, FIVE_MIN);
+    }
+
+    #[test]
+    fn automatic_download_retry_backs_off_per_version() {
+        let mut retry = AutomaticDownloadRetry::after_failure(None, "9.133.0");
+        let mut waits = vec![retry.wait().as_secs() / 60];
+        for _ in 0..4 {
+            retry = AutomaticDownloadRetry::after_failure(Some(&retry), "9.133.0");
+            waits.push(retry.wait().as_secs() / 60);
+        }
+        assert_eq!(waits, [5, 10, 20, 60, 60]);
+        let newer = AutomaticDownloadRetry::after_failure(Some(&retry), "9.134.0");
+        assert_eq!(newer.version(), "9.134.0");
+        assert_eq!(newer.wait().as_secs() / 60, 5);
     }
 
     #[test]

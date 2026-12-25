@@ -96,6 +96,11 @@ pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
 pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
     "Each `assignment_waits` Issue waits for you: read `issue.monitor.schedule.read`, then decide its member with `issue.monitor.schedule.assign`.";
 
+/// A project opened for the first time starts nothing until the user agrees to
+/// the order the PM proposes.
+pub const PM_FIRST_ORDER_WAKE_CLAUSE: &str =
+    "Nothing starts here until the user agrees to the first order: read `issue.monitor.start_gate.read`, and unless the question already waits, ask with `issue.monitor.first_order.propose`.";
+
 /// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
 /// and subscribe-ordering reminder for the Stop-gate continuation. The
 /// generated gwt-pm guidance owns the full retry, readback, and lifecycle

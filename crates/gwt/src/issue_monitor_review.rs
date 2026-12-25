@@ -14,13 +14,20 @@ use serde::{Deserialize, Serialize};
 /// Check CI immediately before the ordinary verdict producer publishes. This
 /// does not judge the verdict or change Monitor state: unavailable evidence is
 /// a temporary wait, while a completed CI failure remains a real failure.
+/// `merged_source` says that the review judges a PR that already merged.
 pub(crate) fn review_submission_ci_ready(
     repo_path: &std::path::Path,
     repository: &str,
     pr_number: u64,
     reviewed_sha: &str,
+    merged_source: bool,
 ) -> Result<(), String> {
-    required_ci(repo_path, repository, pr_number, reviewed_sha, false)
+    let gate = if merged_source {
+        CiGate::MergedVerdict
+    } else {
+        CiGate::Verdict
+    };
+    required_ci(repo_path, repository, pr_number, reviewed_sha, gate)
 }
 
 /// issue-completion-settlement FR-011: whether `reviewed_sha` is what this PR
@@ -31,7 +38,24 @@ pub(crate) fn merged_required_ci_passed(
     pr_number: u64,
     reviewed_sha: &str,
 ) -> Result<(), String> {
-    required_ci(repo_path, repository, pr_number, reviewed_sha, true)
+    required_ci(
+        repo_path,
+        repository,
+        pr_number,
+        reviewed_sha,
+        CiGate::MergedProof,
+    )
+}
+
+/// What the required checks are read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CiGate {
+    /// A verdict before the merge: they finished, on a head nothing rewrites.
+    Verdict,
+    /// A verdict on source that already merged: they finished.
+    MergedVerdict,
+    /// Proof of a merged delivery: they passed.
+    MergedProof,
 }
 
 fn required_ci(
@@ -39,8 +63,9 @@ fn required_ci(
     repository: &str,
     pr_number: u64,
     reviewed_sha: &str,
-    merged: bool,
+    gate: CiGate,
 ) -> Result<(), String> {
+    let merged = gate != CiGate::Verdict;
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let deadline = gwt_core::operation_deadline::current().map_or(limit, |outer| outer.min(limit));
     let read = |args: &[&str]| -> Result<serde_json::Value, String> {
@@ -81,7 +106,7 @@ fn required_ci(
     {
         return Err("reviewed PR identity is unavailable".into());
     }
-    if merged
+    if gate == CiGate::MergedProof
         && (snapshot["headRefOid"].as_str() != Some(reviewed_sha)
             || snapshot["state"].as_str() != Some("MERGED"))
     {
@@ -118,32 +143,45 @@ fn required_ci(
     let rollup = snapshot["statusCheckRollup"]
         .as_array()
         .ok_or("required CI evidence is unavailable")?;
-    let policy = protection.map(|protection| {
-        gwt_git::branch_protection::parse_branch_protection(&protection.to_string())
-    });
-    let required_checks = match policy {
-        Ok(gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks }) => {
-            required_checks
+    let required_checks = match protection {
+        // Nothing can rewrite a head that already merged, so whether the
+        // branch allows force pushes does not matter there.
+        Ok(protection) if merged => {
+            gwt_git::branch_protection::required_check_contexts(&protection)
+        }
+        Ok(protection) => {
+            match gwt_git::branch_protection::parse_branch_protection(&protection.to_string()) {
+                gwt_git::branch_protection::BranchProtectionStatus::Verified {
+                    required_checks,
+                } => required_checks,
+                _ => return Err("required CI policy is unavailable".into()),
+            }
         }
         Err(error) if merged => required_without_policy(&error, rollup)?,
         Err(error) => return Err(error),
-        Ok(_) => return Err("required CI policy is unavailable".into()),
     };
     // Issue #8041: the verdict being submitted is what completes the review
-    // check, so waiting for it here would wait for itself.
+    // check, so waiting for it here would wait for itself. A merged delivery
+    // proves its review by the verdict the Monitor kept, not by that check.
     submission_blocking_checks(required_checks)
-        .try_for_each(|required| required_check(rollup, &required, merged))
+        .try_for_each(|required| required_check(rollup, &required, gate == CiGate::MergedProof))
 }
 
-/// What a merged PR must have passed when its base branch's policy cannot be
-/// read: nothing on an unprotected branch, and otherwise (the caller may not
-/// see the policy) every check that reported.
+/// What a merged PR must have passed when GitHub answers without its base
+/// branch's policy: nothing on an unprotected branch, and every check that
+/// reported when the caller may not see the policy. A read that failed says
+/// nothing about the policy, so it stays an error and is read again.
 fn required_without_policy(
     error: &str,
     rollup: &[serde_json::Value],
 ) -> Result<Vec<String>, String> {
     if error.contains("Branch not protected") {
         return Ok(Vec::new());
+    }
+    let hidden = error.contains("(HTTP 404)")
+        || (error.contains("(HTTP 403)") && !error.to_ascii_lowercase().contains("rate limit"));
+    if !hidden {
+        return Err(error.to_string());
     }
     let reported = rollup
         .iter()
@@ -157,11 +195,11 @@ fn required_without_policy(
 }
 
 /// One required check in a PR's rollup: finished before a review verdict is
-/// published, and passed (`merged`) before the merge proves a criterion.
+/// published, and passed (`must_pass`) before the merge proves a criterion.
 fn required_check(
     rollup: &[serde_json::Value],
     required: &str,
-    merged: bool,
+    must_pass: bool,
 ) -> Result<(), String> {
     let mut checks = rollup
         .iter()
@@ -172,15 +210,22 @@ fn required_check(
     if checks.peek().is_none() {
         return Err(format!("required CI {required} has not reported"));
     }
-    if merged {
-        // A rerun leaves the earlier result beside the one that passed.
-        if !checks.any(|check| {
-            check["state"].as_str() == Some("SUCCESS")
+    if must_pass {
+        // A rerun leaves the earlier result beside the one that passed. A
+        // legacy status, or another workflow's run, is a check of its own.
+        let mut passed = std::collections::BTreeMap::new();
+        for check in checks {
+            let producer = (
+                check["state"].is_string(),
+                check["workflowName"].as_str().unwrap_or_default(),
+            );
+            *passed.entry(producer).or_insert(false) |= check["state"].as_str() == Some("SUCCESS")
                 || matches!(
                     check["conclusion"].as_str(),
                     Some("SUCCESS" | "NEUTRAL" | "SKIPPED")
-                )
-        }) {
+                );
+        }
+        if passed.values().any(|passed| !passed) {
             return Err(format!("required CI {required} did not pass"));
         }
         return Ok(());
@@ -681,12 +726,22 @@ mod tests {
             {"name":"Test","status":"COMPLETED","conclusion":"SUCCESS"},
             {"name":"Lint","status":"COMPLETED","conclusion":"FAILURE"},
             {"context":"legacy","state":"SUCCESS"},
+            {"name":"Both","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"context":"Both","state":"FAILURE"},
+            {"name":"Twice","workflowName":"one","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"name":"Twice","workflowName":"two","status":"COMPLETED","conclusion":"FAILURE"},
         ]);
         let rollup = rollup.as_array().unwrap();
         assert!(required_check(rollup, "Test", true).is_ok());
         assert!(required_check(rollup, "legacy", true).is_ok());
         assert!(required_check(rollup, "Build", true).is_err());
         assert!(required_check(rollup, "Lint", true).is_err());
+        for hidden in ["Both", "Twice"] {
+            assert!(
+                required_check(rollup, hidden, true).is_err(),
+                "{hidden}: one producer does not answer for another"
+            );
+        }
         assert!(
             required_check(rollup, "Lint", false).is_ok(),
             "a verdict only waits for the checks to finish"
@@ -699,9 +754,26 @@ mod tests {
         );
         assert_eq!(
             required_without_policy("gh: Not Found (HTTP 404)", rollup).unwrap(),
-            ["Lint", "Test", "legacy"]
+            ["Both", "Lint", "Test", "Twice", "legacy"]
         );
         assert!(required_without_policy("gh: Not Found (HTTP 404)", &[]).is_err());
+        assert!(required_without_policy(
+            "gh: Resource not accessible by integration (HTTP 403)",
+            rollup
+        )
+        .is_ok());
+        for unread in [
+            "gh: API rate limit exceeded (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+            "gh: Bad Gateway (HTTP 502)",
+            "error connecting to api.github.com",
+            "CI readback invalid: EOF while parsing a value",
+        ] {
+            assert!(
+                required_without_policy(unread, rollup).is_err(),
+                "{unread}: a policy that was not read may require more"
+            );
+        }
     }
 
     #[test]

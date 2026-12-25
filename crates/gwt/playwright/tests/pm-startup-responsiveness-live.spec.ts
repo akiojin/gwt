@@ -44,7 +44,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
       await writeFile(config, `${healthy}\n[core\n`);
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       const notices = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "issue_monitor_toast" && payload.message?.includes("Git needs attention"))
         .map(({ payload }: any) => payload.message as string));
@@ -55,11 +55,11 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       const pmStatusCount = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "pm_status").length);
       const previousStatusCount = await pmStatusCount();
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       await expect.poll(pmStatusCount).toBeGreaterThan(previousStatusCount);
       expect(await notices()).toHaveLength(1);
       await writeFile(config, healthy);
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(1, { timeout: 90_000 });
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       expect(await readFile(config, "utf8")).toBe(healthy);
@@ -142,7 +142,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(0);
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       const pane = page.locator('.workspace-window[data-pm="true"]');
       await expect(pane).toHaveCount(1, { timeout: 90_000 });
       await expect(pane).toBeVisible();

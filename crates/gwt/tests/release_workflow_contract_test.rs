@@ -116,11 +116,14 @@ fn release_pr_freezes_the_pushed_develop_version() {
     let snapshot = workflow
         .split("- name: Freeze release snapshot")
         .nth(1)
-        .expect("freeze a versioned release head after pushing the develop bump");
+        .expect("freeze a versioned release head together with the develop bump");
     assert!(
-        workflow.find("git push origin develop").unwrap()
-            < workflow.find("- name: Freeze release snapshot").unwrap()
+        snapshot.contains("git push --atomic ")
+            && snapshot.contains("HEAD:refs/heads/develop \"HEAD:refs/heads/${RELEASE_BRANCH}\""),
+        "the bump and its snapshot land in one push, or a failure between them \
+         leaves a version that no re-run can release"
     );
+    assert!(!workflow.contains("git push origin develop"));
     assert!(snapshot.contains("RELEASE_BRANCH=\"release/${TAG_NAME}\""));
     assert!(
         snapshot.contains("--force-with-lease=\"refs/heads/${RELEASE_BRANCH}:\""),
@@ -335,7 +338,7 @@ fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
     let push = workflow
         .split("git pull --rebase origin develop")
         .nth(1)
-        .and_then(|rest| rest.split("git push origin develop").next())
+        .and_then(|rest| rest.split("git push --atomic").next())
         .expect("the bump is rebased before it is pushed");
     assert!(
         push.contains("release_candidate.py promotable --version \"$NEW_VERSION\" --ref HEAD~1"),

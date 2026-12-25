@@ -2126,6 +2126,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
                     heartbeat_at: "2026-08-10T01:00:00Z".to_string(),
                     expires_at: "2026-08-10T01:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim");
@@ -2208,6 +2209,7 @@ fn app_runtime_compatibility_claim_driver_defers_while_scheduled_lease_is_held()
                 heartbeat_at: "2026-08-11T00:00:00Z".to_string(),
                 expires_at: "2026-08-11T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -2289,6 +2291,7 @@ fn app_runtime_local_claim_result_cannot_revive_candidate_excluded_after_attempt
                 heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                 expires_at: "2026-08-05T10:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim effect");
@@ -2362,6 +2365,7 @@ fn app_runtime_local_driver_rejects_stale_process_attempting_without_disk_fence(
             heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
             expires_at: "2026-07-28T00:30:00Z".to_string(),
             launched_work_id: Some("work/issue-42".to_string()),
+            bundle: Vec::new(),
         },
     );
     stale_effect.state = gwt::IssueMonitorEffectState::Attempting;
@@ -2859,6 +2863,7 @@ fn issue_5062_deferred_update_releases_drain_on_the_next_observation() {
             context,
             drain: Some((monitor.prefs(), monitor.prefs().update_drain.unwrap())),
             snapshot,
+            host_read: true,
         }],
     );
     let prefs =
@@ -3035,6 +3040,7 @@ fn app_runtime_update_drain_clear_rejects_a_replaced_config_snapshot() {
             context: context.clone(),
             drain: Some((captured, drain)),
             snapshot: Default::default(),
+            host_read: true,
         },
         gwt_core::timestamp::UtcTimestamp::now(),
     );
@@ -3748,6 +3754,7 @@ fn app_runtime_update_drain_blocking_lists_running_agent_panes_and_pending_claim
                 heartbeat_at: "2026-09-06T01:00:00Z".to_string(),
                 expires_at: "2026-09-06T01:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -11353,6 +11360,64 @@ fn grok_live_native_initial_task_starts_first_response() {
     );
 }
 
+/// The tick runs every 15 seconds for as long as a project is open, so without
+/// a drain it must not read every worktree's execution and the leases.
+#[test]
+fn issue_8121_update_tick_reads_the_host_only_while_a_drain_is_raised() {
+    let temp = tempdir().expect("tempdir");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, user_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let tick = |runtime: &mut AppRuntime| {
+        runtime.update_drain_tick_events_at(now);
+        drain_queued_blocking_tasks(&tasks);
+        let queued = std::mem::take(&mut *user_events.lock().unwrap());
+        let mut host_read = Vec::new();
+        for event in queued {
+            if let UserEvent::UpdateDrainObserved { now, observations } = event {
+                host_read.extend(observations.iter().map(|observed| observed.host_read));
+                runtime.update_drain_observed_events(now, observations);
+            }
+        }
+        host_read
+    };
+
+    assert_eq!(tick(&mut runtime), [false]);
+    assert_eq!(runtime.update_drain_host_blockers, None);
+
+    gwt::save_issue_monitor_prefs(
+        &prefs_path,
+        &gwt::IssueMonitorPrefs {
+            enabled: true,
+            update_drain: Some(gwt::IssueMonitorUpdateDrain {
+                version: "99.0.0".into(),
+                since: now.to_rfc3339(),
+                reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                automatic: None,
+                blocking: Vec::new(),
+            }),
+            ..gwt::IssueMonitorPrefs::default()
+        },
+    )
+    .expect("raise the drain");
+    assert_eq!(tick(&mut runtime), [true]);
+    assert!(runtime.update_drain_host_blockers.is_some());
+}
+
 #[test]
 fn terminal_convergence_tick_defers_durable_update_reads_and_coalesces_scans() {
     let temp = tempdir().expect("tempdir");
@@ -11419,6 +11484,7 @@ fn update_drain_worker_snapshot_rechecks_a_pane_that_became_busy() {
             active_executions: Vec::new(),
             held_verification_leases: Vec::new(),
         },
+        host_read: true,
     };
     assert!(runtime
         .update_drain_observed_events(now, vec![observe()])

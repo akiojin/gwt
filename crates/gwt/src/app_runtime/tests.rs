@@ -322,6 +322,7 @@ fn sample_issue_snapshot(
             id: CommentId(number * 10),
             body: format!("Comment for #{number}"),
             updated_at: UpdatedAt::new(updated_at),
+            origin: None,
         }],
     }
 }
@@ -2227,6 +2228,7 @@ fn sample_runtime_with_events(
         update_download_in_flight: None,
         update_download_cancel: None,
         update_download_retry: None,
+        automatic_update_retry: None,
         pending_update_version_resolutions: Default::default(),
         last_download_manifest: None,
         deferred_update_discovery: None,
@@ -6491,6 +6493,7 @@ pub(super) fn queued_agent_completion_fixture(
             remove_env: Vec::new(),
             cwd: Some(temp_root.into()),
             resource_policy: None,
+            worktree_hold: None,
         },
         session.id,
         "feature/test".into(),
@@ -7813,6 +7816,7 @@ fn bound_runtime_launch_completion(
             remove_env: Vec::new(),
             cwd: Some(repo.to_path_buf()),
             resource_policy: None,
+            worktree_hold: None,
         },
         session_id.to_string(),
         "feature/demo".to_string(),

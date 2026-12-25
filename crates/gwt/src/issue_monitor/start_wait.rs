@@ -15,12 +15,16 @@ pub enum IssueStartWaitCode {
     NotReady,
     /// Somebody outside the project wrote the Issue.
     SourceReview,
+    /// The user has not agreed to the project's first order yet.
+    FirstOrder,
     /// An agent the scheduler did not start works on the Issue.
     AlreadyWorking,
     /// Another host or user holds the claim.
     ClaimedElsewhere,
     /// An Issue this one depends on is still open.
     Dependency,
+    /// The agent of another Issue works on this one too.
+    BundledWith,
     /// The PM has not decided the member yet.
     Unassigned,
     /// Starting by itself is off for the project.
@@ -183,6 +187,15 @@ impl IssueMonitorState {
                 Vec::new()
             };
         }
+        if let Some(primary) = self.bundle_primary(number) {
+            // It never starts by itself, so no other gate matters to it.
+            let mut wait = IssueStartWait::new(
+                Code::BundledWith,
+                format!("Worked on together with #{primary}."),
+            );
+            wait.blocked_by = vec![primary];
+            return vec![wait];
+        }
         let mut waits = Vec::new();
         match item.state {
             MonitorInboxState::Queued => {}
@@ -233,7 +246,9 @@ impl IssueMonitorState {
         waits: &mut Vec<IssueStartWait>,
     ) {
         use IssueStartWaitCode as Code;
-        if let Some(reason) = self.scan_dependency_exclusion(number) {
+        if let Some(reason) = self.bundle_exclusion(number) {
+            waits.push(IssueStartWait::new(Code::BundledWith, format!("{reason}.")));
+        } else if let Some(reason) = self.scan_dependency_exclusion(number) {
             let blocked_by = self
                 .dependency_status(number, None)
                 .map(|status| {
@@ -321,6 +336,15 @@ impl IssueMonitorState {
     /// they follow the Issue's own.
     fn push_project_waits(&self, prefs: &SharedPrefs, now: &str, waits: &mut Vec<IssueStartWait>) {
         use IssueStartWaitCode as Code;
+        if let Some(reason) = self.start_gate.first_order_exclusion() {
+            waits.push(
+                IssueStartWait::new(
+                    Code::FirstOrder,
+                    "Waiting for your answer to the PM's first order.",
+                )
+                .detail(Some(reason)),
+            );
+        }
         if !self.config.enabled {
             waits.push(IssueStartWait::new(
                 Code::AutoStartStopped,

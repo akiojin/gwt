@@ -98,6 +98,7 @@ pub fn post_report(
         .truncate(false)
         .open(&path)?;
     file.lock_exclusive()?;
+    crate::torn_tail::settle(&mut file, &path)?;
     // Reject damaged history before appending a success the reader cannot display.
     read_reports(&mut file, &path)?;
     let report = PmReport {
@@ -558,15 +559,29 @@ mod tests {
         assert!(load_reports(&repo).is_err());
         std::fs::remove_dir(&path).unwrap();
         post_report(&repo, PmReportKind::Progress, "Complete record", None).unwrap();
-        let mut truncated = std::fs::read_to_string(&path).unwrap();
-        truncated.pop();
-        std::fs::write(&path, &truncated).unwrap();
-        assert!(
-            load_reports(&repo).is_err(),
-            "an incomplete final record must be reported"
+        // The writer was killed in the middle of the next line.
+        let mut stopped = std::fs::read_to_string(&path).unwrap();
+        stopped.push_str("{\"id\":\"unfinished");
+        std::fs::write(&path, &stopped).unwrap();
+        let bodies = |repo: &Path| {
+            load_reports(repo)
+                .unwrap()
+                .into_iter()
+                .map(|report| report.body)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bodies(&repo), ["Complete record"]);
+        post_report(&repo, PmReportKind::Blocker, "Goes on", None).unwrap();
+        assert_eq!(bodies(&repo), ["Complete record", "Goes on"]);
+        assert_eq!(
+            std::fs::read_to_string(path.with_file_name(format!(
+                "{}.unfinished",
+                path.file_name().unwrap().to_str().unwrap()
+            )))
+            .unwrap(),
+            "{\"id\":\"unfinished\n",
+            "the unfinished bytes are kept beside the record"
         );
-        assert!(post_report(&repo, PmReportKind::Blocker, "Must not append", None).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), truncated);
     }
 
     #[test]

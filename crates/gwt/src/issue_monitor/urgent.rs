@@ -88,9 +88,12 @@ impl IssueMonitorUrgentQueue {
                 .grants
                 .get(&entry.number)
                 .filter(|grant| grant.label_present);
-            let is_urgent = grant.is_some() && !self.demoted.contains(&entry.number);
+            // The label says it is urgent; `pm_demoted` says the PM decided
+            // otherwise.
+            let labeled = grant.is_some();
+            let is_urgent = labeled && !self.demoted.contains(&entry.number);
             urgent_count += usize::from(is_urgent);
-            entry.priority = Some(if is_urgent { "urgent" } else { "normal" }.to_string());
+            entry.priority = Some(if labeled { "urgent" } else { "normal" }.to_string());
             entry.priority_reason = Some(
                 if self.demoted.contains(&entry.number) {
                     "pm_demoted"
@@ -167,7 +170,7 @@ impl IssueMonitorPrefs {
         let mut view =
             self.urgent_queue
                 .projection(queue, &self.priority_order, self.priority_launch_now);
-        let running = self
+        let settled_or_running = self
             .launching_issues
             .iter()
             .map(|launch| launch.issue_number)
@@ -176,9 +179,16 @@ impl IssueMonitorPrefs {
                     .iter()
                     .map(|launch| launch.issue_number),
             )
+            // A closed Issue leaves the scans, so its label is never read again.
+            .chain(
+                self.closure_records
+                    .iter()
+                    .filter(|record| record.state == IssueClosureState::Closed)
+                    .map(|record| record.issue_number),
+            )
             .collect::<BTreeSet<_>>();
         view.urgent_waiting_for_pm
-            .retain(|number| !running.contains(number));
+            .retain(|number| !settled_or_running.contains(number));
         view
     }
 }
@@ -199,7 +209,9 @@ impl IssueMonitorState {
             self.urgent_queue
                 .projection(&queue, &self.priority_order, self.priority_launch_now);
         view.urgent_waiting_for_pm.retain(|number| {
-            !self.label_excluded_issues.contains(number) && !self.active_launches.contains(number)
+            !self.label_excluded_issues.contains(number)
+                && !self.active_launches.contains(number)
+                && !self.issue_is_closed(*number)
         });
         view
     }

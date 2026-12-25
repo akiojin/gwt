@@ -81,6 +81,7 @@ function fixture({ routeProjectKey = null } = {}) {
       assert.equal(context.overlayDisposed, true);
       context.notFoundRendered = (context.notFoundRendered || 0) + 1;
     },
+    appChrome: { setDevice() {} },
     renderAppState(state) { context.appState = context.mergeProjectCatalog(state); context.connectSocket(); },
     window: {
       location: { href: "http://localhost:1234/?token=discard#fragment" },

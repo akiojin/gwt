@@ -25,13 +25,16 @@ class BoardIndexerTests(unittest.TestCase):
             self._write_board_history(home)
             db_root = home / "index"
             with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
-                with mock.patch.object(runner, "_pending_higher_priority", return_value=True):
+                # The refresh quantum has ended. Without saying so, the host
+                # takes the yield for a rival claimant and starts again at once.
+                with mock.patch.dict(os.environ, {"GWT_INDEX_REFRESH_YIELD_AT_MS": "1"}):
                     partial = runner.action_index_board_v2(
                         self.REPO_HASH, None, mode="incremental", db_root=db_root,
                         qos="background",
                     )
                 self.assertTrue(partial["yielded"], partial)
                 self.assertTrue(partial["resumable"], partial)
+                self.assertTrue(partial["budget_exhausted"], partial)
                 self.assertEqual(partial["indexed"], 1)
                 db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())

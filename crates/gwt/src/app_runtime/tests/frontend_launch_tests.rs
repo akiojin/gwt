@@ -233,6 +233,7 @@ fn agent_launch_success_dispatches_launch_complete_before_project_index_status()
             remove_env: Vec::new(),
             cwd: Some(temp.path().to_path_buf()),
             resource_policy: None,
+            worktree_hold: None,
         },
         "session-1".to_string(),
         "feature/test".to_string(),

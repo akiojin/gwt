@@ -172,16 +172,6 @@ pub(crate) fn execution_environments_view(
             .collect(),
     };
     ExecutionEnvironmentsView {
-        model_choices: ["claude", "codex"]
-            .into_iter()
-            .filter(|tool| store.environments.iter().any(|env| env.via_tool == *tool))
-            .map(|tool| {
-                (
-                    tool.to_owned(),
-                    gwt::launch_wizard::model_choices_for_tool(tool),
-                )
-            })
-            .collect(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -1003,15 +993,27 @@ impl AppRuntime {
         {
             return Err("This account changed. Reload and try again.".into());
         }
+        let command = account_homes::login_command(account).map_err(|error| error.to_string())?;
+        self.open_login_terminal(client_id, id, &account.id, command)
+    }
+
+    /// Run a sign-in command in a terminal of `client_id`. It belongs to that
+    /// client alone and leaves no transcript.
+    fn open_login_terminal(
+        &mut self,
+        client_id: &str,
+        id: &str,
+        account_id: &str,
+        command: account_homes::AccountLogin,
+    ) -> Result<BackendEvent, String> {
         if self
             .pool_account_logins
             .values()
             .filter_map(|login| login.active.as_ref())
-            .any(|login| login.account_id == account.id)
+            .any(|login| login.account_id == account_id)
         {
             return Err("This account already has an open sign-in terminal.".into());
         }
-        let command = account_homes::login_command(account).map_err(|error| error.to_string())?;
         let pty = Arc::new(
             PtyHandle::spawn(SpawnConfig {
                 command: command.program,
@@ -1041,7 +1043,7 @@ impl AppRuntime {
             .get_mut(client_id)
             .ok_or("The sign-in request was closed.")?
             .active = Some(ActivePoolAccountLogin {
-            account_id: account.id.clone(),
+            account_id: account_id.to_owned(),
             pty,
             input,
         });
@@ -1078,8 +1080,35 @@ impl AppRuntime {
         }
         Ok(BackendEvent::PoolAccountLoginStarted {
             login_id: id.into(),
-            account_id: account.id.clone(),
+            account_id: account_id.to_owned(),
         })
+    }
+
+    /// Open the GitHub sign-in in the same kind of terminal as an account's.
+    /// A sign-in the person leaves half way changes nothing on this machine:
+    /// `gh` stores the new token only at its end.
+    pub(super) fn start_github_sign_in_events(
+        &mut self,
+        client_id: &str,
+        add_permission: bool,
+    ) -> Vec<OutboundEvent> {
+        self.close_pool_account_login(client_id);
+        let login_id = uuid::Uuid::new_v4().to_string();
+        self.pool_account_logins.insert(
+            client_id.to_owned(),
+            PoolAccountLoginTerminal {
+                id: login_id.clone(),
+                active: None,
+            },
+        );
+        let command = gwt::setup_checks::github_login(add_permission);
+        let event = self
+            .open_login_terminal(client_id, &login_id, "github", command)
+            .unwrap_or_else(|message| {
+                self.close_pool_account_login(client_id);
+                BackendEvent::FirstRunSetupError { message }
+            });
+        vec![OutboundEvent::reply(client_id, event)]
     }
 
     pub(crate) fn close_pool_account_login(&mut self, client_id: &str) {
@@ -1312,23 +1341,6 @@ mod tests {
             },
             &|account| (account.tool != "grok").then_some(account.tool == "claude"),
         )
-    }
-
-    #[test]
-    fn runtime_model_choices_follow_the_launch_catalog_per_tool() {
-        let choices = view(&[], None).model_choices;
-        assert_eq!(
-            choices["claude"]
-                .iter()
-                .map(|row| row.value.as_str())
-                .collect::<Vec<_>>(),
-            ["", "opus", "fable", "sonnet", "haiku"]
-        );
-        assert_eq!(
-            choices["codex"],
-            gwt::launch_wizard::model_choices_for_tool("codex")
-        );
-        assert!(!choices.contains_key("hermes"));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says

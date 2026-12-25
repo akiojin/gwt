@@ -60,6 +60,7 @@ fn process_launch_debug_redacts_agent_capability_and_session_identity() {
         remove_env: Vec::new(),
         cwd: None,
         resource_policy: None,
+        worktree_hold: None,
     };
 
     let debug = format!("{launch:?}");

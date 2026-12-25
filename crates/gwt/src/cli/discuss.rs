@@ -151,7 +151,7 @@ pub(super) fn run<E: CliEnv>(
             apply_status(&worktree, &proposal, "rejected", target.as_ref(), out)
         }
         DiscussAction::ClearNextQuestion { proposal } => {
-            match clear_proposal_next_question(&worktree, &proposal) {
+            match clear_proposal_next_question(&worktree, &proposal, current_session().as_deref()) {
                 Ok(true) => {
                     out.push_str(&format!("discuss: cleared Next Question for {proposal}\n"));
                     Ok(0)
@@ -200,13 +200,18 @@ pub(super) fn run<E: CliEnv>(
     }
 }
 
+fn current_session() -> Option<String> {
+    gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()
+}
+
 fn apply_goal_pending(
     worktree: &std::path::Path,
     proposal: &str,
     condition: &str,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    match set_proposal_goal_pending_by_label(worktree, proposal, condition) {
+    let session = current_session();
+    match set_proposal_goal_pending_by_label(worktree, proposal, condition, session.as_deref()) {
         Ok(true) => {
             out.push_str(&format!("discuss: {proposal} goal -> pending\n"));
             Ok(0)
@@ -230,7 +235,8 @@ fn apply_goal_state(
     state: &str,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    match set_proposal_goal_state_by_label(worktree, proposal, state) {
+    let session = current_session();
+    match set_proposal_goal_state_by_label(worktree, proposal, state, session.as_deref()) {
         Ok(true) => {
             out.push_str(&format!("discuss: {proposal} goal -> {state}\n"));
             Ok(0)
@@ -255,7 +261,7 @@ fn apply_status(
     target: Option<&ProposalTarget>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+    let session = current_session();
     match set_proposal_status_by_label(worktree, proposal, new_status, session.as_deref(), target) {
         Ok(Some(updated)) => {
             out.push_str(&format!(

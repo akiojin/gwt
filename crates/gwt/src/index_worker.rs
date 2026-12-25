@@ -2638,16 +2638,29 @@ pub fn bootstrap_project_index_for_path_with_broker<S: RunnerSpawner + ?Sized>(
     Ok(())
 }
 
-/// Claim the next runnable target whose repository this process registered.
-pub fn claim_registered_project_index_refresh(
-    broker: &RefreshBroker,
-) -> Result<Option<RefreshClaim>, String> {
-    let registered: std::collections::HashSet<String> = refresh_project_registry()
+fn registered_refresh_repositories() -> std::collections::HashSet<String> {
+    refresh_project_registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .keys()
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// Whether a registered project's index waits for its sources to stay quiet.
+/// An unreadable broker counts as waiting, so the sources are looked at soon.
+pub fn registered_project_index_is_settling(broker: &RefreshBroker) -> bool {
+    let registered = registered_refresh_repositories();
+    broker
+        .is_settling_where(|target| registered.contains(target.repo_hash()))
+        .unwrap_or(true)
+}
+
+/// Claim the next runnable target whose repository this process registered.
+pub fn claim_registered_project_index_refresh(
+    broker: &RefreshBroker,
+) -> Result<Option<RefreshClaim>, String> {
+    let registered = registered_refresh_repositories();
     broker
         .claim_next_where(|target| registered.contains(target.repo_hash()))
         .map_err(|err| format!("claim project index refresh: {err}"))

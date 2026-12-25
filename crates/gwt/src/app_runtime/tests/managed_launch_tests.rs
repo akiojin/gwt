@@ -3165,6 +3165,14 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
     source
         .save(&gwt_core::paths::gwt_sessions_dir())
         .expect("save exact automatic restore source");
+    let cache_dir = gwt_core::paths::gwt_cache_dir();
+    gwt::project_runtime::installation::record_issue_branch_link_with_cache_dir(
+        &source.worktree_path,
+        &source.branch,
+        42,
+        &cache_dir,
+    )
+    .expect("record the branch link of the predecessor launch");
     let id = owner.pane_id("unattributed-restore");
     let checkpoint = owner_fixture_block_on(
         owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
@@ -3211,6 +3219,12 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
         assert!(session.execution_binding.is_none());
         assert_ne!(session.id, source.id);
     }
+    assert_eq!(
+        crate::app_runtime::load_issue_branch_links(&source.worktree_path, &cache_dir)
+            .get(&source.branch),
+        Some(&42),
+        "an unattributed restore must not erase which Issue the branch belongs to"
+    );
 }
 
 #[test]

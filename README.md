@@ -45,17 +45,18 @@ Issues, SPECs, search, and Board context rather than from branch management.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model. It applies only when Issues
-  starts an agent there, or when you assign an agent to an Issue in Launch
-  Agent; running sessions are not affected. An environment also sets whether
-  its agents run on the host or in Docker, and the Windows shell. These two
+  or OpenCode. Edit an environment to set whether its agents run on the host or
+  in Docker, and the Windows shell; running sessions are not affected. These two
   apply only when Issues starts an agent there; Launch Agent keeps its own
   choices. An agent's own Runtime overrides the environment, and a project
   without a Docker setup runs on the host. A project with a Docker setup also
   chooses a Docker service and lifecycle for each entry of its Available
   execution environments; they apply only when Issues starts an agent in
-  Docker there. Fast mode is set on each agent,
-  with Speed on the Agents screen. A new session that starts undelivered work on an Issue runs without
+  Docker there. Model and Fast mode are set on each agent,
+  with Model and Speed on the Agents screen. A model saved on an environment
+  earlier is used instead of the agent's own Model until you clear it on that
+  environment's edit screen. It applies only when Issues starts an agent there,
+  or when you assign an agent to an Issue in Launch Agent. A new session that starts undelivered work on an Issue runs without
   permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
   its own prompts, when you yourself open a delivered Issue, resume or continue
@@ -459,10 +460,22 @@ server.
 
 ### Mobile access (in development)
 
-Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). The running GUI can restore and revoke saved devices locally.
-Mobile pairing, encrypted remote transport,
-automatic Direct/Relay selection, and validation on physical phones are not available yet.
+Your phone connects directly to gwt on your PC, also from outside your home
+([SPEC #6476](https://github.com/akiojin/gwt/issues/6476)). You run no server,
+and gwt runs none for you:
+
+- The two find each other through one empty private repository in your own
+  GitHub account. It carries only signed connection requests, never code,
+  conversations or terminal text.
+- Everything else goes directly between them, encrypted (WebRTC). gwt never
+  relays it, so some networks cannot connect; the phone then says why.
+- The first time, the PC shows a QR code, the phone reads it, and you allow
+  the phone on the PC. The phone never signs in to GitHub. Later connections
+  need neither.
+
+It is turned off by default and lives in Settings > Phone connection. It is
+**not available yet**: gwt's GitHub App and the page the phone opens are not
+published, and it has not been verified on physical phones or on Windows.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
@@ -508,25 +521,8 @@ is still in development.
 echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
 ```
 
-The planned self-hosted connection has these prerequisites:
-
-- A mobile-reachable HTTPS origin with a browser-trusted certificate to load
-  the client and exchange connection information. The PC's loopback HTTP URL
-  is not a remote bootstrap URL; serving a private LAN IP over HTTP does not
-  provide the secure context required by the planned browser authentication.
-- Explicit approval on the PC before a phone can operate its paired project.
-  The PC continues to run CLI/Git/agents and enforce authorization.
-- A reachable self-hosted relay when a direct path cannot be established.
-  NAT traversal cannot guarantee a direct connection on every network; an
-  absent or unreachable relay must leave the client disconnected.
-- No required Tailscale account/app or paid service subscription. Existing
-  operator-controlled hardware and connectivity may be used, but hosting,
-  bandwidth, a suitable hostname, and certificate management still need to
-  be provided. Free public relay capacity is not included.
-
-The SPEC records the planned deployment, HTTPS bootstrap, network conditions,
-and failure behavior. Runnable mobile setup instructions will follow transport
-integration and validation; the existing LAN bind example is not that setup.
+The following sections describe an earlier, self-hosted design. Its commands
+still work, but the phone connection above does not use them.
 
 #### Offline Host credential administration (Unix, from source)
 
@@ -1116,10 +1112,8 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, queue refill, allowed
-  labels, launch profiles, and candidate order/preferences.
-  Candidate edits save automatically when committed; text fields save when focus
-  leaves the field. Rejected values stay visible with an inline error.
+  `Issues execution settings` for Autonomous, Monitoring, queue refill, and allowed
+  labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1153,6 +1147,13 @@ keeping other running panes connected. Set a positive
 that delay. A failed retry leaves its exact cleanup pending and records a
 `needs_human` diagnostic in `errors.list`.
 
+Set `[project_owner].seat_host = true` in the same file to run each new agent in
+a small process of its own. The agent then keeps working while gwt is updated or
+after gwt or gwtd ends unexpectedly, and gwt shows it again once it is back.
+Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
+the agents end by themselves; the `daemon.stop_seats` operation ends all of them
+at once. This is off by default and has no effect on Windows yet.
+
 `Agent` is the live process window for coding-agent sessions. `Board` is the
 coordination surface agents use to expose status, decisions, handoffs, and
 requests. The Work Item Knowledge Bridge uses the local Issue cache and semantic
@@ -1171,7 +1172,7 @@ If a new name is already registered, the message identifies its member and tool;
 A new Issue reuses an available member; a continuation prefers its previous member when available.
 New member names are unique across the shared roster and use localized family names when needed.
 Edit a member’s tool, model, reasoning and runtime preferences inline in Agents. A runtime override follows that member; Inherit keeps each project’s existing settings. Docker service, shell and routing settings remain project-specific. Changing tools clears the previous tool’s tuning. Manage tools opens installation and updates. Open shell for sign-in opens a shell for the chosen tool’s native sign-in; it does not run a command automatically.
-Saved member settings apply to the next NEW saved-profile candidate launch. Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
+Saved member settings apply to the next NEW launch that uses a saved launch profile. Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
 A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & assignee** (pick a registered agent; its reasoning, speed and personality are shown and stay as saved), **Launch plan** (assignee, execution environment, branch, where the session runs, permissions) and **Confirm**. The session starts as the agent you picked, on the project's execution environment. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue, and a project with no registered agent, keep the settings form.
 Existing rosters migrate when the project runtime starts or Agents is read; older releases cannot edit the new preference format.
 Imported people remain distinct even when their old names match.
@@ -1233,8 +1234,8 @@ a linked capacity notice, Auto-refill beside Autonomous, Start / Stop, and
 Only current failures appear red; error details and history stay in the notification center.
 Use **Issues settings** to open **Settings → Project → Issues execution settings**.
 It contains **Launch control** (Autonomous, Monitoring), **Refill**
-(Auto-refill and its limit), and **Target** (Allowed labels), followed by candidate
-profiles. Issues and Settings have independent views and can appear side by side
+(Auto-refill and its limit), and **Target** (Allowed labels). The PM decides who takes
+a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
@@ -1445,7 +1446,7 @@ saved pool and its inheritance head, excluding other configuration, runtime stat
 and ABA history. Omitting the guard preserves existing callers.
 With two or more
 candidates the Monitor launches each Issue with the first eligible candidate
-(rate-limit holds and `prefer_for` routing decide eligibility; a provider
+(rate-limit holds decide eligibility, and a saved `prefer_for` is not used; a provider
 leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
@@ -1454,9 +1455,8 @@ provider's latest usage reading under `provider_usage`, or why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
-of periodically retrying. In the GUI, the Issues settings form
-(`⚙ Settings`) lists the same pool as Agent Settings sets: `＋` adds a set, `−`
-removes one, the arrows reorder them, and the saved order is the launch order.
+of periodically retrying. The GUI has no editor for this pool. The PM decides
+assignments; change who is recommended first with the order in **Agent roster**.
 All operations accept an optional
 `project_root` and otherwise target the current worktree. Priority and
 daemon-absent configuration changes become visible to running instances on the
@@ -2262,23 +2262,23 @@ unchanged.
   checks apply: manual close must be allowed and that Work must have no active
   agents. Closing records terminal history and retains its branch and worktree.
 
-You can ask the PM to enable Board Discussion sharing, create a standalone Discussion, adjust required checks
-on `develop` or `main`, or change global Auto-apply updates. These actions use a
+You can ask the PM to enable Board Discussion sharing, create a standalone Discussion,
+or change global Auto-apply updates. These actions use a
 recorded instruction scoped to the requested action or an OS-native approval
 dialog. Choose **Approve once** or remember approval for that repository and
 operation kind; ask the PM to inspect or revoke saved approvals through
-`pm.approval.status` / `pm.approval.revoke`. Required-check changes use
-`repository.required_checks.update` and preserve the branch's strict policy and
-retained checks' app bindings. Branch protection toggles (`allow_force_pushes`,
-`required_conversation_resolution`, `enforce_admins`, `strict`) on `develop` or
-`main` use `repository.branch_protection.update`, which keeps every other
-protection field unchanged.
+`pm.approval.status` / `pm.approval.revoke`.
+
+You change repository settings, branch protection and required checks yourself on
+GitHub. The PM prepares the exact difference and checks the result, but
+`repository.settings.set`, `repository.branch_protection.update` and
+`repository.required_checks.update` refuse even with your instruction. The part
+that may later be delegated, and what it waits for, is in
+[the PM operations spec](specs/pm/pm-self-completion-operations.md).
 
 The same scoped permission route supports `pr.reopen` for a chosen PR,
-`pr.review.submit` for an authorized GitHub review, `release.metadata.set` for
-existing release name/notes/prerelease, and `repository.settings.set` for
-supported reversible metadata, features, merge preferences and archive status.
-Topic replacements use `topics` alone. Existing review and CI checks remain in
+`pr.review.submit` for an authorized GitHub review, and `release.metadata.set` for
+existing release name/notes/prerelease. Existing review and CI checks remain in
 force; release publishing, assets and latest selection use the gated workflow.
 
 For an external fork PR excluded by repository merge automation, the owner can
@@ -2658,6 +2658,35 @@ usable and are reported by `board.sync`; failures retry after five minutes,
 subject to the shared budget. An offline peer receives saved posts on a later
 synchronization. Remove `[github_discussion]` to disable sharing.
 
+### Keep the whole Board on GitHub Discussions (preview, off by default)
+
+The section above mirrors milestones, one Discussion per topic. A second mode
+makes the repository's Discussions the shared home of the whole Board. It is off
+until this machine's `~/.gwt/config.toml` turns it on, and it then replaces the
+mirror for every project on this machine:
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # optional; this is the default
+```
+
+- Only posts written while it is on are sent. Older posts stay on this machine.
+- Each Issue gets one Discussion, and posts without an Issue share one named
+  `gwt Board`. Replies hang under the post they answer.
+- An open question stays local until it is closed. The question, its answers,
+  and the conclusion are then sent together.
+- Reading and posting never wait for GitHub. Posts that cannot be sent stay in a
+  local queue. `board.sync` reports the reason and when it is tried again;
+  `"params":{"retry":true}` retries now, except while a rate limit lasts.
+- Credentials and personal values such as mail addresses and home folders are
+  masked before sending. Names of other projects are not detected, and in a
+  public repository everything that is sent is public.
+- Posts appear under the GitHub account that `gh` is signed in to, and only
+  accounts that can write to the repository can send.
+- Projects that use Slack or Teams, or that have no GitHub repository, keep their
+  current Board.
+
 ## Board providers (Local / Slack / Teams)
 
 The coordination **Board** can be backed by one of three providers, selected in
@@ -2895,10 +2924,10 @@ an entry removes its copied policy on the next refresh.
 - Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
-- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
+- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is recommended to the PM first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
 - Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
 

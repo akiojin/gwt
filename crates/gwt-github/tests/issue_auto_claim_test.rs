@@ -264,6 +264,7 @@ fn comment(id: u64, claim: &ClaimComment) -> CommentSnapshot {
         id: CommentId(id),
         body: render_claim_comment(claim),
         updated_at: UpdatedAt::new("t1"),
+        origin: None,
     }
 }
 

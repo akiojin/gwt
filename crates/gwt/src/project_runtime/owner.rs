@@ -121,6 +121,10 @@ pub(crate) struct WindowRuntime {
     pty_status: crate::WindowProcessStatus,
     hook_status: Option<crate::WindowProcessStatus>,
     output_bytes: u64,
+    /// The process whose runtime namespace is in the agent's environment.
+    launched_by: u32,
+    /// What the seat host holds for the next owner.
+    seat_note: Option<String>,
     pub(crate) agent: Option<AgentRuntimeRecord>,
 }
 
@@ -459,6 +463,10 @@ pub(crate) struct ClosingRuntime {
     /// close held the runtime. A rejected close replays them; without that
     /// the returned pane stays in `pending_exit` forever.
     held_exit: Vec<OwnerMessage>,
+    /// A peer close may still hand the runtime back, so results addressed to
+    /// that runtime wait here until the close is decided.
+    may_return: bool,
+    held_results: Vec<OwnerMessage>,
 }
 
 fn escalate_pm_account_dialog(
@@ -727,7 +735,8 @@ pub(crate) enum OwnerMessage {
     AgentSwitchSourceExited(Box<super::agent_switch::AgentSwitchSourceExited>),
     LegacyFocusPublished(Box<LegacyFocusPublication>),
     BoardNotificationFinished {
-        result: Result<(), String>,
+        /// Why the Session did not get the notification, if it did not.
+        result: Result<Option<String>, String>,
         reply: oneshot::Sender<OwnerReply>,
     },
     NamedAssignmentFinished(Result<(), String>),
@@ -986,7 +995,7 @@ pub(crate) enum OwnerMessage {
     },
     GuiDetached {
         id: u64,
-        quit: bool,
+        reason: super::presence::GuiDetach,
     },
     Shutdown(oneshot::Sender<()>),
 }
@@ -1097,8 +1106,8 @@ impl OwnerHandle {
             .await
             .map_err(|_| "project owner stopped before GUI attachment".to_string())?
     }
-    pub(crate) fn detach_gui(&self, id: u64, quit: bool) {
-        let _ = self.sender.send(OwnerMessage::GuiDetached { id, quit });
+    pub(crate) fn detach_gui(&self, id: u64, reason: super::presence::GuiDetach) {
+        let _ = self.sender.send(OwnerMessage::GuiDetached { id, reason });
     }
     pub async fn request(&self, request: OwnerRequest) -> OwnerReply {
         let (send, receive) = oneshot::channel();
@@ -1627,11 +1636,25 @@ impl OwnerState {
             first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
+        // Before any reader can take the previous owner's agents for ended.
+        let taken_over = super::seat_takeover::take_over(
+            &state.root,
+            &state.project_key,
+            &state.issuer,
+            &state.host_instance_id,
+            state
+                .agent_registry
+                .is_ok()
+                .then_some(&state.registry_projection),
+        );
         spawn_owner_worker(move || {
             #[cfg(windows)]
             let _verification_cap_relief =
                 crate::verification_cap_relief::spawn(state.pty_writers.clone());
             let mut state = state;
+            for seat in taken_over {
+                state.install_taken_over_seat(seat);
+            }
             if let Err(error) = state.initialize_shared_registry() {
                 tracing::warn!(%error, "owner startup waits for shared Agent registry recovery");
             }
@@ -1682,7 +1705,12 @@ impl OwnerState {
             return Err(error);
         }
         let sessions = gwt_core::paths::gwt_sessions_dir();
-        super::startup::reconcile_durable_launches(&self.root, &sessions);
+        let running = self
+            .runtimes
+            .values()
+            .filter_map(|runtime| Some(runtime.agent.as_ref()?.active.session_id.clone()))
+            .collect();
+        super::startup::reconcile_durable_launches_except(&self.root, &sessions, &running);
         if let Ok(registry) = &self.agent_registry {
             match super::agent_dispatch::backfill_owner_pane_names(&self.root, &sessions, registry)
             {
@@ -1712,14 +1740,16 @@ impl OwnerState {
             let now = std::time::Instant::now();
             if now >= next_project_policy_check {
                 self.reconcile_project_execution_stop();
+                self.leave_notes_with_seat_hosts();
                 continue_active = None;
                 next_project_policy_check = now + std::time::Duration::from_secs(1);
             }
             if !self.stopping
                 && (self.gui_presence.quit_requested()
                     || (self.gui_presence.expired(now)
-                        && !*continue_active
-                            .get_or_insert_with(|| self.has_unfinished_project_continue())))
+                        && !*continue_active.get_or_insert_with(|| {
+                            self.has_unfinished_project_continue() || self.has_lasting_seat()
+                        })))
             {
                 self.begin_shutdown(None);
             }
@@ -1787,6 +1817,9 @@ impl OwnerState {
             let _clock = self
                 .test_operation_clock
                 .map(gwt_core::operation_deadline::ScopedOperationClock::set);
+            let Some(message) = self.hold_result_for_close(message) else {
+                continue;
+            };
             match message {
                 #[cfg(any(test, feature = "test-gh-guard"))]
                 OwnerMessage::SetOperationClock(clock, reply) => {
@@ -1827,7 +1860,10 @@ impl OwnerState {
                 OwnerMessage::AgentSwitchSourceExited(exited) => self.retire_switch_source(exited),
                 OwnerMessage::BoardNotificationFinished { result, reply } => {
                     self.input_jobs -= 1;
-                    let _ = reply.send(result.map(|_| json!({"ok":true})));
+                    let _ = reply.send(result.map(|undelivered| match undelivered {
+                        None => json!({"ok":true}),
+                        Some(reason) => json!({"ok":false,"reason":reason}),
+                    }));
                 }
                 OwnerMessage::NamedAssignmentFinished(result) => {
                     self.input_jobs -= 1;
@@ -2231,12 +2267,13 @@ impl OwnerState {
                         }
                     }
                 }
-                OwnerMessage::GuiDetached { id, quit } => {
-                    if quit {
-                        self.gui_presence
-                            .detach_for_quit(id, std::time::Instant::now());
-                    } else {
-                        self.gui_presence.detach(id, std::time::Instant::now());
+                OwnerMessage::GuiDetached { id, reason } => {
+                    use super::presence::GuiDetach;
+                    let now = std::time::Instant::now();
+                    match reason {
+                        GuiDetach::Quit => self.gui_presence.detach_for_quit(id, now),
+                        GuiDetach::Update => self.gui_presence.detach_for_update(id, now),
+                        GuiDetach::Lost => self.gui_presence.detach(id, now),
                     }
                 }
                 OwnerMessage::Request(ref request, _)
@@ -2791,8 +2828,13 @@ impl OwnerState {
     fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<()>>) {
         tracing::info!(target: "gwt.owner.recovery", project_key = %self.project_key,
             gui_presence_count = self.gui_presence.count(), retained_cleanups = self.retirements.len(),
-            reason = if reply.is_some() { "shutdown_requested" } else if self.gui_presence.quit_requested() { "gui_quit" } else { "gui_presence_expired" },
+            reason = if reply.is_some() { "shutdown_requested" } else if self.gui_presence.update_requested() { "gui_update" } else if self.gui_presence.quit_requested() { "gui_quit" } else { "gui_presence_expired" },
             "project owner shutdown started");
+        // Only a person who quits GWT ends its agents. An owner that is
+        // replaced, updated or terminated leaves them to its successor.
+        if !self.gui_presence.quit_requested() || self.gui_presence.update_requested() {
+            self.leave_hosted_seats();
+        }
         self.stopping = true;
         self.next_switch_drive = None;
         self.pm_wake_permits.cancel_mobile_for_pane(None);
@@ -2842,6 +2884,178 @@ impl OwnerState {
             self.start_close(id, runtime, CloseCause::GuiLifetime, reply);
         }
     }
+    /// Whether an agent can outlive this owner.
+    fn has_lasting_seat(&self) -> bool {
+        self.runtimes.values().any(|runtime| {
+            runtime.seat_note.is_some() && runtime.pty_status == crate::WindowProcessStatus::Running
+        })
+    }
+
+    /// Keep each seat host informed of what a successor needs. An agent that
+    /// is still being launched has no note and ends with this owner.
+    fn leave_notes_with_seat_hosts(&mut self) {
+        for (id, runtime) in &mut self.runtimes {
+            if !runtime.pty.is_hosted() {
+                continue;
+            }
+            let Some(agent) = runtime.agent.as_ref() else {
+                continue;
+            };
+            let scheduled = monitor_launch_for_agent(id, runtime.incarnation, agent).is_some();
+            if !agent.monitor_ready
+                || agent.pending_fresh.is_some()
+                || agent.pending_continue.is_some()
+                || agent.binding_repair_inflight
+                || (scheduled && agent.monitor_source.is_none())
+            {
+                continue;
+            }
+            let (Some(token), Some(child_started_at)) =
+                (agent.capability_token.clone(), runtime.child_started_at)
+            else {
+                continue;
+            };
+            let note = super::seat_takeover::SeatNote::new(
+                runtime.incarnation,
+                runtime.started_at_ms,
+                child_started_at,
+                runtime.launched_by,
+                agent.active.clone(),
+                token.clone(),
+                agent
+                    .issuer
+                    .active_execution_binding_for_token(&token)
+                    .is_some(),
+                agent.purpose_title.clone(),
+                runtime
+                    .member_cleanup
+                    .as_ref()
+                    .map(|(_, reservation)| reservation.clone()),
+                runtime.hook_status,
+                scheduled,
+            );
+            let note = match serde_json::to_string(&note) {
+                Ok(note) => note,
+                Err(error) => {
+                    tracing::error!(%error, window_id = %id, "seat note could not be written");
+                    continue;
+                }
+            };
+            if runtime.seat_note.as_ref() == Some(&note) {
+                continue;
+            }
+            match runtime.pty.note_seat(note.clone()) {
+                Ok(_) => runtime.seat_note = Some(note),
+                Err(error) => {
+                    tracing::warn!(%error, window_id = %id, "seat host did not take its note")
+                }
+            }
+        }
+    }
+
+    /// Hand every fully launched seat to the next owner.
+    fn leave_hosted_seats(&mut self) {
+        self.leave_notes_with_seat_hosts();
+        let ids = self
+            .runtimes
+            .iter()
+            .filter(|(id, runtime)| {
+                runtime.seat_note.is_some()
+                    && !self
+                        .pending_agent_self_closes
+                        .values()
+                        .any(|pending| &pending.window_id == *id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            let left = self.runtimes[&id].pty.leave_seat_running();
+            if !left {
+                continue;
+            }
+            let runtime = self.runtimes.remove(&id).expect("captured hosted seat");
+            tracing::info!(target: "gwt.owner.recovery", window_id = %id,
+                "left a running seat to the next owner");
+            // Its drop revokes this owner's input and stops nothing.
+            drop(runtime);
+        }
+    }
+
+    /// Continue an agent that its seat host kept running for this owner.
+    fn install_taken_over_seat(&mut self, seat: super::seat_takeover::TakenOverSeat) {
+        let super::seat_takeover::TakenOverSeat {
+            note,
+            pane,
+            current,
+            session,
+            monitor,
+        } = seat;
+        let id = note.active.window_id.clone();
+        let incarnation = note.incarnation;
+        let session_id = session.id.clone();
+        let result = self.install_pane(id.clone(), incarnation, pane, current.clone());
+        let Some(runtime) = self
+            .runtimes
+            .get_mut(&id)
+            .filter(|runtime| runtime.incarnation == incarnation)
+        else {
+            // install_pane already retired the seat.
+            tracing::error!(target: "gwt.owner.recovery", window_id = %id, ?result,
+                "a running seat has no place in this owner");
+            return;
+        };
+        runtime.started_at_ms = note.started_at_ms;
+        runtime.child_started_at = Some(note.child_started_at);
+        runtime.launched_by = note.launched_by;
+        runtime.hook_status = note.hook_status;
+        runtime.member_cleanup = note
+            .member_reservation
+            .map(|reservation| (session.clone(), reservation));
+        let (feedback, monitor_source) = monitor
+            .map(|monitor| (Some(monitor.feedback), monitor.source))
+            .unwrap_or_default();
+        runtime.agent = Some(AgentRuntimeRecord {
+            feedback,
+            monitor_owner: Some((self.root.clone(), self.host_instance_id.clone())),
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source,
+            monitor_commit_inflight: false,
+            monitor_ready: true,
+            monitor_retry_at: None,
+            monitor_startup_at: None,
+            monitor_startup_reported: false,
+            monitor_adopt_claim: false,
+            monitor_ack_replies: Vec::new(),
+            current,
+            active: note.active,
+            snapshot: session,
+            capability_token: Some(note.capability_token),
+            issuer: self.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: note.purpose_title,
+            readiness_deadline: None,
+        });
+        // The writer index names the Issue, which only the agent record has.
+        if let Err(error) = result.and_then(|_| self.register_owner_writer(&id)) {
+            tracing::error!(target: "gwt.owner.recovery", window_id = %id, %error,
+                "a running seat cannot receive input from its owner");
+        }
+        let status = Self::runtime_status(&self.runtimes[&id]);
+        self.publish_status(id.clone(), incarnation, status, None, false);
+        self.runtime_monitor_heartbeat(&id, Some("SeatTakenOver"), None);
+        let _ = self.events.send(OwnerEvent::AgentStarted {
+            id,
+            incarnation,
+            session_id,
+            awaiting_readiness: false,
+        });
+        let _ = self.events.send(OwnerEvent::Invalidated);
+    }
+
     fn finish_shutdown_if_drained(&mut self) -> bool {
         let drained = self.stopping
             && self.pending.is_empty()
@@ -3094,6 +3308,8 @@ impl OwnerState {
                 pty_status: crate::WindowProcessStatus::Running,
                 hook_status: None,
                 output_bytes: 0,
+                launched_by: std::process::id(),
+                seat_note: None,
                 agent: None,
             },
         );
@@ -6568,6 +6784,8 @@ impl OwnerState {
                     incarnation: runtime.incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
                     held_exit: Vec::new(),
+                    may_return: false,
+                    held_results: Vec::new(),
                 },
             );
             let (reply, closed) = oneshot::channel();
@@ -6958,7 +7176,7 @@ impl OwnerState {
                         }
                         _ => None,
                     };
-                    preparation.map_err(AgentLaunchError::from)?;
+                    let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
@@ -8641,6 +8859,8 @@ impl OwnerState {
                     incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
                     held_exit: Vec::new(),
+                    may_return: false,
+                    held_results: Vec::new(),
                 },
             );
             let deferred = self
@@ -8664,6 +8884,8 @@ impl OwnerState {
                 incarnation,
                 pm_worktree: runtime_uses_pm_worktree(&runtime),
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         let readiness_inflight = self.readiness_inflight(&id, incarnation);
@@ -8772,7 +8994,7 @@ impl OwnerState {
             );
             Err("close incarnation replaced".into())
         } else {
-            self.closing.remove(&id);
+            self.finish_closing(&id);
             let result = result.and_then(|()| {
                 if cause.is_diagnostic() {
                     self.persist_registry_status(
@@ -8786,6 +9008,17 @@ impl OwnerState {
                 }
                 Ok(())
             });
+
+            if result.is_ok() && runtime.launched_by != std::process::id() {
+                if let Some(agent) = &runtime.agent {
+                    if let Err(error) = gwt_agent::runtime_takeover::forget_moved_runtime_state(
+                        &gwt_core::paths::gwt_sessions_dir(),
+                        &agent.snapshot.id,
+                    ) {
+                        tracing::warn!(%error, window_id = %id, "moved runtime state kept its redirect");
+                    }
+                }
+            }
 
             // close_runtime joined the reader before this exact successful
             // ACK. Its last Output may have arrived after retirement and been
@@ -10185,6 +10418,8 @@ impl OwnerState {
                     incarnation,
                     pm_worktree: runtime.as_ref().is_some_and(runtime_uses_pm_worktree),
                     held_exit: Vec::new(),
+                    may_return: true,
+                    held_results: Vec::new(),
                 },
             );
             let expected_session_id = panes
@@ -10291,9 +10526,9 @@ impl OwnerState {
                         close.result,
                     );
                 } else if close.result.is_ok() {
-                    self.closing.remove(&close.id);
+                    self.finish_closing(&close.id);
                 } else if let Some(husk) = close.husk {
-                    self.closing.remove(&close.id);
+                    self.finish_closing(&close.id);
                     self.retirements.insert(
                         (close.id, 0),
                         Some(Retirement::StoppedWindow(Box::new(husk))),
@@ -10304,10 +10539,10 @@ impl OwnerState {
                 .get(&close.id)
                 .is_some_and(|closing| closing.incarnation == incarnation)
             {
-                let held_exit = self
+                let (held_exit, held_results) = self
                     .closing
                     .remove(&close.id)
-                    .map(|closing| closing.held_exit)
+                    .map(|closing| (closing.held_exit, closing.held_results))
                     .unwrap_or_default();
                 if let Some(runtime) = close.runtime {
                     if self.stopping {
@@ -10321,6 +10556,11 @@ impl OwnerState {
                             let _ = self.sender.send(message);
                         }
                     }
+                }
+                // Each result also settles the job it finishes, whether or not
+                // the runtime came back for it.
+                for message in held_results {
+                    let _ = self.sender.send(message);
                 }
             }
         }
@@ -12094,6 +12334,42 @@ impl OwnerState {
             false,
             pm_crash_candidate,
         );
+    }
+
+    fn finish_closing(&mut self, id: &str) {
+        if let Some(closing) = self.closing.remove(id) {
+            for message in closing.held_results {
+                let _ = self.sender.send(message);
+            }
+        }
+    }
+
+    /// Set aside the result of a job whose runtime a peer close holds. Without
+    /// that, a rejected close returns a runtime that waits for it forever.
+    fn hold_result_for_close(&mut self, message: OwnerMessage) -> Option<OwnerMessage> {
+        let (id, incarnation) = match &message {
+            OwnerMessage::AutonomousAnswerFinished {
+                id, incarnation, ..
+            }
+            | OwnerMessage::MonitorCommitted {
+                id, incarnation, ..
+            } => (id, *incarnation),
+            OwnerMessage::LegacyFocusPublished(publication) => {
+                (&publication.id, publication.incarnation)
+            }
+            _ => return Some(message),
+        };
+        match self
+            .closing
+            .get_mut(id)
+            .filter(|closing| closing.may_return && closing.incarnation == incarnation)
+        {
+            Some(closing) => {
+                closing.held_results.push(message);
+                None
+            }
+            None => Some(message),
+        }
     }
 
     /// Keep an exit lifecycle message that arrived for the exact incarnation
@@ -15191,6 +15467,8 @@ mod tests {
                 incarnation: 2,
                 pm_worktree: false,
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         let status = state.project_execution_status(None);
@@ -17474,6 +17752,8 @@ mod tests {
             pty_status: crate::WindowProcessStatus::Running,
             hook_status: None,
             output_bytes: 0,
+            launched_by: std::process::id(),
+            seat_note: None,
             agent: None,
         };
         let state = OwnerState {
@@ -18501,6 +18781,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_close_hands_over_the_job_result_that_arrived_meanwhile() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        // A launch commit started before the close, and ends while the close
+        // holds the runtime away from the Owner.
+        let committed = |id: &str| OwnerMessage::MonitorCommitted {
+            id: id.to_string(),
+            incarnation: 1,
+            ready: true,
+            stale_runtime: None,
+            expired: false,
+            result: Ok(None),
+        };
+        let (state, receiver, handle, id, accepted) = reject_stalled_peer_close(
+            root.path(),
+            |state, _| state.input_jobs += 1,
+            |state, id| {
+                assert!(
+                    state.hold_result_for_close(committed(id)).is_none(),
+                    "nobody has the runtime this result belongs to"
+                );
+                let mut other = committed(id);
+                if let OwnerMessage::MonitorCommitted { incarnation, .. } = &mut other {
+                    *incarnation = 2;
+                }
+                assert!(state.hold_result_for_close(other).is_some());
+            },
+        );
+        assert!(!accepted, "abandoned peer close ran after its deadline");
+        let replayed = receiver
+            .try_iter()
+            .find(|message| matches!(message, OwnerMessage::MonitorCommitted { .. }))
+            .expect("the commit result dropped during the held close was never replayed");
+        assert!(state.runtimes.contains_key(&id));
+        // The Owner still counts the job, so it stops only after the result.
+        state.sender.send(replayed).unwrap();
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture shutdown after releasing the worker.
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.shutdown())
+            .await
+            .unwrap();
+        actor.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn shutdown_keeps_accepted_self_close_explicit_before_origin_commit() {
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
@@ -18835,6 +19160,8 @@ mod drop_tests {
                 incarnation: 1,
                 pm_worktree: false,
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         state.reconcile_failed_retirements(tick(102));
@@ -19332,6 +19659,8 @@ mod drop_tests {
             pty_status: crate::WindowProcessStatus::Running,
             hook_status: None,
             output_bytes: 0,
+            launched_by: std::process::id(),
+            seat_note: None,
             agent: None,
         };
         runtime.output_thread = Some(crate::pane_runtime::spawn_output_thread(

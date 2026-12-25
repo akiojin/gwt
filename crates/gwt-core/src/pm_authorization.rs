@@ -39,6 +39,14 @@ pub const OPERATIONS: &[&str] = &[
     "project.execution.choose",
 ];
 
+/// Operations that need GitHub's repository-administration permission. The PM
+/// carries out only the part the owner delegated (Issue #8617).
+pub const ADMINISTRATION: &[&str] = &[
+    "repository.required_checks.update",
+    "repository.settings.set",
+    "repository.branch_protection.update",
+];
+
 /// Screen actions the PM asks the running gwt to perform (Issue #7518). The
 /// flag says whether the user must approve each exact run first. gwt's
 /// `host_operations` table owns their parameters and handlers.
