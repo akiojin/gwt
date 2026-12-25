@@ -123,8 +123,17 @@ pub struct Store {
     pub environments: Vec<ExecutionEnvironment>,
     /// Issue #7732 (SPEC #7007 item 194): the Project Manager's own list of
     /// environment ids, in priority order. Empty while it was never saved.
+    /// It is the machine's one order (Issue #9052, the
+    /// runtime-environment-model specification, FR-013): agents fall back on
+    /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// The user allowed a speed that is paid on top of the plan (Issue #9052,
+    /// launch-resolver FR-023). Nothing else ever turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid_speed_allowed: bool,
+    /// Kept for the user, never read by a launch: an agent has no tools of
+    /// its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_priorities: BTreeMap<String, AgentEnvironmentPriority>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -142,6 +151,7 @@ impl Default for Store {
             accounts: Vec::new(),
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
+            paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
         }
@@ -275,11 +285,6 @@ impl Store {
 
     pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
         self.deleted_environment_ids.contains(id) && self.environment(id).is_none()
-    }
-
-    pub(crate) fn agent_priority_ids(&self, member_id: &str) -> Option<&[String]> {
-        let ids = &self.agent_priorities.get(member_id)?.environment_ids;
-        (!ids.is_empty()).then_some(ids)
     }
 
     pub fn kind(&self, environment: &ExecutionEnvironment) -> EnvironmentKind {
@@ -486,12 +491,34 @@ impl Store {
             .find_map(|&account| usable(account).map(|launch| (account, launch)))
     }
 
+    /// The contracts of `tool` gwt may choose by itself, in their order. One
+    /// that is billed per request is among them only when the user put it
+    /// first: running out of a plan is no permission to pay more.
+    pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
+        let billed = crate::account_homes::is_billed_by_api_key;
+        let pool = self.accounts.iter().filter(|account| account.tool == tool);
+        let may_bill = pool.clone().next().is_some_and(billed);
+        pool.filter(|account| may_bill || !billed(account))
+            .map(|account| account.id.as_str())
+            .collect()
+    }
+
     pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
         let prefs =
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
         self.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
         Ok(self)
+    }
+
+    /// What a project uses of this computer: nothing starts on the rest.
+    pub(crate) fn used_by(&self, prefs: &crate::IssueMonitorPrefs) -> Self {
+        let mut used = self.clone();
+        used.accounts
+            .retain(|account| prefs.uses_sign_in(&account.id));
+        used.environments
+            .retain(|environment| prefs.uses_environment(&environment.id));
+        used
     }
 
     /// Why a project cannot turn `account_id` off, if it cannot: its tool
@@ -1069,98 +1096,68 @@ pub fn apply_runtime(
     }
 }
 
-/// What a registered agent's proficiency starts on `tool`, or `None` when it
-/// has none (Issue #9052). A lower level stands in only where the agent's own
-/// list allows a downgrade.
-fn ranked_model(
-    store: Option<&Store>,
-    prefs: &crate::issue_monitor::IssueMonitorPrefs,
-    member_id: &str,
-    tool: &str,
-) -> Option<RankedModel> {
-    let level = crate::agent_names::member_traits(prefs, member_id)?.proficiency?;
-    let allow_lower = store.is_some_and(|store| {
-        environment_for_candidate(store, &prefs.execution_environments, tool).is_some_and(
-            |environment| {
-                store
-                    .agent_priorities
-                    .get(member_id)
-                    .is_some_and(|priority| {
-                        priority.downgrade_environment_ids.contains(&environment.id)
-                    })
-            },
-        )
-    });
-    Some(model_for(tool, level, allow_lower))
-}
-
-/// Why `tool` cannot start this agent at its proficiency now, or `None` when
-/// it can. A model saved on the environment is the user's own choice and is
-/// used at any proficiency.
-pub(crate) fn member_model_unavailable(
-    store: &Store,
-    prefs: &crate::issue_monitor::IssueMonitorPrefs,
-    member_id: &str,
-    tool: &str,
-) -> Option<String> {
-    let RankedModel::Unavailable { series } = ranked_model(Some(store), prefs, member_id, tool)?
-    else {
-        return None;
-    };
-    if environment_for_candidate(store, &prefs.execution_environments, tool)
-        .is_some_and(|environment| environment.runtime.model.is_some())
-    {
+/// Why `tool` gives `model` no faster speed within the plan, or `None` when it
+/// does. Claude Code's Fast mode is paid from usage credits even while the plan
+/// has room, and it answers with an older model where the requested one has no
+/// fast version; of the series only Fable has one now.
+pub(crate) fn paid_speed(tool: &str, model: Option<&str>, allowed: bool) -> Option<&'static str> {
+    if tool_command(tool).as_deref() != Some("claude") {
         return None;
     }
-    let tool = gwt_agent::resolve_agent_id(tool)?;
-    Some(format!(
-        "{} lists no {series} model, which an agent's proficiency needs",
-        tool.display_name()
-    ))
+    if !allowed {
+        return Some("Fast mode in Claude Code is paid from usage credits, and that is turned off");
+    }
+    (!model.is_some_and(|model| model.to_ascii_lowercase().contains("fable")))
+        .then_some("Claude Code has no Fast mode for the model this work needs")
 }
 
-/// A launch candidate as its session starts: the model of the agent's
-/// proficiency (Issue #9052) and its fixed traits first (Issue #7647), then
-/// the runtime options of the execution environment it runs on and the
-/// project's own Docker values for it. The agent's own speed
-/// and Runtime win over what that environment saved (Issue #4777).
-/// Definitions that cannot be read change nothing, so a damaged file never
-/// stops a launch.
+/// Keep a saved or chosen Fast mode off where [`paid_speed`] forbids it.
+pub(crate) fn hold_paid_speed(
+    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    allowed: bool,
+) {
+    profile.fast_mode &= paid_speed(&profile.agent_id, profile.model.as_deref(), allowed).is_none();
+}
+
+/// A launch candidate as its session starts: the model and reasoning of the
+/// Issue's own level (Issue #9052), then the runtime options of the execution
+/// environment it runs on and the project's own Docker values for it. The
+/// agent's own Runtime wins over what that environment saved (Issue #4777).
+///
+/// The level and reasoning saved on the agent are not read, only its speed. A
+/// model saved on an environment is kept for the user and not read either:
+/// nobody chooses a model.
+/// Work without an Issue starts at the values nobody decided. A candidate that
+/// names no agent keeps its saved model until someone decides the Issue's
+/// level. Definitions that cannot be read change nothing, so a damaged file
+/// never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
-    mut model_chosen_by_tier: bool,
+    issue_number: Option<u64>,
+    mut model_is_chosen: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     let store = load();
-    let ranked = profile.agent_member_id.as_deref().and_then(|member_id| {
-        ranked_model(store.as_ref().ok(), prefs, member_id, &profile.agent_id)
-    });
-    match ranked {
-        None | Some(RankedModel::ToolChooses) => {}
-        Some(RankedModel::Model(model)) => {
-            model_chosen_by_tier = false;
-            profile.model = Some(model);
-        }
-        // Selection skips such an environment, so only a list that changed
-        // since then ends here. The launch check refuses it as stale.
-        Some(RankedModel::Unavailable { .. }) => {
-            model_chosen_by_tier = false;
-            profile.model = None;
-        }
+    let work = prefs.work_to_start(
+        store.as_ref().ok(),
+        issue_number.unwrap_or_default(),
+        Some(&profile.agent_id),
+    );
+    let is_agent = profile.agent_member_id.is_some();
+    if is_agent || work.level_decided {
+        model_is_chosen = true;
+        profile.model = match model_for(&profile.agent_id, work.level) {
+            RankedModel::Model(model) => Some(model),
+            // Selection skips an environment without the level's model, so only
+            // a list that changed since then ends here, and the launch check
+            // refuses it as stale.
+            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+        };
     }
-    // The reasoning step is one the final model has, so the model the
-    // environment saved comes first (Issue #9052).
-    if !model_chosen_by_tier {
-        if let Some(model) = store.as_ref().ok().and_then(|store| {
-            environment_for_candidate(store, &prefs.execution_environments, &profile.agent_id)?
-                .runtime
-                .model
-                .clone()
-        }) {
-            profile.model = Some(model);
-        }
+    if is_agent || work.reasoning_decided || work.kind.is_some() {
+        crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
     }
-    crate::agent_names::apply_member_traits(prefs, &mut profile);
+    crate::agent_names::apply_member_speed(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
     let own_runtime = member_id
         .and_then(|id| prefs.agent_registry_profiles.get(id))
@@ -1171,6 +1168,7 @@ pub fn candidate_as_started(
                 && prefs.project_crew.traits(member).speed.is_some()
         })
     });
+    let paid_speed_allowed = store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
     match store {
         Ok(store) => {
             // Issue #4777: Docker services differ by project, so these come
@@ -1196,13 +1194,16 @@ pub fn candidate_as_started(
                 runtime.runtime_target = runtime
                     .runtime_target
                     .map(|environment| own_runtime.unwrap_or(environment));
-                apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
+                apply_runtime(&mut profile, &runtime, model_is_chosen);
             }
         }
         Err(error) => tracing::warn!(
             error = %error,
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
+    }
+    if is_agent || work.level_decided {
+        hold_paid_speed(&mut profile, paid_speed_allowed);
     }
     profile
 }
@@ -1999,11 +2000,11 @@ mod tests {
         assert!(tiered.skip_permissions && tiered.fast_mode);
     }
 
-    /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004, AC-007):
-    /// the proficiency chooses the model, the reasoning step fits that model,
-    /// and a model saved on the environment stays the user's choice.
+    /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
+    /// Issue's level chooses the model, the reasoning step fits that model,
+    /// and a model saved on the environment earlier changes nothing.
     #[test]
-    fn an_agent_starts_with_the_model_of_its_proficiency() {
+    fn an_issue_starts_with_the_model_of_its_level() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         mutate(|store| {
@@ -2013,59 +2014,68 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let started = |tool: &str, traits: serde_json::Value, in_auto: bool| {
-            let prefs = crate::IssueMonitorPrefs {
-                agent_roster: Some(
-                    serde_json::from_value(serde_json::json!({
-                        "schema_version": 1, "revision": 1, "members": [{
-                            "agent_member_id": "m", "agent_id": tool, "name": "m",
-                            "enabled": true, "created_at": "2026-12-24T00:00:00Z",
-                            "traits": traits,
-                        }],
-                    }))
-                    .unwrap(),
-                ),
-                ..Default::default()
-            };
+        let start = |tool: &str, member: Option<&str>, work: serde_json::Value, in_auto: bool| {
+            let mut prefs = crate::IssueMonitorPrefs::default();
+            if work != serde_json::json!({}) {
+                prefs
+                    .set_issue_work_settings(
+                        42,
+                        serde_json::from_value(work).unwrap(),
+                        crate::issue_monitor::WorkSettingsAuthor::Pm,
+                    )
+                    .unwrap();
+            }
             let candidate = serde_json::from_value(serde_json::json!({
-                "agent_id": tool, "agent_member_id": "m", "model": "saved",
+                "agent_id": tool, "agent_member_id": member, "model": "saved",
             }))
             .unwrap();
-            let profile = candidate_as_started(&prefs, candidate, in_auto);
-            (profile.model.unwrap(), profile.reasoning)
+            let profile = candidate_as_started(&prefs, candidate, Some(42), in_auto);
+            (profile.model, profile.reasoning)
         };
-        let of = |model: &str, reasoning: &str| (model.to_string(), Some(reasoning.to_string()));
+        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work, false);
+        let of =
+            |model: &str, reasoning: &str| (Some(model.to_string()), Some(reasoning.to_string()));
 
         for (level, claude, codex) in [
             ("level_1", "sonnet", "gpt-6.1-terra"),
             ("level_2", "opus", "gpt-6.1-sol"),
             ("level_3", "fable", "gpt-6.3-astra"),
         ] {
-            for kind in ["implementation", "design"] {
+            for (kind, reasoning) in [("implementation", "medium"), ("design", "high")] {
                 for in_auto in [false, true] {
-                    let traits = serde_json::json!({
-                        "proficiency": level, "preset_kind": kind, "reasoning_level": "high",
-                    });
+                    let work = serde_json::json!({"level": level, "kind": kind});
                     assert_eq!(
-                        started("claude", traits.clone(), in_auto),
-                        of(claude, "high")
+                        start("claude", Some("m"), work.clone(), in_auto),
+                        of(claude, reasoning)
                     );
-                    assert_eq!(started("codex", traits, in_auto), of(codex, "high"));
+                    assert_eq!(
+                        start("codex", None, work, in_auto),
+                        of(codex, reasoning),
+                        "a decided level holds for any candidate"
+                    );
                 }
             }
         }
-        let max = |level: &str| serde_json::json!({"proficiency": level, "reasoning_level": "max"});
-        assert_eq!(started("claude", max("level_3"), false), of("fable", "max"));
+        let max = |level: &str| serde_json::json!({"level": level, "reasoning": "max"});
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
         assert_eq!(
-            started("claude", max("level_1"), false),
+            started("claude", max("level_1")),
             of("sonnet", "high"),
             "the step fits the chosen model, not the saved one"
         );
-        // No row, or no proficiency: as before.
-        assert_eq!(started("grok", max("level_3"), false), of("saved", "max"));
         assert_eq!(
-            started("claude", serde_json::json!({}), false),
-            ("saved".to_string(), None)
+            started("grok", max("level_1")).0.as_deref(),
+            Some("grok-4.7")
+        );
+        // Never chosen for work it has no model for, so it gets none.
+        assert_eq!(started("grok", max("level_3")).0, None);
+        // Nobody decided: an agent starts at the first values, and a saved
+        // candidate that names no agent starts as it was saved.
+        let nobody = || serde_json::json!({});
+        assert_eq!(started("claude", nobody()), of("opus", "medium"));
+        assert_eq!(
+            start("claude", None, nobody(), true),
+            (Some("saved".to_string()), None)
         );
 
         mutate(|store| {
@@ -2075,10 +2085,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(
-            started("claude", max("level_3"), false),
-            of("sonnet", "high")
-        );
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
     }
 
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment
@@ -2113,7 +2120,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::IssueMonitorPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
@@ -2133,17 +2140,25 @@ mod tests {
             .into(),
             ..Default::default()
         };
+        let level_3 = serde_json::from_value(serde_json::json!({"level": "level_3"})).unwrap();
+        prefs
+            .set_issue_work_settings(4777, level_3, crate::WorkSettingsAuthor::Pm)
+            .unwrap();
         let started = |member: &str| {
             let profile = serde_json::from_value(
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
             )
             .unwrap();
-            let started = candidate_as_started(&prefs, profile, false);
+            let started = candidate_as_started(&prefs, profile, None, false);
             (started.skip_permissions, started.fast_mode)
         };
 
         assert_eq!(started("own"), (true, false), "the agent's speed wins");
-        assert_eq!(started("unset"), (true, true), "earlier launches are kept");
+        assert_eq!(
+            started("unset"),
+            (true, false),
+            "a saved Fast mode is paid, so it waits for the user's word"
+        );
 
         // What the launch really carries, not the profile on the way to it.
         let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
@@ -2152,7 +2167,7 @@ mod tests {
                 "skip_permissions": tier_row.unwrap_or_default(),
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, row, tier_row.is_some());
+            let started = candidate_as_started(&prefs, row, issue, tier_row.is_some());
             let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
                 crate::LaunchWizardContext {
                     selected_branch: crate::BranchListEntry {
@@ -2236,16 +2251,22 @@ mod tests {
             );
             config.fast_mode
         };
-        for environment_is_fast in [true, false] {
+        // Fast mode is paid, so it also needs the user's word, and a model that
+        // has it: Issue 4777 is Level 3, work without an Issue is not.
+        for (environment_is_fast, allowed) in
+            [(true, true), (false, true), (true, false), (false, false)]
+        {
             mutate(|store| {
                 store.environments[0].runtime.fast_mode = environment_is_fast;
+                store.paid_speed_allowed = allowed;
                 Ok(())
             })
             .unwrap();
-            for issue in [None, Some(4777)] {
-                assert!(is_fast("fast", issue), "fast: {issue:?}");
-                assert!(!is_fast("own", issue), "normal: {issue:?}");
-                assert_eq!(is_fast("unset", issue), environment_is_fast);
+            assert_eq!(is_fast("fast", Some(4777)), allowed);
+            assert_eq!(is_fast("unset", Some(4777)), environment_is_fast && allowed);
+            assert!(!is_fast("own", Some(4777)));
+            for member in ["fast", "own", "unset"] {
+                assert!(!is_fast(member, None), "{member}");
             }
         }
     }
@@ -2335,7 +2356,7 @@ mod tests {
                 "docker_service": "app", "windows_shell": "command_prompt",
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, candidate, in_auto);
+            let started = candidate_as_started(&prefs, candidate, None, in_auto);
             assert_eq!(started.docker_service.as_deref(), Some("app"));
             (started.runtime_target, started.windows_shell)
         };

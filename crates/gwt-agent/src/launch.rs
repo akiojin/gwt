@@ -746,6 +746,7 @@ pub struct AgentLaunchBuilder {
     session_mode: SessionMode,
     resume_session_id: Option<String>,
     predecessor_session_id: Option<String>,
+    copied_conversation: Option<PathBuf>,
     permission_mode: Option<PermissionMode>,
     env_overrides: HashMap<String, String>,
     /// Env table from a `CustomCodingAgent`. Merged into the spawn env AFTER
@@ -801,6 +802,7 @@ impl AgentLaunchBuilder {
             session_mode: SessionMode::Normal,
             resume_session_id: None,
             predecessor_session_id: None,
+            copied_conversation: None,
             permission_mode: None,
             env_overrides: HashMap::new(),
             custom_agent_env: HashMap::new(),
@@ -936,6 +938,15 @@ impl AgentLaunchBuilder {
     #[must_use]
     pub fn predecessor_session_id(mut self, id: impl Into<String>) -> Self {
         self.predecessor_session_id = Some(id.into());
+        self
+    }
+
+    /// Start a new Claude Code conversation as a copy of the one in this
+    /// transcript, also of one another account started. The copy gets an id of
+    /// its own and the original is not changed, so to gwt it is a new launch.
+    #[must_use]
+    pub fn copied_conversation(mut self, transcript: PathBuf) -> Self {
+        self.copied_conversation = Some(transcript);
         self
     }
 
@@ -1403,7 +1414,13 @@ impl AgentLaunchBuilder {
                     args.push(id.clone());
                 }
             }
-            SessionMode::Normal => {}
+            SessionMode::Normal => {
+                if let Some(transcript) = &self.copied_conversation {
+                    args.push("--resume".to_string());
+                    args.push(transcript.to_string_lossy().into_owned());
+                    args.push("--fork-session".to_string());
+                }
+            }
         }
 
         if let Some(ref model) = self.model {
@@ -2473,6 +2490,31 @@ mod tests {
 
         assert!(config.args.contains(&"--yolo".to_string()));
         assert!(config.skip_permissions);
+    }
+
+    /// multi-account-pool-proxy AC-023: a copy is asked for at launch, so
+    /// nothing has to answer Claude Code's question about the account.
+    #[test]
+    fn claude_starts_from_a_copy_of_another_conversation() {
+        let config = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+            .copied_conversation("/accounts/a/projects/p/conversation.jsonl".into())
+            .skip_permissions(true)
+            .build();
+        assert!(config.args.windows(3).any(|args| args
+            == [
+                "--resume",
+                "/accounts/a/projects/p/conversation.jsonl",
+                "--fork-session"
+            ]));
+        assert!(config
+            .args
+            .contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!config
+            .args
+            .iter()
+            .any(|arg| arg == "--allow-account-switch"));
+        assert_eq!(config.session_mode, SessionMode::Normal);
+        assert_eq!(config.resume_session_id, None);
     }
 
     #[test]

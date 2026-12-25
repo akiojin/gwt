@@ -320,6 +320,12 @@ pub trait IssueClient: Send + Sync {
         since: Option<&UpdatedAt>,
     ) -> Result<FetchResult, ApiError>;
 
+    /// The account GitHub knows this client as, in the spelling an author has.
+    /// `None` where the transport cannot say.
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        Ok(None)
+    }
+
     /// Return the latest assignment, or `None` if absent or subsequently removed.
     fn fetch_label_assignment(
         &self,

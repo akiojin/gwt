@@ -280,7 +280,7 @@ fn launch_complete_registers_monitor_runtime_from_worker_snapshot() {
         .expect("existing persistent named member");
     let mut predecessor = named.clone();
     predecessor.id = "previous-named-session".into();
-    predecessor.agent_name = Some("ハヤテ".into());
+    predecessor.display_name = "Codex".into();
     predecessor.agent_member_id = None;
     predecessor.save(&sessions_dir).expect("exact predecessor");
     let client = Arc::new(FakeIssueClient::new());
@@ -391,8 +391,8 @@ fn launch_complete_registers_monitor_runtime_from_worker_snapshot() {
         client
             .comments(IssueNumber(5187))
             .iter()
-            .any(|comment| comment.body.contains("ハヤテ から ミオ に引き継ぎ")),
-        "successful launch must record the prepared name and exact predecessor"
+            .any(|comment| comment.body.contains("Codex から ")),
+        "successful launch must record the prepared session and exact predecessor"
     );
 }
 

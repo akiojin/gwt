@@ -35,13 +35,21 @@ impl IssueMonitorEffectPayload {
 
 impl IssueMonitorPrefs {
     /// Issues that are closed and that no queue, launch, failure, effect or
-    /// observed runtime still names.
+    /// observed runtime still names, among those with something to drop. The
+    /// closed history only grows, so it is asked and never walked (Issue #7575).
     fn retired_issue_numbers(&self) -> BTreeSet<u64> {
+        let closed = self.closure_records.index();
         let mut retired: BTreeSet<u64> = self
-            .closure_records
+            .claim_identities
             .iter()
-            .filter(|record| record.state == IssueClosureState::Closed)
-            .map(|record| record.issue_number)
+            .map(|identity| identity.issue_number)
+            .chain(self.claim_diagnostics.keys().copied())
+            .chain(self.open_pr_observations.keys().copied())
+            .filter(|issue_number| {
+                closed
+                    .get(issue_number)
+                    .is_some_and(|record| record.state == IssueClosureState::Closed)
+            })
             .collect();
         if retired.is_empty() {
             return retired;
