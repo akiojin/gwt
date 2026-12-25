@@ -165,7 +165,7 @@ impl Write for BoundedDailyWriter {
     }
 }
 
-fn open_log_file(path: &Path) -> io::Result<File> {
+pub(super) fn open_log_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // LockFileEx needs read access and set_len needs write-data access on
     // Windows. Append by seeking under the shared lock rather than opening
