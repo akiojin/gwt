@@ -29,6 +29,7 @@ mod feedback_owner_bootstrap;
 mod feedback_supervisor;
 mod fleet;
 mod fleet_disposition;
+mod error_mapping;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
@@ -80,7 +81,7 @@ mod workflow;
 pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 /// Private fixed-binary feedback roles run before normal CLI initialization.
 /// Invalid frames and unsupported platforms fail without diagnostics or hooks.
@@ -113,7 +114,8 @@ pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
 pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
-use gwt_github::{ApiError, SpecOpsError};
+use error_mapping::{io_as_api_error, serde_as_api_error};
+use gwt_github::SpecOpsError;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
 pub(crate) use pm::session_is_registered_pm;
@@ -766,26 +768,6 @@ pub fn run<E: CliEnv>(env: &mut E, cmd: CliCommand) -> Result<i32, SpecOpsError>
     Ok(code)
 }
 
-/// An `io::Error` from code that may have been talking to GitHub. A kind only
-/// this machine produces stays local; the rest is a network failure. Code that
-/// never leaves the machine uses [`SpecOpsError::LocalIo`] directly.
-fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    use io::ErrorKind;
-    match err.kind() {
-        ErrorKind::NotFound
-        | ErrorKind::AlreadyExists
-        | ErrorKind::PermissionDenied
-        | ErrorKind::InvalidInput
-        | ErrorKind::InvalidData
-        | ErrorKind::WouldBlock => SpecOpsError::LocalIo(err),
-        _ => SpecOpsError::from(ApiError::Network(err.to_string())),
-    }
-}
-
-fn serde_as_api_error(err: serde_json::Error) -> SpecOpsError {
-    SpecOpsError::Operation(err.to_string())
-}
-
 #[cfg(test)]
 pub(crate) fn fake_gh_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -956,13 +938,6 @@ mod tests {
             crate::cli::issue::issue_state_label(IssueState::Closed),
             "CLOSED"
         );
-        assert!(io_as_api_error(io::Error::other("boom"))
-            .to_string()
-            .contains("boom"));
-        // A failure of this machine alone is not reported as the network's.
-        let local = io_as_api_error(io::Error::new(io::ErrorKind::NotFound, "no such file"));
-        assert!(matches!(local, SpecOpsError::LocalIo(_)));
-        assert_eq!(local.to_string(), "no such file");
         assert!(crate::cli::pr::edit_or_create_repo_guard("", "repo").is_err());
         assert!(crate::cli::pr::edit_or_create_repo_guard("akiojin", "gwt").is_ok());
     }
