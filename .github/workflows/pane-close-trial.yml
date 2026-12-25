@@ -1,0 +1,54 @@
+name: Pane close trial
+
+# A measurement, not for develop: how long closing a terminal takes at three
+# commits, on the runner that judges it. This branch is never merged.
+on:
+  push:
+    branches: [ci/pane-close-trial]
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: Measure (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: rc372, ref: 05774cc4e }
+          - { name: rc373, ref: 85bf8dc88 }
+          - { name: rc374, ref: e7d305903 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check out the measured commit
+        run: |
+          cp scripts/pane_close_trial.py "$RUNNER_TEMP/"
+          git checkout -q --detach ${{ matrix.ref }}
+          python3 "$RUNNER_TEMP/pane_close_trial.py" .
+      - name: Install tray + GTK dependencies (Linux)
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          shared-key: linux-workspace
+        continue-on-error: true
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build -p gwt --bin gwt --bin gwtd
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: bash scripts/install-playwright-browsers.sh all
+      - name: Measure
+        env:
+          GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE: "1"
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh route-inventory-live.spec.ts \
+            --grep 'in-budget inventory routes stay inside their #3700 budgets$' --repeat-each=6 \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on --reporter=line > out.txt 2>&1 || true
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' out.txt | grep -oE '(TRC|P03) .*|exceeds.*|^ +[0-9]+ (passed|failed).*' || tail -40 out.txt
