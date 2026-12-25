@@ -182,6 +182,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
+| `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
