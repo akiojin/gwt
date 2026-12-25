@@ -199,7 +199,7 @@ fn run_rebuild<E: CliEnv>(
     repair: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    if let Some(target) = gwt_core::env::var(SEARCH_REPAIR_ENV).ok() {
+    if let Ok(target) = gwt_core::env::var(SEARCH_REPAIR_ENV) {
         return Ok(
             match crate::index_search::run_handed_over_repair(env.repo_path(), &target) {
                 Ok(()) => 0,
