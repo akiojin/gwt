@@ -74,3 +74,34 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
   } : null;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, failure, question: null, notes: [] };
 }
+
+// What agents and the Project Manager put on record about this task, one line
+// each with its replies. Reports of ordinary progress stay out: the agents'
+// own words already say it.
+const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
+
+export function notesOf(number, entries) {
+  const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const rootOf = entry => {
+    const seen = new Set();
+    while (byId.has(entry.parent_id) && !seen.has(entry.id)) { seen.add(entry.id); entry = byId.get(entry.parent_id); }
+    return entry;
+  };
+  const threads = new Map();
+  for (const entry of entries) {
+    const root = rootOf(entry);
+    if (NOTED[root.kind] && (owned(root) || owned(entry))) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+  }
+  // Closing a question is a post of its own, on the thread or beside it, and
+  // says how it ended: resolved, escalated or withdrawn.
+  const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
+  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree });
+  return [...threads].map(([id, posts]) => {
+    const root = byId.get(id), end = closed.get(id);
+    const replies = posts.filter(entry => entry.id !== id);
+    if (end && !replies.includes(end)) replies.push(end);
+    replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
+    return { id, kind: end ? end.discussion.ending : NOTED[root.kind], title: text(root.title), ...said(root), replies: replies.map(said) };
+  });
+}

@@ -14,7 +14,8 @@ const selectView = view => view;
 const EMPTY_ACTIONS = Object.freeze({});
 
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
-const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", finding: "Found", withdrawn: "Withdrawn", notice: "Notice" };
+const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
+  finding: "Found", blocked: "Blocked", notice: "Notice" };
 const STEP_KINDS = { shell: "Command", read: "Read", edit: "Change", search: "Search", web: "Web", agent: "Agent", other: "Step" };
 const STEP_STATES = { open: "Running", failed: "Failed", done: "" };
 const LAUNCH_STAGES = {

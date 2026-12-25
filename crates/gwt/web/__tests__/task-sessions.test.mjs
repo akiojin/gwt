@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { taskOf } from "../task-sessions.js";
+import { notesOf, taskOf } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {} } = {}) {
@@ -52,4 +52,14 @@ test("another project's agents and activity are left out", () => {
   const given = sources({ windows: [window("a")] });
   given.activity.snapshot.project_key = "other";
   assert.deepEqual(taskOf(7, given).sessions.map(session => session.role), ["Work"]);
+});
+
+test("what was put on record about a task is one line each, with its replies and how a question ended", () => {
+  const post = (id, kind, minute, extra = {}) => ({ id, kind, author: "agent", origin_agent_name: "Mika", body: `about ${id}`, related_owners: ["#7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+  const notes = notesOf(7, [post("progress", "status", 0), post("other", "decision", 0, { related_owners: ["8"] }), post("choice", "decision", 1, { title: "Keep the tabs" }),
+    post("ask", "question", 2, { discussion: { type: "ask_question" } }), post("reply", "status", 3, { parent_id: "ask", related_owners: [] }),
+    post("end", "decision", 4, { parent_id: "ask", discussion: { type: "close_question", question_id: "ask", ending: "withdrawn" } }), post("pass", "handoff", 5, { related_owners: ["7"] })]);
+  assert.deepEqual(notes.map(note => [note.id, note.kind, note.replies.map(reply => reply.text)]),
+    [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
+  assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
 });
