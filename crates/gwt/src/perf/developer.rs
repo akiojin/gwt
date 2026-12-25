@@ -403,7 +403,10 @@ impl Recorder {
         if self.stage.load(Ordering::Relaxed) == 0 {
             return;
         }
-        let started = Instant::now();
+        self.record_at(Instant::now(), source, build);
+    }
+
+    fn record_at(&self, started: Instant, source: DetailSource, build: impl FnOnce() -> Detail) {
         let Some(mut inner) = self.try_lock() else {
             return;
         };
@@ -876,12 +879,7 @@ impl SentLedger {
 
 /// One message handed to a screen's connection: its kind, its size and whether
 /// it repeats the previous one of that kind. The text itself is only hashed.
-pub fn record_sent(
-    ledger: &SentLedger,
-    kind: &'static str,
-    target: Option<&str>,
-    payload: &str,
-) {
+pub fn record_sent(ledger: &SentLedger, kind: &'static str, target: Option<&str>, payload: &str) {
     let recorder = recorder();
     recorder.record(DetailSource::Sent, || Detail {
         bytes: Some(payload.len() as u64),
@@ -1069,8 +1067,7 @@ mod tests {
     #[test]
     fn a_repeat_is_told_apart_from_a_message_nobody_compared() {
         let ledger = SentLedger::default();
-        let compare =
-            |epoch, kind, target, payload| ledger.compare(epoch, kind, target, payload);
+        let compare = |epoch, kind, target, payload| ledger.compare(epoch, kind, target, payload);
         assert_eq!(compare(1, "status", Some("a"), "x"), Repeat::NotCompared);
         assert_eq!(compare(1, "status", Some("a"), "x"), Repeat::Same);
         assert_eq!(compare(1, "status", Some("b"), "x"), Repeat::NotCompared);
@@ -1103,19 +1100,18 @@ mod tests {
     #[test]
     fn the_details_thin_out_when_they_cost_more_than_their_share() {
         let fixture = Fixture::new();
-        let recorder = Recorder::with_governor(
-            true,
-            // Any measurable window is long enough to judge.
-            SelfBudgetGovernor::with_window(1.0, Duration::from_nanos(1)),
-            1.0,
-        );
+        let window = Duration::from_secs(1);
+        let recorder =
+            Recorder::with_governor(true, SelfBudgetGovernor::with_window(1.0, window), 1.0);
+        let mut now = Instant::now();
         let mut built = 0;
         for _ in 0..200 {
-            // Each record claims a whole second of work.
+            // A whole window after the last record, all of it spent on recording.
+            now += window;
             recorder
                 .unreported_cost_ns
                 .fetch_add(1_000_000_000, Ordering::Relaxed);
-            recorder.record(DetailSource::Route, || {
+            recorder.record_at(now, DetailSource::Route, || {
                 built += 1;
                 any_detail()
             });
@@ -1177,7 +1173,10 @@ mod tests {
         save_capture(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), shown);
         assert!(save_capture(&path).is_err(), "never overwrites a file");
-        assert!(start_capture(CaptureScope::All, 60).is_err(), "not discarded");
+        assert!(
+            start_capture(CaptureScope::All, 60).is_err(),
+            "not discarded"
+        );
         discard_capture();
         assert!(capture_document().is_err());
         start_capture(CaptureScope::All, 60).unwrap();
@@ -1188,10 +1187,7 @@ mod tests {
         let _fixture = Fixture::new();
         start_capture(CaptureScope::All, 60).unwrap();
         recorder().lock().capture.as_mut().unwrap().ends = Instant::now();
-        assert_eq!(
-            status().capture.unwrap().ended,
-            Some(CaptureEnd::Time)
-        );
+        assert_eq!(status().capture.unwrap().ended, Some(CaptureEnd::Time));
         assert_eq!(stage(), None);
 
         discard_capture();
@@ -1235,7 +1231,10 @@ mod tests {
         std::fs::write(&config, "developer_mode = 1").unwrap();
 
         startup_claimed();
-        assert_eq!(recorder().lock().capture.as_ref().map(Capture::status), None);
+        assert_eq!(
+            recorder().lock().capture.as_ref().map(Capture::status),
+            None
+        );
         assert!(fixture.log().contains("could not be cleared"));
     }
 
