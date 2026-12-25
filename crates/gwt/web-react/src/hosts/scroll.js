@@ -13,6 +13,10 @@ export function scrollIntoCenter(element) {
   element?.scrollIntoView?.({ block: "center" });
 }
 
+// Puts a scroll position back after what is inside changed.
+export function setScrollTop(element, top) {
+  element.scrollTop = top;
+}
 
 export function restoreScrollAnchor(container, element, top) {
   container.scrollTop += element.getBoundingClientRect().top - top;

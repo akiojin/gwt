@@ -101,6 +101,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createPhoneConnection } from "/phone-connection.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
+      import { setPageIcon } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
@@ -5289,7 +5290,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderAppState,
       });
 
-      const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({ document, window, send });
+      const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
+        document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+      });
       projectAgentSummaryModel = projectPageMetadata.summary;
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works

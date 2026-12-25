@@ -47,7 +47,7 @@ test("Board surface requests older history with cursor-based paging", () => {
 
 test("Board surface scrolls to bottom after the user's own post succeeds", () => {
   assert.match(appSource, /pendingSelfPostScroll\s*=\s*true/);
-  assert.match(appSource, /forceBoardScrollToBottom/);
+  assert.match(appSource, /state\.pendingSelfPostScroll \|\| state\.pendingBottomScroll\) \{\s*scrollToEnd\(scroller\)/);
 });
 
 test("Board surface follows external posts only when already near bottom", () => {

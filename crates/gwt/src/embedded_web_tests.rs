@@ -2447,16 +2447,22 @@ fn embedded_web_board_surface_does_not_render_workspace_or_planning_cards() {
         .and_then(|tail| tail.split("function mountLogsWindow(").next())
         .expect("board render block");
 
+    let frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
     assert!(
-        board_block.contains("board-chat-shell")
-            && board_block.contains("board-timeline")
-            && board_block.contains("board-composer"),
+        board_block.contains("mountIsland(\"board-frame\"")
+            && frame.contains("board-chat-shell")
+            && frame.contains("board-timeline")
+            && frame.contains("board-composer"),
         "expected Board surface to remain a chat/event log",
     );
     assert!(
-        !board_block.contains("Planning Session")
-            && !board_block.contains("workspace-card")
-            && !board_block.contains("active_work_projection"),
+        [
+            "Planning Session",
+            "workspace-card",
+            "active_work_projection"
+        ]
+        .iter()
+        .all(|retired| !board_block.contains(retired) && !frame.contains(retired)),
         "expected Board surface not to render Workspace or Planning Session cards",
     );
 }
@@ -3398,9 +3404,10 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
         "knowledge-detail-scroll workspace-scroll",
         "board-timeline-scroll board-scroll-surface workspace-scroll",
     ];
+    let board_frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
     for needle in scroll_adopters {
         assert!(
-                js.contains(needle),
+                js.contains(needle) || board_frame.contains(needle),
                 "expected window-mount output to compose `{needle}` so scroll regions share the primitive",
             );
     }
