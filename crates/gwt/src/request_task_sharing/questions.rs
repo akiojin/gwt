@@ -9,7 +9,10 @@
 //! agents get [`PERSON_QUESTION_REPLIES`] posts, and more only after a person
 //! wrote in the thread.
 
-use std::path::Path;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use gwt_core::{
     coordination::{
@@ -22,7 +25,10 @@ use gwt_core::{
 use gwt_github::{issue_auto_claim::is_account, IssueClient};
 use serde::{Deserialize, Serialize};
 
-use crate::board_discussions::{self, Reason};
+use crate::{
+    board_discussions::{self, Reason},
+    board_read_receipts::project_store,
+};
 
 const MAX_TEXT_CHARS: usize = 4_000;
 
@@ -51,6 +57,8 @@ pub struct QuestionsView {
     pub schema_version: u32,
     /// Whether questions can leave this machine at all.
     pub sharing: bool,
+    /// The person stopped the questions of this project.
+    pub stopped: bool,
     /// `PUBLIC` when everybody can read them.
     pub visibility: Option<String>,
     /// Open ones that this person asked or is asked, oldest first.
@@ -87,6 +95,31 @@ pub struct ReplyView {
     pub text: String,
 }
 
+fn stop_file(root: &Path) -> PathBuf {
+    project_store(root).join("project-state/team-questions-stopped")
+}
+
+/// Whether the person stopped the questions of this project. Nothing leaves
+/// this machine then, not even what already waited to be sent.
+pub(crate) fn is_stopped(root: &Path) -> bool {
+    // What cannot be told does not go out.
+    stop_file(root).try_exists().unwrap_or(true)
+}
+
+/// Only the screen calls this: no command of an agent starts them again. The
+/// file is there or not, so it survives a restart and is never half-written.
+pub(crate) fn set_stopped(root: &Path, stopped: bool) -> io::Result<()> {
+    let path = stop_file(root);
+    if stopped {
+        std::fs::create_dir_all(path.parent().expect("the project state folder"))?;
+        return gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n");
+    }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// The account of this person. `None` while gwt writes as its GitHub App: that
 /// name says nothing about whose machine this is.
 pub(crate) fn person<C: IssueClient + ?Sized>(client: &C) -> Option<String> {
@@ -107,6 +140,7 @@ pub(crate) fn read(
     Ok(QuestionsView {
         schema_version: 1,
         sharing: sharing.is_some(),
+        stopped: is_stopped(root),
         visibility: sharing.and_then(|sharing| sharing.visibility),
         questions: open_questions(root, &board_discussions::accounts(root), me)?,
     })
@@ -200,6 +234,12 @@ pub(crate) fn act(
             return Err("the project has no GitHub repository".into())
         }
         Some(_) => {}
+    }
+    if is_stopped(root) {
+        return Err(
+            "the person stopped the questions of this project; only they start them again, in Project settings under Team"
+                .into(),
+        );
     }
     let entry = write(root, writer, action, &board_discussions::accounts(root), me)?;
     let id = entry

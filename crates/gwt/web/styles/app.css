@@ -2455,6 +2455,38 @@ body {
   text-decoration: none;
 }
 
+/* SPEC team-work-on-github: one card for each thing the team shares. */
+.team-settings-section + .team-settings-section {
+  margin-top: var(--space-6);
+}
+
+.team-settings-count {
+  font-weight: 400;
+}
+
+.team-settings-person {
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+
+/* SPEC request-task-sharing: a repository address is long, and is read whole. */
+.own-computers-connect {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.own-computers-connect .settings-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.own-computers .settings-row-title {
+  overflow-wrap: anywhere;
+}
+
 /* SPEC developer-mode: everything a saved capture will hold. */
 .developer-mode-contents {
   max-height: 320px;
@@ -4416,6 +4448,7 @@ summary.profile-group-title:focus-visible {
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }
   .logs-timeline { flex-shrink: 0; min-height: 240px; }
+  .logs-foot { position: sticky; bottom: 0; background: var(--color-surface); }
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .logs-search-input { font-size: var(--type-md); }
 }
@@ -6425,15 +6458,15 @@ a.gwt-hub__project:hover,
   }
 }
 
-.issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
-.issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
+/* Side by side keeps the detail beside the agents, open or not. */
+.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .knowledge-detail-pane { display: none; }
 /* Issue #5321: selection preview. */
 .issue-bridge-root { container-type: inline-size; }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
 .issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .issue-card-label { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
-.issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
 .issue-bridge-root .modal-shell.issue-preview-shell {
   grid-area: 1 / 2;
@@ -6469,6 +6502,7 @@ a.gwt-hub__project:hover,
 @container (max-width: 600px) {
   .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
   .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; width: 100%; z-index: 1; }
+  .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
   .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
 }
 /* /Issue #5321 */

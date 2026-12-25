@@ -147,6 +147,7 @@ const ROOT_MODULES = new Set([
   "release-notes-window.js",
   "bug-report.js",
   "developer-mode.js",
+  "team-settings.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",

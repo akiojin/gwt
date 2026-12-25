@@ -953,6 +953,33 @@ fn a_question_to_a_person_is_shared_while_it_is_open() {
 }
 
 #[test]
+fn stopped_questions_stay_here_and_hold_nothing_else_back() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let (github, a) = (GitHub::default(), Machine::new());
+    let mut question = Machine::draft(BoardEntryKind::Question, "which port?", None)
+        .finalize()
+        .unwrap();
+    question.person_question = Some(PersonQuestion {
+        question_id: question.id.clone(),
+        to: Some("sota".into()),
+    });
+    coordination::post_entry(a.root(), question.clone()).unwrap();
+    a.outbox().file_post(&question).unwrap();
+    a.post(BoardEntryKind::Decision, "goes on", Some(&question));
+    let stop = |stopped| {
+        crate::request_task_sharing::questions::set_stopped(a.root(), stopped).unwrap();
+    };
+    stop(true);
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+    assert_eq!(a.waiting(), [(OutboxState::Queued, None)]);
+    stop(false);
+    a.settle(&github);
+    assert_eq!(github.posts(), 2);
+}
+
+#[test]
 fn nothing_written_before_the_switch_ever_leaves() {
     let (github, a) = (GitHub::default(), Machine::new());
     let local_only = |draft: BoardEntryDraft| {
