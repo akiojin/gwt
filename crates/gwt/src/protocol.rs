@@ -1316,6 +1316,12 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::cli::user_report::BugReportRequest,
     },
+    /// SPEC developer-mode: the detailed diagnostic records of this computer.
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::perf::developer::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -4259,6 +4265,12 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: crate::cli::user_report::BugReportReply,
     },
+    /// The one answer to a [`FrontendEvent::DeveloperMode`].
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::perf::developer::Reply>,
+    },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
     /// (`auto` / `en` / `ja`). The frontend mirrors this value into the
@@ -5446,6 +5458,7 @@ impl BackendEvent {
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::BugReport { .. } => "bug_report",
+            BackendEvent::DeveloperMode { .. } => "developer_mode",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",

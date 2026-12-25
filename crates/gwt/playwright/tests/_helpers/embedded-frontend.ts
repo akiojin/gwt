@@ -135,6 +135,7 @@ const ROOT_MODULES = new Set([
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
   "bug-report.js",
+  "developer-mode.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
