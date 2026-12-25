@@ -1576,6 +1576,7 @@ mod tests {
                 avatar: Default::default(),
                 only_projects: Default::default(),
                 left_out: false,
+                place: false,
             }],
         });
         prefs.launched_issues.push(IssueMonitorLaunchedIssue {
@@ -1828,6 +1829,7 @@ mod tests {
             mode: IssueMonitorMaxActiveMode::Manual,
             manual_limit: Some(1),
             last_change: None,
+            worker_count: None,
         });
         assert!(
             exclusions(&manual).is_empty(),

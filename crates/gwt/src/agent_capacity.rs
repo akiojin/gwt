@@ -236,7 +236,8 @@ mod notification_tests {
         crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
         let manual = CapacityUpdate::read_with(&root, None, |_| sample.clone());
         assert_eq!(manual.limits, Some((1, Some(1))));
-        crate::machine_agent_settings::set(None, source, "2026-11-04T00:00:01Z").unwrap();
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "2026-11-04T00:00:01Z")
+            .unwrap();
         let auto = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
         assert_eq!(
             auto.limits,

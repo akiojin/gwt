@@ -3266,6 +3266,12 @@ fn spawn_issue_monitor_worker(
                     } else if previous_limit != monitor.effective_max_active_agents() {
                         periodic_scan_requested |= issue_monitor_needs_periodic_scan(&monitor, &prefs_path);
                     }
+                    let waiting = monitor.waiting_for_a_place(
+                        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                    );
+                    if let Err(error) = crate::work_turns::report(&scope.project_root, waiting) {
+                        tracing::warn!(%error, "the turn of this project could not be saved");
+                    }
                     publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
                 }
                 _ = working_set_wake.notified() => {

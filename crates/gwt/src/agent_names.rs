@@ -53,6 +53,10 @@ pub struct AgentMember {
     /// worked out for each project and never saved with the agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_out: bool,
+    /// gwt made it to have as many places as may run at once; nobody
+    /// registered it (work-slots FR-027).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place: bool,
 }
 
 /// Preset avatars an agent can choose (SPEC #7007 item 96). The GUI draws
@@ -654,6 +658,7 @@ impl AgentRoster {
             avatar: Default::default(),
             only_projects: Default::default(),
             left_out: false,
+            place: false,
         });
         Ok(())
     }
@@ -667,6 +672,9 @@ impl AgentRoster {
     ) -> Result<(), String> {
         while self.workforce() < size {
             self.add(history, Some(canonical_tool(agent_id)?), None)?;
+            if let Some(member) = self.members.last_mut() {
+                member.place = true;
+            }
         }
         self.validate()
     }
@@ -992,6 +1000,33 @@ pub(crate) fn resize_shared_roster(
     Ok(())
 }
 
+/// Have as many places as may work at once, in every project (work-slots
+/// FR-004 and FR-027). Nothing is written while there are enough.
+pub fn ensure_places(count: usize) -> io::Result<()> {
+    let count = count.min(MAX_AGENT_ROSTER_SIZE);
+    let registered = crate::agent_registry::SessionMemberSnapshot::load()?
+        .members()
+        .iter()
+        .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
+        .count();
+    // Without a registry every project still has its own list, and nobody to
+    // share the places with.
+    if registered == 0 || registered >= count {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(gwt_core::paths::gwt_projects_dir())? {
+        let path = entry?.path().join("project-state/issue-monitor.json");
+        if path.try_exists()? {
+            // The list is one for all projects, so any of them can extend it.
+            return crate::issue_monitor::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                resize_shared_roster(prefs, count).map_err(io::Error::other)
+            })
+            .map(|_| ());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
     assignment
         .project_key
@@ -1175,6 +1210,7 @@ pub(crate) fn observed_project_member_seeds(
                 avatar: Default::default(),
                 only_projects: Default::default(),
                 left_out: false,
+                place: false,
             });
     }
     Ok(members)
@@ -2911,6 +2947,7 @@ pub fn adopt_project_member_session(
         avatar: Default::default(),
         only_projects: Default::default(),
         left_out: false,
+        place: false,
     };
     let mut seed = initial_project_members(root, &path, sessions_dir)?;
     if !seed
