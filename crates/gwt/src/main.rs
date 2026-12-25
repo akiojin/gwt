@@ -4214,6 +4214,7 @@ mod tests {
             launch_profile_source: gwt::IssueMonitorLaunchProfileSource::Default,
             launch_profile_summary: "configure before auto start".to_string(),
             autonomous_mode: false,
+            automatic_start_notice: false,
             autonomous_issues: Vec::new(),
             tier_facts: Vec::new(),
             tier_config_token: String::new(),

@@ -861,6 +861,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocks_long_sleep_before_polling_with_the_other_command_name() {
+        assert!(evaluate_bash_command(
+            "sleep 280 && /home/me/.gwt/bin/gwtctl pr view 123",
+            Path::new("/worktree"),
+        )
+        .is_some());
+    }
+
+    #[test]
     fn blocks_long_sleep_before_gwtd_pr_polling() {
         let decision = evaluate_bash_command(
             "sleep 280 && /Applications/GWT.app/Contents/MacOS/gwtd pr view 123",

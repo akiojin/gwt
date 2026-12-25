@@ -278,7 +278,8 @@ run("macos install scripts install and remove both public command shims", () => 
   assert.match(install, /gwt-macos-\$\{ARCH\}\.tar\.gz/);
   assert.match(install, /for BIN in gwt gwtd/);
   assert.match(install, /chmod \+x "\$INSTALL_DIR\/\$BIN"/);
-  assert.match(uninstall, /for BIN in gwt gwtd/);
+  assert.match(install, /chmod \+x "\$INSTALL_DIR\/gwtctl"/);
+  assert.match(uninstall, /for BIN in gwt gwtd gwtctl/);
   assert.match(uninstall, /rm -f "\$INSTALL_DIR\/\$BIN"/);
 });
 

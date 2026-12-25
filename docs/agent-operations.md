@@ -95,6 +95,10 @@ gwt リポジトリの信頼済みプロジェクトだけに適用する。利�
 [Rules](../.codex/rules/gwt.rules) は `git reset --hard`、`git stash drop`、`git clean` の `-f`、`-df`、`-fd` 直後に `--` が続く形の計5接頭辞を拒否する。
 dry-run も巻き込むため、clean のフラグだけでは先頭一致させない。
 
+同じ直接指定の判定は、gwt 管理のフックにも入っている。gwt は [対象の一覧](../.codex/gwt-direct-bans.json) を読み、挙げた ID だけを Codex の Bash で拒否する（`skill-system-and-hooks` FR-234）。
+この登録は gwt が信頼済みにするので、作業場所ごとの承認は要らない。
+下の補助フックは、この規則を持つ gwt が開発用の端末すべてに入るまで残す。入った後に、`.codex/config.toml` の登録、補助スクリプト、その検査を外す。
+
 [PreToolUse](../.codex/config.toml) は [補助スクリプト](../scripts/codex-deny.mjs) で Bash の直接指定を判定する。
 上記の Git 操作に加え、フラグ単独の clean、引用なしの stash 指定、ファイルを1つ指定する cat（表の3ファイル名）を補う。
 任意のシェル構文、間接読み取り、別ツールは保証しない。フックが未信頼、起動失敗、異常終了、時間切れの場合、補助分は実行され得る。

@@ -716,6 +716,7 @@ exits instead of starting a second server.
 This section and its [Japanese counterpart](README.ja.md#gwtd-operations-and-daemon)
 are the canonical user reference for operations, daemon usage and compatibility.
 `gwtd` operations run through stdin JSON envelopes without opening the main gwt window.
+Agents and shells that gwt starts can also call the same command as `gwtctl`.
 Operations requiring consent can show a native OS dialog:
 
 ```bash
@@ -1639,13 +1640,16 @@ reset and hold release, the result remains successful with an `audit_warning`.
 No credits are purchased, and no paid-usage fallback
 exists. See `gwtd --help provider` for parameters.
 
-### Autonomous mode (opt-in)
+### Autonomous mode
 
 Autonomous mode runs the whole loop unattended: eligible issue → auto-launch →
 implementation → independent review → strong automated gate → auto-merge. It
-is **off by default** and requires a **two-stage opt-in**:
+takes two steps:
 
-1. Enable the `Autonomous` toggle in the Issue surface toolbar (per project).
+1. Press **Start** on the project. The first time, gwt tells you that this also
+   turns `Autonomous` on, and starts nothing if you cancel. Once the mode was
+   set in a project, Start leaves it as it is. Change it with the `Autonomous`
+   toggle in Project Settings.
 2. Include each issue you want handled autonomously: open the issue's detail
    and choose `Include` under Operations → Autonomous target. This adds the
    `auto-merge` label, which you can also add yourself.

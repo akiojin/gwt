@@ -46,6 +46,7 @@ pub mod error_report;
 pub mod execution_environments;
 pub mod first_run_setup;
 pub mod gui_single_instance;
+mod gwtctl;
 pub mod handlers;
 pub mod host_operations;
 pub mod index_resources;

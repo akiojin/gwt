@@ -2,7 +2,7 @@
 id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -12,6 +12,8 @@ depends_on:
   - installer-and-update
 issues:
   - 2077
+  - 9051
+  - 9064
 supersedes_issues:
   - 2077
 ---
@@ -33,6 +35,7 @@ gwt の runtime を GUI プロセスから分離し、常駐デーモン gwtd �
 ## 用語
 
 - **gwtd**：gwt の runtime daemon。GUI とは別プロセスで常駐する。
+- **gwtctl**：エージェントとフックが使うコマンドの名前。今は `gwtd` と同じものを指す。常駐する gwtd と、使うたびに動くコマンドが同じ名前なのを分けるために付けた（#9051）。
 - **front door**：利用者と skill が接する入口としての gwt。gwtd の存在を隠蔽する。
 - **bundle update**：gwt と gwtd を一体として更新する方式。部分更新（片方だけの更新）は許可しない。
 - **app_runtime**：GUI 側の runtime 連携モジュール（`crates/gwt/src/app_runtime.rs`、後にディレクトリ化）。handler 種別ごとに段階分割する対象。
@@ -173,6 +176,10 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **FR-051**: The two nominal profile-save fixtures must not use real fsync latency as their success oracle. A missing authority fence with a previous GUI driver must clear only that driver, preserving profile/tuning/epoch before the subsequent profile transaction. Successful save advances the epoch once and emits its toast; epoch exhaustion keeps its exact business error and does not emit success.（原典 2026-10-17 Reopen（Issue #5688）の本文第 2〜4 文。元は ID なし、転記時に付番）
 - **FR-052**: Noninteractive gwtd observations must fail closed at incompatible explicit runtime protocol or Monitor store schema boundaries. Compare protocol/schema integers rather than application version strings, and report actual and expected versions for older and newer incompatible peers. Existing unversioned Monitor preferences remain a known compatible legacy representation of schema 1. Newly written preferences carry the schema explicitly; unknown schema data must never be silently reset or overwritten, including recovery paths.（原典 2026-10-23 Amendment（Issue #4193）の第 1 段落。元は ID なし、転記時に付番）
 - **FR-053**: A malformed pane inventory must fail instead of becoming an empty inventory. A valid empty inventory remains successful. Unknown Monitor inbox state values must surface as errors rather than disappearing from the status projection.（原典 2026-10-23 Amendment（Issue #4193）の第 2 段落第 1〜3 文。元は ID なし、転記時に付番）
+- **FR-054**: コマンドを `gwtctl` の名前でも呼べる。gwt が起動するエージェントとシェルでは、`gwtctl` と `gwtd` のどちらでも、同じ操作、同じ入出力、同じ終了コードになる。フックの判定と、フックを gwt のものと見分ける処理も、2 つの名前を同じに扱う。名前の置き換えは 2 段階で進める。
+  - 段階 1（今）: `gwtctl` を足す。中身は、そのエージェントを起動した `gwtd`（`GWT_BIN_PATH`）を呼ぶ小さな入口で、`~/.gwt/bin` に置き、`gwtd` の場所の後ろで `PATH` に足す。中身に版や場所を書かないので、複数の版の gwt が同じホームを使っても壊れない。置けないときは記録だけ残し、起動は止めない。生成するフック、スキル、説明は `gwtd` のままにする。配布物に必須のファイルは増やさない。前の版からの更新が、ファイルの不足で失敗しないためである。
+  - 段階 2: 生成するフック、スキル、説明を `gwtctl` に替える。先に、Docker の中と Windows のインストーラーでも `gwtctl` を使えるようにする。Codex のフックは、文字列が変わると信頼の確認がやり直しになるので、`GWT_BIN_PATH` を先に見る今の書き方を保ち、信頼の確認が増えない方法が決まるまで替えない。
+  - 段階 3: コマンドとしての `gwtd` の呼び方を外す。既に動いているフックとエージェントが残っていないことを確かめ、オーナーの了承を得てから行う。
 
 > 番号欠落の注記：FR-037〜FR-043 は原典 artifact 内に現れない欠番である。本ファイルでは補完しない。
 
@@ -250,6 +257,8 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-070**: Given Phase H5 完了, when `app_runtime/` を確認する, then workspace 系 free function 群（`merge_active_sessions_into_projection` / `retain_live_workspace_agents` / `workspace_projection_for_current_resume` / `save_workspace_launch_projection` / `workspace_cleanup_candidate_for_projection` / `clear_workspace_cleanup_git_details_event` / `active_agent_summary_from_session` 等）が `workspace.rs` へ移動し、mod.rs からは委譲参照のみになっている。（原典 US-11 受け入れシナリオ 1。元は ID なし、転記時に付番）
 - **AC-071**: Given 各検証コマンド, when `cargo test -p gwt --all-features` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` を実行する, then 全 pass で動作変更なし。（原典 US-11 受け入れシナリオ 2。元は ID なし、転記時に付番）
 - **AC-072**: Given mod.rs の inline test, when workspace 系 test を確認する, then 対象 function と同じ `workspace.rs` 側の `#[cfg(test)]` に同伴移動している。（原典 US-11 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-073**: 起動したエージェントのシェルで `gwtctl` に JSON を渡すと、`gwtd` に渡したときと同じ結果と終了コードになる。（検証方法：自動テスト。FR-054）
+- **AC-074**: `gwtctl` で呼んだ操作に、フックの判定が `gwtd` と同じ許可と拒否を返す。（検証方法：自動テスト。FR-054）
 
 ## 非機能要件
 
@@ -289,3 +298,4 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 - v1（2026-12-04、#8148）：Issue #2077 から転記。基底仕様（2026-05-02 版）に、app_runtime split（2026-05-01）、Phase G 分類（2026-05-02、設計資料）、GWT_BIN_PATH（2026-05-11）、Idle（2026-05-21）、Not Started（2026-05-21）、Codex hook（2026-05-24）、#2920 相互参照（2026-05-28）、re-baseline（2026-06-10、FR-044〜046。FR-037〜043 は原典欠番）、#5688 Amendment と Reopen（2026-10-17）、#4193 Amendment（2026-10-23）の各追補を帰属つきで取り込んだ。原典の 2026-05-03 ステータス節（Phase H1 GREEN の PR series と検証記録）は実施記録のため転記対象外とした。
 - v2 r1（2026-12-08、#8149）：機能要件 2 行・受け入れ基準 0 行（計 2 行）の文面を、原典（Issue #2077 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典（Issue #2077 の spec コメント 4363518961、2026-10-23 最終更新）と箇条単位で照合した。原典に同じ ID の無い 36 行（AC-001〜AC-029、NF-001〜NF-007）は原典の SC／NFR／AC-5688／AC-4193 の定義と同文で、差し替えは 0 件。転記されていなかった受け入れシナリオ 43 件（US-1〜US-11）を AC-030〜AC-072 として、ID なしの Amendment 本文の規範文 7 件（Issue #5688 の Amendment 4 箇条と Reopen、Issue #4193 の Amendment 2 段落）を FR-047〜FR-053 として原文で追加した。振る舞いに原典の Edge Cases 13 項目を、対象外に Issue #4193 Amendment の対象外 1 項目を追記した。
+- v4 r1（2026-12-25、#9051、#9064）：コマンドの名前 `gwtctl` を足す FR-054 と、AC-073・AC-074 を加えた。常駐とコマンドの名前を分けることは、オーナーが 2026-12-24 に決めた。段階の分け方は、任された範囲での決定である。
