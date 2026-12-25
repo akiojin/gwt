@@ -35,7 +35,6 @@ import { renderIndexSettingsPanel } from "./index-settings-panel.js";
 import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { createRepositoryLabelChip } from "./ui-content.js";
 import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -441,11 +440,8 @@ function scopeSettingsControlIds(panel) {
 
 
 function renderIssuesSettingsPanel(panel, options) {
-  const { project, status, send, launchControls = [], catalog = {}, autonomyControl = null } = options;
+  const { project, status, send, launchControls = [], autonomyControl = null } = options;
   const document = panel.ownerDocument;
-  const labelsScrollTop = panel.querySelector(".settings-label-options")?.scrollTop ?? 0;
-  const focusedLabel = panel.dataset.pendingLabelFocus ?? (panel.contains(document.activeElement) ? document.activeElement?.dataset.repositoryLabel : undefined);
-  const restoreRefreshFocus = panel.contains(document.activeElement) && document.activeElement?.dataset.action === "refresh-repository-labels";
   panel.replaceChildren();
   const heading = document.createElement("h3");
   heading.className = "settings-section-heading";
@@ -501,77 +497,6 @@ function renderIssuesSettingsPanel(panel, options) {
   openWork.addEventListener("click", () => document.dispatchEvent(
     new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } })));
   row({ title: "At the same time", help: projectCapacityNote(status), controls: [openWork] }).dataset.projectCapacity = "";
-  const labels = document.createElement("div");
-  labels.className = "settings-label-options";
-  labels.setAttribute("role", "group");
-  labels.setAttribute("aria-label", "Allowed labels");
-  setControlExplanation(labels, "Only matching issues enter the launch queue. Select one or more repository labels, or clear all selections to allow every label.", "settings-allowed-labels");
-  row({
-    title: "Labels", help: "Only issues with one of these labels start. No selection allows all labels.", controls: [labels],
-  }).classList.add("settings-row-stacked");
-  const target = labels.parentElement;
-  const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
-  const activeLabel = name => labelKey(name.trim()) !== "auto-merge";
-  const selected = new Set((status?.allowed_labels || []).filter(activeLabel));
-  const available = new Map((catalog.labels || []).filter(label => activeLabel(label.name)).map(label => [labelKey(label.name), label]));
-  const names = [...available.values()].map(label => label.name)
-    .concat([...selected].filter(name => !available.has(labelKey(name))));
-  for (const name of names) {
-    const label = document.createElement("label");
-    label.className = "settings-label-option";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.setAttribute("aria-label", name);
-    checkbox.dataset.repositoryLabel = name;
-    const wasSelected = [...selected].some(value => labelKey(value) === labelKey(name));
-    checkbox.checked = wasSelected;
-    checkbox.disabled = options.labelsPending === true;
-    checkbox.addEventListener("change", () => {
-      const next = [...selected].filter(value => labelKey(value) !== labelKey(name));
-      if (checkbox.checked) next.push(name);
-      checkbox.checked = wasSelected;
-      panel.dataset.pendingLabelFocus = name;
-      for (const input of labels.querySelectorAll("input")) input.disabled = true;
-      send({ kind: "set_issue_monitor_allowed_labels", allowed_labels: next });
-    });
-    label.appendChild(checkbox);
-    label.appendChild(createRepositoryLabelChip(document, name, available.get(labelKey(name))?.color));
-    if (catalog.loaded && !available.has(labelKey(name))) {
-      const missing = document.createElement("span");
-      missing.className = "settings-help";
-      missing.textContent = "Unavailable on GitHub";
-      label.appendChild(missing);
-    }
-    labels.appendChild(label);
-  }
-  if (!names.length) {
-    const empty = document.createElement("p");
-    empty.className = "settings-help";
-    empty.textContent = catalog.loaded ? "This repository has no labels." : "Loading repository labels…";
-    labels.appendChild(empty);
-  }
-  if (catalog.error) {
-    const error = document.createElement("p");
-    error.className = "settings-help";
-    error.setAttribute("role", "alert");
-    error.textContent = catalog.error;
-    target.appendChild(error);
-  }
-  const refresh = document.createElement("button");
-  refresh.type = "button";
-  refresh.className = "wizard-button is-compact";
-  refresh.textContent = "Refresh labels";
-  refresh.dataset.action = "refresh-repository-labels";
-  refresh.setAttribute("aria-label", "Refresh repository labels");
-  refresh.addEventListener("click", () => send({ kind: "get_repository_labels", refresh: true }));
-  target.appendChild(refresh);
-  if (restoreRefreshFocus) refresh.focus({ preventScroll: true });
-  else if (focusedLabel !== undefined && !options.labelsPending) {
-    const replacement = [...labels.querySelectorAll("input")].find(input => input.dataset.repositoryLabel === focusedLabel);
-    (replacement || refresh).focus({ preventScroll: true });
-    delete panel.dataset.pendingLabelFocus;
-  }
-  labels.scrollTop = labelsScrollTop;
 }
 
 export function renderMemberTuningControls(host, options) {
@@ -907,8 +832,6 @@ export function createSettingsSurface({
           return {
             ...state,
             language: event.language || (updated ? state.language : "auto"),
-            worksPreviewLines: Number.isInteger(event.works_preview_lines) && event.works_preview_lines >= 3 && event.works_preview_lines <= 10
-              ? event.works_preview_lines : updated ? state.worksPreviewLines : 3,
             codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
             boardProvider: event.board_provider || state.boardProvider || "local",
             agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
@@ -974,7 +897,6 @@ export function createSettingsSurface({
       // (auto/en/ja); the backend `system_settings` reply seeds it.
       const systemSettingsModel = createUiStateStore({
         language: "auto",
-        worksPreviewLines: 3,
         codexTrustManagedHooks: true,
         // SPEC #1921 Phase 86 (#3813): agent process-tree resource policy.
         // Numeric null = automatic (derived from max active agents / cores).
@@ -1217,7 +1139,6 @@ export function createSettingsSurface({
       systemSettingsModel.subscribeFrame(state => state, state => {
         renderSystemPanelInAllSettingsWindows(state, true);
       });
-      let nextLabelsRequest = 0;
       const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
       const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, loaded: false, drains: {} }, { scheduleFrame });
       const renderedUpdateStatuses = new WeakMap();
@@ -1319,12 +1240,6 @@ export function createSettingsSurface({
           // Project WebSockets own mutation authority. Never replay this
           // window's edit through a different active project's connection.
           if (!root || activeProjectTab()?.project_root !== root) return "unavailable";
-          if (message.kind === "set_issue_monitor_allowed_labels") {
-            message.request_id = ++nextLabelsRequest;
-            issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root],
-              labelsExpected: message.allowed_labels, labelsRequestId: message.request_id,
-            } }));
-          }
           return send(message);
         };
         // Issue #7741: the project's available execution environments.
@@ -1342,38 +1257,16 @@ export function createSettingsSurface({
           && document.activeElement?.matches("input:not([type=checkbox]), select, textarea");
         if (editing) body.dataset.issuesRenderDeferred = "true";
         else if (issuesPanel) renderIssuesSettingsPanel(issuesPanel, {
-          project, status: current.status, catalog: current.catalog, labelsPending: Array.isArray(current.labelsExpected), send: dispatch, launchControls,
+          project, status: current.status, send: dispatch, launchControls,
           autonomyControl: projectAutonomyControl(body, current.status, dispatch),
         });
         focusedLaunchControl?.focus({ preventScroll: true });
         body.settingsExplanations?.refresh();
       }
-      function applySettingsRepositoryLabels(event) {
-        if (!event.project_root) return;
-        issueSettingsModel.update(state => ({ ...state, [event.project_root]: {
-          ...state[event.project_root], catalog: !event.loaded && state[event.project_root]?.catalog?.loaded
-            ? { ...state[event.project_root].catalog, error: event.error } : event,
-        } }));
-      }
-      function applySettingsLabelsFailure(event) {
-        issueSettingsModel.update(state => {
-          const root = event.project_root || Object.keys(state).find(key => state[key]?.labelsRequestId === event.request_id);
-          if (!root || (event.request_id != null && event.request_id !== state[root]?.labelsRequestId)) return state;
-          return { ...state, [root]: { ...state[root], labelsExpected: null, labelsRequestId: null } };
-        });
-      }
       function applyIssueSettingsStatus(status, projectRoot) {
         if (!projectRoot) return;
         globalUpdateModel.update(state => ({ ...state, drains: { ...state.drains, [projectRoot]: status.update_drain } }));
-        issueSettingsModel.update(state => {
-          const current = state[projectRoot] || {};
-          const keys = values => (values || []).map(value => value.replace(/[A-Z]/g, character => character.toLowerCase())).sort();
-          const confirmed = !current.labelsExpected || JSON.stringify(keys(status.allowed_labels)) === JSON.stringify(keys(current.labelsExpected));
-          return { ...state, [projectRoot]: { ...current, status,
-            labelsExpected: confirmed ? null : current.labelsExpected,
-            labelsRequestId: confirmed ? null : current.labelsRequestId,
-          } };
-        });
+        issueSettingsModel.update(state => ({ ...state, [projectRoot]: { ...state[projectRoot], status } }));
       }
       // Issue #7741: `execution_environments` carries the list of the project
       // the reply was scoped to.
@@ -1509,7 +1402,6 @@ export function createSettingsSurface({
         if (activeProjectTab()?.project_root) {
           send({ kind: "get_project_environment_set" });
           send({ kind: "list_issue_monitor" });
-          send({ kind: "get_repository_labels", refresh: false });
           send({ kind: "get_execution_environments" });
         } else {
           send({ kind: "get_execution_environments" });
@@ -1559,9 +1451,6 @@ export function createSettingsSurface({
             requestSetupChecks();
           }
           renderSystemPanelInAllSettingsWindows();
-        } else {
-          // Works shares this global presentation setting without mounting Settings.
-          send({ kind: "get_system_settings" });
         }
         resyncHookDoctor();
       }
@@ -2255,13 +2144,11 @@ export function createSettingsSurface({
           const control = suffix => panel.querySelector(`[id$='-settings-${suffix}']`);
           for (const [suffix, value] of [
             ["system-language", state.language || "auto"],
-            ["works-preview-lines", state.worksPreviewLines],
             ["system-agent-preset", resource.preset || "automatic"],
             ["system-agent-priority", resource.priority || "below-normal"],
             ["system-agent-cpu-limit", resource.cpuLimitPercent ?? ""],
             ["system-agent-build-jobs", resource.buildJobs ?? ""],
           ]) control(suffix).value = String(value);
-          control("works-preview-lines").disabled = !state.loaded;
           control("system-codex-hooks").checked = state.codexTrustManagedHooks !== false;
           control("system-agent-resource-enabled").checked = resource.enabled !== false;
           for (const suffix of ["system-agent-preset", "system-agent-priority",
@@ -2302,33 +2189,6 @@ export function createSettingsSurface({
             + "Settings UI text and gwtd subcommands stay English.",
           labelFor: "settings-system-language",
           controls: [select],
-        });
-
-        const worksLines = document.createElement("input");
-        worksLines.id = "settings-works-preview-lines";
-        worksLines.className = "settings-input";
-        worksLines.type = "number";
-        worksLines.setAttribute("min", "3"); worksLines.setAttribute("max", "10"); worksLines.setAttribute("step", "1");
-        worksLines.setAttribute("aria-label", "Monitor output lines");
-        worksLines.value = String(state.worksPreviewLines);
-        worksLines.disabled = !state.loaded;
-        worksLines.addEventListener("change", () => {
-          const next = Number(worksLines.value);
-          if (!worksLines.value.trim() || !Number.isInteger(next) || next < 3 || next > 10) {
-            systemSettingsModel.update(state => ({ ...state,
-              statusMessage: "Monitor output lines must be a whole number from 3 to 10.", statusKind: "error" }));
-            renderSystemPanelInAllSettingsWindows();
-            return;
-          }
-          systemSettingsModel.update(state => ({ ...state, statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", works_preview_lines: next });
-        });
-        const worksRow = settingsRow(document, {
-          title: "Monitor output lines",
-          help: "Show 3–10 lines of terminal output in Monitor and its read-only list. Default: 3. Applies across projects.",
-          labelFor: "settings-works-preview-lines",
-          controls: [worksLines],
         });
 
         const trustCheckbox = settingsSwitch(document, {
@@ -2578,7 +2438,7 @@ export function createSettingsSurface({
 
         for (const [id, rows] of [
           ["general", [languageRow]],
-          ["work", [resourceRow, presetRow, customSection, trustRow, worksRow]],
+          ["work", [resourceRow, presetRow, customSection, trustRow]],
           ["board", [boardRow]],
           ["system", [autostartRow]],
         ]) {
@@ -2848,8 +2708,6 @@ export function createSettingsSurface({
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
         applyIssueSettingsStatus,
-        applySettingsRepositoryLabels,
-        applySettingsLabelsFailure,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
         customAgentsModel,

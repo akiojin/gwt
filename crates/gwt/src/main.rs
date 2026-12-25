@@ -3660,6 +3660,7 @@ mod tests {
                 request_id: 1,
                 history: Default::default(),
                 all_before: None,
+                project_key: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -4203,9 +4204,6 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            allowed_labels: Vec::new(),
-            label_excluded_count: 0,
-            label_excluded_issues: Vec::new(),
             enabled: true,
             state: "idle".to_string(),
             queue_len: 1,
@@ -5875,6 +5873,7 @@ mod tests {
             project_picker: Default::default(),
             project_route: Default::default(),
             project_aggregates: Default::default(),
+            sent_side_list: None,
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),

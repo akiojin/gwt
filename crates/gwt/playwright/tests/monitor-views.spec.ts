@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { openWorks } from "./_helpers/works-entry";
 
-const monitor = (page: Page) => page.locator(".works-surface:not(.works-surface--preview)");
+const monitor = (page: Page) => page.locator(".works-surface");
 
 async function installBackend(page: Page) {
   await page.addInitScript(({ projectKey }) => {

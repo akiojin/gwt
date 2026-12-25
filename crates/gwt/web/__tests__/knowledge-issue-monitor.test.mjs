@@ -179,8 +179,7 @@ test("Issue #5287: inbox-first startup renders every column despite GUI error an
   assert.equal(body.querySelectorAll('[data-queue-column="queued"] [data-issue-number="2"]').length, 1,
     "the current open inbox wins over stale cached closure");
   surface.applyIssueMonitorInbox([]);
-  body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.equal(body.querySelectorAll(".knowledge-row").length, 1, "removed inbox-only rows must not become sticky cache entries");
+  assert.equal(body.querySelectorAll(".knowledge-row").length, 0, "removed inbox-only rows must not become sticky cache entries");
 });
 
 test("Issue #5287: an initial load failure shows its cause instead of empty columns and reports a ledger diagnostic", async (t) => {
@@ -295,7 +294,7 @@ test("a failed Issues notification cannot prevent the controls from reading comm
   const { body, surface } = await makeFixture({ reportSurfaceError() { throw new Error("notification failed"); } });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   assert.throws(() => surface.applyIssueMonitorStatus({ enabled: true, state: "active", queue_len: 1, active_count: 1, max_active_agents: 2, last_error: "scan failed" }), /notification failed/);
-  assert.equal(monitorBand(body).pill.textContent, "Running");
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Assigning");
 });
 
 test("a failed initial window subscription can be mounted again without leaving a partial registration", async (t) => {
@@ -366,24 +365,15 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
   assert.equal(monitorStateView(""), null);
 });
 
-// SPEC #3885 Phase 5 (T-032): the monitor summary line became the Issues
-// band — one state pill plus Active / Queue metrics; quota-hold detail lives in
-// the pill tooltip.
-function monitorBand(body) {
-  const bar = body.querySelector(".knowledge-monitor-bar");
-  const pill = bar.querySelector(".knowledge-monitor-pill");
-  return {
-    pill,
-    text: () =>
-      [
-        pill.textContent,
-        bar.querySelector('[data-metric="queue"]').textContent,
-        bar.querySelector('[data-metric="active"]').textContent,
-      ].join(" | "),
-  };
+// C-107 (owner decision 2026-12-25): the numbers live in the bottom strip and
+// Monitor. The Issues screen keeps only the way to a recorded failure.
+function failureShown(body) {
+  const button = body.querySelector('.knowledge-monitor-bar [data-action="monitor-diagnostics"]');
+  assert.equal(button.hidden, !button.dataset.notificationKey, "the button shows only with a failure to open");
+  return button.dataset.notificationKey;
 }
 
-test("Monitor Queue and slots read one immutable model projection in both views", async (t) => {
+test("Monitor Queue and slots read one immutable model projection", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
@@ -398,10 +388,6 @@ test("Monitor Queue and slots read one immutable model projection in both views"
   document.body.appendChild(strip);
   t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   const assertCounts = (queue, active, maxActive) => {
-    assert.equal(body.querySelector('[data-metric="queue"]').textContent, `Queue ${queue}`);
-    assert.equal(body.querySelector('[data-metric="capacity"]').textContent, `${active} of ${maxActive}`);
-    assert.match(body.querySelector('[data-metric="active"]').getAttribute("aria-description"),
-      new RegExp(`Issues agent capacity: ${active}/${maxActive}`));
     assert.equal(strip.textContent, `Running · ${queue} queued · ${active} of ${maxActive} active`);
   };
   surface.applyIssueMonitorStatus({ enabled: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
@@ -414,19 +400,14 @@ test("Monitor Queue and slots read one immutable model projection in both views"
   surface.issueMonitorModel.update(model => ({ ...model, status: { ...model.status,
     queue_len: 77, active_count: 77, max_active_agents: 77 } }));
   assertCounts(3, 1, 2);
-  assert.equal(body.querySelector(".knowledge-monitor-pill").textContent, "Running");
   surface.applyIssueMonitorStatus({ queue_len: 0, active_count: 0, max_active_agents: 0 });
   assertCounts(0, 0, 0);
-  assert.equal(body.querySelector(".knowledge-monitor-pill").textContent, "Waiting · Empty");
   surface.applyIssueMonitorStatus({ queue_len: 4 });
   assertCounts(4, 0, 0);
-  assert.equal(body.querySelector(".knowledge-monitor-pill").textContent, "Waiting · Full");
   assert.deepEqual(first, { queue: 3, active: 1, maxActive: 2 }, "older snapshots stay unchanged");
-  assert.match(body.querySelector('[data-metric="active"]').textContent, /^Active 0 · 0 issues · PM 0$/,
-    "the live-agent census keeps its separate meaning");
 });
 
-test("awaiting attention derives one union count that the strip and Issues pill both read", async (t) => {
+test("awaiting attention derives one union count that the strip reads", async (t) => {
   const { body, surface, document } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
@@ -459,7 +440,6 @@ test("awaiting attention derives one union count that the strip and Issues pill 
   assert.equal(snapshot.summary, "Awaiting attention 3 | Needs human 1 | Review holds 1 | PM steering 2");
   assert.ok(Object.isFrozen(snapshot));
   assert.ok(strip.title.includes(snapshot.summary));
-  assert.ok(monitorBand(body).pill.title.includes(snapshot.summary));
   // A view that recombines the component summaries itself must fail this regression.
   surface.issueMonitorModel.update(model => ({ ...model,
     humanAttention: { count: 9, summary: "Needs human 9", byIssue: {} } }));
@@ -470,7 +450,6 @@ test("awaiting attention derives one union count that the strip and Issues pill 
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | Needs human 0 | Review holds 1 | PM steering 2");
   assert.ok(strip.title.includes("Awaiting attention 2"));
-  assert.ok(monitorBand(body).pill.title.includes("Awaiting attention 2"));
   assert.equal(snapshot.count, 3, "older snapshots stay unchanged");
 });
 
@@ -505,12 +484,10 @@ test("awaiting attention adds each PM window's unanswered decisions once", async
   assert.equal(snapshot.summary, "Awaiting attention 4 | Needs human 1 | PM decisions 3");
   assert.ok(Object.isFrozen(snapshot));
   assert.ok(strip.title.includes(snapshot.summary));
-  assert.ok(monitorBand(body).pill.title.includes(snapshot.summary));
   surface.applyPmDecisions("pm-1", null);
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | Needs human 1 | PM decisions 1", "a closed PM window stops counting");
   assert.ok(strip.title.includes("Awaiting attention 2"));
-  assert.ok(monitorBand(body).pill.title.includes("Awaiting attention 2"));
   assert.equal(snapshot.count, 4, "older snapshots stay unchanged");
 });
 
@@ -548,12 +525,10 @@ test("awaiting attention counts an Issue with an unresolved review once", async 
   assert.equal(snapshot.summary, "Awaiting attention 3 | Needs human 1 | Unresolved reviews 3");
   assert.ok(Object.isFrozen(snapshot));
   assert.ok(strip.title.includes(snapshot.summary));
-  assert.ok(monitorBand(body).pill.title.includes(snapshot.summary));
   surface.applyPmReviewAttention("pm-1", null);
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | Needs human 1 | Unresolved reviews 1", "a closed PM window stops counting");
   assert.ok(strip.title.includes("Awaiting attention 2"));
-  assert.ok(monitorBand(body).pill.title.includes("Awaiting attention 2"));
   assert.equal(snapshot.count, 3, "older snapshots stay unchanged");
 });
 
@@ -581,7 +556,7 @@ test("needs_human derives one immutable count and reason for shared Issue views"
     ...knowledgeEntry(41, "needs_human"), human_attention: snapshot.byIssue[41],
     error_message: "Stale view-local reason",
   } }).secondary[0].label, snapshot.byIssue[41].reason);
-  assert.match(monitorBand(body).pill.title, /Needs human 1/);
+  assert.match(surface.issueMonitorModel.read().decisionAttention.summary, /Needs human 1/);
   body.querySelector('[data-issue-number="41"] .knowledge-row-select').click();
   const request = sent.findLast(message => message.kind === "select_knowledge_bridge_entry");
   surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
@@ -595,7 +570,7 @@ test("needs_human derives one immutable count and reason for shared Issue views"
   assert.equal(surface.issueMonitorModel.read().humanAttention.count, 99);
   assert.equal(surface.issueMonitorModel.read().decisionAttention.count, null,
     "different snapshot memberships leave the combined total unknown");
-  assert.match(monitorBand(body).pill.title, /Needs human 99/);
+  assert.match(surface.issueMonitorModel.read().decisionAttention.summary, /Needs human 99/);
   surface.applyIssueMonitorInbox([item(41, "needs_human", undefined)]);
   assert.equal(reason(), "Human decision required");
   assert.equal(detailReason(), reason());
@@ -650,7 +625,7 @@ test("review holds derive shared counts and reasons from current status and open
   assert.equal(mod.issueRowStateModel({ entry: {
     ...knowledgeEntry(51, "launched"), review_attention: snapshot.byIssue[51],
   } }).secondary[0].label, snapshot.byIssue[51].reason);
-  assert.match(monitorBand(body).pill.title, /Review holds 1/);
+  assert.match(surface.issueMonitorModel.read().decisionAttention.summary, /Review holds 1/);
   body.querySelector('[data-issue-number="51"] .knowledge-row-select').click();
   const request = sent.findLast(message => message.kind === "select_knowledge_bridge_entry");
   surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
@@ -704,7 +679,7 @@ test("PM steering derives shared issue counts and current reasons", async (t) =>
   assert.deepEqual(snapshot, { count: 1, summary: "PM steering 1",
     byIssue: { 51: { reason: "Retry budget needs PM steering" } } });
   assert.ok(Object.isFrozen(snapshot.byIssue[51]));
-  assert.match(monitorBand(body).pill.title, /PM steering 1/);
+  assert.match(surface.issueMonitorModel.read().decisionAttention.summary, /PM steering 1/);
   body.querySelector('[data-issue-number="51"] .knowledge-row-select').click();
   const request = sent.findLast(message => message.kind === "select_knowledge_bridge_entry");
   surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
@@ -745,70 +720,27 @@ test("PM steering derives shared issue counts and current reasons", async (t) =>
   assert.equal(snapshot.byIssue[51].reason, "Retry budget needs PM steering");
 });
 
-test("Issues band presents and clears the quota-hold provider and reset", async (t) => {
+test("Issue #5603: a hold never offers a failure, and a failure behind it stays one press away", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const band = monitorBand(body);
-
-  surface.applyIssueMonitorStatus({
-    enabled: true,
-    state: "idle",
-    queue_len: 3,
-    active_count: 0,
-    max_active_agents: 2,
-    launch_profile_source: "saved",
-    launch_profile_summary: "configured",
-    quota_hold: {
-      provider: "codex",
-      reset_at: "2026-09-04T09:30:00Z",
-    },
-  });
-
-  assert.equal(band.text(), "Waiting · Hold | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.equal(band.pill.title, "Provider codex | Reset 2026-09-04T09:30:00Z");
-
-  surface.applyIssueMonitorStatus({
-    enabled: true,
-    state: "idle",
-    queue_len: 3,
-    active_count: 0,
-    max_active_agents: 2,
-    launch_profile_source: "saved",
-    launch_profile_summary: "configured",
-  });
-
-  assert.equal(band.text(), "Running | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.equal(band.pill.title, "");
-});
-
-test("Issue #5603: GitHub API read limits explain the reason and retry time, then clear", async (t) => {
-  const { body, surface } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const band = monitorBand(body);
   const status = { enabled: true, state: "idle", queue_len: 3, active_count: 0,
     max_active_agents: 2, last_error: null };
-  const budget = {
+  const quota_hold = { provider: "codex", reset_at: "2026-09-04T09:30:00Z" };
+  const github_budget = {
     core: { throttled: true, reason: "budget_reserve: resource=core remaining=0 reserve=1000",
       backoff_until: "2026-10-16T01:59:53Z" },
     graphql: { throttled: false },
   };
-  surface.applyIssueMonitorStatus({ ...status, github_budget: budget });
-  assert.equal(band.pill.textContent, "Limited · GitHub");
-  assert.equal(band.pill.dataset.tone, "idle");
-  assert.match(band.pill.title, /GitHub API reads limited.*core.*budget_reserve/);
-  assert.match(band.pill.title, /Retry 2026-10-16T01:59:53Z/);
-
-  surface.applyIssueMonitorStatus({ ...status, state: "error", last_error: "unrelated scan fault", github_budget: budget });
-  assert.equal(band.pill.textContent, "⚠ Error");
-  assert.match(band.pill.title, /Details in notifications.*GitHub API reads limited.*core.*budget_reserve/);
-  assert.match(band.pill.title, /Retry 2026-10-16T01:59:53Z/);
-
-  surface.applyIssueMonitorStatus({ ...status, enabled: false, state: "disabled" });
-  assert.equal(band.pill.textContent, "Stopped");
-  assert.equal(band.pill.title, "");
-  surface.applyIssueMonitorStatus({ ...status, state: "idle", last_error: null });
-  assert.equal(band.pill.textContent, "Running");
-  assert.equal(band.pill.title, "");
+  for (const hold of [{ quota_hold }, { github_budget }]) {
+    surface.applyIssueMonitorStatus({ ...status, ...hold });
+    assert.equal(failureShown(body), "", "a hold is no failure");
+    surface.applyIssueMonitorStatus({ ...status, ...hold, state: "error", last_error: "unrelated scan fault" });
+    assert.equal(failureShown(body), monitorDiagnostic({ message: "unrelated scan fault" }).key);
+    surface.applyIssueMonitorStatus({ ...status, ...hold, enabled: false, state: "disabled" });
+    assert.equal(failureShown(body), "", "a stopped project shows no old failure");
+    surface.applyIssueMonitorStatus(status);
+    assert.equal(failureShown(body), "");
+  }
 });
 
 // Issue #4366 AC-6 / AC-6b: a hold never rewrites the saved settings line; the
@@ -861,10 +793,11 @@ test("Issues renders the JSON gui_status contract and follows updated limits", a
   };
   surface.applyIssueMonitorStatus(response.gui_status);
   surface.applyIssueMonitorInbox([{ issue: { number: 44, title: "Running issue", state: "open" }, state: "launched" }]);
-  assert.match(monitorBand(body).text(),
-    new RegExp(`Queue ${response.queue.length} \\| Active 0 · 0 issues · PM 0`));
+  assert.deepEqual(surface.issueMonitorModel.read().counts,
+    { queue: response.queue.length, active: response.active_launches.length, maxActive: response.max_active });
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Assigning");
   surface.applyIssueMonitorStatus({ ...response.gui_status, max_active_agents: 5 });
-  assert.match(monitorBand(body).text(), /Active 0 · 0 issues · PM 0/);
+  assert.equal(surface.issueMonitorModel.read().counts.maxActive, 5);
 });
 
 function capacityStatus(overrides = {}) {
@@ -893,7 +826,6 @@ test("Issue #3620: capacity details open in the center without generating passiv
     reason: "measured target 0 bytes; no additional target storage required",
   });
   surface.applyIssueMonitorStatus(status);
-  assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active 0 · 0 issues · PM 0");
   assert.equal(notices.length, 0, "healthy capacity does not create a notification on opening a window");
   body.querySelector(".knowledge-monitor-capacity-badge").click();
   assert.deepEqual(opened, ["issue-monitor:capacity"]);
@@ -909,7 +841,6 @@ test("Issue #3620: capacity badges follow confirmed manual and automatic limits"
   const { body, surface, notices } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyIssueMonitorStatus(capacityStatus({ max_active_agents: 7, max_active_agents_override: 7 }));
-  assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active 0 · 0 issues · PM 0");
   const badge = body.querySelector(".knowledge-monitor-capacity-badge");
   assert.equal(badge.hidden, false);
   assert.match(badge.textContent, /Over recommended.*Details/);
@@ -927,7 +858,6 @@ test("Issue #3620: capacity badges follow confirmed manual and automatic limits"
   assert.equal(notices.at(-1).level, "info");
   assert.match(notices.at(-1).message, /Capacity pending.*Manual limit 5.*no action needed/);
   surface.applyIssueMonitorStatus(capacityStatus());
-  assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active 0 · 0 issues · PM 0");
   surface.applyIssueMonitorStatus({ max_active_agents: 3, max_active_agents_override: null });
   assert.equal(badge.hidden, true, "omitted capacity cannot retain a stale badge");
 });
@@ -943,7 +873,6 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
       { resource: "disk", capacity: null, binding: true, reason: diskReason },
     ] };
   surface.applyIssueMonitorStatus(status);
-  assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active 0 · 0 issues · PM 0");
   const badge = body.querySelector(".knowledge-monitor-capacity-badge");
   assert.equal(badge.textContent, "Capacity pending · Details");
   assert.equal(badge.dataset.tone, "info");
@@ -986,10 +915,9 @@ test("Issue #3620: the Operator strip preserves a zero effective worker cap", as
   assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Idle · 2 queued · 0 of 0 active");
 });
 
-test("Issues band preserves higher-priority states around quota-hold metadata", async (t) => {
+test("Issues keeps higher-priority states around quota-hold metadata", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const band = monitorBand(body);
   const quotaHold = {
     provider: "codex",
     reset_at: "2026-09-04T09:30:00Z",
@@ -1005,10 +933,9 @@ test("Issues band preserves higher-priority states around quota-hold metadata", 
     quota_hold: quotaHold,
   });
 
-  assert.equal(band.text(), "⚠ Error | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.equal(band.pill.title, "Details in notifications");
+  assert.equal(failureShown(body), monitorDiagnostic({ message: "issue #3785: failed" }).key);
   // FR-017: no red monitor banner; the error text is read in the
-  // notification center, and the pill only says that one exists.
+  // notification center, and the button only says that one exists.
   assert.equal(body.querySelector(".knowledge-monitor-error"), null);
   assert.equal(body.querySelector(".surface-error-indicator"), null);
 
@@ -1021,8 +948,8 @@ test("Issues band preserves higher-priority states around quota-hold metadata", 
     quota_hold: quotaHold,
   });
 
-  assert.equal(band.text(), "Stopped | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.equal(band.pill.title, "");
+  assert.equal(failureShown(body), "");
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
 
   surface.applyIssueMonitorInbox([{ issue: { number: 44, title: "Running issue", state: "open" }, state: "launched" }]);
   for (const state of ["active", "launching"]) {
@@ -1035,8 +962,8 @@ test("Issues band preserves higher-priority states around quota-hold metadata", 
       quota_hold: quotaHold,
     });
 
-    assert.equal(band.text(), "Waiting · Hold | Queue 3 | Active 0 · 0 issues · PM 0");
-    assert.equal(band.pill.title, "Provider codex | Reset 2026-09-04T09:30:00Z | Awaiting attention 0 | Needs human 0 | Review holds 0 | PM steering 0");
+    assert.equal(failureShown(body), "", "a hold is no failure");
+    assert.deepEqual(surface.issueMonitorModel.read().status.quota_hold, quotaHold);
   }
 
   surface.applyIssueMonitorStatus({
@@ -1048,8 +975,8 @@ test("Issues band preserves higher-priority states around quota-hold metadata", 
     quota_hold: {},
   });
 
-  assert.equal(band.text(), "Running | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.doesNotMatch(band.pill.title, /Quota hold|Provider|Reset|undefined/);
+  assert.equal(surface.issueMonitorModel.read().status.quota_hold, null, "an empty hold holds nothing");
+  assert.equal(failureShown(body), "");
 });
 
 test("Issue rows render monitor projections and send controls from the full canonical queue", async (t) => {
@@ -1166,7 +1093,7 @@ test("Issue rows render monitor projections and send controls from the full cano
     launch: true,
   });
 
-  assert.equal(monitorBand(body).text(), "Stopped | Queue 3 | Active 0 · 0 issues · PM 0");
+  assert.equal(surface.issueMonitorModel.read().counts.queue, 3);
   assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
   // Issue #3561: the click above only sent the request; the switch still shows
   // the server state (Off) until a status confirms the change.
@@ -1270,7 +1197,6 @@ test("Issue #3561: Autonomous switch exposes aria-checked and shows server state
   assert.equal(assignment.textContent, "Not assigning");
   surface.applyIssueMonitorStatus(status(true, { enabled: true, state: "idle" }));
   assert.equal(assignment.textContent, "Assigning");
-  assert.equal(monitorBand(body).pill.textContent, "Waiting · Empty");
 });
 
 // --- SPEC #3206 FR-017: errors are read in ONE place (notification center) ---
@@ -1367,15 +1293,14 @@ test("FR-017: Issue window load errors report to the center without a red status
 // ran at all, and the monitor panel still read healthy. `last_error` was
 // already occupied by one of those per-issue failures, so the outage needs its
 // own channel or it stays invisible exactly when it matters. SPEC #3885 T-034
-// moved that channel from a banner row to the ⚠ pill + the notification center.
+// moved that channel from a banner row to the "Issues details" button + the notification center.
 test("A fleet outage is shown even while a per-issue error occupies the error line", async (t) => {
   const spies = errorSpies();
   const { body, surface } = await makeFixture(spies.options);
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
 
   assert.equal(body.querySelector(".knowledge-monitor-blackout"), null, "no banner row");
-  const pill = monitorBand(body).pill;
-  assert.equal(pill.title, "", "a healthy fleet shows nothing");
+  assert.equal(failureShown(body), "", "a healthy fleet shows nothing");
 
   surface.applyIssueMonitorStatus({
     enabled: true,
@@ -1392,11 +1317,9 @@ test("A fleet outage is shown even while a per-issue error occupies the error li
       "No implementation agent has been running for 1800s while 9 issue(s) were runnable; the fleet has been down since 2026-08-17T00:00:00Z",
   });
 
-  assert.equal(pill.textContent, "⚠ Error");
   assert.match(spies.reported[0].message, /No implementation agent.*waiting.*Check/);
   assert.doesNotMatch(spies.reported[0].message, /2026-08-17T/);
-  assert.equal(pill.dataset.notificationKey, "issue-monitor:agent_blackout", "the outage outranks the per-issue error");
-  assert.equal(pill.title, "Details in notifications");
+  assert.equal(failureShown(body), "issue-monitor:agent_blackout", "the outage outranks the per-issue error");
   // FR-017 (user ruling 2026-09-04): errors are read in the notification
   // center. The outage reports under its own key, so it never competes for the
   // single `last_error` slot the per-issue failure already holds.
@@ -1482,10 +1405,8 @@ test("Issues is one list with state headings, labelled controls and one filter r
   const columns = [...body.querySelectorAll("[data-queue-column]")];
   assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["needs","error","stopped","active","queued","backlog","done"]);
   assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),
-    [["active",3],["queued",2],["backlog",1]], "empty headings and finished issues stay out of the open list");
-  body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),[["done",4]]);
-  body.querySelector('[data-issue-list-filter="open"]').click();
+    [["active",3],["queued",2],["backlog",1]], "empty headings and closed issues stay out of the list");
+  assert.equal(body.querySelector('[data-issue-number="4"], [data-issue-list-filter="done"]'),null);
   assert.match(columns[4].textContent,/operator/i);
   assert.equal(body.querySelector("[data-issue-filter], [data-issue-lane-filter]"),null);
   assert.equal(body.querySelector('[data-issue-view="list"]').textContent,"List");
@@ -1500,34 +1421,22 @@ test("Issues is one list with state headings, labelled controls and one filter r
 
 });
 
-test("AC-M1: approved header reads status, actions, then one filter row", async (t) => {
+test("AC-M1: the header reads actions, then one filter row; the numbers are elsewhere", async (t) => {
   const { body, surface, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const root = body.querySelector(".issue-bridge-root");
   const band = root.querySelector(".knowledge-monitor-bar");
-  const status = band.querySelector(".knowledge-monitor-status");
   const controls = band.querySelector(".knowledge-monitor-controls");
   const filter = root.querySelector(".workspace-toolbar");
-  assert.ok(root.firstElementChild === band, "status band precedes filter");
-  assert.ok(status.nextElementSibling === controls, "actions follow status");
+  assert.ok(root.firstElementChild === band, "the controls precede the filter");
+  assert.ok(band.firstElementChild === controls && band.childElementCount === 1, "no numbers above the controls");
   assert.ok(band.nextElementSibling === filter, "filter follows actions");
-  assert.equal(status.querySelector("button, input, select"), null, "status is read-only");
-  assert.deepEqual([...status.querySelectorAll(".issue-monitor-stat-label")].map(node => node.textContent),
-    ["Issues", "Agent slots", "Queued", "Not in the queue", "Verification slots", "Last scan"]);
+  assert.equal(controls.querySelector('[data-metric="last-scan"]').textContent, "No scan yet");
   surface.applyIssueMonitorStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,
     max_active_agents_override:3,queue_len:2,unqueued_open_count:8,last_scan_at:"2026-10-25T00:00:00Z",
     verification_capacity:{capacity:4,running:1,available:3}});
-  assert.equal(status.querySelector('[data-metric="capacity"]').textContent,"1 of 3");
-  assert.equal(status.querySelector('[data-metric="backlog"]').textContent,"8");
-  assert.equal(status.querySelector('[data-metric="last-scan"]').textContent,"00:00:00 UTC");
-  const verification = status.querySelector('[data-metric="verification"]');
-  assert.equal(verification.textContent,"1 of 4 · 3 available");
-  assert.match(verification.getAttribute("aria-description"), /1 running, 3 available, capacity 4/);
-  assert.equal(verification.getAttribute("title"), null, "no stale native unavailable tooltip");
-  surface.applyIssueMonitorStatus({verification_capacity:{capacity:4,running:0,available:4}});
-  assert.equal(verification.textContent,"0 of 4 · 4 available");
-  surface.applyIssueMonitorStatus({});
-  assert.equal(verification.textContent,"Unavailable", "missing observations clear stale measured values");
+  assert.deepEqual([...band.querySelectorAll("[data-metric]")].map(node => [node.dataset.metric, node.textContent]),
+    [["last-scan", "Last scan 00:00:00 UTC"]], "the last scan is the only number with no other place");
   surface.applyIssueMonitorStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,max_active_agents_override:3});
   assert.ok(!controls.querySelector('[data-action="monitor-limit"]'));
   assert.ok(!controls.querySelector('[data-action="monitor-limit-auto"]'));
@@ -1562,7 +1471,7 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
   }
 });
 
-test("Issue queue drops include hold-labeled cards and retain server projection", async (t) => {
+test("Issue queue moves include hold-labeled cards and retain server projection", async (t) => {
   const { body, surface, load, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
@@ -1571,99 +1480,16 @@ test("Issue queue drops include hold-labeled cards and retain server projection"
   assert.equal(body.querySelector('[data-issue-number="1"] .knowledge-row-badge').textContent, "Open");
   assert.equal(body.querySelector('[data-issue-number="3"] .knowledge-row-badge').textContent, "Queued");
   for (const number of [1,2]) body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`).click();
-  const drop=(column,number)=> { const event=new window.Event("drop",{bubbles:true,cancelable:true}); event.dataTransfer={getData:()=>String(number)}; body.querySelector(`[data-queue-column="${column}"]`).dispatchEvent(event); };
   const before=sent.length;
-  drop("queued",1);
+  body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.equal(sent.length,before+1);
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_push",issue_numbers:[1,2]});
   assert.ok(body.querySelector('[data-queue-column="backlog"] [data-issue-number="1"]'));
-  drop("active",1);
-  assert.equal(sent.length,before+1);
-  assert.match(body.querySelector('[data-queue-column="active"] .issue-queue-column-notice').textContent,
-    /system controls.*Stop agent/i);
-  drop("backlog",3);
+  body.querySelector('[data-issue-number="3"] [data-action="queue-select"]').click();
+  body.querySelector('[data-action="bulk-queue-remove"]').click();
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_remove",issue_numbers:[3]});
-});
-
-test("Issue #4499 queue drops explain missing cards, invalid data and unchanged columns", async (t) => {
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
-    request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const drop = (phase, raw) => {
-    const event = new window.Event("drop", {bubbles:true,cancelable:true});
-    event.dataTransfer = {getData:() => raw};
-    body.querySelector(`[data-queue-column="${phase}"]`).dispatchEvent(event);
-  };
-  const before = sent.length;
-  drop("queued", "99");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #99.*no longer.*Refresh/i);
-  drop("queued", "1-not-an-issue");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Drop an issue into Waiting to start/i);
-  drop("backlog", "1");
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*already.*Not in the queue/);
-  assert.equal(sent.length, before, "invalid and unchanged drops send no queue mutation");
-});
-
-test("Issue #4499 drag response matches the approved mock: accept/reject affordance and a column-top reason that clears in 4s", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
-    request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const column = phase => body.querySelector(`[data-queue-column="${phase}"]`);
-  const fire = (target, type) => {
-    const event = new window.Event(type, {bubbles:true,cancelable:true});
-    event.dataTransfer = {dropEffect:"move", types:["text/plain"], getData:() => "1"};
-    target.dispatchEvent(event);
-    return event;
-  };
-  const notice = phase => column(phase).querySelector(".issue-queue-column-notice");
-  const before = sent.length;
-
-  for (const phase of ["backlog", "queued"]) {
-    fire(column(phase), "dragenter");
-    assert.equal(column(phase).dataset.dropState, "accept", `${phase} shows it accepts the card`);
-    const over = fire(column(phase), "dragover");
-    assert.equal(over.defaultPrevented, true, `${phase} allows the drop`);
-    assert.equal(over.dataTransfer.dropEffect, "move");
-    fire(column(phase), "dragleave");
-    assert.equal(column(phase).dataset.dropState, undefined, `${phase} clears the affordance on leave`);
-  }
-
-  const overActive = fire(column("active"), "dragover");
-  assert.equal(overActive.dataTransfer.dropEffect, "none", "Active refuses the drop with dropEffect=none");
-  assert.equal(overActive.defaultPrevented, false, "Active does not become a drop target");
-  assert.equal(column("active").dataset.dropState, "reject", "Active shows the rejection color");
-  assert.ok(notice("active"), "the reason is shown in the refused column");
-  assert.equal(column("active").querySelector(".issue-queue-heading").nextElementSibling, notice("active"),
-    "the reason sits under the heading");
-  assert.equal(notice("active").getAttribute("role"), "status");
-  assert.match(notice("active").textContent, /system controls.*while an implementation agent runs.*Stop agent/i);
-  fire(column("active"), "dragleave");
-  assert.equal(column("active").dataset.dropState, undefined);
-  assert.ok(notice("active"), "the reason outlives the drag so the user can read it");
-
-  fire(column("done"), "drop");
-  assert.equal(notice("active"), null, "only the last refused column explains itself");
-  assert.match(notice("done").textContent, /Landed issues cannot be moved.*fresh launch/i);
-  assert.equal(sent.length, before, "refused columns never send a queue mutation");
-
-  t.mock.timers.tick(3999);
-  assert.ok(notice("done"), "the reason stays for about four seconds");
-  t.mock.timers.tick(1);
-  assert.equal(notice("done"), null, "the reason clears itself after about four seconds");
-
-  fire(column("queued"), "dragenter");
-  fire(body.querySelector('[data-issue-number="1"]'), "dragend");
-  assert.equal(column("queued").dataset.dropState, undefined, "ending the drag clears every affordance");
-  const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  for (const selector of ['[data-drop-state="accept"]', '[data-drop-state="reject"]', ".issue-queue-column-notice {"]) {
-    const rule = css.split("\n").find(line => line.includes(selector));
-    assert.ok(rule, `${selector} is styled`);
-    assert.match(rule, /var\(--color-state-/, `${selector} uses Operator state tokens`);
-    assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|rgb\(/i, `${selector} has no raw colors`);
-  }
+  assert.equal([...body.querySelectorAll(".knowledge-row")].some(row => row.draggable || row.hasAttribute("draggable")), false,
+    "rows are moved by their buttons, never by dragging");
 });
 
 test("Issue #4499 queue receipts show accepted changes and exact server refusal reasons", async (t) => {
@@ -1671,9 +1497,8 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
     request_id:load.request_id, entries:[knowledgeEntry(1,null)], refresh_enabled:true });
-  const event = new window.Event("drop", {bubbles:true,cancelable:true});
-  event.dataTransfer = {getData:() => "1"};
-  body.querySelector('[data-queue-column="queued"]').dispatchEvent(event);
+  body.querySelector('[data-issue-number="1"] [data-action="queue-select"]').click();
+  body.querySelector('[data-action="bulk-queue-push"]').click();
   assert.deepEqual(sent.at(-1), {kind:"issue_monitor_queue_push",issue_numbers:[1]});
   surface.applyIssueMonitorQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1],
     error:"Queue change rejected: queue is unavailable" });
@@ -1701,9 +1526,7 @@ test("terminal queue broadcasts control membership, provenance and confirmed ord
   const queued=()=>[...body.querySelectorAll('[data-queue-column="queued"] .knowledge-row')].map(row=>Number(row.dataset.issueNumber));
   assert.deepEqual(queued(),[2,1]);
   assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Earlier version/);
-  const event=new window.Event("drop",{bubbles:true,cancelable:true});
-  event.dataTransfer={getData:()=>"1"};
-  body.querySelector('[data-queue-column="queued"] [data-issue-number="2"]').dispatchEvent(event);
+  body.querySelector('[data-queue-column="queued"] [data-issue-number="1"] [data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_move",issue_number:1,position:0});
   assert.deepEqual(queued(),[2,1],"server confirmation controls order");
   surface.applyIssueMonitorStatus({terminal_queue:[{number:1,queued_by:"operator"},{number:2,queued_by:"auto-refill"}]});
@@ -1883,18 +1706,6 @@ test("Issue #4862 a live pane wins over an earlier terminal preview", async (t) 
     assert.ok(active, `the live ${placement.kind} pane must outrank the earlier error preview`);
     assert.equal(active.querySelector(".knowledge-row-badge").textContent, "Running");
   }
-});
-
-test("queue drag uses terminal positions when a queued issue is not cached", async (t) => {
-  const { body, surface, load, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[knowledgeEntry(1,"queued",2),knowledgeEntry(2,"queued",3)],refresh_enabled:true});
-  surface.applyIssueMonitorStatus({terminal_queue:[99,1,2].map(number=>({number,queued_by:"operator"}))});
-  const drop=new window.Event("drop",{bubbles:true,cancelable:true});
-  drop.dataTransfer={getData:()=>"2"};
-  body.querySelector('[data-queue-column="queued"] [data-issue-number="1"]').dispatchEvent(drop);
-  assert.deepEqual(sent.at(-1),{kind:"issue_monitor_queue_move",issue_number:2,position:1});
 });
 
 test("queue row move preserves uncached predecessors and waits for server order", async (t) => {

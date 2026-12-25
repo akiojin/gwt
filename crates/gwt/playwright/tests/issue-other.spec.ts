@@ -178,7 +178,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await expect(other.locator('[data-action="resume-session"]')).toHaveCount(0);
 });
 
-test("Status bridge shares canonical Issue state with the Issues strip", async ({ page }, info) => {
+test("Status bridge shares canonical Issue state with the bottom strip", async ({ page }, info) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
   await other.locator("summary").click();
@@ -202,17 +202,12 @@ test("Status bridge shares canonical Issue state with the Issues strip", async (
   await expect(page.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
   await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 3 queued · 1 of 2 active");
-  await expect(page.locator('[data-metric="queue"]')).toHaveText("Queue 3");
-  await expect(page.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
   for (const [status, queue] of [
     [{ queue_len: 0, active_count: 0, max_active_agents: 0 }, 0],
     [{ queue_len: 4 }, 4],
   ] as const) {
     await page.evaluate(status => (window as any).__otherEmit({ kind: "issue_monitor_status", status }), status);
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(`Running · ${queue} queued · 0 of 0 active`);
-    await expect(page.locator('[data-metric="queue"]')).toHaveText(`Queue ${queue}`);
-    await expect(page.locator('[data-metric="capacity"]')).toHaveText("0 of 0");
-    await expect(page.locator('[data-metric="active"]')).toHaveAttribute("aria-description", /Issues agent capacity: 0\/0/);
     await expect(search).toBeFocused();
     await expect(other).toHaveAttribute("open");
     expect(await other.evaluate((node, original) => node === original, otherNode)).toBe(true);
@@ -225,9 +220,10 @@ test("Status bridge shares canonical Issue state with the Issues strip", async (
     fixture.__stripObserver.observe(document.getElementById("op-strip-issue-monitor"), {
       subtree: true, attributes: true, childList: true, characterData: true,
     });
-    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73, allowed_labels: ["ready"] } });
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73,
+      last_scan_at: "2026-12-25T00:00:00Z" } });
   });
-  await expect(page.locator('[data-metric="queue"]')).toHaveAttribute("title", "Total 73");
+  await expect(page.locator('[data-metric="last-scan"]')).toHaveText("Last scan 00:00:00 UTC");
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(await page.evaluate(() => {
     const fixture = window as any;
@@ -255,15 +251,12 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
       item(4558, "needs_human", "Completed", "closed"),
     ] });
   }, { state, reason });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit("needs_human", "Choose credentials");
-  await expect(pill).toHaveAttribute("title", /Needs human 1/);
   await expect(strip).toHaveAttribute("title", /Needs human 1/);
-  // SPEC #5016 AC-HS1/HS2: both views read the one combined attention value.
-  await expect(pill).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
+  // SPEC #5016 AC-HS1/HS2: the strip reads the one combined attention value.
   await expect(strip).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
   await expect(rowReason).toHaveText("Choose credentials");
   await expect(detailReason).toHaveText("Choose credentials");
@@ -272,7 +265,6 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
   await expect(detailReason).toHaveText("Human decision required");
   await page.screenshot({ path: info.outputPath("needs-human-shared-state.png"), fullPage: true });
   await emit("queued");
-  await expect(pill).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
   await expect(strip).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
@@ -294,23 +286,19 @@ test("review holds share counts and reasons across Issue views", async ({ page }
       }] : [],
     } });
   }, { held, closed });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit(true);
-  await expect(pill).toHaveAttribute("title", /Review holds 1/);
   await expect(strip).toHaveAttribute("title", /Review holds 1/);
   await expect(rowReason).toHaveText("max_active reached (2/2)");
   await expect(detailReason).toHaveText("max_active reached (2/2)");
   await page.screenshot({ path: info.outputPath("review-holds-shared-state.png"), fullPage: true });
   await emit(false);
-  await expect(pill).toHaveAttribute("title", /Review holds 0/);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
   await emit(true, true);
-  await expect(pill).toHaveAttribute("title", /Review holds 0/);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
@@ -333,27 +321,23 @@ test("PM steering shares counts and reasons across Issue views", async ({ page }
       state: failure ? "launch_failed" : "queued", error_message: failure || null,
     }] });
   }, { steering, closed, failure });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit(true);
-  await expect(pill).toHaveAttribute("title", /PM steering 1/);
   await expect(strip).toHaveAttribute("title", /PM steering 1/);
   await expect(rowReason).toHaveText("Retry budget needs PM steering");
   await expect(detailReason).toHaveText("Retry budget needs PM steering");
   await page.screenshot({ path: info.outputPath("pm-steering-shared-state.png"), fullPage: true });
   await emit(true, false, "Latest launch failure");
-  await expect(pill).toHaveAttribute("title", /PM steering 1/);
+  await expect(strip).toHaveAttribute("title", /PM steering 1/);
   await expect(rowReason).toHaveText("Latest launch failure");
   await expect(detailReason).toHaveText("Latest launch failure");
   await emit(false);
-  await expect(pill).toHaveAttribute("title", /PM steering 0/);
   await expect(strip).toHaveAttribute("title", /PM steering 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
   await emit(true, true);
-  await expect(pill).toHaveAttribute("title", /PM steering 0/);
   await expect(strip).toHaveAttribute("title", /PM steering 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);

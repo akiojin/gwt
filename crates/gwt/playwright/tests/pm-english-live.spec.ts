@@ -58,7 +58,6 @@ test.describe('English application UI', () => {
       await expect(issuesSettings).toBeVisible();
       await expect(issuesSettings.getByLabel('Max active', { exact: true })).toHaveCount(0);
       await expect(issuesSettings.getByLabel('Autonomous', { exact: true })).toBeVisible();
-      await expect(issuesSettings.getByLabel('Allowed labels', { exact: true })).toBeVisible();
       expect(await issuesSettings.innerText()).not.toMatch(CJK);
       for (const tab of ['work', 'board', 'metrics', 'system']) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();

@@ -12,17 +12,11 @@ function assertParked(element) {
   assert.equal(element.isConnected, true, "parking preserves existing view lifecycle checks");
 }
 
-test("the title bar offers a reversible split and the split uses Operator tokens", () => {
+test("the title bar offers no second pane and one pane fills the surface area", () => {
   const { document } = parseHTML(html);
-  const button = document.querySelector(".project-bar #split-view-button");
-  assert.ok(button, "title bar must offer Split view");
-  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.equal(document.getElementById("split-view-button"), null);
   assert.ok(document.querySelector(".surface-area #split-surfaces"));
   assert.equal(document.getElementById("canvas-stage"), null);
-  const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
-  assert.match(css, /\.split-pane\[data-active="true"\][\s\S]*?var\(--color-focus-ring\)/);
-  assert.match(css, /\.split-pane\[hidden\][\s\S]*?display: none !important;/);
-  assert.match(css, /\.split-surfaces\[data-split="false"\] \.split-pane__header/);
 });
 
 async function fixture() {
@@ -69,8 +63,8 @@ async function fixture() {
   const controller = createSplitSurfaces({
     document,
     windowCatalogModel: model,
-    onAgentsHost: (host, previewHost) => {
-      agentHosts.push([host, previewHost]);
+    onAgentsHost: host => {
+      agentHosts.push(host);
       if (host) host.appendChild(agents); else agents.remove();
     },
     getWindows: () => windows,
@@ -83,107 +77,55 @@ async function fixture() {
   return { controller, model, frames, flush, document, window, windows, elements, opened, agents, agentHosts };
 }
 
-test("two panes select independently and reset parks live DOM without hiding the rail host", async () => {
+const pane = document => document.querySelector(".split-pane");
+
+test("one pane shows one surface at a time and reset parks its live DOM", async () => {
   const { controller, document, elements } = await fixture();
-  controller.open("issues");
-  const panes = document.querySelectorAll(".split-pane");
-  assert.equal(panes.length, 2);
-  assert.equal(panes[0].dataset.surface, "issues");
-  assert.equal(panes[1].dataset.surface, "board");
-  assert.equal(elements.get("issues").closest(".split-pane"), panes[0]);
-  controller.select("settings", 1);
-  assert.equal(panes[0].dataset.surface, "issues");
-  assert.equal(panes[1].dataset.surface, "settings");
-  assertParked(elements.get("board"));
+  controller.show("issues");
+  assert.equal(document.querySelectorAll(".split-pane").length, 1);
+  assert.equal(pane(document).dataset.surface, "issues");
+  assert.equal(elements.get("issues").closest(".split-pane"), pane(document));
+  controller.show("settings");
+  assert.equal(pane(document).dataset.surface, "settings");
+  assertParked(elements.get("issues"));
   assert.equal(controller.activeSurface(), "settings");
-  assert.equal(controller.select("issues", 1), true, "both panes may select the same surface");
-  assert.equal(elements.get("issues").closest(".split-pane"), panes[0], "the existing view stays in its pane");
-  assert.equal(panes[1].querySelector("option[value='issues']").disabled, false);
-  controller.focusWindow("issues");
-  assert.equal(panes[0].dataset.active, "true");
+  assert.equal(controller.show("missing"), false);
+  assert.equal(controller.focusWindow("settings"), true);
+  assert.equal(controller.focusWindow("issues"), false);
   controller.close();
-  assert.equal(controller.isOpen(), false);
+  assert.equal(controller.activeSurface(), null);
   for (const element of elements.values()) {
     assertParked(element);
     assert.equal(element.style.left, "120px");
     assert.equal(element.style.width, "600px");
   }
-  assert.equal(controller.hasLayout, true);
   assert.equal(document.getElementById("split-surfaces").hidden, false);
-  assert.equal([...document.querySelectorAll(".split-pane")].filter(p => !p.hidden).length, 1);
+  assert.equal(pane(document).hidden, false);
 });
 
-test("same non-Agent surfaces use distinct live windows and request only the missing view", async () => {
-  for (const surface of ["issues", "board", "settings"]) {
-    const { controller, document, windows, elements, opened } = await fixture();
-    if (surface === "issues" || surface === "settings") {
-      windows.splice(windows.findIndex(w => w.id === (surface === "issues" ? "settings" : "issues")), 1);
-    }
-    controller.open(surface);
-    assert.equal(controller.select(surface, 1), true);
-    controller.sync();
-    assert.deepEqual(opened, [surface]);
-    const second = { id: `${surface}-second`, preset: surface === "issues" ? "issue" : surface };
-    const element = document.createElement("div");
-    controller.park(element);
-    elements.set(second.id, element);
-    windows.push(second);
-    controller.sync();
-    const panes = document.querySelectorAll(".split-pane");
-    assert.equal(elements.get(surface).closest(".split-pane"), panes[0]);
-    assert.equal(element.closest(".split-pane"), panes[1]);
-    controller.close();
-    assertParked(element);
-    assertParked(elements.get(surface));
-  }
-});
-
-test("same Agents surface keeps the active live host and a preview in the other pane", async () => {
-  const { controller, document, window, agents, agentHosts } = await fixture();
-  controller.open("agents");
-  assert.equal(controller.select("agents", 1), true);
-  const panes = document.querySelectorAll(".split-pane");
-  assert.equal(agents.closest(".split-pane"), panes[1]);
-  assert.equal(agentHosts.at(-1)[1].closest(".split-pane"), panes[0]);
-  panes[0].querySelector("select").dispatchEvent(new window.Event("focusin", { bubbles: true }));
-  assert.equal(agents.closest(".split-pane"), panes[0]);
-  controller.sync();
-  assert.equal(agents.closest(".split-pane"), panes[0], "metadata sync preserves active ownership");
-  controller.focusSurface("agents");
-  assert.equal(agents.closest(".split-pane"), panes[0]);
-  controller.select("board", 0);
-  assert.equal(agents.closest(".split-pane"), panes[1]);
-  assert.equal(agentHosts.at(-1)[1], null);
-  controller.close();
-  assert.equal(agentHosts.at(-1)[0], null);
-  assert.equal(agentHosts.at(-1)[1], null);
-});
-
-test("Split batches catalog bursts, keeps local navigation synchronous and cancels disposed frames", async () => {
+test("catalog bursts reconcile once, local navigation stays synchronous and disposal cancels the frame", async () => {
   const { controller, model, frames, flush, windows, elements, document, agentHosts } = await fixture();
   const settings = document.createElement("select");
   settings.innerHTML = '<option value="Normal" disabled>Normal</option><option value="Continue" selected>Continue</option>';
   elements.get("board").appendChild(settings);
-  controller.open("board");
-  controller.select("board", 1);
+  controller.show("board");
   const second = { id: "second-board", preset: "board" };
   const element = document.createElement("div");
   controller.park(element);
   elements.set(second.id, element);
-  windows.push(second);
+  windows.unshift(second);
   const before = model.read();
   const notifications = agentHosts.length;
   for (let version = 1; version <= 50; version++) model.update(() => ({ catalog: { version } }));
   assert.equal(model.read().catalog.version, 50);
   assert.equal(before.catalog.version, 0);
-  assertParked(element);
   assert.equal(agentHosts.length, notifications, "receipt must not reconcile hosts before the frame");
   assert.equal(frames.size, 1);
   flush();
   assert.equal(settings.value, "Continue", "host sync must preserve embedded settings choices");
   assert.equal(settings.options[0].hasAttribute("disabled"), true);
-  assert.equal(settings.options[1].textContent, "Continue");
-  assert.ok(element.closest(".split-pane") === document.querySelectorAll(".split-pane")[1], "catalog commit mounts the arriving view without manual sync");
+  assertParked(element);
+  assert.equal(controller.containsWindow("board"), true, "the view on screen stays while another of its kind arrives");
   assert.equal(document.getElementById("split-surfaces").dataset.catalogVersion, "50");
   assert.equal(agentHosts.length, notifications + 1, "the latest catalog reconciles once");
   model.update(state => ({ ...state, unrelated: 1 }));
@@ -206,29 +148,28 @@ test("Split batches catalog bursts, keeps local navigation synchronous and cance
 });
 
 test("Agents hosts its dedicated grid and releases it when switching surfaces", async () => {
-  const { controller, elements, agents } = await fixture();
-  controller.open("agents");
+  const { controller, elements, agents, agentHosts, opened } = await fixture();
+  controller.show("agents");
   assert.equal(agents.closest(".split-pane").dataset.surface, "agents");
   assertParked(elements.get("a"));
   assertParked(elements.get("pm"));
-  controller.select("settings");
+  controller.show("settings");
   assert.equal(agents.parentElement, null);
+  assert.equal(agentHosts.at(-1), null);
+  controller.show("works");
+  assert.deepEqual(opened, [], "hosted surfaces never ask for a window");
 });
 
 test("a missing surface requests the existing launcher once and mounts the arriving window", async () => {
-  const { controller, model, flush, windows, opened } = await fixture();
+  const { controller, model, flush, windows, opened, document } = await fixture();
   windows.splice(windows.findIndex((w) => w.id === "settings"), 1);
-  windows.splice(windows.findIndex((w) => w.id === "issues"), 1);
-  controller.open("agents");
-  controller.select("settings", 1);
-  controller.sync();
-  controller.sync();
-  controller.select("board", 1);
-  controller.select("settings", 0);
-  assert.deepEqual(opened, ["settings"], "moving the pending surface to another pane does not relaunch it");
-  controller.collapse();
   controller.show("settings");
-  assert.deepEqual(opened, ["settings"], "switching layout preserves the in-flight launch");
+  controller.sync();
+  assert.equal(document.querySelector(".split-pane__empty").textContent, "Opening Settings…");
+  controller.show("board");
+  assert.equal(document.querySelector(".split-pane__empty").hidden, true);
+  controller.show("settings");
+  assert.deepEqual(opened, ["settings"], "leaving and returning preserves the in-flight launch");
   controller.show("agents");
   windows.push({ id: "settings", preset: "settings" });
   model.update(() => ({ catalog: { version: 1 } }));
@@ -236,69 +177,10 @@ test("a missing surface requests the existing launcher once and mounts the arriv
   model.update(() => ({ catalog: { version: 2 } }));
   flush();
   controller.show("settings");
-  assert.deepEqual(opened, ["settings", "settings"], "a view that arrived and closed outside split can be launched again");
+  assert.deepEqual(opened, ["settings", "settings"], "a view that arrived and closed elsewhere can be launched again");
   windows.push({ id: "settings", preset: "settings" });
   controller.sync();
   assert.equal(controller.containsWindow("settings"), true);
-});
-
-test("rail surfaces share a single fixed host before and after splitting", async () => {
-  const { controller, document, elements } = await fixture();
-  controller.show("issues");
-  controller.show("board");
-  assert.equal(controller.hasLayout, true);
-  assert.equal(controller.isOpen(), false);
-  assert.equal(document.getElementById("split-surfaces").hidden, false);
-  let panes = [...document.querySelectorAll(".split-pane")].filter(p => !p.hidden);
-  assert.equal(panes.length, 1);
-  assert.equal(elements.get("board").closest(".split-pane"), panes[0]);
-  controller.open();
-  assert.equal(controller.isOpen(), true);
-  assert.equal(document.querySelectorAll(".split-pane")[1].dataset.surface, "issues",
-    "the first split complements Board with Issues");
-  controller.select("settings", 1);
-  const selected = [...document.querySelectorAll(".split-pane")][1].querySelector(".workspace-window");
-  controller.collapse();
-  assert.equal(controller.hasLayout, true);
-  assert.equal(controller.isOpen(), false);
-  assert.equal(controller.activeSurface(), "settings");
-  panes = [...document.querySelectorAll(".split-pane")].filter(p => !p.hidden);
-  assert.equal(panes.length, 1);
-  assert.equal(selected.closest(".split-pane"), panes[0]);
-  assertParked(elements.get("board"));
-  controller.show("board");
-  assert.equal(elements.get("board").closest(".split-pane"), panes[0]);
-  controller.close();
-  assert.equal(controller.hasLayout, true);
-  assert.equal(document.getElementById("split-surfaces").hidden, false);
-  assertParked(elements.get("board"));
-});
-
-test("collapse retains the active same-surface live view and single Agents host", async () => {
-  const { controller, document, windows, elements, agentHosts, agents } = await fixture();
-  const second = document.createElement("div");
-  second.className = "workspace-window";
-  second.dataset.id = "settings-second";
-  windows.push({ id: "settings-second", preset: "settings" });
-  elements.set("settings-second", second);
-  controller.park(second);
-  controller.open("settings");
-  controller.select("settings", 1);
-  const panes = [...document.querySelectorAll(".split-pane")];
-  const inactiveView = panes[0].querySelector(".workspace-window");
-  const activeView = panes[1].querySelector(".workspace-window");
-  controller.collapse();
-  assert.equal(controller.containsWindow(activeView.dataset.id), true);
-  assert.equal(controller.containsWindow(inactiveView.dataset.id), false);
-  assert.equal(elements.get(activeView.dataset.id), activeView);
-  controller.show("agents");
-  assert.equal(agents.closest(".split-pane").hidden, false);
-  assert.equal(agentHosts.at(-1)[1], null);
-  controller.open();
-  controller.select("agents", 0);
-  controller.collapse();
-  assert.equal(agents.closest(".split-pane").hidden, false);
-  assert.equal(agentHosts.at(-1)[1], null);
 });
 
 test("Issues and Settings select their canonical views, not legacy windows sharing a rail category", async () => {
@@ -309,40 +191,28 @@ test("Issues and Settings select their canonical views, not legacy windows shari
     elements.set(preset, element);
     windows.unshift({ id: preset, preset });
   }
-  controller.open("issues");
+  controller.show("issues");
   assert.equal(controller.containsWindow("issues"), true);
-  controller.select("settings", 1);
+  controller.show("settings");
   assert.equal(controller.containsWindow("settings"), true);
   assert.equal(controller.containsWindow("branches"), false);
 });
 
-test("PM uses one fixed window without entering the core split selector and retains its live DOM", async () => {
+test("PM uses its own window and retains its live DOM", async () => {
   const { controller, document, elements, opened } = await fixture();
   const pm = elements.get("pm");
   const input = document.createElement("textarea");
   pm.appendChild(input);
-  controller.open("agents");
+  controller.show("agents");
   assert.equal(controller.showWindow("pm"), true);
   assert.equal(controller.activeSurface(), "pm");
-  assert.equal(controller.isOpen(), false);
-  assert.equal(controller.hasLayout, true);
-  assert.equal([...document.querySelectorAll(".split-pane")].filter(pane => !pane.hidden).length, 1);
   assert.equal(pm.closest(".split-pane").dataset.surface, "pm");
-  assert.equal(document.querySelectorAll('option[value="pm"]').length, 0);
-  const button = document.getElementById("split-view-button");
-  assert.equal(button.disabled, true);
-  assert.match(button.title, /PM.*single pane/);
-  controller.open("issues");
-  assert.equal(controller.activeSurface(), "pm", "PM cannot be split through the title bar action");
   controller.sync();
   assert.deepEqual(opened, [], "PM sync never starts a window");
   controller.show("agents");
-  assert.equal(button.disabled, false);
   assertParked(pm);
   assert.equal(controller.showWindow("pm"), true);
   assert.equal(pm.querySelector("textarea"), input);
-  controller.close();
-  assert.equal(button.disabled, false);
 });
 
 test("PM auxiliary selection survives sync and returns to the existing PM only after catalog removal", async () => {
@@ -386,9 +256,8 @@ test("showWindow selects any classified view by id without geometry or tab-group
   }
   const input = document.createElement("textarea");
   elements.get(secondary.id).appendChild(input);
-  controller.open("board");
+  controller.show("board");
   assert.equal(controller.showWindow(secondary.id), true);
-  assert.equal(controller.isOpen(), true, "non-PM windows keep split layout");
   assert.equal(controller.activeSurface(), "settings");
   assert.equal(controller.containsWindow(secondary.id), true);
   assert.equal(elements.get(secondary.id).hidden, false);
@@ -408,7 +277,7 @@ test("showWindow selects any classified view by id without geometry or tab-group
   assert.equal(controller.showWindow("missing"), false);
 });
 
-test("inactive live views stay in a hidden inert cache outside both pane bodies", async () => {
+test("inactive live views stay in a hidden inert cache outside the pane", async () => {
   const { controller, document, elements } = await fixture();
   controller.show("board");
   const cache = document.querySelector("#split-surfaces > .surface-cache");
@@ -421,40 +290,25 @@ test("inactive live views stay in a hidden inert cache outside both pane bodies"
   assertParked(elements.get("board"));
 });
 
-test("Settings and Issues keep distinct hosts and preserve drafts across section changes", async () => {
-  const { controller, windows, elements, model, flush, document } = await fixture();
+test("Settings and Issues preserve drafts across surface and section changes", async () => {
+  const { controller, windows, elements, model, flush } = await fixture();
   const settings = elements.get("settings"), issues = elements.get("issues");
-  const input = document.createElement("input");
-  input.value = "unsaved labels";
-  settings.appendChild(input);
-  const search = document.createElement("input");
-  search.value = "issue query";
-  issues.appendChild(search);
-  controller.open("issues");
-  controller.select("settings", 1);
-  const panes = document.querySelectorAll(".split-pane");
-  assert.equal(issues.closest(".split-pane"), panes[0]);
-  assert.equal(settings.closest(".split-pane"), panes[1]);
+  const input = addInput(settings, "unsaved labels"), search = addInput(issues, "issue query");
+  controller.show("issues");
+  controller.show("settings");
   settings.querySelector('[data-settings-tab="issues"]').click();
   model.update(() => ({ catalog: { version: 1 } })); flush();
   assert.equal(controller.activeSurface(), "settings");
   assert.equal(windows.find(data => data.id === "settings").settingsSection, "issues");
-  assert.equal(issues.closest(".split-pane"), panes[0]);
+  controller.show("issues");
+  assert.equal(controller.containsWindow("issues"), true);
   assert.equal(search.value, "issue query");
   assert.equal(input.value, "unsaved labels");
-  controller.select("board", 0);
-  controller.select("issues", 0);
-  assert.equal(issues.closest(".split-pane"), panes[0]);
-  assert.equal(settings.closest(".split-pane"), panes[1]);
 });
 
-// Works and the member roster own separate hosts; neither creates a backend window.
-test("Works and Agents split independently without legacy terminal tabs", async () => {
-  const { controller, document, opened } = await fixture();
-  controller.open("works");
-  assert.equal(controller.activeSurface(), "works");
-  assert.equal(controller.select("agents", 1), true);
-  assert.deepEqual([...document.querySelectorAll(".split-pane")].map(p => p.dataset.surface), ["works", "agents"]);
-  assert.deepEqual(opened, []);
-  assert.equal(document.querySelector(".agents-tabs, .agents-grid, [aria-label='Agent columns']"), null);
-});
+function addInput(element, value) {
+  const input = element.ownerDocument.createElement("input");
+  input.value = value;
+  element.appendChild(input);
+  return input;
+}

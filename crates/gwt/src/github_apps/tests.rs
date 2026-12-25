@@ -57,6 +57,8 @@ struct World {
     renamed: bool,
     /// GitHub no longer accepts the key.
     key_refused: bool,
+    /// How often GitHub still accepts the key before it refuses it.
+    key_refused_after: Option<usize>,
     signed_commits: bool,
     seen: Vec<String>,
 }
@@ -138,6 +140,10 @@ impl World {
         let (method, path) = request.split_once(' ').unwrap();
         let path = path.split('?').next().unwrap();
         if path.starts_with("/app/") || path == "/app" || path.ends_with("/installation") {
+            if let Some(left) = self.key_refused_after.as_mut() {
+                self.key_refused = *left == 0;
+                *left = left.saturating_sub(1);
+            }
             if self.key_refused {
                 return (
                     401,
@@ -665,6 +671,19 @@ fn one_computer_stops_using_the_app() {
         .engine()
         .token(REPOSITORY, TokenUse::Operate)
         .expect("a saved token");
+    // What an earlier version kept for its posts goes too.
+    let kept = bench
+        .keys
+        .saved
+        .borrow()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let token = kept.iter().find(|name| name.contains("-operate-")).unwrap();
+    bench
+        .keys
+        .put(&token.replace("-operate-", "-discuss-"), "{}")
+        .unwrap();
     bench.engine().forget_key(&record_id).unwrap();
     assert!(
         bench.keys.saved.borrow().is_empty(),
@@ -848,6 +867,17 @@ fn another_computer_finds_the_app_in_the_persons_gist() {
         note.contains("renamed") && !note.contains("gwt-octo\\"),
         "{note}"
     );
+
+    // A file the person put there stays when the App goes.
+    let gist = bench.github.world().gist.clone();
+    bench.github.world().gist.as_mut().unwrap()["files"]["notes.md"] = json!({ "content": "mine" });
+    let login = "person-login";
+    let github = GitHubApps::new(&bench.github.base).unwrap();
+    let mut noted = github.noted_apps(login).unwrap();
+    noted.apps.clear();
+    github.note_apps(login, &noted).unwrap();
+    assert_eq!(bench.github.requests("DELETE /gists/"), 0);
+    bench.github.world().gist = gist;
 
     // Removing the App takes it out, and gwt's gist goes with it.
     bench.remove();
@@ -1190,12 +1220,21 @@ fn the_key_page_takes_one_key_from_this_computer() {
     assert!(send(local(), &ticket, "77", "hello", &mut asked).contains("not right"));
     assert_eq!(asked, 0);
     assert!(send(local(), &ticket, "78", &pem(), &mut asked).contains("was not added"));
+    // The person deletes the key on GitHub while gwt is still checking it.
+    bench.github.world().key_refused_after = Some(1);
+    let refused = send(local(), &ticket, "77", &pem(), &mut asked);
+    assert!(refused.contains("no longer accepts this key"), "{refused}");
+    {
+        let mut world = bench.github.world();
+        world.key_refused_after = None;
+        world.key_refused = false;
+    }
     let done = send(local(), &ticket, "77", &pem(), &mut asked);
     assert!(done.contains("/apps/gwt-octo/installations/new"), "{done}");
     assert_eq!(bench.keys.saved.borrow().len(), 1);
     // The address works once.
     assert!(send(local(), &ticket, "77", &pem(), &mut asked).contains("no longer valid"));
-    assert_eq!(asked, 2);
+    assert_eq!(asked, 3);
 }
 
 /// AC-018: an agent's own session cannot ask for a setup or a removal, and an
@@ -1339,6 +1378,7 @@ fn a_project_is_switched_only_when_the_app_is_ready() {
     // The project the setup was started from switches by itself, once.
     bench.github.world().installed = vec![5];
     bench.engine().check(&record_id, None).unwrap();
+    assert_eq!(bench.begin(), NextStep::Ready);
     bench.github.world().signed_commits = true;
     let start = |bench: &Bench| bench.engine().start_projects(&record_id);
     assert!(start(&bench).unwrap_err().contains("signed commits"));
@@ -1349,6 +1389,12 @@ fn a_project_is_switched_only_when_the_app_is_ready() {
     start(&bench).unwrap();
     assert!(bench.uses_app());
     bench.engine().use_login(PROJECT).unwrap();
+
+    // Going back also ends a setup that has not switched the project yet.
+    assert_eq!(bench.begin(), NextStep::Ready);
+    bench.engine().use_login(PROJECT).unwrap();
+    start(&bench).unwrap();
+    assert!(!bench.uses_app(), "the person's choice stays");
 
     // Going back needs neither GitHub nor a key.
     bench.github.world().installed = vec![5];

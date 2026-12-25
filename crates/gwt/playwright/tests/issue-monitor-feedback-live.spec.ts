@@ -47,8 +47,7 @@ test.describe("External feedback intake (isolated live backend)", () => {
       await page.locator('.op-rail [data-surface="issues"]').click();
       const surface = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root:visible');
       await expect(surface).toBeVisible();
-      // This existing control requests a real scan even with launches disabled.
-      await sendLiveGwtEvent(page, { kind: "set_issue_monitor_allowed_labels", allowed_labels: [] });
+      await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
       const inbox = await page.waitForFunction(({ raw, external, trusted }) => {
         const rows = ((window as any).__gwtPlaywrightMessages ?? []).filter(({ payload }: any) => payload.kind === "issue_monitor_inbox").at(-1)?.payload.items ?? [];
         return [raw, external, trusted].every(number => rows.some((row: any) => row.issue.number === number))

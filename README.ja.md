@@ -380,8 +380,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   その配下の Issue を一覧します。**Issues** は Issue のボードで、Issue ごとの詳細と
   エージェントの出力を表示します。**Agent history** でこのプロジェクトの
   担当履歴と予定を確認できます。**Board** はエージェント・PM・あなたの投稿の記録で、PM の報告もここに並びます。
-  **Split view** ではこれらを 2 つ並べて表示でき、稼働中のエージェント端末の一覧
-  **Works** も選べます。
+  稼働中のエージェント端末は **Monitor** に並びます。
 - **Execution environments** — プロジェクトのセッションが起動する実行環境です。
   **Accounts** は登録済みのプロバイダーアカウントごとに、使用率・リセット時刻・
   制限状態を表示します。**Tool management** はツール本体の導入と更新を扱います
@@ -1113,14 +1112,14 @@ Linux では `Ctrl+Shift+C` でも現在の選択をコピーできます。
 
 ## Issue サーフェスと Issues
 
-左ナビの **Issues** から、キャッシュ済み GitHub Issue を Backlog / Queued /
-Active / Done の 4 列で表示します。各行の実行状態と操作はそのまま利用できます。
-Backlog から Queued へドラッグすると実行対象に追加され、逆方向でキューから外れます。
-Queued 内では順序を変更でき、複数選択の移動は 1 回のキュー操作で送信されます。
-Active と Done は実行ライフサイクルに従うため、ドラッグでは変更できません。
-Queued には追加元も表示されます。
+左ナビの **Issues** から、キャッシュ済み GitHub Issue を、何を待っているかの見出しで
+分けた 1 本の一覧で表示します。各行の実行状態と操作はそのまま利用できます。
+Issue を選んで **Add to queue**、**Move to front**、**Remove from queue** を押すと、
+選んだ分がまとめて 1 回のキュー操作で送信されます。キューの中の順番は、行のメニューの
+**Move up** と **Move down** で変えます。実行中と完了の Issue は実行ライフサイクルに
+従うため、手では動かせません。キューの Issue には追加元も表示されます。
 
-このホストの自動起動キューから除外するには、Issue を Backlog に移動します。
+このホストの自動起動キューから除外するには、Issue をキューから外します。
 `hold` ラベルはキューへの追加・準備状態・依存関係・起動に影響しません。
 未整理のフィードバックや信頼されていない作成者の Issue は引き続き source triage が必要で、
 行には **Needs triage** と除外理由を表示します。
@@ -1145,19 +1144,18 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 前提の情報が無い場合や判定できない場合は依存待機を適用せず、循環は警告を表示して
 循環する辺だけを無効にします。マーカーを削除した場合も次の scan で待機を解除します。
 
-Active 列には、この端末でエージェントプロセスの生存を確認した Issue を表示します。
-Active バッジは PM を含むエージェント人数を数え、Issue 数と PM 人数を別に示します。
-同じ Issue にエージェントが 2 人いてもカードは 1 枚です。`Active —` は生存情報の取得待ちです。
+**Running** の見出しには、この端末でエージェントプロセスの生存を確認した Issue を表示します。
+同じ Issue にエージェントが 2 人いても行は 1 つです。動いているエージェントの数は下の帯に出ます。
 過去の活動は **Recorded work**、別の担当者の claim は **Claimed elsewhere** と表示し、
 いずれもローカルで動くエージェントには数えません。
 
-検索と Kanban / Split の切り替えは同じ行に並びます。要約帯には Running（稼働中）、
-Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
-容量通知へのリンク、Autonomous、Start / Stop、**Issues settings** を表示します。
-スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
-エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → This project** を開き、
-**How work runs** で、開始と停止、Autonomous、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
-Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
+検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、Autonomous、
+**Issues settings**、順番の課題を割り当てているか、最後の走査の時刻、容量通知へのリンクを置きます。
+状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
+スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
+通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
+**How work runs** で、開始と停止、Autonomous を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
+Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
 新規起動には引き続き機械の安全上限を適用し、登録の変更で実行中のエージェントを停止しません。
@@ -1200,18 +1198,10 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 
-**Settings → This project** の **Allowed labels** では、GitHub のラベル名と色を見ながら
-チェックボックスで複数選択できます。保存済みリストのいずれかに一致する Issue が対象になります。
-ラベル一覧はキャッシュされ、**Refresh labels** で再取得できます。取得に失敗するとエラーを表示し、
-保存済みの選択は保持します。GitHub 側で削除・改名された選択済みラベルには **Unavailable on GitHub**
-と表示され、チェックを外せます。Kanban カードは色付きラベルを最大3件と、残りの件数を `+N` で表示します。
-チップや件数にカーソルを合わせると、ラベルの正式名を確認できます。
-照合では大文字・小文字と前後の空白を区別しません。空のリストは全ラベルを許可し、従来の対象条件を
-維持します。変更は次の scan で反映され、実行中のエージェントは中止しません。
-自動化からは
-`scheduler.config.set` に `{"allowed_labels":["agent:mac"]}` を渡せます。
-`scheduler.status` は `allowed_labels`、`label_excluded_count`、
-`label_excluded_issues` を返します。
+ラベルは Issue の説明で、どの Issue を始めるかは決めません。前の版で保存したラベルの一覧は
+設定ファイルに残りますが、使いません。その一覧が止めていた Issue は、更新後の最初の scan で
+キューから外れるので、急に始まることはありません。Kanban カードは色付きラベルを最大3件と、
+残りの件数を `+N` で表示します。チップや件数にカーソルを合わせると、ラベルの正式名を確認できます。
 
 open な GitHub Issue は、PM か人が追加するまで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
 準備状態・claim・同時実行数のチェックは引き続き適用されます。行の `Launch now` は
@@ -1461,9 +1451,8 @@ Autonomous モードはループ全体を無人で実行します: 適格 Issue 
 1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
    gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
    この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
-2. 自律処理したい各 Issue を対象に含める。Issue の詳細を開き、Operations の
-   Autonomous target で `Include` を選ぶ（`auto-merge` ラベルが付く。ラベルを
-   直接付けてもよい）。
+2. 自律処理したい各 Issue を、自分で、または Project Manager に頼んで、キューに
+   入れる。どの Issue を始めるかは、ラベルでは決まりません。
 
 さらに、機械検証可能な受け入れ基準（本文の `## Acceptance Criteria`
 チェックリスト）があり、ベースブランチの protection ルールが検証可能で、
@@ -2508,7 +2497,7 @@ project 固有の規約を明示的に渡すには、
 - **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
 - フッターに担当の Project Manager の名前が表示されます。ヘッダーの **PM** から判断待ちを、**Agent roster** から PM の設定と端末を開けます。
-- エージェント端末の一覧 **Works** は **Split view** で開きます（レールの入口ではありません）。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。**Settings → System → Works output lines** で3〜10行（既定3行）を選べ、読み取り専用の一覧にも即時反映し、再読み込み・アプリ再起動後も保持します。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
+- エージェント端末の一覧は、レールの **Monitor** で開きます。**Side by side** で端末を並べて見られます。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。出すのは最後の3行で、続きは端末を開いて読みます。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
 - **Agent roster** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じメンバーで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
 - **Register** は共有名簿にメンバーを1人追加します。端末の安全上限により実際の割当数が少なくなる場合があります。
@@ -2517,7 +2506,7 @@ project 固有の規約を明示的に渡すには、
 - 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Proficiency**（熟練度）はモデルを決めます。Level 1 / 2 / 3 は、Claude Code では Sonnet / Opus / Fable、Codex では Codex が一覧に出す最新の Terra / Sol / Astra で始まります。実行環境に保存済みのモデルがあれば、そちらを使います。その段のモデルが一覧に無い実行環境は飛ばします（エージェント自身の並びで格下げを許した環境だけは、下の段で始まります）。ほかのツールは、ツール側の設定のモデルを使います。上の段ほどプランの枠を早く使うので、必要のないエージェントは段を下げると枠を抑えられます。要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。モデルは、起動プロファイルに指定が無いときに Proficiency で決まります。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
 - サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。**Past** タブも同じです。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`scheduler.profiles.set` でその ID を指定できます。
-- **Split view** では左右の面を独立して選び、**Close split** で選択中の面を残します。Shell は補助端末として開け、メンバー人数や稼働 Agent 数へ含めません。
+- **Monitor** の **Open a shell** で Shell を開けます。動いている Shell があれば、その画面に戻ります。Shell はメンバー人数や稼働 Agent 数へ含めません。
 
 プロジェクトのブラウザタブのタイトル、ステータスバー、エージェント端末の一覧、Agents の **Running** は、
 同じプロジェクトの Agent ウィンドウ状態から集計します。PM の Agent ウィンドウも対象です。
@@ -2548,9 +2537,9 @@ Today と Fleet には未取得・部分取得・取得エラー・実測済み�
 ローカル日付に実装先ブランチへマージされた PR 数を、新しく完全な観測がある場合に
 表示し、それ以外は **—** とします。Cost はデータソースが接続されるまで表示しません。
 
-Issues の **Verification slots** はホスト全体の実行中・容量・空き枠を表示します。
+ホスト全体の検証の枠は、使っている数と上限を Monitor に表示します。
 `scheduler.status` では同じ観測値を `verification_capacity` から取得できます。
-観測できない場合はゼロではなく **Unavailable** を表示します。
+観測できない場合は、ゼロとは表示せず、出しません。
 
 Issues のステータスバーは Monitor の `needs_human_count` から **Needs human** を表示します。
 判断が必要な Issue と障害急増の対象 Issue を重複なく数えます。観測結果が空なら **0** を
@@ -2562,7 +2551,7 @@ Issues のステータスバーは Monitor の `needs_human_count` から **Need
 ## Agent の巡回
 
 `Cmd/Ctrl+Shift+Right` と `Cmd/Ctrl+Shift+Left` で、稼働中の実装 Agent を
-状態順に選択し、分割表示を維持します。PM と補助 Shell はスキップします。
+状態順に選択します。PM と補助 Shell はスキップします。
 選択したネイティブ端末へ入力でき、一覧へ戻っても Session は動作を続けます。
 名前は1行に固定し、長い作業内容は横スクロールやホバーで全文を読めます。
 Issue の設定と Agents の Project Manager 欄は、ホバーとキーボードフォーカスで説明を表示します。登録メンバーの手動 Monitor 起動は最新のグローバルな実装既定値を使い、自動起動は選択された tier を使います。通常の手動 Work は起動フォームとツールごとの前回設定を使い、新しい PM は対象プロジェクトの保存済み PM プロファイルを使います。未指定値は各経路の既定値に従い、保存しても実行中・復元済み Session は変わりません。
@@ -2593,14 +2582,13 @@ Workspace Overview は List + Detail の作業サーフェス、Release Notes �
 版の表示から開く `gwt updates` 画面（使っている版、更新の状態、版ごとの変更点）の
 一部です。このルールは SPEC-2356 と frontend UI contract
 test で検証されます。
-左の案内の **Report a bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
+左の案内の **Report a gwt bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
 載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
 何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
 報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
-の pulse rim・Status Strip の ticking・Mission Briefing intro が静止表現に
-縮退します。 `forced-colors: active` (Windows High Contrast / macOS Increase
-Contrast) では system colors にフォールバックします。
+の pulse rim・Status Strip の ticking が静止表現に縮退します。
+`forced-colors: active` (Windows High Contrast / macOS Increase Contrast) では system colors にフォールバックします。
 
 ### ホットキー
 
@@ -2613,8 +2601,7 @@ Contrast) では system colors にフォールバックします。
 | `Esc` | 開いている Overlay / Drawer / Dropdown を閉じる |
 
 プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Board**、**Settings**、
-**Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示し、
-**Split view** で必要に応じて2つ目のペインを追加できます。Status Strip は
+**Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示します。Status Strip は
 コンテンツ領域の下に表示します。その他の操作はレールまたはホットキーから使えます。
 
 ### アクセシビリティ

@@ -35,7 +35,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .some(({ payload }: any) => payload.kind === "workspace_state"));
       await page.locator('button[data-surface="issues"]').click();
-      const surface = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
+      const surface = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
       await expect(surface).toBeVisible();
       // Each theme exercises the same transition through the real save lane.
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 8 });
