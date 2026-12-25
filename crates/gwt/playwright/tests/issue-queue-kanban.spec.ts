@@ -697,8 +697,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
   const search = root.locator(".knowledge-search");
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
-  await settings.locator('[data-settings-tab="issues"]').click();
   await expect(settings).toBeVisible();
+  await settings.locator('[data-settings-tab="issues"]').click();
   await expect(settingsTool).toHaveAttribute("aria-current", "page");
   await expect(settings.locator(".issue-bridge-root, .tasks-screen, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
