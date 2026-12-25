@@ -8090,6 +8090,12 @@ mod bounded_cache_merge_tests {
         assert!(machine.is_file() && state.is_file());
         assert!(!machine.with_file_name("agent-registry.json").exists());
         assert!(!state.with_file_name("pm.json").exists());
+        // work-slots FR-027: places gwt makes are not shown as agents.
+        gwt::agent_names::ensure_places(3).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let places = roster.members.iter().filter(|member| member.place);
+        assert_eq!((roster.enabled_count(), places.count()), (3, 2));
+        assert_eq!(read().members.len(), 1);
     }
 
     #[test]
