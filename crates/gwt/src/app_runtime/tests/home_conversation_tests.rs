@@ -240,6 +240,52 @@ fn a_project_connection_cannot_use_the_home_send() {
     assert_eq!(value["ok"], false);
 }
 
+/// pm-conversation-home FR-031: a project's page reads the chat with its own
+/// PM, not the conversations of every open project.
+#[test]
+fn a_read_that_names_a_project_returns_that_project_alone() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tabs = ["one", "two"].map(|id| {
+        let root = temp.path().join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        sample_project_tab(id, id, root, ProjectKind::Git, &[])
+    });
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), tabs.into(), Some("one"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let two = runtime.project_key_for_tab("two").unwrap().to_string();
+    let mut read = |project: Option<&str>| -> Vec<String> {
+        hub_event(
+            &mut runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1,
+                "project_key": project}),
+        );
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        let replies = std::mem::take(&mut *recorded.lock().unwrap());
+        replies
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|event| match event.event {
+                BackendEvent::HomeConversation { projects, .. } => Some(projects),
+                _ => None,
+            })
+            .expect("the conversation")
+            .into_iter()
+            .map(|project| project.project_key)
+            .collect()
+    };
+    assert_eq!(read(None).len(), 2);
+    assert_eq!(read(Some(&two)), std::slice::from_ref(&two));
+    assert!(read(Some("ffffffffffffffff")).is_empty());
+}
+
 /// Issue #7654: a project page reads the waiting count of every open
 /// project's decision queue, with no PM window, so its header and status bar
 /// count what Home shows.
