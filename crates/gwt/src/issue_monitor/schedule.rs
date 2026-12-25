@@ -467,7 +467,9 @@ impl IssueMonitorPrefs {
         })
     }
 
-    /// Save the settings that came with an assignment, if there were any.
+    /// Save the settings that came with an assignment, if there were any. A
+    /// changed value is a new schedule, so an instruction built from the one
+    /// before is refused.
     pub(crate) fn decide_work_settings(
         &mut self,
         issue_number: u64,
@@ -483,7 +485,14 @@ impl IssueMonitorPrefs {
                 WorkSettingsAuthor::Person
             }
         };
-        self.set_issue_work_settings(issue_number, change.clone(), author)
+        let before = self.issue_work_settings(issue_number);
+        self.set_issue_work_settings(issue_number, change.clone(), author)?;
+        if self.issue_work_settings(issue_number) == before {
+            return Ok(());
+        }
+        self.agent_issue_schedule
+            .advance()
+            .map_err(|error| error.to_string())
     }
 
     fn work_failure(&self, number: u64) -> Option<&AutonomousWorkFailure> {
@@ -1816,8 +1825,32 @@ mod tests {
             assert_eq!(settings.kind, Some(PresetKind::Design));
             assert_eq!(settings.level, Proficiency::Level2);
         }
+        // Settings alone are a decision too: a second instruction built from
+        // the same reading must not silently replace the first.
+        let assign = |read: &AgentScheduleSnapshot, level: &str| {
+            mutate_project_agent_schedule(
+                &root,
+                &sessions,
+                AgentScheduleAction::Assign {
+                    issue_number: 42,
+                    member_id: roster.members[1].agent_member_id.clone(),
+                    settings: serde_json::from_value(serde_json::json!({"level": level})).unwrap(),
+                    expected_roster_revision: read.roster_revision,
+                    expected_queue_revision: read.queue_revision.clone(),
+                    expected_schedule_revision: read.schedule_revision,
+                },
+            )
+        };
+        let raised = assign(&read, "level_3").unwrap();
+        assert!(assign(&read, "level_1").is_err());
+        assert_eq!(
+            assign(&raised, "level_3").unwrap().schedule_revision,
+            raised.schedule_revision,
+            "the same value changes nothing"
+        );
         let saved = load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
             .unwrap();
+        assert_eq!(saved.issue_work_settings(42).level, Proficiency::Level3);
         assert_eq!(
             saved.issue_work_settings(42).reasoning,
             TraitReasoningLevel::Max
