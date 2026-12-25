@@ -463,16 +463,6 @@ function renderIssuesSettingsPanel(panel, options) {
   card.disabled = !status;
   panel.appendChild(card);
   const row = options => card.appendChild(settingsRow(document, options));
-  const number = (name, value) => {
-    const input = document.createElement("input");
-    input.type = "number";
-    input.className = "settings-input";
-    input.min = "0";
-    input.step = "1";
-    input.value = String(value ?? 0);
-    input.setAttribute("aria-label", name);
-    return input;
-  };
   // Issue #7728: monitoring has no switch of its own. It follows the one
   // project stop/start, shared with the Hub project list.
   if (autonomyControl) {
@@ -511,18 +501,6 @@ function renderIssuesSettingsPanel(panel, options) {
   openWork.addEventListener("click", () => document.dispatchEvent(
     new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } })));
   row({ title: "At the same time", help: projectCapacityNote(status), controls: [openWork] }).dataset.projectCapacity = "";
-  const refill = settingsSwitch(document, { label: "Auto-refill", checked: status?.terminal_queue_auto_refill === true });
-  row({ title: "Auto-refill", help: "Adds eligible issues to the queue when it runs low.", controls: [refill] });
-  const limit = number("Refill limit", status?.terminal_queue_auto_refill_limit);
-  row({ title: "Refill limit", help: "How many issues Auto-refill keeps waiting.", controls: [limit] });
-  setControlExplanation(refill, "Automatically add eligible issues to the launch queue when it has fewer issues than the refill limit.", "settings-auto-refill");
-  setControlExplanation(limit, "Target number of eligible issues kept in the launch queue by Auto-refill. Turning Auto-refill on with 0 uses the default limit of 3.", "settings-refill-limit");
-  const saveRefill = () => {
-    const value = Number(limit.value);
-    if (Number.isInteger(value) && value >= 0) send({ kind: "set_issue_monitor_auto_refill", enabled: refill.checked, limit: value });
-  };
-  refill.addEventListener("change", saveRefill);
-  limit.addEventListener("change", saveRefill);
   const labels = document.createElement("div");
   labels.className = "settings-label-options";
   labels.setAttribute("role", "group");

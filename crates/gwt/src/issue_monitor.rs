@@ -1233,12 +1233,15 @@ pub struct IssueMonitorPrefs {
     pub terminal_queues: BTreeMap<String, IssueMonitorTerminalQueue>,
     #[serde(default)]
     pub urgent_queue: IssueMonitorUrgentQueue,
-    #[serde(default)]
-    pub terminal_queue_auto_refill: bool,
+    /// Saved by earlier versions, which could add Issues to the queue by
+    /// themselves. Kept as saved and read by nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_queue_auto_refill: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub terminal_queue_exclusions: BTreeMap<String, BTreeSet<u64>>,
-    #[serde(default)]
-    pub terminal_queue_auto_refill_limit: usize,
+    /// See [`Self::terminal_queue_auto_refill`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_queue_auto_refill_limit: Option<usize>,
     /// Issue #7741: the execution environments this project may use, in
     /// priority order. Empty means the list was never saved; launches then
     /// choose exactly as they did before the list existed.
@@ -1622,9 +1625,9 @@ impl Default for IssueMonitorPrefs {
             retired_completed_sessions: BTreeSet::new(),
             terminal_queues: BTreeMap::new(),
             urgent_queue: IssueMonitorUrgentQueue::default(),
-            terminal_queue_auto_refill: false,
+            terminal_queue_auto_refill: None,
             terminal_queue_exclusions: BTreeMap::new(),
-            terminal_queue_auto_refill_limit: 0,
+            terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
@@ -1770,10 +1773,7 @@ impl IssueMonitorPrefs {
             "launch_profiles": self.launch_profile_pool(),
             "launch_auto": self.launch_auto,
             "launch_tiers": self.launch_tiers,
-            "terminal_queue_auto_refill": self.terminal_queue_auto_refill,
-            "terminal_queue_auto_refill_limit": self.terminal_queue_auto_refill_limit,
             "execution_environments": self.execution_environments,
-            "urgent_queue_limit": self.urgent_queue.limit,
             "update_drain": self.update_drain.as_ref().map(|drain| serde_json::json!({
                 "version": drain.version,
                 "since": drain.since,
@@ -4612,14 +4612,6 @@ pub struct IssueMonitorStatusView {
     #[serde(default)]
     pub terminal_queue: Vec<IssueMonitorTerminalQueueEntry>,
     #[serde(default)]
-    pub terminal_queue_auto_refill: bool,
-    #[serde(default)]
-    pub terminal_queue_auto_refill_limit: usize,
-    /// Issue #7813 AC-2: why Auto-refill adds nothing now, as in
-    /// `terminal_queue_refill.hold`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_queue_refill_hold: Option<IssueMonitorRefillHold>,
-    #[serde(default)]
     pub unqueued_open_count: usize,
     #[serde(default)]
     pub other_terminal_queue_count: usize,
@@ -5075,13 +5067,6 @@ pub struct IssueMonitorAgentStatus {
     /// instead of the queue head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_occupancy: Option<IssueMonitorSlotOccupancy>,
-    /// Issue #7733 AC-2: how this host's terminal queue is measured against
-    /// the Auto-refill limit. `counted` and `uncounted` together are exactly
-    /// the membership `issue.monitor.queue.list` reports, so an empty `queue`
-    /// next to a populated terminal queue is explained member by member.
-    /// Absent from a publisher that predates it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_queue_refill: Option<IssueMonitorTerminalQueueRefill>,
 }
 
 impl IssueMonitorAgentStatus {
@@ -5091,62 +5076,6 @@ impl IssueMonitorAgentStatus {
             view.needs_human_count = self.needs_human_count;
         }
     }
-}
-
-/// Issue #7733 AC-2: the terminal queue measured against the Auto-refill limit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueMonitorTerminalQueueRefill {
-    pub enabled: bool,
-    pub limit: usize,
-    /// Members that use Auto-refill capacity, in queue order.
-    pub counted: Vec<u64>,
-    /// Members that cannot launch and therefore use no capacity.
-    pub uncounted: Vec<IssueMonitorRefillUncounted>,
-    /// Why Auto-refill adds nothing now, or `null` while it has capacity.
-    pub hold: Option<IssueMonitorRefillHold>,
-    /// Issue #8169 AC-1: open Issues Auto-refill never adds, and why.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub excluded: Vec<IssueMonitorRefillExclusion>,
-}
-
-/// Issue #8169 AC-1: one open Issue that Auto-refill leaves in the Backlog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueMonitorRefillExclusion {
-    pub issue_number: u64,
-    pub reason: String,
-}
-
-/// Issue #7733 AC-2: one terminal queue member outside the Auto-refill count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueMonitorRefillUncounted {
-    pub issue_number: u64,
-    pub reason: IssueMonitorRefillExemption,
-}
-
-/// Issue #7733: why a terminal queue member uses no Auto-refill capacity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueMonitorRefillExemption {
-    /// Issue #7813: launched or launching; it holds a slot, not a queue place.
-    Active,
-    LabelExcluded,
-    /// Issue #7508: delivery is parked on an open PR.
-    OpenPrHold,
-    AwaitingMeasurement,
-    AwaitingVerification,
-    NeedsHuman,
-}
-
-/// Issue #7733 AC-2: the gate that keeps Auto-refill from adding an Issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueMonitorRefillHold {
-    Disabled,
-    /// `counted` already fills `limit`.
-    LimitReached,
-    /// Issue #7813: the last Issues scan left capacity but found no eligible
-    /// Backlog issue to add.
-    NoCandidates,
 }
 
 /// Issue #7845 AC-3: an open sub-issue without the queue label that the
@@ -6109,9 +6038,6 @@ pub struct IssueMonitorState {
     /// Issue #7845 AC-3: open sub-issues the last scan left out of the inbox.
     #[serde(skip)]
     sub_issue_exclusions: Vec<IssueMonitorSubIssueExclusion>,
-    /// Issue #8169 AC-1: open parents the last scan kept out of Auto-refill.
-    #[serde(skip)]
-    refill_exclusions: Vec<IssueMonitorRefillExclusion>,
     pub config: IssueMonitorConfig,
     #[serde(default)]
     max_active_agents_mode: IssueMonitorMaxActiveMode,
@@ -6185,13 +6111,11 @@ pub struct IssueMonitorState {
     // newer explicit admission during disk rebase.
     #[serde(skip)]
     terminal_queue_retirements: BTreeMap<u64, IssueMonitorTerminalQueueEntry>,
-    terminal_queue_auto_refill: bool,
+    /// See [`IssueMonitorPrefs::terminal_queue_auto_refill`].
+    terminal_queue_auto_refill: Option<bool>,
     #[serde(default)]
     terminal_queue_exclusions: BTreeMap<String, BTreeSet<u64>>,
-    terminal_queue_auto_refill_limit: usize,
-    /// Issue #7813: the last refill pass left capacity with nothing to add.
-    #[serde(skip)]
-    terminal_queue_refill_starved: bool,
+    terminal_queue_auto_refill_limit: Option<usize>,
     #[serde(default)]
     execution_environments: Vec<ProjectExecutionEnvironment>,
     #[serde(default)]
@@ -9877,7 +9801,6 @@ impl IssueMonitorState {
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
-            refill_exclusions: Vec::new(),
             priority_order: Vec::new(),
             priority_launch_now: None,
             priority_reason_note: None,
@@ -9889,10 +9812,9 @@ impl IssueMonitorState {
             terminal_queues: BTreeMap::new(),
             urgent_queue: IssueMonitorUrgentQueue::default(),
             terminal_queue_retirements: BTreeMap::new(),
-            terminal_queue_auto_refill: false,
+            terminal_queue_auto_refill: None,
             terminal_queue_exclusions: BTreeMap::new(),
-            terminal_queue_auto_refill_limit: 0,
-            terminal_queue_refill_starved: false,
+            terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
@@ -13896,28 +13818,7 @@ impl IssueMonitorState {
     /// Refresh the user-configured fields from the latest committed snapshot.
     /// Explicit GUI/control mutations run after rebase, so they still win their
     /// transaction while stale scan writers cannot roll a newer config back.
-    /// Returns the Auto-refill proposals to re-apply once the caller has
-    /// restored every inbox wait (Issue #7845): before that, a waiting member
-    /// still counts against the limit and would discard the proposal.
-    fn refresh_disk_owned_prefs(
-        &mut self,
-        disk: &IssueMonitorPrefs,
-    ) -> Vec<IssueMonitorTerminalQueueEntry> {
-        // Scans propose automatic additions before committing under the prefs
-        // lock. Reapply only those proposals under the latest disk policy, so
-        // concurrent manual removals, ordering and disabling refill still win.
-        let refill_proposals = self
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .map(|queue| {
-                queue
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.queued_by == "auto-refill")
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+    fn refresh_disk_owned_prefs(&mut self, disk: &IssueMonitorPrefs) {
         self.config.enabled = disk.enabled;
         if self.max_active_agents_mode != IssueMonitorMaxActiveMode::Auto
             || disk.max_active_agents_mode != IssueMonitorMaxActiveMode::Auto
@@ -14014,7 +13915,6 @@ impl IssueMonitorState {
         // Issue #3478: the hook (and the answer operation) write handoffs from
         // outside this process, so disk is the inbound source for them.
         self.absorb_autonomous_handoffs(disk.autonomous_handoffs.iter().cloned());
-        refill_proposals
     }
 
     fn merge_provider_quota_holds_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
@@ -15363,7 +15263,7 @@ impl IssueMonitorState {
         // evidence, so join it before refreshing disk-owned replacement fields.
         self.merge_provider_quota_holds_from_prefs(disk);
         self.adopt_compensated_launch_deliveries(disk);
-        let refill_proposals = self.refresh_disk_owned_prefs(disk);
+        self.refresh_disk_owned_prefs(disk);
         self.enforce_provider_quota_hold_releases();
         for issue_number in restarted {
             if !self.merged_issues.contains(&issue_number) && !self.issue_is_closed(issue_number) {
@@ -15469,11 +15369,6 @@ impl IssueMonitorState {
         }
         self.reconcile_delivered_failures();
         self.enforce_measurement_waits();
-        // Issue #7845: re-apply the scan's Auto-refill proposals only now that
-        // every waiting member is exempt from the limit again.
-        for entry in refill_proposals {
-            self.auto_refill_terminal_queue(&[entry.number], &entry.queued_at);
-        }
         self.apply_priority_order_to_queue();
         self.reconcile_terminal_queue();
         // Last, so a wait joins the launch this rebase settled on.
@@ -17611,9 +17506,6 @@ impl IssueMonitorState {
             queue_len: self.queue.len(),
             terminal_queue_len,
             terminal_queue: self.urgent_queue_projection(&host).entries,
-            terminal_queue_auto_refill: self.terminal_queue_auto_refill,
-            terminal_queue_auto_refill_limit: self.terminal_queue_auto_refill_limit,
-            terminal_queue_refill_hold: self.terminal_queue_refill().hold,
             unqueued_open_count,
             other_terminal_queue_count,
             active_count: self.active_count(),
@@ -18254,7 +18146,6 @@ impl IssueMonitorState {
                 Some(IssueMonitorStallReason::MaxActiveSaturated)
             )
             .then(|| self.slot_occupancy()),
-            terminal_queue_refill: Some(self.terminal_queue_refill()),
         }
     }
 
@@ -22559,50 +22450,6 @@ impl IssueMonitorState {
         Some(Ok(parent_number))
     }
 
-    /// Issue #8169 AC-1: why Auto-refill leaves this open Issue in the Backlog.
-    /// A parent whose work lives in its sub-issues and that names no acceptance
-    /// criterion of its own has nothing an implementation agent can finish. An
-    /// unread body proves nothing, and an explicit push stays available.
-    fn refill_exclusion(
-        &self,
-        issue: &IssueMonitorIssue,
-        parents_of_open_issues: &BTreeSet<u64>,
-    ) -> Option<IssueMonitorRefillExclusion> {
-        if !parents_of_open_issues.contains(&issue.number) {
-            return None;
-        }
-        let body = issue.body.as_deref().filter(|body| !body.is_empty())?;
-        let missing =
-            crate::issue_monitor_gate::classify_acceptance_criteria(body).rejection_reason()?;
-        Some(IssueMonitorRefillExclusion {
-            issue_number: issue.number,
-            reason: format!("parent of open sub-issues; queue the sub-issues instead ({missing})"),
-        })
-    }
-
-    /// Issue #8169 AC-1: give back the places Auto-refill gave to Issues it now
-    /// excludes. Retirement survives the rebase onto the stored queue. A started
-    /// launch and an operator's own push keep their place.
-    fn retire_excluded_auto_refill(&mut self) {
-        let protected = self.refill_launch_protected();
-        let retired = self
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .into_iter()
-            .flat_map(|queue| queue.entries.iter())
-            .filter(|entry| {
-                entry.queued_by == "auto-refill"
-                    && !protected.contains(&entry.number)
-                    && self
-                        .refill_exclusions
-                        .iter()
-                        .any(|exclusion| exclusion.issue_number == entry.number)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        self.retire_terminal_queue_entries(retired);
-    }
-
     fn retire_terminal_queue_entries(&mut self, retired: Vec<IssueMonitorTerminalQueueEntry>) {
         let Some(queue) = self
             .terminal_queues
@@ -22613,28 +22460,6 @@ impl IssueMonitorState {
         queue.entries.retain(|entry| !retired.contains(entry));
         self.terminal_queue_retirements
             .extend(retired.into_iter().map(|entry| (entry.number, entry)));
-    }
-
-    /// Issue #7845: an unranked sub-issue takes its parent's place in the
-    /// owner's priority order.
-    fn refill_rank(&self, number: u64) -> usize {
-        let position = |number: u64| {
-            self.priority_order
-                .iter()
-                .position(|priority| *priority == number)
-        };
-        position(number)
-            .or_else(|| {
-                self.issue_parents
-                    .get(&number)
-                    .and_then(|parent| position(*parent))
-            })
-            .unwrap_or(usize::MAX)
-    }
-
-    pub fn set_terminal_queue_auto_refill(&mut self, enabled: bool, limit: usize) {
-        self.terminal_queue_auto_refill = enabled;
-        self.terminal_queue_auto_refill_limit = if enabled && limit == 0 { 3 } else { limit };
     }
 
     fn retire_completed_terminal_queue(&mut self) {
@@ -22743,9 +22568,8 @@ impl IssueMonitorState {
                 .iter_mut()
                 .find(|entry| entry.number == *number)
             {
-                // Issue #8531: Auto-refill may replace only its own choices. An
-                // explicit push of one takes it over, or the next scan would
-                // displace an admission this push just reported as accepted.
+                // Chosen by an earlier version on its own. This push is the
+                // first choice of someone.
                 Some(entry) if entry.queued_by == "auto-refill" => {
                     entry.queued_by = queued_by.to_string();
                 }
@@ -22928,200 +22752,6 @@ impl IssueMonitorState {
             .retain(|entry| entry.host_id != terminal || !movable.contains(&entry.issue_number));
         self.agent_issue_schedule.revision = revision;
         adopted
-    }
-
-    /// Issues whose launch, claim, or pane is live. Auto-refill never
-    /// displaces them, and a hold recorded beside one is not yet a wait.
-    fn refill_launch_protected(&self) -> BTreeSet<u64> {
-        self.active_issue_numbers()
-            .into_iter()
-            .chain(self.pending_claim_issue_numbers())
-            .chain(self.launched_windows.keys().copied())
-            .chain(self.process_held_issues.iter().copied())
-            .chain(
-                self.pending_launches
-                    .iter()
-                    .map(|launch| launch.issue_number),
-            )
-            .chain(
-                self.pending_launch_deliveries
-                    .iter()
-                    .map(|launch| launch.issue_number),
-            )
-            .collect()
-    }
-
-    /// Issue #7733: a member that cannot launch uses no Auto-refill capacity.
-    /// It keeps its membership, so its wait stays visible and an explicit
-    /// return to the queue needs no re-admission.
-    fn refill_exemption(
-        &self,
-        number: u64,
-        launch_protected: &BTreeSet<u64>,
-    ) -> Option<IssueMonitorRefillExemption> {
-        use IssueMonitorRefillExemption as Exemption;
-        if self.label_excluded_issues.contains(&number) {
-            return Some(Exemption::LabelExcluded);
-        }
-        // Issue #7813: a launch holds a slot, not a place in the queue.
-        if launch_protected.contains(&number) {
-            return Some(Exemption::Active);
-        }
-        if self
-            .open_pr_observations
-            .get(&number)
-            .is_some_and(|observation| observation.hold.is_some())
-        {
-            return Some(Exemption::OpenPrHold);
-        }
-        match self.inbox_item(number)?.state {
-            MonitorInboxState::AwaitingMeasurement => Some(Exemption::AwaitingMeasurement),
-            MonitorInboxState::AwaitingVerification => Some(Exemption::AwaitingVerification),
-            MonitorInboxState::NeedsHuman => Some(Exemption::NeedsHuman),
-            _ => None,
-        }
-    }
-
-    /// Issue #7733 AC-2: the same measurement Auto-refill applies, for status.
-    fn terminal_queue_refill(&self) -> IssueMonitorTerminalQueueRefill {
-        let launch_protected = self.refill_launch_protected();
-        let mut counted = Vec::new();
-        let mut uncounted = Vec::new();
-        for issue_number in self.stored_local_terminal_queue_numbers() {
-            match self.refill_exemption(issue_number, &launch_protected) {
-                Some(reason) => uncounted.push(IssueMonitorRefillUncounted {
-                    issue_number,
-                    reason,
-                }),
-                None => counted.push(issue_number),
-            }
-        }
-        let enabled = self.terminal_queue_auto_refill && self.terminal_queue_auto_refill_limit > 0;
-        let hold = if !enabled {
-            Some(IssueMonitorRefillHold::Disabled)
-        } else if counted.len() >= self.terminal_queue_auto_refill_limit {
-            Some(IssueMonitorRefillHold::LimitReached)
-        } else if self.terminal_queue_refill_starved {
-            Some(IssueMonitorRefillHold::NoCandidates)
-        } else {
-            None
-        };
-        IssueMonitorTerminalQueueRefill {
-            enabled,
-            limit: self.terminal_queue_auto_refill_limit,
-            counted,
-            uncounted,
-            hold,
-            excluded: self.refill_exclusions.clone(),
-        }
-    }
-
-    pub fn auto_refill_terminal_queue(&mut self, candidates: &[u64], now: &str) -> usize {
-        if !self.terminal_queue_auto_refill || self.terminal_queue_auto_refill_limit == 0 {
-            return 0;
-        }
-        let mut candidates = candidates
-            .iter()
-            .copied()
-            .filter(|number| {
-                !self.issue_is_closed(*number)
-                    && !self.merged_issues.contains(number)
-                    && !self.label_excluded_issues.contains(number)
-                    && !self.open_pr_launch_held(*number)
-            })
-            .collect::<Vec<_>>();
-        let ranks = candidates
-            .iter()
-            .chain(
-                self.terminal_queues
-                    .get(&crate::process::current_hostname())
-                    .into_iter()
-                    .flat_map(|queue| queue.entries.iter().map(|entry| &entry.number)),
-            )
-            .map(|number| (*number, self.refill_rank(*number)))
-            .collect::<BTreeMap<_, _>>();
-        let rank = |number: &u64| ranks.get(number).copied().unwrap_or(usize::MAX);
-        candidates.sort_by_key(rank);
-        let host = crate::process::current_hostname();
-        // Reordering may replace only an unstarted automatic selection. A
-        // claim, pane, delivery, or urgent assignment retains its admission.
-        let mut protected = self.refill_launch_protected();
-        // Issue #7733: a member that cannot launch holds no refill capacity.
-        let exempt = self
-            .stored_local_terminal_queue_numbers()
-            .filter(|number| self.refill_exemption(*number, &protected).is_some())
-            .collect::<BTreeSet<_>>();
-        protected.extend(
-            self.autonomous_records
-                .iter()
-                .filter_map(|(&number, record)| {
-                    (record.reviewed_sha.is_some()
-                        || record.pending_cancelled_claim_phase().is_some())
-                    .then_some(number)
-                }),
-        );
-        protected.extend(
-            self.urgent_queue
-                .grants
-                .iter()
-                .filter_map(|(&number, grant)| grant.label_present.then_some(number)),
-        );
-        let excluded = self
-            .terminal_queue_exclusions
-            .get(&host)
-            .cloned()
-            .unwrap_or_default();
-        let queue = self.terminal_queues.entry(host).or_default();
-        let mut added = 0;
-        let mut eligible_len = queue
-            .entries
-            .iter()
-            .filter(|entry| !exempt.contains(&entry.number))
-            .count();
-        let mut displaced = Vec::new();
-        for number in &candidates {
-            if excluded.contains(number)
-                || queue.entries.iter().any(|entry| entry.number == *number)
-            {
-                continue;
-            }
-            if eligible_len >= self.terminal_queue_auto_refill_limit {
-                let replacement = queue
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| {
-                        entry.queued_by == "auto-refill"
-                            && !protected.contains(&entry.number)
-                            && !exempt.contains(&entry.number)
-                            && rank(&entry.number) > rank(number)
-                    })
-                    .max_by_key(|(_, entry)| rank(&entry.number))
-                    .map(|(index, _)| index);
-                let Some(index) = replacement else {
-                    continue;
-                };
-                displaced.push(queue.entries.remove(index).number);
-                eligible_len -= 1;
-            }
-            self.terminal_queue_retirements.remove(number);
-            queue.entries.push(IssueMonitorTerminalQueueEntry {
-                number: *number,
-                queued_at: now.to_string(),
-                queued_by: "auto-refill".to_string(),
-                ..Default::default()
-            });
-            eligible_len += 1;
-            added += 1;
-        }
-        queue.entries.sort_by_key(|entry| rank(&entry.number));
-        if added > 0 {
-            queue.last_seen_at = Some(now.to_string());
-        }
-        for number in displaced {
-            self.clear_provisional_implementation(number);
-        }
-        added
     }
 
     fn apply_priority_order_to_queue(&mut self) {
@@ -31397,35 +31027,6 @@ pub fn scan_issue_monitor_candidates(
         );
     }
     monitor.retire_completed_terminal_queue();
-    // Issue #8169 AC-1: the parents come from the list this scan already read.
-    let parents_of_open_issues = issues
-        .iter()
-        .filter(|issue| issue.state == IssueMonitorIssueState::Open)
-        .filter_map(|issue| monitor.issue_parents.get(&issue.number).copied())
-        .collect::<BTreeSet<_>>();
-    let refill_exclusions = issues
-        .iter()
-        .filter(|issue| issue.state == IssueMonitorIssueState::Open)
-        .filter_map(|issue| monitor.refill_exclusion(issue, &parents_of_open_issues))
-        .collect::<Vec<_>>();
-    monitor.refill_exclusions = refill_exclusions;
-    monitor.retire_excluded_auto_refill();
-    // Issue #7845 AC-2: a blocked Issue cannot launch, so it takes no slot.
-    let refill = issues
-        .iter()
-        .filter(|issue| {
-            issue.state == IssueMonitorIssueState::Open
-                && monitor.allows_issue_labels(issue)
-                && monitor.candidate_exclusion(issue).is_none()
-                && monitor.grouping_exclusion(issue).is_none()
-                && monitor.scan_dependency_exclusion(issue.number).is_none()
-                && !monitor
-                    .refill_exclusions
-                    .iter()
-                    .any(|exclusion| exclusion.issue_number == issue.number)
-        })
-        .map(|issue| issue.number)
-        .collect::<Vec<_>>();
     // Issue #7845 AC-1/AC-3: an unlabeled sub-issue is admitted through an
     // autonomous parent; every other sub-issue is reported with its reason.
     let open_issues = issues
@@ -31447,11 +31048,7 @@ pub fn scan_issue_monitor_candidates(
     sub_issue_exclusions.sort_by_key(|exclusion| exclusion.issue_number);
     monitor.sub_issue_exclusions = sub_issue_exclusions;
     monitor.observe_urgent_labels(issues, now);
-    monitor.auto_refill_terminal_queue(&refill, now);
     monitor.reconcile_terminal_queue();
-    // Issue #7813 AC-2: capacity left after this scan means no candidate.
-    monitor.terminal_queue_refill_starved = false;
-    monitor.terminal_queue_refill_starved = monitor.terminal_queue_refill().hold.is_none();
     let membership = monitor
         .local_terminal_queue_numbers()
         .into_iter()
@@ -32479,9 +32076,9 @@ mod tests {
     }
 
     #[test]
-    fn label_allowlist_any_of_quietly_filters_refill_and_urgent() {
+    fn label_allowlist_any_of_quietly_filters_queued_and_urgent() {
         let mut monitor = label_allowlist_monitor(&["Server", "Tools"]);
-        monitor.set_terminal_queue_auto_refill(true, 4);
+        monitor.terminal_queue_push(&[1, 2, 3, 4], "operator", "2026-10-06T00:00:00Z");
         let mut server = issue(1);
         server.labels = vec!["server".into()];
         let mut tools = issue(2);
@@ -32574,7 +32171,7 @@ mod tests {
             IssueMonitorConfig::default(),
             serde_json::from_value(legacy).unwrap(),
         );
-        monitor.set_terminal_queue_auto_refill(true, 1);
+        monitor.terminal_queue_push(&[1], "operator", "2026-10-06T00:00:00Z");
         scan_issue_monitor_candidates(&mut monitor, &[issue(1)], "2026-10-06T00:00:00Z");
         assert_eq!(monitor.queued_issue_numbers(), vec![1]);
     }
@@ -33488,14 +33085,6 @@ mod tests {
                 stall_reason: Some(IssueMonitorStallReason::GuiDisconnected),
                 gui_action: Some("Open the gwt window for this project".to_string()),
                 slot_occupancy: None,
-                terminal_queue_refill: Some(IssueMonitorTerminalQueueRefill {
-                    enabled: false,
-                    limit: 0,
-                    counted: vec![42],
-                    uncounted: Vec::new(),
-                    hold: Some(IssueMonitorRefillHold::Disabled),
-                    excluded: Vec::new(),
-                }),
             }
         );
     }
@@ -33921,7 +33510,6 @@ mod tests {
                 enabled: true,
                 max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
                 priority_order: vec![42],
-                terminal_queue_auto_refill: false,
                 ..IssueMonitorPrefs::default()
             },
         );
@@ -37394,7 +36982,6 @@ mod tests {
         prefs.tier_overrides.insert(42, 0);
         prefs.tier_overrides.insert(7, 2);
         monitor.rebase_daemon_driver_prefs(&prefs);
-        monitor.terminal_queue_auto_refill = false;
         let mut backlog_issue = issue(99);
         backlog_issue.labels.clear();
         scan_issue_monitor_candidates(&mut monitor, &[backlog_issue], "2026-09-29T00:00:00Z");
@@ -52891,26 +52478,10 @@ mod tests {
         assert_ne!(prefs.config_token(), manual_token);
 
         let token = prefs.config_token();
-        prefs.terminal_queue_auto_refill = !prefs.terminal_queue_auto_refill;
-        assert_ne!(prefs.config_token(), token);
-        assert_eq!(
-            prefs.config_observation()["terminal_queue_auto_refill"],
-            serde_json::json!(prefs.terminal_queue_auto_refill)
-        );
-        let token = prefs.config_token();
-        prefs.terminal_queue_auto_refill_limit += 1;
-        assert_ne!(prefs.config_token(), token);
-        assert_eq!(
-            prefs.config_observation()["terminal_queue_auto_refill_limit"],
-            serde_json::json!(prefs.terminal_queue_auto_refill_limit)
-        );
-        let token = prefs.config_token();
-        prefs.urgent_queue.limit += 1;
-        assert_ne!(prefs.config_token(), token);
-        assert_eq!(
-            prefs.config_observation()["urgent_queue_limit"],
-            serde_json::json!(prefs.urgent_queue.limit)
-        );
+        prefs.terminal_queue_auto_refill = Some(true);
+        prefs.terminal_queue_auto_refill_limit = Some(5);
+        prefs.urgent_queue.limit = Some(7);
+        assert_eq!(prefs.config_token(), token, "nothing reads these any more");
     }
 
     #[test]
@@ -56386,7 +55957,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_queue_remove_cancels_pending_and_refill_respects_removal() {
+    fn terminal_queue_remove_cancels_pending_and_no_scan_restores_it() {
         let now = "2026-09-10T00:00:00Z";
         let mut monitor = autonomous_state();
         let candidate = auto_issue(1, "## Acceptance Criteria\n- [ ] AC-1: x\n");
@@ -56440,12 +56011,9 @@ mod tests {
             }
         )));
         monitor.terminal_queue_push(&[2], "operator", now);
-        monitor.terminal_queue_auto_refill = true;
-        monitor.terminal_queue_auto_refill_limit = 2;
         let prefs = monitor.prefs();
         let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
-        assert_eq!(monitor.auto_refill_terminal_queue(&[1, 2, 3], now), 1);
-        assert_eq!(monitor.auto_refill_terminal_queue(&[1, 2, 3], now), 0);
+        scan_issue_monitor_candidates(&mut monitor, &[candidate.clone(), issue(2), issue(3)], now);
         assert_eq!(
             monitor
                 .terminal_queues
@@ -56456,7 +56024,7 @@ mod tests {
                 .iter()
                 .map(|e| e.number)
                 .collect::<Vec<_>>(),
-            vec![2, 3]
+            vec![2]
         );
         monitor.terminal_queue_push(&[1], "operator", now);
         assert!(
@@ -56575,7 +56143,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_queue_disk_rebase_replaces_stale_admission_and_refill_settings() {
+    fn terminal_queue_disk_rebase_replaces_stale_admission() {
         let now = "2026-09-10T00:00:00Z";
         let mut stale = autonomous_state();
         stale.terminal_queue_push(&[1, 2], "operator", now);
@@ -56585,7 +56153,6 @@ mod tests {
         stale.record_attempt(1);
         let mut fresh = stale.clone();
         fresh.terminal_queue_remove(&[1], now);
-        fresh.set_terminal_queue_auto_refill(true, 3);
         // Prefs retain phases, but not the transient inbox or launch queue.
         let mut cold = test_monitor_with_prefs(IssueMonitorConfig::default(), fresh.prefs());
         cold.autonomous_record_mut(1).phase = AutonomousPhase::Implementing;
@@ -56606,9 +56173,6 @@ mod tests {
         );
         assert_eq!(stale.local_terminal_queue_numbers(), vec![2]);
         assert!(!stale.queue.contains(&1));
-        assert!(stale.prefs().terminal_queue_auto_refill);
-        assert_eq!(stale.prefs().terminal_queue_auto_refill_limit, 3);
-        assert_eq!(stale.auto_refill_terminal_queue(&[1, 2, 3], now), 1);
         stale.terminal_queue_push(&[1], "operator", now);
         assert!(stale.terminal_queue_contains(1));
 
@@ -56622,29 +56186,6 @@ mod tests {
             AutonomousPhase::Implementing,
             "new disk readmission must supersede the observer's old removal"
         );
-    }
-
-    #[test]
-    fn terminal_queue_refill_proposal_survives_rebase_but_manual_removal_wins() {
-        let now = "2026-09-10T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        let disk = monitor.prefs();
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2)], now);
-        monitor.rebase_daemon_driver_prefs(&disk);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2]);
-        assert_eq!(
-            monitor.queue.iter().copied().collect::<Vec<_>>(),
-            vec![1, 2]
-        );
-        let mut concurrent = monitor.clone();
-        concurrent.terminal_queue_remove(&[1], now);
-        monitor.rebase_daemon_driver_prefs(&concurrent.prefs());
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2]);
-        concurrent.set_terminal_queue_auto_refill(false, 2);
-        concurrent.terminal_queue_remove(&[2], now);
-        monitor.rebase_daemon_driver_prefs(&concurrent.prefs());
-        assert!(monitor.local_terminal_queue_numbers().is_empty());
     }
 
     #[test]
@@ -56668,10 +56209,9 @@ mod tests {
     }
 
     #[test]
-    fn terminal_queue_refill_retires_completed_work_but_keeps_active_work() {
+    fn terminal_queue_retires_completed_work_but_keeps_active_work() {
         let now = "2026-09-10T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.set_terminal_queue_auto_refill(true, 2);
         monitor.terminal_queue_push(&[1, 2], "operator", now);
         monitor.record_candidate(issue(1));
         monitor.record_candidate(issue(2));
@@ -56680,16 +56220,11 @@ mod tests {
         let mut closed = issue(1);
         closed.state = IssueMonitorIssueState::Closed;
         scan_issue_monitor_candidates(&mut monitor, &[closed, issue(2), issue(3)], now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2, 3]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2]);
         monitor.rebase_daemon_driver_prefs(&disk);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2, 3]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2]);
         assert!(monitor.active_launches.contains(&2));
         assert!(monitor.prefs().terminal_queue_exclusions.is_empty());
-        // Issue #7813: an active entry keeps its membership until a terminal
-        // fact retires it, but holds a slot rather than refill capacity.
-        assert_eq!(monitor.auto_refill_terminal_queue(&[4], now), 1);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2, 3, 4]);
-        monitor.terminal_queue_remove(&[4], now);
         let mut concurrent =
             test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
         concurrent.terminal_queue_push(&[1], "operator", "2026-09-10T00:01:00Z");
@@ -56786,24 +56321,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_queue_auto_refill_ignores_hold_but_preserves_readiness_exclusions() {
-        let now = "2026-09-10T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        let mut held = issue(1);
-        held.labels.push("hold".to_string());
-        let mut not_ready = issue(2);
-        not_ready.body = Some(format!(
-            "<!-- gwt-spec id={} version=1 -->\n{}",
-            not_ready.number,
-            not_ready.body.as_deref().unwrap_or_default()
-        ));
-        not_ready.readiness = IssueMonitorReadiness::NotReady;
-        scan_issue_monitor_candidates(&mut monitor, &[held, not_ready, issue(3)], now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
-    }
-
-    #[test]
     fn terminal_queue_prefs_round_trip_and_legacy_default() {
         let mut prefs = IssueMonitorPrefs::default();
         prefs.terminal_queues.insert(
@@ -56871,13 +56388,51 @@ mod tests {
         assert_eq!(status.other_terminal_queue_count, 1);
     }
 
+    /// Issue #8526: only a person or the PM queues an Issue. What an earlier
+    /// version saved about filling the queue and bounding urgent work changes
+    /// nothing, and stays in the file for a return to that version.
     #[test]
-    fn auto_refill_is_off_by_default_and_orphan_can_be_adopted() {
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
-        assert_eq!(
-            monitor.auto_refill_terminal_queue(&[1, 2], "2026-09-10T00:00:00Z"),
-            0
+    fn a_scan_queues_nothing_and_keeps_the_settings_of_earlier_versions() {
+        let now = "2026-12-25T00:00:00Z";
+        let mut prefs = IssueMonitorPrefs {
+            enabled: true,
+            ..IssueMonitorPrefs::default()
+        };
+        prefs.terminal_queues.insert(
+            crate::process::current_hostname(),
+            IssueMonitorTerminalQueue {
+                entries: vec![IssueMonitorTerminalQueueEntry {
+                    number: 1,
+                    queued_at: now.to_string(),
+                    queued_by: "auto-refill".to_string(),
+                    ..Default::default()
+                }],
+                last_seen_at: None,
+            },
         );
+        let mut saved = serde_json::to_value(prefs).unwrap();
+        assert!(saved.get("terminal_queue_auto_refill").is_none());
+        saved["terminal_queue_auto_refill"] = true.into();
+        saved["terminal_queue_auto_refill_limit"] = 3.into();
+        saved["urgent_queue"]["limit"] = 1.into();
+        let saved: IssueMonitorPrefs = serde_json::from_value(saved).unwrap();
+
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), saved.clone());
+        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2), issue(3)], now);
+        monitor.rebase_daemon_driver_prefs(&saved);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1]);
+        monitor.terminal_queue_push(&[1], "operator", now);
+        let kept = serde_json::to_value(monitor.prefs()).unwrap();
+        assert_eq!(kept["terminal_queue_auto_refill"], true);
+        assert_eq!(kept["terminal_queue_auto_refill_limit"], 3);
+        assert_eq!(kept["urgent_queue"]["limit"], 1);
+        let entry = &monitor.terminal_queues[&crate::process::current_hostname()].entries[0];
+        assert_eq!(entry.queued_by, "operator", "the first choice of someone");
+    }
+
+    #[test]
+    fn terminal_queue_orphan_can_be_adopted() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.terminal_queues.insert(
             "old-host".to_string(),
             IssueMonitorTerminalQueue {
@@ -56983,7 +56538,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_7508_priority_orders_refill_before_an_inbox_row_exists() {
+    fn issue_7508_priority_orders_the_queue_before_an_inbox_row_exists() {
         let now = "2026-11-18T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig {
             enabled: true,
@@ -56991,13 +56546,13 @@ mod tests {
         });
         monitor.set_gui_connected(true);
         monitor.set_max_active_agents(1);
-        monitor.set_terminal_queue_auto_refill(true, 1);
+        monitor.terminal_queue_push(&[1, 2], "operator", now);
         monitor.set_priority_order(vec![2, 1]);
         let mut restored = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
         restored.set_gui_connected(true);
         assert!(restored.inbox_item(2).is_none());
         scan_issue_monitor_candidates(&mut restored, &[issue(1), issue(2)], now);
-        assert_eq!(restored.local_terminal_queue_numbers(), vec![2]);
+        assert_eq!(restored.local_terminal_queue_numbers(), vec![2, 1]);
         assert_eq!(
             restored
                 .clone()
@@ -57014,147 +56569,6 @@ mod tests {
     }
 
     #[test]
-    fn issue_7508_priority_replaces_only_unstarted_auto_refill_work_and_survives_rebase() {
-        let now = "2026-11-18T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..Default::default()
-        });
-        monitor.set_gui_connected(true);
-        monitor.set_max_active_agents(1);
-        monitor.set_terminal_queue_auto_refill(true, 1);
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1)], now);
-        monitor.set_priority_order(vec![2, 1]);
-        let disk = monitor.prefs();
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2)], now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2]);
-        monitor.rebase_daemon_driver_prefs(&disk);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2]);
-        assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 2);
-
-        let mut explicit = test_monitor_with_prefs(IssueMonitorConfig::default(), disk);
-        explicit
-            .terminal_queues
-            .get_mut(&crate::process::current_hostname())
-            .unwrap()
-            .entries[0]
-            .queued_by = "operator".into();
-        scan_issue_monitor_candidates(&mut explicit, &[issue(1), issue(2)], now);
-        assert_eq!(explicit.local_terminal_queue_numbers(), vec![1]);
-    }
-
-    #[test]
-    fn issue_7508_priority_keeps_active_pending_and_urgent_refill_work() {
-        let now = "2026-11-18T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..Default::default()
-        });
-        monitor.set_gui_connected(true);
-        monitor.set_max_active_agents(2);
-        monitor.set_terminal_queue_auto_refill(true, 3);
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2), issue(3)], now);
-        monitor.complete_active_launch_at(1, "tab::active", now);
-        assert_eq!(
-            monitor.prepare_claim_effects_with_probe("host/session", now, 2, |_| false),
-            1
-        );
-        assert_eq!(monitor.pending_claim_issue_numbers(), BTreeSet::from([2]));
-        let mut urgent = issue(3);
-        urgent.labels.push("urgent".into());
-        monitor.observe_urgent_issue(&urgent, now);
-        monitor.set_priority_order(vec![4]);
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2), urgent, issue(4)], now);
-        // Nothing protected is displaced; Issue #7813: the active launch and
-        // the pending claim hold slots, so #4 takes the free queue place.
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![4, 1, 2, 3]);
-        assert_eq!(monitor.pending_claim_issue_numbers(), BTreeSet::from([2]));
-        assert!(monitor.active_launches.contains(&1));
-    }
-
-    #[test]
-    fn issue_7508_pr_delivery_holds_do_not_consume_auto_refill_capacity() {
-        let now = "2026-11-18T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.set_terminal_queue_auto_refill(true, 1);
-        monitor.terminal_queue_push(&[1], "operator", now);
-        monitor.begin_review(1, 7, "reviewed-head");
-        monitor.reconcile_open_pr_holds(
-            &BTreeMap::from([(
-                1,
-                Some(IssueMonitorOpenPrHold {
-                    pr_number: 7,
-                    lifecycle: "MERGE-CANDIDATE".into(),
-                    auto_merge_enabled: None,
-                }),
-            )]),
-            now,
-        );
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2)], now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2]);
-        assert_eq!(monitor.auto_refill_terminal_queue(&[3], now), 0);
-        assert!(monitor.open_pr_launch_held(1));
-    }
-
-    #[test]
-    fn issue_7733_external_waits_do_not_consume_auto_refill_capacity() {
-        let now = "2026-11-20T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_autonomous_mode(true);
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        let waiting = |number| {
-            let mut candidate = issue(number);
-            candidate.body = Some(
-                "## Acceptance Criteria\n- [ ] AC-1: verify release [release-verification]\n"
-                    .into(),
-            );
-            candidate
-        };
-        let candidates = [waiting(1), waiting(2), waiting(3), issue(4), issue(5)];
-        monitor.terminal_queue_push(&[1, 2, 3], "launch_now", now);
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        for number in [1, 2, 3] {
-            monitor.record_merged_issue_settlement(
-                number,
-                number + 100,
-                Some("aaa".into()),
-                MergedIssueSettlementAction::AwaitVerification {
-                    unmet: vec!["AC-1".into()],
-                },
-                now,
-            );
-            assert_eq!(
-                monitor.inbox_item(number).unwrap().state,
-                MonitorInboxState::AwaitingVerification
-            );
-        }
-        let held = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(held.counted, Vec::<u64>::new());
-        assert_eq!(held.hold, None);
-
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3, 4, 5]);
-        assert_eq!(monitor.queue, VecDeque::from([4, 5]));
-        assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![4, 5]);
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(refill.limit, 2);
-        assert_eq!(refill.counted, vec![4, 5]);
-        assert_eq!(refill.hold, Some(IssueMonitorRefillHold::LimitReached));
-        assert_eq!(
-            refill
-                .uncounted
-                .iter()
-                .map(|entry| (entry.issue_number, entry.reason))
-                .collect::<Vec<_>>(),
-            [1, 2, 3].map(|number| (number, IssueMonitorRefillExemption::AwaitingVerification))
-        );
-    }
-
-    #[test]
     fn issue_7936_delivered_owner_tagged_after_settlement_awaits_verification() {
         let merged_at = "2026-11-20T00:00:00Z";
         let now = "2026-11-25T16:50:00Z";
@@ -57163,7 +56577,6 @@ mod tests {
             ..IssueMonitorConfig::default()
         });
         monitor.set_autonomous_mode(true);
-        monitor.set_terminal_queue_auto_refill(true, 1);
         let revision = |number, tag: &str, updated_at: &str| {
             let mut candidate = issue(number);
             candidate.body = Some(format!(
@@ -57213,143 +56626,12 @@ mod tests {
             MonitorInboxState::Queued
         );
         assert!(!monitor.queue.contains(&1));
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(
-            refill
-                .uncounted
-                .iter()
-                .map(|entry| (entry.issue_number, entry.reason))
-                .collect::<Vec<_>>(),
-            vec![(1, IssueMonitorRefillExemption::AwaitingVerification)]
-        );
-        assert_eq!(refill.counted, vec![2]);
-    }
-
-    #[test]
-    fn issue_7813_auto_refill_limit_counts_queued_issues_not_active_launches() {
-        let now = "2026-11-23T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        monitor.terminal_queue_push(&[1, 2], "operator", now);
-        for number in [1, 2] {
-            monitor.record_candidate(issue(number));
-            monitor.complete_active_launch_at(number, format!("tab::agent-{number}"), now);
-        }
-        assert!(monitor.active_launches.contains(&1) && monitor.active_launches.contains(&2));
-
-        // AC-1: every slot is busy, yet the Queued column fills to the limit.
-        let candidates = [issue(1), issue(2), issue(3), issue(4), issue(5)];
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3, 4]);
-
-        // AC-2: only the waiting members use capacity; launches say why not.
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(refill.counted, vec![3, 4]);
-        assert_eq!(
-            refill
-                .uncounted
-                .iter()
-                .map(|entry| (entry.issue_number, entry.reason))
-                .collect::<Vec<_>>(),
-            [1, 2].map(|number| (number, IssueMonitorRefillExemption::Active))
-        );
-        assert_eq!(refill.hold, Some(IssueMonitorRefillHold::LimitReached));
-        assert_eq!(
-            monitor.status_view_at(now).terminal_queue_refill_hold,
-            Some(IssueMonitorRefillHold::LimitReached)
-        );
-    }
-
-    #[test]
-    fn issue_7813_auto_refill_reports_no_candidates_after_a_scan_adds_nothing() {
-        let now = "2026-11-23T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        assert_eq!(monitor.terminal_queue_refill().hold, None);
-        let mut closed = issue(1);
-        closed.state = IssueMonitorIssueState::Closed;
-        scan_issue_monitor_candidates(&mut monitor, &[closed], now);
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(refill.counted, Vec::<u64>::new());
-        assert_eq!(refill.hold, Some(IssueMonitorRefillHold::NoCandidates));
-        assert_eq!(
-            monitor.status_view_at(now).terminal_queue_refill_hold,
-            Some(IssueMonitorRefillHold::NoCandidates)
-        );
-
-        scan_issue_monitor_candidates(&mut monitor, &[issue(2)], now);
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(refill.counted, vec![2]);
-        assert_eq!(refill.hold, Some(IssueMonitorRefillHold::NoCandidates));
-        scan_issue_monitor_candidates(&mut monitor, &[issue(2), issue(3)], now);
-        assert_eq!(
-            monitor
-                .agent_status_at(now)
-                .terminal_queue_refill
-                .unwrap()
-                .hold,
-            Some(IssueMonitorRefillHold::LimitReached)
-        );
     }
 
     fn issue_7845_sub_issue(number: u64, parent: u64) -> (IssueMonitorIssue, (u64, u64)) {
         let mut candidate = issue(number);
         candidate.body = Some(format!("Parent: #{parent}\n"));
         (candidate, (number, parent))
-    }
-
-    #[test]
-    fn issue_7845_commit_rebase_keeps_refill_proposals_beside_waiting_members() {
-        let now = "2026-11-24T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_autonomous_mode(true);
-        monitor.set_terminal_queue_auto_refill(true, 2);
-        let waiting = |number| {
-            let mut candidate = issue(number);
-            candidate.body = Some(
-                "## Acceptance Criteria\n- [ ] AC-1: verify release [release-verification]\n"
-                    .into(),
-            );
-            candidate
-        };
-        monitor.terminal_queue_push(&[1, 2, 3], "launch_now", now);
-        scan_issue_monitor_candidates(&mut monitor, &[waiting(1), waiting(2), waiting(3)], now);
-        for number in [1, 2, 3] {
-            monitor.record_merged_issue_settlement(
-                number,
-                number + 100,
-                Some("aaa".into()),
-                MergedIssueSettlementAction::AwaitVerification {
-                    unmet: vec!["AC-1".into()],
-                },
-                now,
-            );
-        }
-        // The daemon commits each scan by rebasing onto the prefs on disk,
-        // which still hold only the waiting members.
-        let disk = monitor.prefs();
-        let candidates = [waiting(1), waiting(2), waiting(3), issue(4), issue(5)];
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3, 4, 5]);
-
-        monitor.rebase_daemon_driver_prefs(&disk);
-
-        assert_eq!(
-            monitor.local_terminal_queue_numbers(),
-            vec![1, 2, 3, 4, 5],
-            "waiting members must not spend the refill capacity the scan proposed into"
-        );
-        let refill = monitor.agent_status_at(now).terminal_queue_refill.unwrap();
-        assert_eq!(refill.counted, vec![4, 5]);
     }
 
     #[test]
@@ -57432,46 +56714,9 @@ mod tests {
         assert_eq!(json["sub_issue_exclusions"][0]["issue_number"], 31);
     }
 
-    #[test]
-    fn issue_7845_auto_refill_launches_a_ready_sub_issue_without_the_pm() {
-        let now = "2026-11-24T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_autonomous_mode(true);
-        monitor.set_terminal_queue_auto_refill(true, 1);
-        let mut parent = issue(7007);
-        parent.body = Some(format!(
-            "<!-- gwt-spec id={} version=1 -->\n{}",
-            parent.number,
-            parent.body.as_deref().unwrap_or_default()
-        ));
-        monitor.set_priority_order(vec![7007]);
-        let (blocked, a) = issue_7845_sub_issue(7654, 7007);
-        let mut blocked = blocked;
-        blocked.body = Some("Parent: #7007\nBlocked-by: #7653\n".into());
-        let blocker = issue(7653);
-        let (ready, b) = issue_7845_sub_issue(7655, 7007);
-        // A newer backlog Issue the owner never ranked.
-        let unrelated = issue(7846);
-        monitor.observe_issue_parents(&BTreeMap::from([a, b]));
-
-        // Nobody pushes or calls launch_now: the scan alone fills the slot.
-        scan_issue_monitor_candidates(
-            &mut monitor,
-            &[unrelated, parent, blocker, blocked, ready],
-            now,
-        );
-
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![7655]);
-        assert_eq!(monitor.queue, VecDeque::from([7655]));
-        assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![7655]);
-    }
-
     /// SPEC gui/theme-management AC-013.
     #[test]
-    fn a_theme_is_never_launched_and_its_priority_goes_to_the_issues_under_it() {
+    fn a_theme_is_never_launched_and_the_issues_under_it_keep_their_queue_order() {
         let now = "2026-12-24T00:00:00Z";
         let theme = |number| {
             let mut theme = issue(number);
@@ -57484,7 +56729,7 @@ mod tests {
                 ..IssueMonitorConfig::default()
             });
             monitor.set_autonomous_mode(true);
-            monitor.set_terminal_queue_auto_refill(true, 2);
+            monitor.terminal_queue_push(&[21, 11], "owner", now);
             monitor.set_priority_order(vec![10]);
             if queued {
                 monitor.terminal_queue_push(&[10], "owner", now);
@@ -57493,7 +56738,6 @@ mod tests {
             let (unranked, b) = issue_7845_sub_issue(21, 20);
             monitor.observe_issue_parents(&BTreeMap::from([a, b]));
 
-            // A newer backlog Issue comes before the unranked ones.
             scan_issue_monitor_candidates(
                 &mut monitor,
                 &[theme(10), theme(20), unranked, ranked],
@@ -57501,139 +56745,13 @@ mod tests {
             );
 
             let probes = monitor.claim_probe_plan(usize::MAX).1;
-            assert_eq!(probes.first(), Some(&11), "queued: {queued}");
+            assert_eq!(probes, [21, 11], "queued: {queued}");
             assert!(!probes.contains(&10) && !probes.contains(&20), "{probes:?}");
             assert_eq!(monitor.launch_source_exclusion(10).is_some(), queued);
             // Sitting under a theme changes nothing about an Issue's own
             // admission, so it is no exclusion to report.
             assert!(monitor.agent_status_at(now).sub_issue_exclusions.is_empty());
         }
-    }
-
-    /// Issue #8169 AC-1: a parent that only groups sub-issues has nothing to
-    /// implement. Auto-refill skips it, says why, and gives back a place it
-    /// already took; an explicit push is the operator's decision and stays.
-    #[test]
-    fn issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria() {
-        let now = "2026-12-03T18:04:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig {
-            enabled: true,
-            ..IssueMonitorConfig::default()
-        });
-        monitor.set_terminal_queue_auto_refill(true, 3);
-        let mut tracking = issue(8153);
-        tracking.body = Some("## 子課題\n\n- #8150 Work 読み取り経路の再設計\n".into());
-        let mut implementable = issue(8160);
-        implementable.body = Some("## 受け入れ条件\n- [ ] AC-1: 直す\n".into());
-        let (child, a) = issue_7845_sub_issue(8150, 8153);
-        let (other_child, b) = issue_7845_sub_issue(8161, 8160);
-        let candidates = [tracking, implementable, child, other_child];
-
-        // Before the first live list the parent is not known to be one.
-        scan_issue_monitor_candidates(&mut monitor, &candidates[..2], now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![8153, 8160]);
-
-        monitor.observe_issue_parents(&BTreeMap::from([a, b]));
-        let disk = monitor.prefs();
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        monitor.refresh_disk_owned_prefs(&disk);
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        assert_eq!(
-            monitor.local_terminal_queue_numbers(),
-            vec![8160, 8150, 8161]
-        );
-
-        let status = serde_json::to_value(monitor.agent_status_at(now)).unwrap();
-        let excluded = &status["terminal_queue_refill"]["excluded"];
-        assert_eq!(excluded.as_array().map(Vec::len), Some(1), "{status}");
-        assert_eq!(excluded[0]["issue_number"], 8153);
-        let reason = excluded[0]["reason"].as_str().unwrap();
-        assert!(reason.contains("sub-issues"), "{reason}");
-
-        monitor.terminal_queue_push(&[8153], "user", now);
-        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
-        assert!(monitor.local_terminal_queue_numbers().contains(&8153));
-    }
-
-    #[test]
-    fn enabled_auto_refill_tops_up_to_total_queue_capacity() {
-        let now = "2026-09-10T00:00:00Z";
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.terminal_queue_auto_refill = true;
-        monitor.terminal_queue_auto_refill_limit = 2;
-        let host = crate::process::current_hostname();
-        monitor.terminal_queues.insert(
-            host.clone(),
-            IssueMonitorTerminalQueue {
-                entries: Vec::new(),
-                last_seen_at: None,
-            },
-        );
-
-        assert_eq!(monitor.auto_refill_terminal_queue(&[4, 5, 6], now), 2);
-        let queue = monitor.terminal_queues.get(&host).expect("local queue");
-        assert_eq!(
-            queue
-                .entries
-                .iter()
-                .map(|entry| entry.number)
-                .collect::<Vec<_>>(),
-            vec![4, 5]
-        );
-        assert_eq!(queue.entries[0].queued_by, "auto-refill");
-        assert_eq!(queue.last_seen_at.as_deref(), Some(now));
-
-        // The direct refill primitive remains bounded and deduplicated when
-        // called again by a scheduler.
-        assert_eq!(monitor.auto_refill_terminal_queue(&[6], now), 0);
-        assert_eq!(
-            monitor
-                .terminal_queues
-                .get(&host)
-                .expect("local queue")
-                .entries
-                .iter()
-                .map(|entry| entry.number)
-                .collect::<Vec<_>>(),
-            vec![4, 5]
-        );
-    }
-
-    #[test]
-    fn scan_auto_refill_initializes_missing_queue() {
-        let now = "2026-09-10T00:00:00Z";
-        let mut absent = test_monitor(IssueMonitorConfig::default());
-        absent.terminal_queue_auto_refill = true;
-        absent.terminal_queue_auto_refill_limit = 3;
-        scan_issue_monitor_candidates(&mut absent, &[issue(1)], now);
-        assert_eq!(
-            absent
-                .terminal_queues
-                .values()
-                .next()
-                .unwrap()
-                .entries
-                .len(),
-            1
-        );
-
-        let mut enabled = test_monitor(IssueMonitorConfig::default());
-        enabled.terminal_queue_auto_refill = true;
-        enabled.terminal_queue_auto_refill_limit = 1;
-        enabled.terminal_queue_push(&[], "operator", now);
-        scan_issue_monitor_candidates(&mut enabled, &[issue(2), issue(3)], now);
-        let queue = enabled
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .expect("local queue");
-        assert_eq!(
-            queue
-                .entries
-                .iter()
-                .map(|entry| entry.number)
-                .collect::<Vec<_>>(),
-            vec![2]
-        );
     }
 
     fn autonomous_state() -> IssueMonitorState {

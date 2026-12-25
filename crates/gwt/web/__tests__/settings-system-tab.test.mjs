@@ -1942,7 +1942,7 @@ test("project settings run from how work runs to the environment variables, and 
     ["How work runs", "Agents", "Environment variables"], "the execution environments come from their own surface");
   assert.ok(panel.querySelector("[data-settings-environments]").compareDocumentPosition(panel.querySelector("[data-project-environment-set]"))
     & 4, "the variables come after the execution environments");
-  for (const name of ["Autonomous", "Auto-refill", "Refill limit", "Allowed labels"]) assert.ok(panel.querySelector(`[aria-label="${name}"]`), name);
+  for (const name of ["Autonomous", "Allowed labels"]) assert.ok(panel.querySelector(`[aria-label="${name}"]`), name);
   assert.match(panel.textContent, /With "Pass nothing" they get none\. The Project Manager always gets the set "default"/);
   surface.disposeSettingsBody(body);
   assert.equal(released, 1);

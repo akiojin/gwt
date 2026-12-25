@@ -290,17 +290,6 @@ pub enum IssueCommand {
         number: u64,
         position: usize,
     },
-    MonitorQueueAutoRefill {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        enabled: bool,
-        limit: usize,
-    },
-    MonitorQueueUrgentLimit {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        limit: usize,
-    },
     MonitorQueueDemote {
         project_root: Option<std::path::PathBuf>,
         expected_urgent_queue_token: Option<String>,

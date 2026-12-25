@@ -1491,9 +1491,9 @@ test("Issues is one list with state headings, labelled controls and one filter r
   assert.equal(body.querySelector('[data-issue-view="list"]').textContent,"List");
   assert.equal(body.querySelector('[data-action="monitor-settings"]').getAttribute("aria-label"), "Issues settings");
   const controls = body.querySelector('.knowledge-monitor-controls');
-  assert.ok(controls.querySelector('[data-action="monitor-auto-refill"]'));
+  assert.equal(controls.querySelectorAll('[role="switch"]').length, 1, "the PM queues issues; nothing fills the queue by itself");
   assert.ok(controls.querySelector('[data-action="monitor-autonomous"]'));
-  for (const [action, label] of [["monitor-auto-refill", "Auto-refill"], ["monitor-autonomous", "Autonomous"],
+  for (const [action, label] of [["monitor-autonomous", "Autonomous"],
     ["monitor-settings", "Issues settings"]]) {
     assert.ok(controls.querySelector(`[data-action="${action}"]`).textContent.includes(label), `${action} has a visible label`);
   }
@@ -1552,7 +1552,7 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
   assert.match(more.textContent,/2 more/);
   more.click();
   assert.equal(backlog.querySelectorAll('.knowledge-row').length,7);
-  for (const [number,source,label] of [[8,"manual","You"],[9,"auto","Auto"]]) {
+  for (const [number,source,label] of [[8,"manual","You"],[9,"other","Earlier version"]]) {
     const row=body.querySelector(`[data-issue-number="${number}"]`);
     assert.equal(row.dataset.queueSource,source);
     assert.equal(row.querySelector('.issue-card-provenance').textContent,label);
@@ -1560,66 +1560,6 @@ test("AC-M2: column rules, five-item Backlog and explicit card provenance match 
     const numberNode=row.querySelector('.knowledge-row-number');
     assert.equal(numberNode.nextElementSibling.className,"knowledge-row-title");
   }
-});
-
-test("Issue board auto-refill renders confirmed state and preserves the configured limit", async (t) => {
-  const { body, surface, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const toggle = body.querySelector('[data-action="monitor-auto-refill"]');
-  assert.ok(toggle);
-  assert.equal(toggle.getAttribute("role"), "switch");
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:5});
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:true, limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "false", "request does not optimistically enable refill");
-  assert.equal(toggle.querySelector('.knowledge-monitor-switch__state').textContent, "Off");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:true, terminal_queue_auto_refill_limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-  assert.equal(toggle.querySelector('.knowledge-monitor-switch__state').textContent, "On");
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:false, limit:5});
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-  surface.applyIssueMonitorStatus({terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:0});
-  toggle.click();
-  assert.deepEqual(sent.at(-1), {kind:"set_issue_monitor_auto_refill", enabled:true, limit:0});
-});
-
-test("Issue #6922: stopped Auto-refill explains Start beside the switch and in the empty queue", async (t) => {
-  const { body, surface, load } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[],refresh_enabled:true});
-  const hint = () => body.querySelector('[data-role="monitor-refill-guidance"]');
-  const empty = () => body.querySelector('[data-queue-column="queued"] .knowledge-empty');
-  surface.applyIssueMonitorStatus({enabled:false,terminal_queue_auto_refill:true,terminal_queue:[]});
-  assert.ok(hint(), "the stopped explanation is visible near Issues controls");
-  assert.equal(hint().hidden, false);
-  assert.equal(hint().getAttribute("role"), "status");
-  assert.equal(hint().textContent, "Start the project to begin Auto-refill.");
-  assert.match(empty().textContent, /Start the project to begin Auto-refill/);
-  surface.applyIssueMonitorStatus({enabled:true});
-  assert.equal(hint().hidden, true);
-  assert.doesNotMatch(empty().textContent, /Start the project/);
-  surface.applyIssueMonitorStatus({enabled:false,terminal_queue_auto_refill:false});
-  assert.equal(hint().hidden, true);
-  assert.match(empty().textContent, /turn on Auto-refill/);
-});
-
-test("Issue #7813: empty Queued column states why Auto-refill adds nothing", async (t) => {
-  const { body, surface, load } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
-    entries:[knowledgeEntry(1,null)],refresh_enabled:true});
-  const empty = () => body.querySelector('[data-queue-column="queued"] .knowledge-empty');
-  surface.applyIssueMonitorStatus({enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,terminal_queue:[]});
-  assert.match(empty().textContent, /next Issues scan/);
-  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"limit_reached"});
-  assert.doesNotMatch(empty().textContent, /next Issues scan/);
-  assert.match(empty().textContent, /refill limit \(4\)/);
-  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"no_candidates"});
-  assert.doesNotMatch(empty().textContent, /next Issues scan/);
-  assert.match(empty().textContent, /no eligible issue/);
 });
 
 test("Issue queue drops include hold-labeled cards and retain server projection", async (t) => {
@@ -1754,13 +1694,13 @@ test("terminal queue broadcasts control membership, provenance and confirmed ord
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
     entries:[knowledgeEntry(1,"queued",1),knowledgeEntry(2,"queued",2)],refresh_enabled:true});
-  surface.applyIssueMonitorStatus({terminal_queue:[],terminal_queue_auto_refill:false});
+  surface.applyIssueMonitorStatus({terminal_queue:[]});
   assert.equal(body.querySelectorAll('[data-queue-column="queued"] .knowledge-row').length,0);
   assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Nothing will launch until an issue is queued/);
   surface.applyIssueMonitorStatus({terminal_queue:[{number:2,queued_by:"auto-refill"},{number:1,queued_by:"operator"}]});
   const queued=()=>[...body.querySelectorAll('[data-queue-column="queued"] .knowledge-row')].map(row=>Number(row.dataset.issueNumber));
   assert.deepEqual(queued(),[2,1]);
-  assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/auto-refill/);
+  assert.match(body.querySelector('[data-queue-column="queued"]').textContent,/Earlier version/);
   const event=new window.Event("drop",{bubbles:true,cancelable:true});
   event.dataTransfer={getData:()=>"1"};
   body.querySelector('[data-queue-column="queued"] [data-issue-number="2"]').dispatchEvent(event);

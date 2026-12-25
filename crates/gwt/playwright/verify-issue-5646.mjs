@@ -108,7 +108,7 @@ try {
   await mkdir(preferences, { recursive: true });
   await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
-    max_active_agents: 1, priority_order: [], terminal_queue_auto_refill: false }));
+    max_active_agents: 1, priority_order: [] }));
   await writeFile(join(home, ".gwt/config.toml"), "auto_apply_updates = false\n");
   await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "update-confirmation", title: "Update confirmation", project_root: root, kind: "git" }], active_tab_id: "update-confirmation", recent_projects: [] }));
 
