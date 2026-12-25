@@ -5483,6 +5483,7 @@ impl AppRuntime {
         let choices = self.member_tuning_choices(&context.project_root);
         let proxy = self.proxy.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
+            let started = std::time::Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let sessions = reads.load(
                     ticket,
@@ -5518,6 +5519,7 @@ impl AppRuntime {
                 context: context_owned,
                 foreground: worker_foreground,
                 event: Box::new(event),
+                took: started.elapsed(),
             });
         });
         if let Err(message) = spawn {
@@ -5529,8 +5531,17 @@ impl AppRuntime {
                     message,
                     request_id: None,
                 }),
+                took: Default::default(),
             });
         }
+    }
+
+    /// The Sessions of the seats that are open now, in any project.
+    pub(crate) fn open_seat_session_ids(&self) -> std::collections::BTreeSet<String> {
+        self.active_agent_sessions
+            .values()
+            .map(|seat| seat.session_id.clone())
+            .collect()
     }
 
     pub(crate) fn agent_roster_refreshed_events(
