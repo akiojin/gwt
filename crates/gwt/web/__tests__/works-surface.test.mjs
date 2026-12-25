@@ -775,7 +775,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
   const terminalMap = new Map([["one", runtime]]), windowMap = new Map([["one", shell]]), noop = () => {};
   const env = { document, routeProjectKey: "project", appState: initial, worksHost: document.querySelector("main"), worksSurface: null,
     landedMetric: { clear: noop, request: noop },
-    worksPreviousHosts: previous, terminalMap, windowMap, windowCatalogModel: catalog, agentActivityModel: activity.model, focusedId: null,
+    worksPreviousHosts: previous, terminalMap, windowMap, windowHeaders: new Map(), windowCatalogModel: catalog, agentActivityModel: activity.model, focusedId: null,
     reconcilingWindowCatalog: false, workspaceRenderSync: createWorkspaceRenderSync({ onDegraded: errors => failures.push(...errors.map(item => String(item.error))) }),
     traceMeasure: (_kind, _meta, run) => run(), UI_TRACE_EVENT: { renderWorkspace: "workspace", renderAppState: "app" },
     agentKanbanPendingPlacement: { consumePlacementMessage: () => null }, workspaceWindowsRenderKey: value => JSON.stringify(value),

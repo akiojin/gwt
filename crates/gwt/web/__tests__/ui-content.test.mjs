@@ -32,7 +32,7 @@ test('views render model-typed content without selecting Markdown or injecting a
 test('the model type selects the shared renderer and never injects host HTML', () => {
   const { document } = parseHTML('<html><body></body></html>');
   // SPEC #5016 AC-019: a stale body_html is ignored; markdown without a tree is text.
-  const content = { ...markdownContent({body:'**Answer**'}), body_html: '<p><strong>Answer</strong></p>' };
+  const content = { type: 'markdown', body: '**Answer**', body_html: '<p><strong>Answer</strong></p>' };
   const knowledge = renderUiContent(document, content, 'knowledge-section-body');
   const board = renderUiContent(document, content, 'board-body');
   assert.equal(knowledge.innerHTML, board.innerHTML);

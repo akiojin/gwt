@@ -8,6 +8,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
 import { shownPage } from "./operator-page.mjs";
+import { createWindowHeader } from "../window-header.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -2835,40 +2836,18 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
 
 test("Issue #8704 PM return controls precede the title and keep both fixed destinations", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
-  const { document } = parseHTML(source.match(/<div class="titlebar">[\s\S]*?(?=<div class="window-body">)/)[0]);
+  const { document } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
+  createWindowHeader({ element: document.querySelector(".workspace-window") });
   const bar = document.querySelector(".titlebar");
-  assert.deepEqual([...bar.children].slice(0, 3).map(child => child.dataset.action || child.className),
-    ["pm-home", "pm-agents", "title"]);
-  assert.match(source, /pm-home.*window\.location\.assign\(HUB_URL_PATH\)/);
-  assert.match(source, /pm-agents.*openAgents\("ledger"\)/);
+  assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
+    ["pm-home", "pm-agents", "title", "window-actions"]);
+  assert.match(source, /onHome: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(source, /onAgents: \(\) => openAgents\("ledger"\)/);
+  // SPEC-2008 retired maximize and minimize, SPEC #3885 FR-015 moved the agent's
+  // stop to the Issue row's menu, and a fixed surface has nothing to close.
+  assert.deepEqual([...bar.querySelectorAll(".window-actions button")].map(button => button.dataset.action), ["restart", "open-issue"]);
+  assert.doesNotMatch(source, /resize-handle|resizeHandle/);
 });
-
-test("fixed window template keeps actions without a resize handle", () => {
-  const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
-  assert.doesNotMatch(ensureWindowBody, /resize-handle|resizeHandle/);
-  // SPEC-2008 retired maximize/minimize; SPEC-2356 Anshin (FR-044) kept RESTART
-  // beside close, and SPEC #3885 FR-015 replaced the agent-STOP button with the
-  // Issue controls (minimize back to the row, open the Issue). Window-actions
-  // may carry those, but never maximize/minimize.
-  const windowActions = ensureWindowBody.match(
-    /<div class="window-actions">[\s\S]*?<\/div>/,
-  );
-  assert.ok(windowActions, "window-actions block must exist");
-  assert.doesNotMatch(windowActions[0], /data-action="(?:close|minimize-to-issue)"/, "fixed surfaces have no canvas close or minimize");
-  assert.doesNotMatch(
-    windowActions[0],
-    /data-action="stop"/,
-    "the agent-STOP button moved to the Issue row menu (SPEC #3885 FR-015)",
-  );
-  assert.match(windowActions[0], /data-action="open-issue"/, "the Issue popup must be present");
-  assert.match(windowActions[0], /data-action="restart"/, "RESTART must be present");
-  assert.doesNotMatch(
-    windowActions[0],
-    /data-action="(maximize|minimize)"/,
-    "window-actions must never reintroduce maximize/minimize buttons",
-  );
-});
-
 
 test("body and terminal single click focus the window without moving the camera", () => {
   // focusWindowRemotely is highlight + z-order only and never moves the
@@ -2995,13 +2974,13 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
   const guardIndex = statusBody.indexOf(
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
-  const chipIndex = statusBody.indexOf("chip.classList.remove(");
+  const chipIndex = statusBody.indexOf("windowHeaders.get(windowId)?.set(");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
   assert.notEqual(guardIndex, -1, "applyStatus must guard unchanged runtime status");
   for (const [label, index] of [
-    ["status chip class writes", chipIndex],
+    ["window header update", chipIndex],
     ["telemetry recompute", telemetryIndex],
   ]) {
     assert.notEqual(index, -1, `applyStatus must still contain ${label}`);

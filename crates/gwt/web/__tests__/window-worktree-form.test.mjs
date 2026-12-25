@@ -11,29 +11,13 @@ import {
   windowWorktreeForm,
 } from "../window-worktree-form.js";
 
-test("assigned Agent name replaces the worktree badge while retaining its metadata", () => {
-  const { document } = parseHTML("<span></span>");
-  const badge = document.querySelector("span");
-  renderWindowWorktreeBadge(badge, {
-    preset: "agent", agent_id: "codex", agent_name: "Lumen", lane_kind: "execution",
-  });
-  assert.equal(badge.textContent, "Lumen");
-  assert.equal(badge.dataset.worktreeForm, "branch-backed");
-  assert.equal(badge.dataset.worktreeLabel, "Branch-backed");
-  assert.match(badge.getAttribute("aria-label"), /Lumen/);
-  assert.match(badge.getAttribute("aria-label"), /Branch-backed worktree/);
-});
-
-test("unnamed Agent badges show their work title and late assignment replaces it", () => {
-  const { document } = parseHTML("<span></span>");
-  const badge = document.querySelector("span");
+test("the badge names the agent, else its work, and never the PM", () => {
   const data = { preset: "agent", agent_id: "codex", title: "Fix cache", lane_kind: "execution" };
-  renderWindowWorktreeBadge(badge, data);
-  assert.equal(badge.textContent, "Fix cache");
-  renderWindowWorktreeBadge(badge, { ...data, agent_name: "Lumen" });
-  assert.equal(badge.textContent, "Lumen");
-  renderWindowWorktreeBadge(badge, { ...data, is_pm: true });
-  assert.equal(badge.hidden, true, "the PM retains its separate role identity");
+  assert.equal(windowWorktreeBadgeView(data).shortLabel, "Fix cache");
+  const named = windowWorktreeBadgeView({ ...data, agent_name: "Lumen" });
+  assert.deepEqual([named.shortLabel, named.form, named.label], ["Lumen", "branch-backed", "Branch-backed"]);
+  assert.match(named.ariaLabel, /Lumen.*Branch-backed worktree/);
+  assert.equal(shouldShowWindowWorktreeBadge({ ...data, is_pm: true }), false, "the PM retains its separate role identity");
 });
 
 test("legacy wire lane values adapt to semantic worktree forms", () => {
