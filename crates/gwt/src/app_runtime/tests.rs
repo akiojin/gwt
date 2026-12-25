@@ -13298,6 +13298,8 @@ mod runtime_projection_loss_tests;
 #[cfg(test)]
 mod session_history_tests;
 #[cfg(test)]
+mod side_list_tests;
+#[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]
 mod terminal_approval_tests;

@@ -786,6 +786,9 @@ pub enum FrontendEvent {
         /// The page of the overall PM's chat before this message (#8152).
         #[serde(default)]
         all_before: Option<String>,
+        /// Read this project alone, for its own page (FR-031).
+        #[serde(default)]
+        project_key: Option<String>,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -2139,6 +2142,45 @@ pub struct ProjectOwnerHealthView {
     pub detail: Option<String>,
 }
 
+/// One open project in the navigation on the left of every page
+/// (project-per-browser-tab FR-043). It never carries a folder path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideProjectView {
+    pub project_key: String,
+    pub title: String,
+    /// Tasks at work, not agents: several agents can share one task.
+    pub running: usize,
+    pub error: bool,
+    /// Its backend cannot be reached now.
+    pub disconnected: bool,
+}
+
+/// What a task in the navigation is doing, the most pressing first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SideTaskState {
+    /// It waits for a person.
+    Waiting,
+    Error,
+    Running,
+    Stopped,
+    Idle,
+}
+
+/// One task in the navigation: an Issue at work, or an agent without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideTaskView {
+    pub id: String,
+    pub project_key: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub state: SideTaskState,
+    /// When its newest agent started, in milliseconds.
+    pub started_at_ms: Option<u64>,
+    /// The agent window that opens it, while there is one.
+    pub window_id: Option<String>,
+}
+
 /// Issue #7654: one open project's waiting decisions, as its queue counts
 /// them. `None` when the queue could not be read: unknown, never zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3286,6 +3328,16 @@ pub enum BackendEvent {
     },
     HubState {
         hub: HubStateView,
+    },
+    /// The open projects and their tasks for the navigation of every page:
+    /// everything once, then only what changed (project-per-browser-tab FR-044).
+    SideList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        projects: Vec<SideProjectView>,
+        tasks: Vec<SideTaskView>,
+        /// Ids of the tasks that are no longer listed.
+        removed: Vec<String>,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -4684,6 +4736,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Each one builds on the one before it, so none may be dropped.
+    BackendEventPolicy::new(
+        "side_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
     BackendEventPolicy::new(
         "native_notification_permission",
         BackendEventDeliveryClass::EphemeralStatus,
@@ -5342,6 +5400,7 @@ impl BackendEvent {
             BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
+            BackendEvent::SideList { .. } => "side_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
@@ -6961,7 +7020,7 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None, .. }
                 if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({

@@ -3660,6 +3660,7 @@ mod tests {
                 request_id: 1,
                 history: Default::default(),
                 all_before: None,
+                project_key: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
