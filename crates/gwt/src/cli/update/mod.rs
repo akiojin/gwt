@@ -23,16 +23,17 @@ pub(super) fn run_settings_status<E: super::CliEnv>(
     out: &mut String,
 ) -> Result<i32, gwt_github::SpecOpsError> {
     let requested = project_root.unwrap_or_else(|| env.repo_path());
-    let canonical = std::fs::canonicalize(requested).map_err(super::io_as_api_error)?;
+    let canonical = std::fs::canonicalize(requested).map_err(gwt_github::SpecOpsError::LocalIo)?;
     if !canonical.is_dir() {
-        return Err(super::io_as_api_error(std::io::Error::new(
+        return Err(gwt_github::SpecOpsError::LocalIo(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "update.settings.status project_root must be a directory",
         )));
     }
     let project_root = gwt_core::paths::resolve_current_worktree_root(&canonical);
     gwt_core::paths::record_operation_project_store(&project_root);
-    let status = crate::update_settings::status(&project_root).map_err(super::io_as_api_error)?;
+    let status =
+        crate::update_settings::status(&project_root).map_err(gwt_github::SpecOpsError::LocalIo)?;
     out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
     out.push('\n');
     Ok(0)

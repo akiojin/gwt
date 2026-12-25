@@ -1605,45 +1605,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
-        "issue.monitor.tiers" => CliCommand::Issue(IssueCommand::MonitorTiers {
-            project_root: optional_path(params, "project_root")?,
-        }),
-        "issue.monitor.tiers.set" => {
-            let auto = optional_bool(params, "auto")?.ok_or(CliParseError::MissingFlag("auto"))?;
-            let tiers = lookup(params, "tiers")
-                .map(|value| {
-                    serde_json::from_value::<Vec<Vec<crate::IssueMonitorLaunchProfile>>>(
-                        value.clone(),
-                    )
-                })
-                .transpose()
-                .map_err(|error| {
-                    CliParseError::InvalidJson(format!(
-                        "tiers must be an array of profile arrays: {error}"
-                    ))
-                })?;
-            CliCommand::Issue(IssueCommand::MonitorTiersSet {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                auto,
-                tiers,
-            })
-        }
-        "issue.monitor.tier.set" => {
-            let tier = u8::try_from(required_u64(params, "tier")?).map_err(|_| {
-                CliParseError::InvalidJson("tier must fit in an unsigned byte".to_string())
-            })?;
-            CliCommand::Issue(IssueCommand::MonitorTierSet {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                number: required_u64(params, "number")?,
-                tier,
-            })
-        }
         "issue.monitor.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -2543,6 +2504,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
                 issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
+        "pm.team_question" => {
+            reject_unknown_params(params, &[], "pm.team_question")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestion)
+        }
+        "pm.team_question.change" => {
+            reject_unknown_params(params, &["action"], "pm.team_question.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestionChange {
                 action: serde_json::from_value(action)
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
             })
@@ -3805,7 +3780,8 @@ fn optional_message_id(
     match lookup(params, key) {
         None => Ok(None),
         Some(Value::String(id))
-            if uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
+            if uuid::Uuid::parse_str(id)
+                .is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
         {
             Ok(Some(id.clone()))
         }
@@ -4692,7 +4668,7 @@ mod tests {
         assert!(reply["error"]
             .as_str()
             .unwrap()
-            .starts_with("network error: queue_order changed"));
+            .starts_with("queue_order changed"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
@@ -6942,208 +6918,6 @@ mod tests {
         ));
     }
 
-    // SPEC #3914 FR-011 / AC-8: the pool operations accept the shorthand
-    // `{"agent_id": ...}` profile; semantic validation (empty / duplicate /
-    // unknown agent / tag format / threshold range) lives in the handler.
-    #[test]
-    fn issue_monitor_tiers_operations_are_accepted() {
-        ok("issue.monitor.tiers", json!({}));
-        ok("issue.monitor.tiers.set", json!({"auto": true}));
-        ok(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
-        );
-        ok(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "expected_config_token": "observed-config"}),
-        );
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.tiers.set",
-                json!({"auto": true, "expected_config_token": invalid}),
-            );
-        }
-        ok("issue.monitor.tier.set", json!({"number":4774, "tier":1}));
-        ok(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":1, "expected_config_token":"observed-config"}),
-        );
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.tier.set",
-                json!({"number":4774, "tier":1, "expected_config_token":invalid}),
-            );
-        }
-        assert!(
-            !err("issue.monitor.tier.set", json!({"number":4774, "tier":256}))
-                .to_string()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn issue_monitor_tiers_set_refuses_stale_config_and_returns_saved_observation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
-        let mut env = TestEnv::new(repo);
-        let mut invoke = |operation, params| {
-            let CliCommand::Issue(command) = ok(operation, params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let observed: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let initial = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(observed["saved_config"], initial.config_observation());
-        assert_eq!(observed["config_token"], initial.config_token());
-        invoke("issue.monitor.tiers.set", json!({"auto": true})).unwrap();
-        let auto_token = crate::load_issue_monitor_prefs(&path)
-            .unwrap()
-            .config_token();
-        assert_ne!(auto_token, initial.config_token());
-        invoke(
-            "issue.monitor.tiers.set",
-            json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
-        )
-        .unwrap();
-        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_ne!(changed.config_token(), auto_token);
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(
-            "issue.monitor.tiers.set",
-            json!({
-                "auto": false, "expected_config_token": observed["config_token"]
-            }),
-        )
-        .expect_err("stale tier configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let fresh: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let reply: Value = serde_json::from_str(
-            &invoke(
-                "issue.monitor.tiers.set",
-                json!({
-                    "auto": false, "expected_config_token": fresh["config_token"]
-                }),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert!(!saved.launch_auto);
-        assert!(
-            saved.launch_tiers.is_empty(),
-            "omitted tiers restore defaults"
-        );
-        assert_eq!(
-            saved.effect_authority_epoch,
-            changed.effect_authority_epoch + 1
-        );
-        assert_eq!(reply["auto"], false);
-        assert_eq!(reply["configured_tiers"], json!([]));
-        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        assert_ne!(reply["config_token"], fresh["config_token"]);
-    }
-
-    #[test]
-    fn issue_monitor_tier_set_refuses_unobserved_configuration() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.tier_overrides.insert(777, 1);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
-        let mut env = TestEnv::new(repo);
-        let mut invoke = |operation, params| {
-            let CliCommand::Issue(command) = ok(operation, params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let observed: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        invoke(
-            "issue.monitor.tiers.set",
-            json!({"auto":true, "tiers":[[{"agent_id":"claude"}],[{"agent_id":"codex"}]]}),
-        )
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":1, "expected_config_token":observed["config_token"]}),
-        )
-        .expect_err("unobserved tier configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
-        let fresh: Value =
-            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
-        let reply: Value = serde_json::from_str(
-            &invoke(
-                "issue.monitor.tier.set",
-                json!({"number":4774, "tier":1, "expected_config_token":fresh["config_token"]}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(
-            saved.effect_authority_epoch,
-            changed.effect_authority_epoch + 1
-        );
-        assert_eq!(reply["tier_overrides"]["4774"], 1);
-        assert_eq!(reply["tier_overrides"]["777"], 1);
-        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        // Configuration CAS does not version overrides; merging stays monotonic.
-        invoke(
-            "issue.monitor.tier.set",
-            json!({"number":4774, "tier":0, "expected_config_token":fresh["config_token"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
-                .unwrap()
-                .tier_overrides[&4774],
-            1
-        );
-    }
-
     #[test]
     fn issue_monitor_profiles_set_accepts_only_nonblank_supplied_observation_guards() {
         for operation in ["issue.monitor.profiles.set", "issue.monitor.profiles-set"] {
@@ -8283,7 +8057,10 @@ mod tests {
             }
         };
         assert_eq!(reply_limit(json!({})), Some(None));
-        assert_eq!(reply_limit(json!({"reply_required": true})), Some(Some(900)));
+        assert_eq!(
+            reply_limit(json!({"reply_required": true})),
+            Some(Some(900))
+        );
         assert_eq!(
             reply_limit(json!({"reply_timeout_seconds": 120})),
             Some(Some(120))
@@ -10182,6 +9959,24 @@ mod tests {
             "pm.shared_work.change",
             json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
         );
+        ok("pm.team_question", json!({}));
+        for action in [
+            json!({"kind":"ask","to":"sota","text":"Which port?","issue":7}),
+            json!({"kind":"answer","question":"q","text":"8080"}),
+            json!({"kind":"close","question":"q","ending":"resolved","text":"8080 it is"}),
+        ] {
+            ok("pm.team_question.change", json!({"action": action}));
+        }
+        for params in [
+            json!({}),
+            json!({"action":{"kind":"ask","text":"Which port?"}}),
+            json!({"action":{"kind":"close","question":"q","text":"done"}}),
+        ] {
+            assert!(matches!(
+                err("pm.team_question.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
         ok(
             "pm.team_work.change",
             json!({"issue":7,"action":{"kind":"hand_over","to":"sota","branch":"work/issue-7"}}),

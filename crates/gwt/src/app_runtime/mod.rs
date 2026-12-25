@@ -1269,7 +1269,7 @@ pub(crate) mod project_execution_policy;
 fn issue_monitor_has_launch_profile(project_root: &Path) -> bool {
     gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project_root))
         .ok()
-        .is_some_and(|prefs| prefs.launch_auto || !prefs.launch_profile_pool().is_empty())
+        .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
 mod project_notifications;
 mod project_route;
@@ -2552,6 +2552,8 @@ pub struct AppRuntime {
     pub(crate) terminal_convergence_scan_in_flight: bool,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
+    /// The GitHub limit the pages were last told about.
+    pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -5710,6 +5712,7 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
             update_drain_host_blockers: None,
+            github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -8683,53 +8686,6 @@ impl AppRuntime {
         events
     }
 
-    fn issue_monitor_tier_set_result_events(
-        &mut self,
-        context: &ProjectContext,
-        client_id: &str,
-        publication: Result<(), gwt::runtime_daemon_events::IssueMonitorControlPublishError>,
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: &str,
-    ) -> Vec<OutboundEvent> {
-        let outcome = match publication {
-            Ok(()) => Ok(None),
-            Err(error) if error.allows_local_fallback() => {
-                Self::try_commit_local_issue_monitor_control_with_timeout(
-                    &context.project_root,
-                    self.issue_monitor_fallback_commit_timeout,
-                    |monitor| {
-                        let mut prefs = monitor.prefs();
-                        prefs.apply_issue_minimum_launch_tier(
-                            issue_number,
-                            tier,
-                            Some(expected_config_token),
-                        )?;
-                        monitor.rebase_gui_observer_prefs(&prefs);
-                        Ok(())
-                    },
-                )
-                .map(|(monitor, ())| Some(monitor))
-            }
-            Err(error) => Err(error),
-        };
-        match outcome {
-            Ok(None) => Vec::new(),
-            Ok(Some(monitor)) => self.issue_monitor_snapshot_events_for(
-                Some(client_id),
-                Some(&context.project_root),
-                monitor,
-            ),
-            Err(error) => self.issue_monitor_control_error_events(
-                Some(&context.project_root),
-                Some(client_id),
-                error,
-                "tier-set",
-                Some(issue_number),
-            ),
-        }
-    }
-
     fn issue_monitor_control_result_events(
         &mut self,
         context: &ProjectContext,
@@ -10366,7 +10322,6 @@ impl AppRuntime {
             &now,
             standing_durable_work,
         ));
-        self.apply_issue_monitor_tier_status(&mut status, Some(&project_root));
         self.remember_issue_monitor_status(Some(&project_root), &status);
         events.push(OutboundEvent::project(
             context.project_key.clone(),
@@ -10499,6 +10454,31 @@ impl AppRuntime {
         changed.then(|| self.hub_state_broadcast())
     }
 
+    /// Read GitHub's refusals again. `true` when the pages have to hear of it.
+    fn refresh_github_limit(&self) -> bool {
+        let refusal = gwt_core::github_budget::BudgetLedger::global()
+            .refusal(gwt_core::timestamp::UtcTimestamp::now());
+        self.github_limit.replace(refusal.clone()) != refusal
+    }
+
+    /// Whether a daemon's status tells of a GitHub limit the pages do not know,
+    /// or of the end of one. The ledger is read only then: it settles statuses
+    /// that several projects took at different moments.
+    fn github_limit_changed(&self, status: &gwt::IssueMonitorStatusView) -> bool {
+        let Some(budget) = status.github_budget.as_ref() else {
+            return false;
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let until = budget
+            .values()
+            .filter(|resource| resource.consecutive_refusals > 0)
+            .filter_map(|resource| resource.backoff_until)
+            .filter(|until| *until > now)
+            .max();
+        let known = self.github_limit.borrow().as_ref().map(|limit| limit.until);
+        until != known && self.refresh_github_limit()
+    }
+
     fn enrich_update_drain_blockers(&self, drain: &mut gwt::IssueMonitorUpdateDrain) {
         drain.blocking.retain(|blocker| {
             !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
@@ -10531,7 +10511,6 @@ impl AppRuntime {
         mut status: Box<gwt::IssueMonitorStatusView>,
     ) -> Vec<OutboundEvent> {
         self.retain_missing_issue_monitor_capacity(project_root, &mut status);
-        self.apply_issue_monitor_tier_status(&mut status, Some(project_root));
         if let Some(drain) = status.update_drain.as_mut() {
             self.enrich_update_drain_blockers(drain);
         }
@@ -10553,6 +10532,7 @@ impl AppRuntime {
                 .is_some_and(|last| last.enabled != status.enabled)
                 || cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
         });
+        let github_limit_changed = self.github_limit_changed(&status);
         self.remember_issue_monitor_status(Some(project_root), &status);
         let mut events = self.project_attention_events(
             project_root,
@@ -10563,7 +10543,7 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
-        if autonomy_changed {
+        if autonomy_changed || github_limit_changed {
             events.push(self.hub_state_broadcast());
         }
         events.extend(self.retry_pm_wake_for_cached_inbox_events(project_root));
@@ -10751,7 +10731,6 @@ impl AppRuntime {
             status.max_active_agents = limit;
             status.max_active_agents_override = manual;
         }
-        self.apply_issue_monitor_tier_status(&mut status, Some(&context.project_root));
         state
             .issue_monitor_status_revision
             .set(state.issue_monitor_status_revision.get().wrapping_add(1));
@@ -10886,145 +10865,6 @@ impl AppRuntime {
             project_root,
             &self.launch_wizard_cache,
         );
-        self.apply_issue_monitor_confirmed_tier_profiles(status, project_root);
-    }
-
-    fn apply_issue_monitor_tier_status(
-        &self,
-        status: &mut gwt::IssueMonitorStatusView,
-        project_root: Option<&Path>,
-    ) {
-        Self::apply_issue_monitor_tier_selection_from_cache(status, &self.launch_wizard_cache);
-        self.apply_issue_monitor_confirmed_tier_profiles(status, project_root);
-    }
-
-    fn apply_issue_monitor_tier_selection_from_cache(
-        status: &mut gwt::IssueMonitorStatusView,
-        cache: &launch::LaunchWizardMemoryCache,
-    ) {
-        if status.launch_tiers.is_empty() || status.tier_facts.is_empty() {
-            return;
-        }
-        let Some(options) = cache.ready_agent_options() else {
-            for facts in &mut status.tier_facts {
-                facts.next_launch = None;
-                if facts.next_minimum_tier.is_some() && facts.is_spec.is_some() {
-                    facts.next_launch_unavailable_reason =
-                        Some("Cached agent availability snapshot is not ready".to_string());
-                }
-            }
-            return;
-        };
-        let available = options
-            .into_iter()
-            .filter(|agent| agent.available)
-            .map(|agent| agent.id)
-            .collect::<Vec<_>>();
-        let mut prefs = gwt::IssueMonitorPrefs {
-            launch_auto: true,
-            launch_tiers: status.launch_tiers.clone(),
-            provider_quota_holds: status
-                .provider_quota_holds
-                .iter()
-                .map(|hold| (hold.provider.clone(), hold.reset_at.clone()))
-                .collect(),
-            ..Default::default()
-        };
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-        for facts in &mut status.tier_facts {
-            facts.next_launch = None;
-            let (Some(floor), Some(is_spec)) = (facts.next_minimum_tier, facts.is_spec) else {
-                continue;
-            };
-            // The domain already combined failures, history and operator minimum.
-            // Feed that floor into the same selector used by the launch worker.
-            prefs.tier_overrides.insert(facts.issue_number, floor);
-            let selection = wizard::select_issue_monitor_automatic_profile(
-                &prefs,
-                &available,
-                facts.issue_number,
-                is_spec,
-                None,
-                &now,
-            );
-            match selection {
-                Some(selection) => {
-                    facts.next_launch =
-                        Some(gwt::issue_monitor::IssueMonitorTierSelectionProjection {
-                            tier: selection.tier,
-                            agent_id: selection.profile.agent_id,
-                            model: selection.profile.model,
-                            reasoning: selection.profile.reasoning,
-                        });
-                    facts.next_launch_unavailable_reason = None;
-                }
-                None => {
-                    facts.next_launch_unavailable_reason = Some(
-                        "No eligible installed agent is available at or above the minimum tier"
-                            .to_string(),
-                    );
-                }
-            }
-        }
-    }
-
-    fn apply_issue_monitor_confirmed_tier_profiles(
-        &self,
-        status: &mut gwt::IssueMonitorStatusView,
-        project_root: Option<&Path>,
-    ) {
-        let owner = project_root.and_then(|root| {
-            self.tabs
-                .iter()
-                .find(|tab| tab.project_root == root)
-                .and_then(|tab| self.project_context(&tab.id))
-        });
-        for facts in &mut status.tier_facts {
-            let issue_number = facts.issue_number;
-            let Some(confirmed) = facts.confirmed_launch.as_mut() else {
-                continue;
-            };
-            confirmed.profile = None;
-            let profile = (|| {
-                let owner = owner.as_ref()?;
-                let address = self.window_lookup.get(&confirmed.window_id)?;
-                let context = self.project_context(&address.tab_id)?;
-                if context.project_key != owner.project_key
-                    || !self.issue_monitor_window_is_live(&confirmed.window_id)
-                {
-                    return None;
-                }
-                let active = self.active_agent_sessions.get(&confirmed.window_id)?;
-                if active.tab_id != address.tab_id || active.window_id != confirmed.window_id {
-                    return None;
-                }
-                let window = self
-                    .tab(&address.tab_id)?
-                    .workspace
-                    .window(&address.raw_id)?;
-                if window
-                    .session_id
-                    .as_deref()
-                    .is_some_and(|id| id != active.session_id)
-                {
-                    return None;
-                }
-                let session = self
-                    .launch_wizard_cache
-                    .ready_session_by_id(&active.session_id)?;
-                if session.linked_issue_number != Some(issue_number)
-                    || session.worktree_path != active.worktree_path
-                {
-                    return None;
-                }
-                Some(gwt::issue_monitor::IssueMonitorTierProfileProjection {
-                    agent_id: session.agent_id.command().to_string(),
-                    model: session.model.clone(),
-                    reasoning: session.reasoning_level.clone(),
-                })
-            })();
-            confirmed.profile = profile;
-        }
     }
 
     pub(super) fn apply_issue_monitor_launch_profile_status_from_cache(
@@ -11032,7 +10872,6 @@ impl AppRuntime {
         project_root: Option<&Path>,
         cache: &launch::LaunchWizardMemoryCache,
     ) {
-        Self::apply_issue_monitor_tier_selection_from_cache(status, cache);
         if status.launch_profile_source == gwt::IssueMonitorLaunchProfileSource::Saved {
             return;
         }
@@ -12513,7 +12352,6 @@ impl AppRuntime {
             | FrontendEvent::IssueMonitorQueuePush { .. }
             | FrontendEvent::IssueMonitorQueueRemove { .. }
             | FrontendEvent::IssueMonitorQueueMove { .. }
-            | FrontendEvent::SetIssueMonitorTier { .. }
             | FrontendEvent::SetIssueMonitorAllowedLabels { .. }
             | FrontendEvent::GetRepositoryLabels { .. }
             | FrontendEvent::IssueMonitorRequeue { .. }
@@ -13074,7 +12912,6 @@ impl AppRuntime {
                 | FrontendEvent::IssueMonitorQueuePush { .. }
                 | FrontendEvent::IssueMonitorQueueRemove { .. }
                 | FrontendEvent::IssueMonitorQueueMove { .. }
-                | FrontendEvent::SetIssueMonitorTier { .. }
                 | FrontendEvent::IssueMonitorLaunchNow { .. }
                 | FrontendEvent::IssueMonitorRequeue { .. }
         ) {
@@ -14185,28 +14022,6 @@ impl AppRuntime {
                     now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 },
             ),
-            FrontendEvent::SetIssueMonitorTier {
-                issue_number,
-                tier,
-                expected_config_token,
-            } => {
-                let publication = self.publish_project_issue_monitor_control(
-                    context,
-                    serde_json::json!({"tier_set": {
-                        "number": issue_number,
-                        "tier": tier,
-                        "expected_config_token": expected_config_token,
-                    }}),
-                );
-                self.issue_monitor_tier_set_result_events(
-                    context,
-                    &client_id,
-                    publication,
-                    issue_number,
-                    tier,
-                    &expected_config_token,
-                )
-            }
             FrontendEvent::OpenIssueMonitor => Vec::new(),
             FrontendEvent::ListIssueMonitor => self.list_issue_monitor_events_with_reader(
                 context,
@@ -14222,12 +14037,33 @@ impl AppRuntime {
             FrontendEvent::IssueMonitorLaunchNow {
                 issue_number,
                 linked_issue_kind,
-            } => self.open_issue_monitor_launch_wizard_events(
-                context,
-                &client_id,
-                issue_number,
-                linked_issue_kind.unwrap_or(gwt::LinkedIssueKind::Issue),
-            ),
+            } => {
+                let mut events = self.open_issue_monitor_launch_wizard_events(
+                    context,
+                    &client_id,
+                    issue_number,
+                    linked_issue_kind.unwrap_or(gwt::LinkedIssueKind::Issue),
+                );
+                // github-api-budget FR-006: the same answer `launch_now` gives
+                // the PM. When it resets stands in the Hub state.
+                if self.refresh_github_limit() {
+                    events.push(self.hub_state_broadcast());
+                }
+                if self.github_limit.borrow().is_some() {
+                    events.push(OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::IssueMonitorToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "warn".to_string(),
+                            message: "GitHub's request limit is reached. This issue may not start until it resets.".to_string(),
+                            issue_number: Some(issue_number),
+                        },
+                    ));
+                }
+                events
+            }
             // Issue #3628 (AC-3): the recovery Launch Now never was. The wizard
             // path only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
@@ -14500,6 +14336,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn frontend_sync_events(&mut self, client_id: &str) -> Vec<OutboundEvent> {
+        self.refresh_github_limit();
         let mut events = vec![OutboundEvent::reply(
             client_id,
             BackendEvent::HubState {
@@ -15297,6 +15134,11 @@ impl AppRuntime {
                         .map(ToString::to_string),
                 })
                 .collect(),
+            github_limit: self
+                .github_limit
+                .borrow()
+                .clone()
+                .filter(|limit| limit.until > gwt_core::timestamp::UtcTimestamp::now()),
         }
     }
 

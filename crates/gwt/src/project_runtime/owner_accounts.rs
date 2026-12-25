@@ -224,6 +224,9 @@ impl OwnerState {
         let Some(account) = agent.snapshot.execution_account.as_ref() else {
             return false;
         };
+        if account.is_model_server() {
+            return false;
+        }
         let account_id = account.account_id.clone();
         let has_feedback = agent.feedback.is_some();
         if self.account_switches.get(id).is_some_and(|state| {

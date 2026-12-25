@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use gwt_core::coordination::{
-    AuthorKind, BoardDiscussionAct, BoardEntryDraft, BoardEntryKind, QuestionEnding,
+    AuthorKind, BoardDiscussionAct, BoardEntryDraft, BoardEntryKind, PersonQuestion, QuestionEnding,
 };
 use gwt_github::client::http::{
     BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
@@ -894,6 +894,62 @@ fn a_question_is_shared_when_it_closes_and_not_before() {
     a.post(BoardEntryKind::Impact, "late", Some(&question));
     a.settle(&github);
     assert_eq!(github.posts(), 4);
+}
+
+#[test]
+fn a_question_to_a_person_is_shared_while_it_is_open() {
+    let (github, a, b) = (GitHub::default(), Machine::new(), Machine::new());
+    let post = |machine: &Machine, draft: BoardEntryDraft, question: Option<&BoardEntry>| {
+        let mut entry = draft.finalize().unwrap();
+        entry.person_question = Some(PersonQuestion {
+            question_id: question.map_or(&entry.id, |question| &question.id).clone(),
+            to: question.is_none().then(|| "sota".to_string()),
+        });
+        coordination::post_entry(machine.root(), entry.clone()).unwrap();
+        machine.outbox().file_post(&entry).unwrap();
+        entry
+    };
+    let ask = Machine::draft(BoardEntryKind::Question, "which port?", None);
+    let question = post(&a, ask, None);
+    a.settle(&github);
+    b.settle(&github);
+    let there = coordination::load_discussion_store(b.root()).unwrap();
+    assert_eq!(there.questions[0].person.as_ref().unwrap().to, "sota");
+    assert_eq!(there.open_questions().count(), 1);
+
+    // What B's agents say about it among themselves stays with B.
+    b.post(BoardEntryKind::Impact, "just between us", Some(&question));
+    let answer = Machine::draft(BoardEntryKind::Status, "8080", Some(&question));
+    let answer = post(&b, answer, Some(&question));
+    b.settle(&github);
+    a.settle(&github);
+    assert_eq!(a.bodies(), ["which port?", "8080"]);
+    let here = coordination::load_discussion_store(a.root()).unwrap();
+    let thread = here.questions[0].person.as_ref().unwrap();
+    assert_eq!(thread.replies, std::slice::from_ref(&answer.id));
+    // The account comes from GitHub, not from the post.
+    let ledger = a.store().ledger();
+    assert!(ledger.get(&answer.id).unwrap().account.is_some());
+    assert_eq!(ledger.get(&question.id).unwrap().account, None);
+
+    let mut close = Machine::draft(BoardEntryKind::Status, "taken", Some(&question));
+    close.discussion = Some(BoardDiscussionAct::CloseQuestion {
+        question_id: question.id.clone(),
+        ending: QuestionEnding::Resolved,
+        evidence: vec![answer.id],
+    });
+    post(&a, close, Some(&question));
+    a.settle(&github);
+    b.settle(&github);
+    let there = coordination::load_discussion_store(b.root()).unwrap();
+    assert_eq!(there.open_questions().count(), 0);
+    assert_eq!(
+        github.shape()[0].1,
+        [(
+            "question for sota".to_string(),
+            vec!["answer".to_string(), "closing".into()]
+        )]
+    );
 }
 
 #[test]

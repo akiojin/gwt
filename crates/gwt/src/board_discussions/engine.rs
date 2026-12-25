@@ -384,6 +384,7 @@ impl<R: Remote> Engine<'_, R> {
                 topic: topic.to_string(),
                 thread,
                 comment: comment.id,
+                account: Some(comment.author).filter(|account| !account.is_empty()),
             });
             if ledger.get(&entry.id).is_none() {
                 entries.push(entry);
@@ -532,6 +533,7 @@ impl<R: Remote> Engine<'_, R> {
                         topic,
                         thread: destination.thread.unwrap_or_else(|| comment.clone()),
                         comment,
+                        account: None,
                     }])?;
                     self.outbox.remove(&id)?;
                     waiting.retain(|other| other != &id);

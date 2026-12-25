@@ -414,9 +414,9 @@ pub fn prepare_agent_launch(
         {
             emit(AgentLaunchEvent::Progress { message });
         }
-        let (execution_account, verified_copilot) = selected_account
-            .map_or((None, None), |selected| {
-                (Some(selected.account), selected.copilot)
+        let (execution_account, verified_copilot, model_key) = selected_account
+            .map_or((None, None, None), |selected| {
+                (Some(selected.account), selected.copilot, selected.key)
             });
         if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
             let report = register_codex_managed_project_trust_for_resolved_launch(
@@ -1018,6 +1018,9 @@ pub fn prepare_agent_launch(
         let mut spawn_env = config.env_vars.clone();
         if let Some(token) = copilot_token {
             spawn_env.insert(gwt::account_homes::COPILOT_TOKEN_ENV.into(), token);
+        }
+        if let Some(key) = model_key {
+            spawn_env.insert(key.env.into(), key.value);
         }
         // The PM's config homes stand in its runtime directory, beside the
         // skills and hooks that were just written there.

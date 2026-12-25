@@ -10,7 +10,7 @@ use std::{path::Path, sync::OnceLock};
 use gwt_core::{
     coordination::{
         AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryKind, BoardMention,
-        BoardMentionTargetKind,
+        BoardMentionTargetKind, PersonQuestion,
     },
     feedback::mask_shared_text,
     timestamp::UtcTimestamp,
@@ -95,6 +95,10 @@ struct Meta {
     created_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closed_question: Option<ClosedQuestion>,
+    /// Beside `closed_question`, which lets a gwt that knows no questions to a
+    /// person read the post too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person_question: Option<PersonQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discussion: Option<BoardDiscussionAct>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +144,7 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         closed_question: question.map(|id| ClosedQuestion {
             question_id: id.to_string(),
         }),
+        person_question: entry.person_question.clone(),
         discussion: entry.discussion.clone().map(|act| mask_act(act, &mask)),
         parent: entry.parent_id.clone(),
         resolves: entry.resolves_entry_ids.clone(),
@@ -165,10 +170,17 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         audience: mask_all(&entry.audience),
     };
     let label = match (question, &entry.discussion) {
-        (None, _) => entry.kind.as_str(),
-        (Some(id), _) if id == entry.id => "closed question",
-        (_, Some(BoardDiscussionAct::CloseQuestion { .. })) => "closing",
-        _ => "answer",
+        (None, _) => entry.kind.as_str().to_string(),
+        (Some(id), _) if id == entry.id => match entry
+            .person_question
+            .as_ref()
+            .and_then(|question| question.to.as_deref())
+        {
+            Some(to) => format!("question for {}", heading(to)),
+            None => "closed question".to_string(),
+        },
+        (_, Some(BoardDiscussionAct::CloseQuestion { .. })) => "closing".to_string(),
+        _ => "answer".to_string(),
     };
     // One App writes for everyone, so the heading says who spoke.
     let author = heading(&mask(&entry.author_display_name()));
@@ -274,6 +286,7 @@ pub fn decode(
         .collect();
     entry.audience = meta.audience;
     entry.discussion = meta.discussion;
+    entry.person_question = meta.person_question;
     Some(entry)
 }
 
