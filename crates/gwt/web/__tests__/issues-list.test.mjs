@@ -6,16 +6,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
+import { shownIn, typeInto } from "./type-into.mjs";
 import { keepHomeQuote, takeHomeQuote } from "../home-quote.js";
 
 const url = path => new URL(path, import.meta.url).href;
-async function importSurface() {
-  let source = readFileSync(new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8")
-    .replace('from "/focus-trap.js"', 'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"')
-    .replace('from "./launch-pending-controller.js"', 'from "data:text/javascript,export function createLaunchOperationId(){return%20%22t%22}"');
-  source = source.replace(/from "\.\/([^"]+)"/g, (_, name) => `from "${url(`../${name}`)}"`);
-  return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
-}
+const importSurface = () => import("../knowledge-kanban-surface.js");
 const issue = (number, monitor_state = null, extra = {}) => ({ number, title: `Issue ${number}`, state: "open",
   labels: [], is_spec: false, monitor_state, queue_position: null, related_work_refs: [], ...extra });
 const agent = (id, number, extra = {}) => ({ id, preset: "agent", session_id: `s-${id}`, linked_issue_number: number, status: "running", ...extra });
@@ -245,10 +240,6 @@ test("AC-043: a quoted issue reaches Home once", () => {
 });
 
 const markdown = body => ({ title: "Comment 1", body, body_tree: [{ kind: "paragraph", children: [{ kind: "text", text: body }] }] });
-const typeInto = (input, value) => {
-  input.value = value;
-  input.dispatchEvent(new globalThis.window.Event("input", { bubbles: true }));
-};
 const submit = form => form.dispatchEvent(new globalThis.window.Event("submit", { bubbles: true, cancelable: true }));
 async function edited(t, options) {
   const page = await mount(options);
@@ -300,7 +291,7 @@ test("AC-050: the description is edited as GitHub holds it, and a refused save k
   const page = await edited(t);
   page.action("edit-issue-body").click();
   const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
-  assert.equal(field().value, "Body");
+  assert.equal(shownIn(field()), "Body");
   typeInto(field(), "Body\n\nMore");
   submit(page.body.querySelector(".issue-body-form"));
   assert.deepEqual(page.request().change, { kind: "body", body: "Body\n\nMore", previous: "Body" });
@@ -353,7 +344,7 @@ test("AC-045: a comment is posted once, keeps its draft when refused, and shows 
   page.answer({ sections: [{ ...markdown("Please use CSV"), comment: { author: "octocat", created_at: "2026-12-24T01:00:00Z" } },
     { ...markdown("x".repeat(900)), title: "Comment 2", comment: {} }] });
   const comments = [...page.body.querySelectorAll(".issue-comment")];
-  assert.deepEqual(comments.map(node => [node.querySelector("summary").textContent, node.open]),
+  assert.deepEqual(comments.map(node => [node.querySelector("summary").textContent, node.hasAttribute("open")]),
     [["octocatat 2026-12-24T01:00:00Z", true], ["Comment 2", false]]);
   assert.equal(page.body.querySelector('[data-issue-draft="comment:6"]').value, "");
 });

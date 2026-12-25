@@ -16,21 +16,7 @@ import { createAgentActivityModel } from "../agent-activity-model.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(
-    resolve(here, "../knowledge-kanban-surface.js"),
-    "utf8",
-  ).replace(
-    'from "/focus-trap.js"',
-    'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-  ).replace(
-    'from "./launch-pending-controller.js"',
-    'from "data:text/javascript,export function createLaunchOperationId(){return%20%22preview-test%22}"',
-  );
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`
-  );
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number) {
   return {
@@ -283,7 +269,8 @@ test("Issue #5396: list reloads and identical details retain the preview DOM", a
   fixture.surface.applyKnowledgeReceiveEvent({ ...completion,
     detail: { ...completion.detail, sections: [{ title: "Description", body: "Changed body" }] },
   });
-  assert.ok(pane.querySelector(".knowledge-section") !== section, "changed content still renders");
+  assert.match(pane.querySelector(".knowledge-section-body").textContent, /Changed body/, "changed content still renders");
+  assert.equal(section.open, false, "and it stays folded, as the person left it");
   const error = { kind: "knowledge_error", id: request.id, knowledge_kind: "issue",
     request_id: request.request_id, message: "Detail unavailable" };
   fixture.surface.applyKnowledgeReceiveEvent(error);

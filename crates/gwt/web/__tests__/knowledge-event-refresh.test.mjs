@@ -5,17 +5,7 @@ import { readFileSync } from "node:fs";
 async function surfaceModule() {
   const source = readFileSync(process.env.KNOWLEDGE_MEASURE_SOURCE ||
     new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8")
-    .replace('from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"')
-    .replace('from "./launch-pending-controller.js"',
-      `from "${new URL("../launch-pending-controller.js", import.meta.url).href}"`)
-    .replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"',
-      `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`)
-    .replace('from "./control-explanations.js"',
-      `from "${new URL("../control-explanations.js", import.meta.url).href}"`)
-    .replace('from "./ui-state-store.js"',
-      `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"',
-      `from "${new URL("../ui-content.js", import.meta.url).href}"`);
+    .replace(/from "\.?\/([^"]+)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 

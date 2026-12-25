@@ -28,7 +28,8 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // - openIssueLaunchWizard(windowId, issueNumber): launch wizard entry.
 
 // - launchPending: shared Resume/Launch pending controller.
-import { createFocusTrap } from "/focus-trap.js";
+import { createFocusTrap } from "./focus-trap.js";
+import { focusElement, mountIsland } from "./react/islands.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
 
 // Keep only the visible window of large collections. Heights are measured per
@@ -958,6 +959,45 @@ export function renderIssueWindowHeader(doc, model, onAction = () => {}) {
   return header;
 }
 
+// FR-053: what gwt already read about the pull request. Nothing is asked
+// from GitHub here, and what was not observed is never shown as passed.
+function issuePullRequestFacts(work, record) {
+  const state = String(work?.pr_state || "").trim();
+  const facts = [["State", state ? state[0].toUpperCase() + state.slice(1).toLowerCase() : "Not observed"]];
+  const settled = ["merged", "closed"].includes(state.toLowerCase());
+  if (!record || settled) return facts;
+  // The scheduler names each closed input as "<input>: <detail>".
+  const closed = new Map(String(record.gate_hold?.reason || "").split("; ").filter(Boolean).map(item => {
+    const at = item.indexOf(": ");
+    return at < 0 ? ["hold", item] : [item.slice(0, at), item.slice(at + 2)];
+  }));
+  const passed = record.phase === "delivering";
+  const checks = closed.get("ci")?.replace(/^required checks of \S+ not passed: /, "");
+  if (checks) {
+    const named = suffix => checks.split(", ").filter(check => check.endsWith(suffix)).map(check => check.slice(0, -suffix.length));
+    const failed = named(" (failed)"), waiting = [...named(" (pending)"), ...named(" (not reported)")];
+    facts.push(["Checks", [failed.length ? `Failed: ${failed.join(", ")}` : "", waiting.length ? `Not finished: ${waiting.join(", ")}` : ""]
+      .filter(Boolean).join(". ") || checks]);
+  } else if (passed || (record.gate_hold && !closed.has("branch protection"))) facts.push(["Checks", "Passed"]);
+  if (record.review_failure) {
+    const { criteria = [], findings = [] } = record.review_failure;
+    facts.push(["Review", ["Changes needed", ...criteria.map(item => `${item.id}: ${item.evidence}`), ...findings].join("\n")]);
+  } else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
+  else if (record.review_dispatch_hold) facts.push(["Review", `Waiting to start: ${record.review_dispatch_hold.reason}`]);
+  else if (record.phase === "reviewing") facts.push(["Review", "In progress"]);
+  const merge = [
+    closed.get("mergeability"),
+    closed.has("acceptance") ? "The acceptance criteria changed after the work started" : "",
+    closed.has("sha") ? "New commits arrived after the review" : "",
+    closed.has("branch protection") ? "The base branch has no required checks gwt could confirm" : "",
+    closed.get("hold"),
+  ].filter(Boolean);
+  if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
+  else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
+  if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
+  return facts;
+}
+
 export function createKnowledgeKanbanSurface({
   send,
   parentThemeForIssue = () => undefined,
@@ -1157,44 +1197,34 @@ export function createKnowledgeKanbanSurface({
         return chips;
       }
 
-      function renderIssueTierControls(issueNumber) {
+      // The next launch's tier, and why it can or cannot be raised.
+      function issueTierView(issueNumber) {
         const status = issueMonitorModel.read().status;
         const facts = status.tier_facts?.find(item => item.issue_number === issueNumber);
         if (!facts) return null;
-        const section = createNode("section", "issue-detail-tier knowledge-section");
-        section.setAttribute("aria-label", `Tier for Issue #${issueNumber}`);
         const profileLabel = profile => profile
           ? `${profile.agent_id} / ${profile.model || "model not reported"} / ${profile.reasoning || "effort not reported"}`
           : "Profile not reported";
         const running = issueTierChips(issueNumber).find(chip => chip.key === "tier-running");
-        if (running) section.appendChild(createNode("div", "knowledge-detail-subtitle",
-          `${running.label} · ${profileLabel(facts.confirmed_launch.profile)}`));
         const next = facts.next_launch;
         const hasNext = Number.isInteger(next?.tier) && next.tier >= 0 && next.tier < facts.tier_count;
-        section.appendChild(createNode("div", "knowledge-detail-subtitle", hasNext
-          ? `Next tier ${next.tier} · ${profileLabel(next)}`
-          : `Next tier unavailable: ${facts.next_launch_unavailable_reason || "Automatic selection has not been reported."}`));
-        if (hasNext) section.appendChild(createNode("p", "knowledge-detail-subtitle",
-          "Current automatic selection; launch-time checks may select another candidate."));
         const baseTier = Math.max(next?.tier ?? 0, running ? facts.confirmed_launch.tier : 0,
           facts.minimum_tier_override ?? 0);
         const highest = hasNext && baseTier + 1 >= facts.tier_count;
-        const reason = highest ? "Highest configured tier; no higher tier is available."
-          : !hasNext ? facts.next_launch_unavailable_reason || "Wait for automatic tier selection."
-          : !status.tier_config_token ? "Refresh tier settings before changing the next launch."
-          : "Raise the minimum tier for this Issue's next launch. A running agent keeps its current profile.";
-        const button = createNode("button", "wizard-button is-compact", "Raise one tier");
-        button.type = "button";
-        button.dataset.action = "raise-issue-tier";
-        button.setAttribute("aria-label", `Raise one tier for Issue #${issueNumber}`);
-        button.disabled = highest || !hasNext || !status.tier_config_token;
-        explainIssueControl(button, reason, `raise-issue-tier-${issueNumber}`);
-        button.addEventListener("click", () => {
-          if (!button.disabled) send({ kind: "set_issue_monitor_tier", issue_number: issueNumber,
-            tier: baseTier + 1, expected_config_token: status.tier_config_token });
-        });
-        section.append(button, createNode("p", "knowledge-detail-subtitle", reason));
-        return section;
+        return {
+          number: issueNumber,
+          running: running ? `${running.label} · ${profileLabel(facts.confirmed_launch.profile)}` : "",
+          next: hasNext ? `Next tier ${next.tier} · ${profileLabel(next)}`
+            : `Next tier unavailable: ${facts.next_launch_unavailable_reason || "Automatic selection has not been reported."}`,
+          hint: hasNext ? "Current automatic selection; launch-time checks may select another candidate." : "",
+          reason: highest ? "Highest configured tier; no higher tier is available."
+            : !hasNext ? facts.next_launch_unavailable_reason || "Wait for automatic tier selection."
+            : !status.tier_config_token ? "Refresh tier settings before changing the next launch."
+            : "Raise the minimum tier for this Issue's next launch. A running agent keeps its current profile.",
+          disabled: highest || !hasNext || !status.tier_config_token,
+          raise: { kind: "set_issue_monitor_tier", issue_number: issueNumber,
+            tier: baseTier + 1, expected_config_token: status.tier_config_token },
+        };
       }
 
       function issueStateExplanation(primary, entry) {
@@ -1392,8 +1422,6 @@ export function createKnowledgeKanbanSurface({
       // view pulls its current knowledge state without rendering in receive.
       const issueWindowViewModel = createUiStateStore({ windowId: null });
       const knowledgeBoardViewModel = createUiStateStore({ windowId: null });
-      const issueDetailRenderKeys = new WeakMap();
-      const issueDetailTierRenderKeys = new WeakMap();
       // Receive publishes invalidation; the view owns projection/layout reads.
       const knowledgeEventRefreshModel = createUiStateStore({ kind: null, revision: 0 });
       const knowledgeAutoRefreshModel = createUiStateStore({ revision: 0 });
@@ -1555,13 +1583,14 @@ export function createKnowledgeKanbanSurface({
         badge.dataset.tone = "blocked";
         badge.setAttribute("aria-haspopup", "dialog");
         badge.textContent = `${label} · Details`;
-        badge.addEventListener("click", () => {
-          if (!openSurfaceNotice(key)) {
-            reportSurfaceError({ key, title: "Issue window", message });
-            openSurfaceNotice(key);
-          }
-        });
+        badge.addEventListener("click", () => showIssueNotice(key, message));
         return badge;
+      }
+
+      function showIssueNotice(key, message) {
+        if (openSurfaceNotice(key)) return;
+        reportSurfaceError({ key, title: "Issue window", message });
+        openSurfaceNotice(key);
       }
 
       function renderIssueMonitorControls(element, windowId) {
@@ -4263,141 +4292,8 @@ export function createKnowledgeKanbanSurface({
         return filteredIssueEntries(state).find(entry => entry.number === number) || null;
       }
 
-      function renderIssueDetailAcceptance(detail) {
-        const items = (detail.sections || []).flatMap(section =>
-          issueAcceptanceProgress(section?.body, section?.content?.nodes).items);
-        return renderIssueDetailProgress("Acceptance criteria", {
-          items, done: items.filter(item => item.done).length, total: items.length,
-        });
-      }
-
-      function renderIssueDetailProgress(label, progress, onRemove) {
-        if (progress.total === 0) return null;
-        const block = createNode("section", "issue-detail-ac");
-        block.setAttribute("aria-label", label);
-        const head = createNode("div", "issue-detail-ac-head");
-        head.appendChild(createNode("span", "issue-detail-ac-title", label));
-        head.appendChild(
-          createNode("span", "issue-detail-ac-count", `${progress.done} / ${progress.total}`),
-        );
-        block.appendChild(head);
-        const gauge = createNode("div", "issue-detail-ac-gauge");
-        gauge.setAttribute("role", "progressbar");
-        gauge.setAttribute("aria-label", `${label} done`);
-        gauge.setAttribute("aria-valuemin", "0");
-        gauge.setAttribute("aria-valuemax", String(progress.total));
-        gauge.setAttribute("aria-valuenow", String(progress.done));
-        const fill = createNode("span", "issue-detail-ac-fill");
-        fill.style.width = `${Math.round((progress.done / progress.total) * 100)}%`;
-        gauge.appendChild(fill);
-        block.appendChild(gauge);
-        if (progress.items.length === 0) return block;
-        const list = createNode("ul", "issue-detail-ac-list");
-        for (const item of progress.items) {
-          const row = createNode("li", "issue-detail-ac-item");
-          if (!item.id) row.classList.add("issue-detail-subtask-item");
-          row.dataset.done = item.done ? "true" : "false";
-          row.appendChild(createNode("span", "issue-detail-ac-mark", item.done ? "✓" : "○"));
-          if (item.id) row.appendChild(createNode("span", "issue-detail-ac-id", item.id));
-          row.appendChild(item.nodes
-            ? renderUiContent(document, { type: "markdown_tree", nodes: item.nodes, body: item.text }, "issue-detail-ac-text")
-            : createNode("span", "issue-detail-ac-text", item.text));
-          if (onRemove && item.remove_at != null) {
-            const remove = createNode("button", null, "Remove");
-            remove.type = "button";
-            remove.setAttribute("aria-label", `Remove subtask ${item.text}`);
-            remove.addEventListener("click", () => onRemove(item));
-            row.appendChild(remove);
-          }
-          list.appendChild(row);
-        }
-        block.appendChild(list);
-        return block;
-      }
-
-      // FR-049: a failure reads as what happened, what it means and what to do,
-      // above everything else the detail holds.
-      function renderIssueDetailFailure(entry, work, localLive) {
-        const group = issueListGroup(entry, work, localLive);
-        const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "";
-        if (group !== "error" && !recovery) return null;
-        const cause = String(entry?.error_message || "").trim();
-        const block = createNode("section", "issue-detail-failure");
-        block.setAttribute("aria-label", `Issue #${entry.number} failure`);
-        const facts = createNode("dl");
-        for (const [term, text] of [
-          ["What happened", cause || "The agent reported an error without any details."],
-          ["Impact", localLive ? "The agent stopped working on this issue. Other issues go on."
-            : "No agent is working on this issue. Other issues go on."],
-          ["Next", recovery || "Check the agent output, then return the issue to the queue."],
-        ]) facts.append(createNode("dt", "", term), createNode("dd", "", text));
-        block.appendChild(facts);
-        return block;
-      }
-
       function issueAutonomousRecord(number) {
         return issueMonitorModel.read().status.autonomous_issues?.find(record => record?.issue_number === number) || null;
-      }
-
-      // FR-053: what gwt already read about the pull request. Nothing is asked
-      // from GitHub here, and what was not observed is never shown as passed.
-      function issuePullRequestFacts(work, record) {
-        const state = String(work?.pr_state || "").trim();
-        const facts = [["State", state ? state[0].toUpperCase() + state.slice(1).toLowerCase() : "Not observed"]];
-        const settled = ["merged", "closed"].includes(state.toLowerCase());
-        if (!record || settled) return facts;
-        // The scheduler names each closed input as "<input>: <detail>".
-        const closed = new Map(String(record.gate_hold?.reason || "").split("; ").filter(Boolean).map(item => {
-          const at = item.indexOf(": ");
-          return at < 0 ? ["hold", item] : [item.slice(0, at), item.slice(at + 2)];
-        }));
-        const passed = record.phase === "delivering";
-        const checks = closed.get("ci")?.replace(/^required checks of \S+ not passed: /, "");
-        if (checks) {
-          const named = suffix => checks.split(", ").filter(check => check.endsWith(suffix)).map(check => check.slice(0, -suffix.length));
-          const failed = named(" (failed)"), waiting = [...named(" (pending)"), ...named(" (not reported)")];
-          facts.push(["Checks", [failed.length ? `Failed: ${failed.join(", ")}` : "", waiting.length ? `Not finished: ${waiting.join(", ")}` : ""]
-            .filter(Boolean).join(". ") || checks]);
-        } else if (passed || (record.gate_hold && !closed.has("branch protection"))) facts.push(["Checks", "Passed"]);
-        if (record.review_failure) {
-          const { criteria = [], findings = [] } = record.review_failure;
-          facts.push(["Review", ["Changes needed", ...criteria.map(item => `${item.id}: ${item.evidence}`), ...findings].join("\n")]);
-        } else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
-        else if (record.review_dispatch_hold) facts.push(["Review", `Waiting to start: ${record.review_dispatch_hold.reason}`]);
-        else if (record.phase === "reviewing") facts.push(["Review", "In progress"]);
-        const merge = [
-          closed.get("mergeability"),
-          closed.has("acceptance") ? "The acceptance criteria changed after the work started" : "",
-          closed.has("sha") ? "New commits arrived after the review" : "",
-          closed.has("branch protection") ? "The base branch has no required checks gwt could confirm" : "",
-          closed.get("hold"),
-        ].filter(Boolean);
-        if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
-        else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
-        if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
-        return facts;
-      }
-
-      function renderIssuePullRequest(work, number) {
-        if (!work?.pr_number) return null;
-        const block = createNode("section", "knowledge-section issue-pull-request");
-        block.setAttribute("aria-label", `Pull request of Issue #${number}`);
-        const heading = createNode("div", "knowledge-section-title", "Pull request ");
-        const url = String(work.pr_url || "").trim();
-        const id = createNode(url ? "a" : "span", null, `#${work.pr_number}`);
-        if (url) {
-          id.href = url;
-          id.target = "_blank";
-          id.rel = "noopener noreferrer";
-        }
-        heading.appendChild(id);
-        block.appendChild(heading);
-        const list = createNode("dl");
-        for (const [term, text] of issuePullRequestFacts(work, issueAutonomousRecord(number))) {
-          list.append(createNode("dt", null, term), createNode("dd", null, text));
-        }
-        block.appendChild(list);
-        return block;
       }
 
       // An agent is a name, an icon and a character (owner decision,
@@ -4419,45 +4315,6 @@ export function createKnowledgeKanbanSurface({
         return node;
       }
 
-      // FR-049: everyone working on this issue, each with the way to its terminal.
-      function renderIssueDetailAgents(windowId, entry) {
-        const targets = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
-        if (!targets.length) return null;
-        const section = createNode("section", "knowledge-section issue-detail-agents");
-        section.setAttribute("aria-label", `Agents on Issue #${entry.number}`);
-        section.appendChild(createNode("div", "knowledge-section-title",
-          `Agents · ${targets.length}`));
-        const list = createNode("ul", "issue-detail-agent-list");
-        for (const target of targets) {
-          const name = agentForWindow(target)?.name || windowDisplayTitle?.(target) || target.id;
-          const status = issuePreviewStatusView(target);
-          const row = createNode("li", "issue-detail-agent");
-          row.dataset.windowId = target.id;
-          row.appendChild(renderIssueAgentAvatar(target));
-          const copy = createNode("div", "issue-detail-agent-copy");
-          copy.append(createNode("span", "issue-detail-agent-name", name),
-            createNode("span", "issue-detail-agent-tool", `This run uses ${windowRoleBadgeLabel?.(target) || target.agent_id || "an unknown tool"}`));
-          const activity = String(windowActivityDetail?.(target) || "").trim();
-          if (activity) copy.appendChild(createNode("span", "issue-detail-agent-activity", activity));
-          row.appendChild(copy);
-          const badge = createNode("span", "knowledge-row-badge", status.label);
-          badge.dataset.tone = status.tone;
-          row.appendChild(badge);
-          const open = createNode("button", "wizard-button is-compact", "Open terminal");
-          open.type = "button";
-          open.dataset.action = "open-agent-terminal";
-          open.setAttribute("aria-label", `Open the terminal of ${name}`);
-          open.addEventListener("click", () => runIssueRowAction("open-window", { windowId, entry, target,
-            ...(isContainedPlacement(target) ? { inlineWindow: target } : { surfaceWindow: target }) }));
-          row.appendChild(open);
-          list.appendChild(row);
-        }
-        section.appendChild(list);
-        return section;
-      }
-
-      // FR-050: an answer is given on Home, and a question about an issue
-      // starts there with the issue quoted. Nothing is sent from here.
       // One change a person makes to an Issue on GitHub: its title, a comment
       // or a close. `state.issueEdit` holds the change on its way and the
       // refusal of the last one; the drafts stay until GitHub took them.
@@ -4493,333 +4350,14 @@ export function createKnowledgeKanbanSurface({
         return stopWindows;
       }
 
+      function issueEditError(state, number, field) {
+        const edit = state.issueEdit;
+        return edit?.number === number && edit.field === field ? edit.error : "";
+      }
+
       function issueEditPending(state, number, field = null) {
         const edit = state.issueEdit;
         return Boolean(edit?.requestId) && edit.number === number && (!field || edit.field === field);
-      }
-
-      function renderIssueEditError(state, number, field) {
-        const edit = state.issueEdit;
-        if (!edit?.error || edit.number !== number || edit.field !== field) return null;
-        const error = createNode("p", "issue-edit-error", edit.error);
-        error.setAttribute("role", "alert");
-        return error;
-      }
-
-      function issueEditButton(label, action, onClick, { primary = false, type = "button" } = {}) {
-        const button = createNode("button", `wizard-button is-compact${primary ? " primary" : ""}`, label);
-        button.type = type;
-        button.dataset.action = action;
-        if (onClick) button.addEventListener("click", onClick);
-        return button;
-      }
-
-      function renderIssueDetailTitle(windowId, state, detail, editable) {
-        const number = Number(detail.number ?? state.selectedNumber);
-        const draft = issueDraft(state, "title", number);
-        if (!editable || draft === undefined) {
-          const row = createNode("div", "issue-detail-title-row");
-          row.appendChild(createNode("h3", "knowledge-detail-title issue-detail-title", detail.title));
-          if (editable) {
-            const rename = issueEditButton("Rename", "rename-issue", () => {
-              setIssueDraft(state, "title", number, detail.title);
-              renderKnowledgeDetailOnly(windowId, state);
-              document.querySelector?.(`[data-issue-draft="title:${number}"]`)?.focus();
-            });
-            rename.setAttribute("aria-label", `Rename Issue #${number}`);
-            row.appendChild(rename);
-          }
-          return row;
-        }
-        const form = createNode("form", "issue-title-form");
-        const input = createNode("input");
-        input.type = "text";
-        input.required = true;
-        input.maxLength = 256;
-        input.value = draft;
-        input.dataset.issueDraft = `title:${number}`;
-        input.setAttribute("aria-label", `Title of Issue #${number}`);
-        input.addEventListener("input", () => setIssueDraft(state, "title", number, input.value));
-        const cancelRename = () => {
-          setIssueDraft(state, "title", number, undefined);
-          if (state.issueEdit?.field === "title") state.issueEdit = null;
-          renderKnowledgeDetailOnly(windowId, state);
-        };
-        input.addEventListener("keydown", event => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          event.stopPropagation();
-          cancelRename();
-        });
-        const pending = issueEditPending(state, number);
-        const save = issueEditButton(pending ? "Saving…" : "Save", "save-issue-title", null, { primary: true, type: "submit" });
-        const cancel = issueEditButton("Cancel", "cancel-issue-title", cancelRename);
-        input.disabled = save.disabled = cancel.disabled = pending;
-        form.append(input, save, cancel);
-        form.addEventListener("submit", event => {
-          event.preventDefault();
-          const title = input.value.trim();
-          if (!title || pending) return;
-          if (title === detail.title) return cancelRename();
-          submitIssueEdit(windowId, state, number, "title", { kind: "rename", title, previous: detail.title });
-        });
-        const error = renderIssueEditError(state, number, "title");
-        if (error) form.appendChild(error);
-        return form;
-      }
-
-      // The description as GitHub holds it. Saving is refused when it was
-      // changed elsewhere since it was read here.
-      function renderIssueDescription(windowId, state, detail, section, editable) {
-        const number = Number(detail.number ?? state.selectedNumber);
-        const draft = issueDraft(state, "body", number);
-        const card = createNode("details", "knowledge-section");
-        card.open = true;
-        card.appendChild(createNode("summary", "knowledge-section-title", "Description"));
-        if (!editable || draft === undefined) {
-          if (editable) {
-            const edit = issueEditButton(section ? "Edit" : "Add a description", "edit-issue-body", () => {
-              setIssueDraft(state, "body", number, String(section?.body || "").replace(/\r\n/g, "\n"));
-              renderKnowledgeDetailOnly(windowId, state);
-              document.querySelector?.(`[data-issue-draft="body:${number}"]`)?.focus();
-            });
-            edit.classList.add("issue-body-edit");
-            if (section) edit.setAttribute("aria-label", `Edit the description of Issue #${number}`);
-            card.appendChild(edit);
-          }
-          if (section) card.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
-          return card;
-        }
-        const form = createNode("form", "issue-body-form");
-        const input = createNode("textarea");
-        input.rows = 12;
-        input.value = draft;
-        input.dataset.issueDraft = `body:${number}`;
-        input.setAttribute("aria-label", `Description of Issue #${number}`);
-        input.addEventListener("input", () => setIssueDraft(state, "body", number, input.value));
-        const stop = () => {
-          setIssueDraft(state, "body", number, undefined);
-          if (state.issueEdit?.field === "body") state.issueEdit = null;
-          renderKnowledgeDetailOnly(windowId, state);
-        };
-        const pending = issueEditPending(state, number);
-        const save = issueEditButton(issueEditPending(state, number, "body") ? "Saving…" : "Save",
-          "save-issue-body", null, { primary: true, type: "submit" });
-        const cancel = issueEditButton("Cancel", "cancel-issue-body", stop);
-        input.disabled = save.disabled = cancel.disabled = pending;
-        const buttons = createNode("div", "issue-body-form__buttons");
-        buttons.append(save, cancel);
-        form.append(input, createNode("p", "issue-body-form__note", "Saving rewrites the description on GitHub."), buttons);
-        form.addEventListener("submit", event => {
-          event.preventDefault();
-          const previous = String(section?.body || "");
-          if (pending || !input.value.trim()) return;
-          if (input.value.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) return stop();
-          submitIssueEdit(windowId, state, number, "body", { kind: "body", body: input.value, previous });
-        });
-        const error = renderIssueEditError(state, number, "body");
-        if (error) form.appendChild(error);
-        card.appendChild(form);
-        return card;
-      }
-
-      function renderIssueComments(windowId, state, detail, editable) {
-        const number = Number(detail.number ?? state.selectedNumber);
-        const comments = (detail.sections || []).filter(section => section.comment);
-        const block = createNode("section", "knowledge-section issue-comments");
-        block.setAttribute("aria-label", `Comments on Issue #${number}`);
-        const heading = createNode("div", "knowledge-section-title", "Comments");
-        heading.appendChild(createNode("span", "issue-comments-count", String(comments.length)));
-        block.appendChild(heading);
-        if (comments.length === 0) block.appendChild(createNode("p", "issue-comments-empty", "No comments yet."));
-        for (const section of comments) {
-          const { author, created_at: createdAt } = section.comment;
-          const item = createNode("details", "issue-comment");
-          // A long report stays folded, so the conversation stays readable.
-          item.open = String(section.body || "").length <= 600;
-          const summary = createNode("summary");
-          summary.appendChild(createNode("b", null, author || section.title));
-          if (createdAt) {
-            const time = formatTime(createdAt);
-            const at = createNode("time", null, time.text);
-            at.dateTime = createdAt;
-            at.title = time.title;
-            summary.appendChild(at);
-          }
-          item.appendChild(summary);
-          item.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
-          block.appendChild(item);
-        }
-        if (!editable) return block;
-        const form = createNode("form", "issue-comment-form");
-        const input = createNode("textarea");
-        input.rows = 2;
-        input.value = issueDraft(state, "comment", number) || "";
-        input.placeholder = "Write a comment. It is posted on the GitHub issue.";
-        input.dataset.issueDraft = `comment:${number}`;
-        input.setAttribute("aria-label", `Comment on Issue #${number}`);
-        const pending = issueEditPending(state, number);
-        const post = issueEditButton(issueEditPending(state, number, "comment") ? "Posting…" : "Comment",
-          "post-issue-comment", null, { primary: true, type: "submit" });
-        input.disabled = pending;
-        post.disabled = pending || !input.value.trim();
-        input.addEventListener("input", () => {
-          setIssueDraft(state, "comment", number, input.value);
-          post.disabled = !input.value.trim();
-        });
-        form.append(input, post);
-        form.addEventListener("submit", event => {
-          event.preventDefault();
-          const body = input.value.trim();
-          if (body && !pending) submitIssueEdit(windowId, state, number, "comment", { kind: "comment", body });
-        });
-        const error = renderIssueEditError(state, number, "comment");
-        if (error) form.appendChild(error);
-        block.appendChild(form);
-        return block;
-      }
-
-      function renderIssueCloseConfirm(windowId, state, entry) {
-        const number = entry.number;
-        const agents = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
-        const box = createNode("section", "issue-close-confirm");
-        box.setAttribute("role", "group");
-        box.setAttribute("aria-label", `Close Issue #${number}`);
-        box.appendChild(createNode("b", null, `Close #${number}?`));
-        const effects = createNode("ul");
-        if (agents.length > 0) {
-          effects.appendChild(createNode("li", null, `${agents.map(target => agentForWindow(target)?.name
-            || windowDisplayTitle?.(target) || target.title || "The agent").join(", ")} stops working on it.`));
-        }
-        effects.appendChild(createNode("li", null, "The GitHub issue is closed too."));
-        effects.appendChild(createNode("li", null, "It leaves this list. It still opens from its theme, Search or a link."));
-        box.appendChild(effects);
-        const pending = issueEditPending(state, number);
-        const close = reason => () => submitIssueEdit(windowId, state, number, "close",
-          { kind: "close", reason }, agents.map(target => target.id));
-        const row = createNode("div", "issue-detail-home");
-        const buttons = [
-          issueEditButton("Close as done", "close-issue-done", close("completed"), { primary: true }),
-          issueEditButton("Close as not needed", "close-issue-not-needed", close("not_needed")),
-          issueEditButton("Cancel", "cancel-close-issue", () => {
-            setIssueDraft(state, "close", number, undefined);
-            if (state.issueEdit?.field === "close") state.issueEdit = null;
-            renderKnowledgeDetailOnly(windowId, state);
-          }),
-        ];
-        for (const button of buttons) button.disabled = pending;
-        row.append(...buttons);
-        box.appendChild(row);
-        if (pending) box.appendChild(createNode("p", "issue-comments-empty", "Closing…"));
-        const error = renderIssueEditError(state, number, "close");
-        if (error) box.appendChild(error);
-        return box;
-      }
-
-      function renderIssueDetailHomeLinks(entry, askClose = null) {
-        const row = createNode("div", "issue-detail-home");
-        if (entry.monitor_state === "needs_human" && issueStopReason(entry) === null) {
-          const answer = createNode("button", "wizard-button is-compact primary", "Answer on Home");
-          answer.type = "button";
-          answer.dataset.action = "answer-on-home";
-          answer.addEventListener("click", () => openDecisions());
-          row.appendChild(answer);
-        }
-        const ask = createNode("button", "wizard-button is-compact", "Ask the PM about this");
-        ask.type = "button";
-        ask.dataset.action = "ask-pm";
-        ask.addEventListener("click", () => askProjectManager({ number: entry.number, title: entry.title }));
-        row.appendChild(ask);
-        if (askClose) row.appendChild(issueEditButton("Close issue", "close-issue", askClose));
-        return row;
-      }
-
-      function renderIssueDetailActions(context) {
-        const model = issueDetailActionModel(context);
-        const band = createNode("div", "knowledge-detail-actions issue-detail-actions");
-        band.setAttribute("role", "group");
-        band.setAttribute("aria-label", `Issue #${context.entry.number} actions`);
-        band.dataset.phase = model.phase;
-        for (const action of model.actions) {
-          if (action === "open-pr") {
-            const link = createNode("a", "wizard-button is-compact primary", "Open PR");
-            link.dataset.action = "open-pr";
-            link.href = context.work.pr_url;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            band.appendChild(link);
-            continue;
-          }
-          band.appendChild(issueRowActionButton(action, context));
-        }
-        if (model.overflow.length > 0) {
-          band.appendChild(renderIssueRowMenu(model.overflow, context));
-        }
-        return band;
-      }
-
-      // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
-      // detail, in one place whatever its state. Priority is the launch queue
-      // order. Session controls open current and past sessions.
-      function issueOperationRow(key, title, status) {
-        const row = createNode("div", "issue-detail-operation");
-        row.dataset.operation = key;
-        const copy = createNode("div", "issue-detail-operation-copy");
-        copy.appendChild(createNode("span", "issue-detail-operation-title", title));
-        copy.appendChild(createNode("span", "issue-detail-operation-status", status));
-        row.appendChild(copy);
-        const actions = createNode("div", "issue-detail-operation-actions");
-        row.appendChild(actions);
-        return { row, actions };
-      }
-
-      function renderIssueDetailOperations(context, detail) {
-        const { entry, queue } = context;
-        const number = entry.number;
-        const section = createNode("section", "knowledge-section issue-detail-operations");
-        section.setAttribute("aria-label", `Issue #${number} operations`);
-        section.appendChild(createNode("div", "knowledge-section-title", "Operations"));
-
-        const priority = issueOperationRow("priority", "Priority", queue
-          ? `Position ${queue.index + 1} of ${queue.length} in the launch queue`
-          : "Not in the launch queue");
-        for (const action of queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"]) {
-          if (issueRowActionAvailable(action, context)) {
-            priority.actions.appendChild(issueRowActionButton(action, context));
-          }
-        }
-        section.appendChild(priority.row);
-
-        const past = (detail.related_works || []).flatMap(work => work.agents || [])
-          .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
-        const live = issueRowActionAvailable("open-window", context);
-        const sessions = issueOperationRow("sessions", "Sessions",
-          `${live ? "Current session" : "No current session"} · ${past === 0 ? "No past sessions"
-            : `${past} past session${past === 1 ? "" : "s"}`}`);
-        if (live) {
-          const open = issueRowActionButton("open-window", context);
-          // Its own id: the action band above already carries "open-window".
-          open.dataset.action = "open-terminal";
-          open.textContent = "Open terminal";
-          open.setAttribute("aria-label", `Open the terminal of the current session for Issue #${number}`);
-          sessions.actions.appendChild(open);
-        }
-        if (past > 0) {
-          const show = createNode("button", "wizard-button is-compact", "Past sessions");
-          show.type = "button";
-          show.dataset.action = "show-past-sessions";
-          show.setAttribute("aria-label", `Show past sessions for Issue #${number}`);
-          show.addEventListener("click", () => {
-            const related = section.parentElement?.querySelector(".knowledge-related-works");
-            if (!related) return;
-            related.setAttribute("tabindex", "-1");
-            related.scrollIntoView?.({ block: "start" });
-            related.focus?.();
-          });
-          sessions.actions.appendChild(show);
-        }
-        section.appendChild(sessions.row);
-        return section;
       }
 
       function syncIssuePreviewVisibility(element, state) {
@@ -4855,387 +4393,363 @@ export function createKnowledgeKanbanSurface({
         else detail?.focus();
       }
 
-      function renderIssueDetailPane(windowId, state, detailPane, { agentPreview = true } = {}) {
-        // #5396: list/status refreshes and duplicate detail replies must retain
-        // the native disclosure, scroll and focus state of an unchanged preview.
-        const number = state.detail?.number ?? state.selectedNumber;
-        const cachedEntry = issueDetailEntry(state, number);
-        const entry = cachedEntry || state.detail ? queueProjectedEntry(cachedEntry || {
-          number: Number(number), title: state.detail.title,
-          state: state.detail.state, labels: state.detail.labels || [],
-        }) : null;
-        const work = entry ? issueWorkRowForEntry(getActiveWorkProjection?.(), entry) : null;
-        const attention = work ? workAttentionFor?.(work) || null : null;
-        const faces = entry ? issueRowFaces(windowId, entry, work) : {};
-        const queue = canonicalQueuedKnowledgeEntries(state);
-        const parent = parentThemeForIssue(Number(number));
-        const relatedWorks = state.detail?.related_works || [];
-        const liveSessions = buildKnowledgeRelatedLiveSessionWindowsByConversation(relatedWorks);
-        const relatedActions = relatedWorks.flatMap(relatedWork =>
-          (relatedWork.agents || []).flatMap(agent =>
-            (agent.sessions || []).map(session => [
-              isKnowledgeRelatedResumePending(agent.session_id),
-              findKnowledgeRelatedLiveWindow(agent, session, liveSessions)?.id || null,
-            ])));
-        const key = JSON.stringify([
-          state.detail, state.detailLoading, state.selectedNumber, state.previewHidden,
-          state.issueDetailView, agentPreview, state.error, entry, work, attention, state.issueEdit,
-          work?.pr_number ? issueAutonomousRecord(Number(number)) : null,
-          issueDraft(state, "title", Number(number)) !== undefined, issueDraft(state, "body", Number(number)) !== undefined, issueDraft(state, "close", Number(number)),
-          relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
-          agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
-          queue.findIndex(item => item.number === entry?.number), queue.length,
-          queue.some(item => item.number === entry?.number) ? queuedIssueWaitReason(entry)?.text : null,
-          entry ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry).map(target => [target.id, target.status,
-            agentForWindow(target), windowRoleBadgeLabel?.(target), windowActivityDetail?.(target)]) : [],
-          [faces.inlineWindow, faces.surfaceWindow].map(target => target ? [
-            target.id, target.status, windowDisplayTitle?.(target) || target.title,
-            windowRoleBadgeLabel?.(target) || target.agent_id,
-          ] : null),
-        ]);
-        const tierKey = JSON.stringify([
-          issueMonitorModel.read().status.tier_facts?.find(item => item.issue_number === Number(number)),
-          issueMonitorModel.read().status.tier_config_token, issueTierChips(Number(number)),
-        ]);
-        if (issueDetailRenderKeys.get(detailPane) === key && !state.renderError) {
-          if (issueDetailTierRenderKeys.get(detailPane) !== tierKey) {
-            const previous = detailPane.querySelector(".issue-detail-tier");
-            const focused = previous?.contains(document.activeElement);
-            const tiers = renderIssueTierControls(Number(number));
-            if (previous) {
-              if (tiers) previous.replaceWith(tiers);
-              else previous.remove();
-            } else if (tiers && !detailPane.hidden) {
-              const header = detailPane.querySelector(".issue-detail-header");
-              if (header) header.insertBefore(tiers, header.querySelector(".issue-detail-actions"));
-              else detailPane.insertBefore(tiers, detailPane.querySelector(".issue-detail-tabs")?.nextSibling || null);
-            }
-            if (focused) tiers?.querySelector('[data-action="raise-issue-tier"]:not(:disabled)')?.focus();
-            issueDetailTierRenderKeys.set(detailPane, tierKey);
-          }
-          return;
-        }
-        const activeInput = document.activeElement;
-        const restoreSubtaskFocus = activeInput?.dataset.subtaskTitle === String(number) && detailPane.contains(activeInput);
-        const restoreDraft = activeInput?.dataset.issueDraft?.endsWith(`:${number}`) && detailPane.contains(activeInput)
-          ? activeInput.dataset.issueDraft : null;
-        // The same Issue drawn again keeps the place the person was reading.
-        const scrolled = detailPane.dataset.detailFor === String(number)
-          ? detailPane.querySelector(".issue-detail-body")?.scrollTop : 0;
-        renderIssueDetailPaneContents(windowId, state, detailPane, { agentPreview });
-        detailPane.dataset.detailFor = String(number);
-        const body = scrolled ? detailPane.querySelector(".issue-detail-body") : null;
-        if (body) body.scrollTop = scrolled;
-        if (restoreSubtaskFocus) {
-          const input = detailPane.querySelector("[data-subtask-title]");
-          input?.focus();
-          input?.setSelectionRange(activeInput.selectionStart, activeInput.selectionEnd);
-        } else if (restoreDraft) {
-          const input = detailPane.querySelector(`[data-issue-draft="${restoreDraft}"]`);
-          input?.focus();
-          input?.setSelectionRange(activeInput.selectionStart, activeInput.selectionEnd);
-        }
-        issueDetailRenderKeys.set(detailPane, key);
-        issueDetailTierRenderKeys.set(detailPane, tierKey);
+      const issueAgentName = target => agentForWindow(target)?.name || windowDisplayTitle?.(target);
+
+      function issueDetailAgent(target) {
+        const agent = agentForWindow(target);
+        const avatarName = agent?.name || windowRoleBadgeLabel?.(target) || "Agent";
+        const avatar = agent?.avatar || { glyph: Array.from(avatarName)[0] };
+        return {
+          windowId: target.id, avatarName, imageUrl: avatar.imageUrl, glyph: avatar.glyph,
+          name: issueAgentName(target) || target.id,
+          // The tool belongs to the run on this issue, not to the agent.
+          tool: `This run uses ${windowRoleBadgeLabel?.(target) || target.agent_id || "an unknown tool"}`,
+          activity: String(windowActivityDetail?.(target) || "").trim(),
+          status: issuePreviewStatusView(target),
+        };
       }
 
-      function renderIssueDetailPaneContents(windowId, state, detailPane, { agentPreview = true } = {}) {
-        detailPane.innerHTML = "";
-        detailPane.hidden = agentPreview && state.previewHidden === true;
-        if (detailPane.hidden) return;
-        const tabs = createNode("div", "knowledge-state-filter modal-header issue-detail-tabs");
-        tabs.setAttribute("role", "group");
-        tabs.setAttribute("aria-label", "Issue preview content");
-        for (const [view, label] of [["issue", "Issue"], ["output", "Output"]]) {
-          const tab = createNode("button", "", label);
-          tab.type = "button";
-          tab.dataset.issueDetailView = view;
-          tab.setAttribute("aria-pressed", String(state.issueDetailView === view));
-          tab.classList.toggle("is-active", state.issueDetailView === view);
-          tab.addEventListener("click", () => {
-            state.issueDetailView = view;
-            renderKnowledgeDetailPane(windowId, state, detailPane, { agentPreview });
-          });
-          tabs.appendChild(tab);
-        }
-        if (agentPreview) {
-          const close = createNode("button", "wizard-button is-compact issue-preview-close", "×");
-          close.type = "button";
-          close.dataset.action = "close-issue-preview";
-          close.setAttribute("aria-label", "Close preview");
-          explainIssueControl(close, "Close the selected issue preview and return to the full-width board.", "close-preview");
-          close.addEventListener("click", () => closeIssuePreview(windowId, state));
-          tabs.appendChild(close);
-          detailPane.appendChild(tabs);
-        }
-        if (agentPreview && state.issueDetailView === "output") {
-          const tiers = renderIssueTierControls(state.selectedNumber);
-          if (tiers) detailPane.appendChild(tiers);
-          const preview = agentPreview && state.selectedNumber != null
-            ? renderIssueAgentPreview(windowId, state) : null;
-          if (preview) detailPane.appendChild(preview);
-          else {
-            const entry = issueDetailEntry(state, state.selectedNumber);
-            const work = entry ? issueWorkRowForEntry(getActiveWorkProjection?.(), entry) : null;
-            const surfaceWindow = entry ? issueRowFaces(windowId, entry, work).surfaceWindow : null;
-            if (surfaceWindow) {
-              detailPane.appendChild(createNode("div", "knowledge-detail-empty issue-preview-empty",
-                "Shown in Monitor. Use Focus window to view the agent output."));
-              detailPane.appendChild(issueRowActionButton("focus-surface-window", {
-                windowId, state, entry, work, surfaceWindow, target: surfaceWindow,
-              }));
-              return;
-            }
-            const column = entry ? issueQueueColumnForEntry(queueProjectedEntry(entry), windowId) : null;
-            const reason = state.selectedNumber == null ? "Select an Issue to view its output."
-              : !agentPreview ? "Agent output is shown in the split view."
-              : column === "queued" ? "Waiting in queue. No agent has started."
-              : column === "done" ? "This issue is completed. No agent is running."
-              : "No agent is running for this issue.";
-            detailPane.appendChild(createNode("div", "knowledge-detail-empty issue-preview-empty", reason));
-          }
-          return;
-        }
-        const detail = state.detail;
-        if (!detail) {
-          const empty = createNode(
-            "div",
-            "knowledge-detail-empty",
-            state.detailLoading ? "Loading detail" : "Select an Issue",
-          );
-          if (!state.detailLoading) {
-            empty.appendChild(
-              createNode(
-                "div",
-                "issue-detail-hint",
-                "Select a card to see its acceptance criteria and next action.",
-              ),
-            );
-          }
-          detailPane.appendChild(empty);
-          return;
-        }
-        const number = Number(detail.number ?? state.selectedNumber);
-        const entry = queueProjectedEntry(issueDetailEntry(state, number) || {
-          number,
-          title: detail.title,
-          state: detail.state,
-          labels: detail.labels || [],
+      // FR-049: a failure reads as what happened, what it means and what to do,
+      // above everything else the detail holds.
+      function issueDetailFailure(entry, work, localLive) {
+        const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "";
+        if (issueListGroup(entry, work, localLive) !== "error" && !recovery) return null;
+        return [
+          ["What happened", String(entry?.error_message || "").trim() || "The agent reported an error without any details."],
+          ["Impact", localLive ? "The agent stopped working on this issue. Other issues go on."
+            : "No agent is working on this issue. Other issues go on."],
+          ["Next", recovery || "Check the agent output, then return the issue to the queue."],
+        ];
+      }
+
+      // The issue the pane shows, as its list row and its actions read it.
+      function issueDetailContext(windowId, state) {
+        const { detail } = state;
+        const number = Number(detail?.number ?? state.selectedNumber);
+        const cached = issueDetailEntry(state, number);
+        const entry = queueProjectedEntry(cached || {
+          number, title: detail?.title, state: detail?.state, labels: detail?.labels || [],
         });
         const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
-        const attention = work ? workAttentionFor?.(work) || null : null;
         const faces = issueRowFaces(windowId, entry, work);
         const queued = canonicalQueuedKnowledgeEntries(state);
-        const queueIndex = queued.findIndex((queuedEntry) => queuedEntry.number === entry.number);
-        const queue = queueIndex >= 0 ? { index: queueIndex, length: queued.length } : null;
-        const context = {
-          windowId,
-          state,
-          entry,
-          work,
-          attention,
-          queue,
-          inlineWindow: faces.inlineWindow,
-          surfaceWindow: faces.surfaceWindow,
+        const index = queued.findIndex(item => item.number === entry.number);
+        return {
+          windowId, state, entry, work,
+          attention: work ? workAttentionFor?.(work) || null : null,
+          queue: index >= 0 ? { index, length: queued.length } : null,
+          ...faces,
           localLive: issueHasLocalAgent(entry),
           target: faces.inlineWindow || faces.surfaceWindow,
         };
+      }
+
+      // FR-050: an answer is given on Home, and a question about an issue
+      // starts there with the issue quoted. Nothing is sent from here.
+      function issueDetailHeaderView(context, detail, { number, open, closing }) {
+        const { entry, work, queue, windowId } = context;
         const row = issueRowStateModel(context);
-
-        const header = createNode("div", "knowledge-detail-header issue-detail-header");
-        const id = createNode("div", "issue-detail-id");
-        // SPEC #3170 FR-101: `.knowledge-detail-subtitle` stays the visible
-        // identity of the selection the frame-mismatch probes read.
-        id.appendChild(
-          createNode("span", "knowledge-detail-subtitle issue-detail-number", `#${number}`),
-        );
-        if (work?.branch) {
-          id.appendChild(createNode("span", "issue-detail-branch", work.branch));
-        }
-        header.appendChild(id);
-        const open = !entry.is_spec && !detail.provisional && detail.state?.toLowerCase() === "open";
-        header.appendChild(renderIssueDetailTitle(windowId, state, detail, open));
-
-        const status = createNode("div", "issue-detail-status");
+        const band = issueDetailActionModel(context);
         // FR-046: the list's name for the state comes first, then its cause.
-        const group = issueListGroupForEntry(entry, windowId);
-        const stateName = ISSUE_LIST_GROUPS.find(item => item.key === group).label;
-        if (stateName !== row.primary.label) {
-          const name = createNode("span", "issue-detail-state", stateName);
-          name.dataset.group = group;
-          status.appendChild(name);
-        }
-        const pill = createNode("span", "knowledge-row-badge", row.primary.label);
-        pill.dataset.tone = row.primary.tone;
-        pill.dataset.stateKey = row.primary.key;
-        explainIssueControl(pill, issueStateExplanation(row.primary, entry), `detail-state-${number}`);
-        status.appendChild(pill);
-        if (entry.human_attention || entry.review_attention || entry.steering_attention) {
-          const reason = row.secondary.find(item => item.key === "reason");
-          if (reason) {
-            const node = createNode("span", "knowledge-row-secondary-item", reason.label);
-            node.dataset.key = "reason";
-            status.appendChild(node);
-          }
-        }
-        if (work?.pr_number) {
-          const prState = String(work.pr_state || "").trim();
-          const pr = createNode(
-            "span",
-            "knowledge-row-secondary-item",
-            prState ? `PR #${work.pr_number} · ${prState}` : `PR #${work.pr_number}`,
-          );
-          pr.dataset.key = "pr";
-          status.appendChild(pr);
-        }
-        for (const label of visibleKnowledgeLabels(detail.labels || [])) {
-          status.appendChild(createNode("span", "knowledge-chip", label));
-        }
-        header.appendChild(status);
-        const tiers = renderIssueTierControls(number);
-        if (tiers) header.appendChild(tiers);
-        if (entry.queued_by) {
-          const source = entry.queued_by === "auto-refill" ? "Earlier version"
-            : entry.queued_by === "urgent" ? "Urgent label" : "Operator";
-          header.appendChild(createNode("div", "issue-detail-provenance", `Queued by: ${source}`));
-          explainIssueControl(header.lastElementChild, issueQueueSourceExplanation(entry), `provenance-${number}`);
-        }
-        if (queue) {
-          header.appendChild(createNode("div", "issue-detail-priority", `Priority: ${issueQueuePriorityLabel(entry)}`));
-          header.appendChild(createNode("div", "issue-detail-priority-assignment", `Priority assigned by: ${entry.assigned_by || "Unknown"} · Assigned at: ${entry.assigned_at || "Not observed"}`));
-        }
-        header.appendChild(renderIssueDetailActions(context));
-        const closing = open && issueDraft(state, "close", number) !== undefined;
-        header.appendChild(renderIssueDetailHomeLinks(entry, open && !closing ? () => {
-          setIssueDraft(state, "close", number, true);
-          renderKnowledgeDetailOnly(windowId, state);
-          // Focus brings the question into view, on the answer that changes nothing.
-          document.querySelector?.('[data-action="cancel-close-issue"]')?.focus();
-        } : null));
-        detailPane.appendChild(header);
-        const wait = queue ? queuedIssueWaitReason(entry) : null;
-        if (wait) {
-          const block = createNode("p", "issue-detail-wait", wait.text);
-          block.setAttribute("role", "status");
-          detailPane.appendChild(block);
-        }
-        const failure = renderIssueDetailFailure(entry, work, context.localLive);
-        if (failure) detailPane.appendChild(failure);
+        const group = ISSUE_LIST_GROUPS.find(item => item.key === issueListGroupForEntry(entry, windowId));
+        const waitsForPerson = entry.human_attention || entry.review_attention || entry.steering_attention;
+        const prState = String(work?.pr_state || "").trim();
+        const source = entry.queued_by === "auto-refill" ? "Earlier version"
+          : entry.queued_by === "urgent" ? "Urgent label" : "Operator";
+        return {
+          branch: work?.branch || "",
+          title: { text: detail.title, editable: open, draft: open ? issueDraft(context.state, "title", number) : undefined,
+            busy: issueEditPending(context.state, number), error: issueEditError(context.state, number, "title") },
+          status: {
+            group: group.label === row.primary.label ? null : { key: group.key, label: group.label },
+            badge: { ...row.primary, explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
+            reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label : "",
+            pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
+            labels: visibleKnowledgeLabels(detail.labels || []),
+          },
+          tiers: issueTierView(number),
+          queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,
+            explained: { text: issueQueueSourceExplanation(entry), key: `provenance-${number}` } } : null,
+          priority: queue ? { label: `Priority: ${issueQueuePriorityLabel(entry)}`,
+            assignment: `Priority assigned by: ${entry.assigned_by || "Unknown"} · Assigned at: ${entry.assigned_at || "Not observed"}` } : null,
+          band: {
+            phase: band.phase,
+            actions: band.actions.map(action => action === "open-pr"
+              ? { id: action, label: "Open PR", href: work.pr_url } : issueRowActionView(action, context)),
+            overflow: band.overflow.map(action => issueRowActionView(action, context)),
+          },
+          home: { answer: entry.monitor_state === "needs_human" && issueStopReason(entry) === null, close: open && !closing },
+        };
+      }
 
-        const acceptance = renderIssueDetailAcceptance(detail);
-        if (acceptance) detailPane.appendChild(acceptance);
+      // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
+      // detail, in one place whatever its state. Priority is the launch queue
+      // order. Session controls open current and past sessions.
+      function issueDetailOperations(context, detail) {
+        const { entry, queue } = context;
+        const past = (detail.related_works || []).flatMap(work => work.agents || [])
+          .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
+        const live = issueRowActionAvailable("open-window", context);
+        return {
+          priority: {
+            status: queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
+            actions: (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
+              .filter(action => issueRowActionAvailable(action, context)).map(action => issueRowActionView(action, context)),
+          },
+          sessions: {
+            status: `${live ? "Current session" : "No current session"} · ${past === 0 ? "No past sessions"
+              : `${past} past session${past === 1 ? "" : "s"}`}`,
+            // Its own id: the action band above already carries "open-window".
+            open: live ? { ...issueRowActionView("open-window", context), id: "open-terminal", label: "Open terminal",
+              aria: `Open the terminal of the current session for Issue #${entry.number}` } : null,
+            past: past > 0,
+          },
+        };
+      }
 
-        const scroll = createNode("div", "knowledge-detail-scroll workspace-scroll modal-body issue-detail-body");
-        if (state.detailLoading) {
-          scroll.appendChild(createNode("div", "knowledge-detail-empty", "Loading detail"));
-        }
-        const parent = parentThemeForIssue(number);
-        if (parent) {
-          const progress = renderIssueDetailProgress("Theme progress", {
-            items: [],
-            done: Math.min(parent.completed, parent.total),
-            total: parent.total,
-          });
-          if (progress) {
-            const links = createNode("div", "issue-detail-theme");
-            const open = createNode("button", "wizard-button is-compact", parent.title);
-            open.type = "button";
-            open.dataset.action = "open-theme";
-            open.setAttribute("aria-label", `Open the theme ${parent.title}`);
-            open.addEventListener("click", () => openTheme(parent.number));
-            const link = createNode("a", null, `#${parent.number} on GitHub`);
-            link.href = parent.url;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            links.append(open, link);
-            progress.prepend(links);
-            scroll.appendChild(progress);
-          }
-        }
-        // SPEC specs-screen FR-015: the specs that name this issue as their source.
-        const specs = specsForIssue(number);
-        if (specs.length) {
-          const section = createNode("section", "knowledge-section issue-detail-specs");
-          section.appendChild(createNode("div", "knowledge-section-title", "Specs"));
-          for (const spec of specs) {
-            const open = createNode("button", "issue-detail-spec");
-            open.type = "button";
-            open.dataset.openSpec = spec.id;
-            open.append(createNode("span", null, spec.title),
-              createNode("span", "issue-detail-spec-meta", `${spec.id} · v${spec.version}${spec.retired ? " · Retired" : ""}`));
-            open.addEventListener("click", () => openSpec(spec.id, number));
-            section.appendChild(open);
-          }
-          scroll.appendChild(section);
-        }
-        const items = detail.subtasks || [];
-        const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
-        const changeSubtask = change => dispatchKnowledgeDetailRequest(windowId, "issue", number, { subtaskChange: change });
-        const children = renderIssueDetailProgress("Subtasks", {
-          items, total: items.length, done: items.filter(item => item.done).length,
-        }, editable ? item => changeSubtask({ kind: "remove", start: item.remove_at, text: item.text }) : null);
-        if (children) scroll.appendChild(children);
-        if (editable) {
-          const form = createNode("form", "knowledge-section knowledge-subtask-form");
-          const label = createNode("label", null, "Subtask title");
-          const input = createNode("input", "issue-new-title");
-          input.type = "text";
-          input.required = true;
-          input.maxLength = 200;
-          input.dataset.subtaskTitle = String(number);
-          input.value = state.subtaskDrafts?.get(number) || "";
-          input.addEventListener("input", () => {
-            state.subtaskDrafts ??= new Map();
-            state.subtaskDrafts.set(number, input.value);
-          });
-          label.appendChild(input);
-          const button = createNode("button", "wizard-button is-compact", "Add subtask");
-          button.type = "submit";
-          form.append(label, button);
-          form.addEventListener("submit", event => {
-            event.preventDefault();
-            const title = input.value.trim();
-            if (title) changeSubtask({ kind: "add", title });
-          });
-          scroll.appendChild(form);
-        }
-        const sections = (detail.sections || []).filter(section => !section.comment);
-        const description = !entry.is_spec && sections[0]?.title === "Description" ? sections[0] : null;
-        // Without a read section there is nothing yet to say the body is empty.
-        if (!entry.is_spec && (description || (open && detail.sections?.length && !state.detailLoading))) {
-          scroll.appendChild(renderIssueDescription(windowId, state, detail, description, open));
-        }
-        sections.filter(section => section !== description).forEach((section, index) => {
-          const card = createNode("details", "knowledge-section");
-          card.open = index === 0 && !description;
-          card.appendChild(createNode("summary", "knowledge-section-title", section.title));
-          card.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
-          scroll.appendChild(card);
+      function issueDetailRelatedWorks(detail) {
+        const works = Array.isArray(detail.related_works) ? detail.related_works : [];
+        const liveWindows = buildKnowledgeRelatedLiveSessionWindowsByConversation(works);
+        const projected = (getActiveWorkProjection?.()?.active_works || []).flatMap(workspace => workspace.works || []);
+        const session = (agent, item) => {
+          const live = findKnowledgeRelatedLiveWindow(agent, item, liveWindows);
+          const resumable = agent.session_id && item.resumable !== false;
+          return {
+            label: `Session ${shortRelatedSessionId(item.agent_session_id)}`, active: Boolean(item.is_active),
+            sessionId: agent.session_id || "", conversationId: item.agent_session_id || undefined, windowId: live?.id,
+            action: live ? { kind: "focus" }
+              : resumable ? { kind: "resume", busy: isKnowledgeRelatedResumePending(agent.session_id) } : null,
+          };
+        };
+        return works.map(work => {
+          // Closing targets a launch-scoped Work, never its branch Workspace.
+          const own = projected.find(item => item.id === work.id);
+          const closable = own && !["done", "discarded"].includes(own.lifecycle_state)
+            && (own.manual_close_allowed === true || own.close_blocked_reason);
+          return {
+            id: work.id, title: work.title || "Untitled work", status: work.status_category || "",
+            branch: work.branch, path: work.worktree_path,
+            close: closable ? { blocked: own.manual_close_allowed === true ? undefined : own.close_blocked_reason } : null,
+            agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {
+              const tool = agent.display_name || agent.agent_id || "Agent";
+              return { name: agent.agent_name ? `${agent.agent_name} (${tool})` : tool,
+                sessions: (Array.isArray(agent.sessions) ? agent.sessions : []).map(item => session(agent, item)) };
+            }),
+          };
         });
-        // A preview made from the list row has not read the comments yet.
-        if (!entry.is_spec && (detail.sections || []).length > 0) {
-          scroll.appendChild(renderIssueComments(windowId, state, detail, open));
+      }
+
+      // The body of the issue: its own text, which a person can change, then
+      // what the pull request, the theme, the specs and the runs say about it.
+      function issueDetailBodyView(context, detail, { number, open, closing }) {
+        const { windowId, state, entry, work } = context;
+        const sections = detail.sections || [];
+        const texts = sections.filter(section => !section.comment);
+        const description = !entry.is_spec && texts[0]?.title === "Description" ? texts[0] : null;
+        // Without a read section there is nothing yet to say the body is empty.
+        const describable = open && sections.length > 0 && !state.detailLoading;
+        const busy = issueEditPending(state, number);
+        const theme = parentThemeForIssue(number);
+        const subtasks = detail.subtasks || [];
+        const agents = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
+        const related = issueDetailRelatedWorks(detail);
+        const others = texts.filter(section => section !== description);
+        const comments = sections.filter(section => section.comment);
+        const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
+        const view = {
+          closing: closing ? { busy, error: issueEditError(state, number, "close"),
+            agents: agents.map(target => issueAgentName(target) || target.title || "The agent").join(", ") } : null,
+          closed: detail.state?.toLowerCase() === "closed",
+          agents: agents.map(issueDetailAgent),
+          pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
+            facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
+          operations: issueDetailOperations(context, detail),
+          loading: Boolean(state.detailLoading),
+          theme: theme ? { number: theme.number, title: theme.title, url: theme.url,
+            done: Math.min(theme.completed, theme.total), total: theme.total } : null,
+          specs: specsForIssue(number),
+          subtasks: { items: subtasks, total: subtasks.length, done: subtasks.filter(item => item.done).length,
+            editable, draft: state.subtaskDrafts?.get(number) || "" },
+          description: !entry.is_spec && (description || describable) ? {
+            content: description?.content, editable: open, draft: open ? issueDraft(state, "body", number) : undefined,
+            busy, saving: issueEditPending(state, number, "body"), error: issueEditError(state, number, "body"),
+          } : null,
+          sections: others.map((section, index) => ({ title: section.title, content: section.content, open: index === 0 && !description })),
+          // A preview made from the list row has not read the comments yet.
+          comments: !entry.is_spec && sections.length > 0 ? {
+            items: comments.map(({ comment, title, body, content }) => ({
+              author: comment.author || title, content, long: String(body || "").length > 600,
+              time: comment.created_at ? { at: comment.created_at, ...formatTime(comment.created_at) } : null,
+            })),
+            editable: open, draft: issueDraft(state, "comment", number) || "",
+            busy, posting: issueEditPending(state, number, "comment"), error: issueEditError(state, number, "comment"),
+          } : null,
+          related,
+        };
+        return { ...view, empty: !view.loading && !theme && !view.specs.length && !subtasks.length && !editable
+          && !view.description && !others.length && !view.comments && !related.length };
+      }
+
+      function issueDetailOutput(context) {
+        const { windowId, state, entry, inlineWindow: target, surfaceWindow } = context;
+        const tiers = issueTierView(state.selectedNumber);
+        if (state.selectedNumber == null) return { tiers, reason: "Select an Issue to view its output." };
+        const known = issueDetailEntry(state, state.selectedNumber);
+        if (known && target) {
+          const status = issuePreviewStatusView(target);
+          return { tiers, preview: {
+            windowId: target.id, number: state.selectedNumber,
+            title: windowDisplayTitle?.(target) || target.title || target.id,
+            meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
+            status: status.status,
+            badge: { label: status.label, tone: status.tone, explained: { key: `preview-state-${target.id}`,
+              text: issueStateExplanation({ key: `agent:${status.status}`, label: status.label }, entry) } },
+            action: surfaceWindow
+              ? { id: "focus-surface-window", label: "Focus window", aria: "Focus existing Issue window" }
+              : { id: "windowize-issue-preview", label: "Windowize", aria: "Windowize agent preview" },
+          } };
         }
-        const relatedWorks = renderKnowledgeRelatedWorks(detail);
-        if (relatedWorks) {
-          scroll.appendChild(relatedWorks);
+        if (known && surfaceWindow) return { tiers, reason: "Shown in Monitor. Use Focus window to view the agent output.",
+          focus: issueRowActionView("focus-surface-window", context) };
+        const column = known ? issueQueueColumnForEntry(entry, windowId) : null;
+        return { tiers, reason: column === "queued" ? "Waiting in queue. No agent has started."
+          : column === "done" ? "This issue is completed. No agent is running."
+          : "No agent is running for this issue." };
+      }
+
+      function issueDetailView(windowId, state, { agentPreview, notice }) {
+        if (agentPreview && state.previewHidden === true) return { view: { hidden: true } };
+        const { detail } = state;
+        const shell = { tab: agentPreview ? state.issueDetailView : null, notice };
+        const output = agentPreview && state.issueDetailView === "output";
+        if (!output && !detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select an Issue" } };
+        // The output follows the selection, which is ahead of a detail on its way.
+        const context = issueDetailContext(windowId, output ? { ...state, detail: null } : state);
+        context.state = state;
+        if (output) return { context, view: { ...shell, output: issueDetailOutput(context) } };
+        const { entry } = context;
+        const number = Number(detail.number ?? state.selectedNumber);
+        const open = !entry.is_spec && !detail.provisional && detail.state?.toLowerCase() === "open";
+        const at = { number, open, closing: open && issueDraft(state, "close", number) !== undefined };
+        const criteria = (detail.sections || []).flatMap(section =>
+          issueAcceptanceProgress(section?.body, section?.content?.nodes).items);
+        return { context, view: { ...shell, issue: {
+          number,
+          ...issueDetailHeaderView(context, detail, at),
+          wait: context.queue ? queuedIssueWaitReason(entry)?.text : "",
+          failure: issueDetailFailure(entry, context.work, context.localLive),
+          acceptance: { items: criteria, done: criteria.filter(item => item.done).length, total: criteria.length },
+          ...issueDetailBodyView(context, detail, at),
+        } } };
+      }
+
+      // What the pane asks for. Each reads the issue on screen at that moment.
+      function issueDetailActions(windowId, pane) {
+        const state = () => knowledgeBridgeStateMap.get(windowId);
+        const number = () => pane.context.entry.number;
+        const detail = () => state().detail;
+        const draftOf = field => issueDraft(state(), field, number());
+        const redraw = () => renderKnowledgeDetailOnly(windowId, state());
+        const submit = (field, change, stop) => submitIssueEdit(windowId, state(), number(), field, change, stop);
+        const description = () => String((detail().sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
+        const cancel = field => {
+          setIssueDraft(state(), field, number(), undefined);
+          if (state().issueEdit?.field === field) state().issueEdit = null;
+          redraw();
+        };
+        return {
+          explain: explainIssueControl,
+          mountTerminal: (id, root) => createTerminalRuntime?.(id, root, { readOnly: true }),
+          showTab(tab) { state().issueDetailView = tab; redraw(); },
+          closePreview: () => closeIssuePreview(windowId, state()),
+          openNotice: ({ key, message }) => showIssueNotice(key, message),
+          renderFailed: message => issueRenderFailed(windowId, message),
+          run: action => runIssueRowAction(action, pane.context),
+          openAgent(id) {
+            const target = issueProjectWindows(windowId).find(item => item.id === id);
+            if (target) runIssueRowAction("open-window", { ...pane.context, target,
+              inlineWindow: isContainedPlacement(target) ? target : null, surfaceWindow: isContainedPlacement(target) ? null : target });
+          },
+          raiseTier() {
+            const tiers = issueTierView(number());
+            if (tiers && !tiers.disabled) send(tiers.raise);
+          },
+          answerOnHome: () => openDecisions(),
+          askPm: () => askProjectManager({ number: number(), title: pane.context.entry.title }),
+          openTheme: theme => openTheme(theme),
+          openSpec: id => openSpec(id, number()),
+          draft: (field, value) => setIssueDraft(state(), field, number(), value),
+          // Focus goes to the field, or to the answer that changes nothing.
+          edit(field) {
+            setIssueDraft(state(), field, number(), field === "title" ? detail().title
+              : field === "body" ? description().replace(/\r\n/g, "\n") : true);
+            redraw();
+            focusElement(pane.host.querySelector(field === "close" ? '[data-action="cancel-close-issue"]' : `[data-issue-draft="${field}:${number()}"]`));
+          },
+          cancel,
+          saveTitle() {
+            const title = draftOf("title").trim();
+            if (!title || issueEditPending(state(), number())) return;
+            if (title === detail().title) cancel("title");
+            else submit("title", { kind: "rename", title, previous: detail().title });
+          },
+          saveDescription() {
+            const body = draftOf("body"), previous = description();
+            if (!body.trim() || issueEditPending(state(), number())) return;
+            if (body.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) cancel("body");
+            else submit("body", { kind: "body", body, previous });
+          },
+          postComment() {
+            const body = String(draftOf("comment") || "").trim();
+            if (body && !issueEditPending(state(), number())) submit("comment", { kind: "comment", body });
+          },
+          closeIssue(reason) {
+            submit("close", { kind: "close", reason },
+              issueCurrentAgentWindows(issueProjectWindows(windowId), pane.context.entry).map(target => target.id));
+          },
+          draftSubtask(value) {
+            state().subtaskDrafts ??= new Map();
+            state().subtaskDrafts.set(number(), value);
+          },
+          changeSubtask: change => dispatchKnowledgeDetailRequest(windowId, "issue", number(), { subtaskChange: change }),
+          openRelated({ windowId: live, sessionId, conversationId }) {
+            if (live) {
+              focusWindowLocally(live);
+              sendWindowFocus(live);
+            } else if (resumeKnowledgeRelatedSession({ session_id: sessionId }, { agent_session_id: conversationId })) redraw();
+          },
+          closeWork: (id, kind) => send({ kind: "close_work", work_id: id, close_kind: kind }),
+        };
+      }
+
+      // Reported once for each cause, and shown where the drawing failed.
+      function issueRenderFailed(windowId, message) {
+        const state = knowledgeBridgeStateMap.get(windowId);
+        const key = `issue-window:${windowId}:render`;
+        if (state && state.renderError !== message) {
+          state.renderError = message;
+          send({ kind: "report_knowledge_error", id: windowId, stage: "render", message });
+          reportSurfaceError({ key, title: "Issue window", message });
         }
-        if (scroll.childElementCount === 0) {
-          scroll.appendChild(
-            createNode("div", "knowledge-detail-empty", "No cached detail available"),
-          );
+        return { label: "Issue rendering failed", key, message };
+      }
+
+      const issueDetailPanes = new WeakMap();
+      function drawIssueDetail(windowId, host, { view, context }) {
+        let pane = issueDetailPanes.get(host);
+        if (!pane) {
+          pane = { host };
+          pane.actions = issueDetailActions(windowId, pane);
+          issueDetailPanes.set(host, pane);
         }
-        scroll.insertBefore(renderIssueDetailOperations(context, detail), scroll.firstChild);
-        const agents = renderIssueDetailAgents(windowId, entry);
-        const pullRequest = renderIssuePullRequest(work, number);
-        if (pullRequest) scroll.insertBefore(pullRequest, scroll.firstChild);
-        if (agents) scroll.insertBefore(agents, scroll.firstChild);
-        if (detail.state?.toLowerCase() === "closed") {
-          scroll.insertBefore(createNode("p", "issue-closed-note",
-            "This issue is closed. It is shown because you opened it."), scroll.firstChild);
-        }
-        if (closing) scroll.insertBefore(renderIssueCloseConfirm(windowId, state, entry), scroll.firstChild);
-        detailPane.appendChild(scroll);
+        pane.context = context;
+        if (pane.island) pane.island.update({ view, actions: pane.actions });
+        else pane.island = mountIsland("issue-detail", host, { view, actions: pane.actions });
+      }
+
+      function renderIssueDetailPane(windowId, state, host, { agentPreview = true, notice = null } = {}) {
+        host.hidden = agentPreview && state.previewHidden === true;
+        drawIssueDetail(windowId, host, issueDetailView(windowId, state, { agentPreview, notice }));
       }
 
       function renderKnowledgeDetailPane(windowId, state, detailPane, { agentPreview = true } = {}) {
@@ -5652,8 +5166,23 @@ export function createKnowledgeKanbanSurface({
         }
       }
 
+      // How one action of an issue reads, and whether it can be taken now.
+      function issueRowActionView(action, { entry, work, queue }) {
+        const { label, aria } = ISSUE_ROW_ACTION_VIEWS[action] || { label: action, aria: action };
+        const view = { id: action, run: action, label, aria: `${aria} Issue #${entry.number}`, disabled: false };
+        if ((action === "move-up" || action === "move-to-top") && queue) return { ...view, disabled: queue.index <= 0 };
+        if (action === "move-down" && queue) return { ...view, disabled: queue.index >= queue.length - 1 };
+        if (action === "cleanup-work" && !work?.cleanup_candidate) {
+          // The backend owns cleanup eligibility (live agent / live process).
+          // The row must never infer it from merged state alone.
+          const blockedReason = work?.cleanup_blocked_reason || "";
+          return { ...view, disabled: true, blockedReason, title: `Cleanup unavailable: ${blockedReason}` };
+        }
+        return view;
+      }
+
       function issueRowActionButton(action, context, { menuItem = false } = {}) {
-        const view = ISSUE_ROW_ACTION_VIEWS[action] || { label: action, aria: action };
+        const view = issueRowActionView(action, context);
         const button = createNode(
           "button",
           menuItem ? "knowledge-row-menu-item" : "wizard-button is-compact knowledge-row-action",
@@ -5661,21 +5190,14 @@ export function createKnowledgeKanbanSurface({
         );
         button.type = "button";
         button.dataset.action = action;
-        button.setAttribute("aria-label", `${view.aria} Issue #${context.entry.number}`);
+        button.setAttribute("aria-label", view.aria);
         if (menuItem) {
           button.setAttribute("role", "menuitem");
         }
-        const { work, queue } = context;
-        if ((action === "move-up" || action === "move-to-top") && queue) {
-          button.disabled = queue.index <= 0;
-        } else if (action === "move-down" && queue) {
-          button.disabled = queue.index >= queue.length - 1;
-        } else if (action === "cleanup-work" && !work?.cleanup_candidate) {
-          // The backend owns cleanup eligibility (live agent / live process).
-          // The row must never infer it from merged state alone.
-          button.disabled = true;
-          button.dataset.blockedReason = work?.cleanup_blocked_reason || "";
-          button.title = `Cleanup unavailable: ${work?.cleanup_blocked_reason || ""}`;
+        button.disabled = view.disabled;
+        if (view.blockedReason !== undefined) {
+          button.dataset.blockedReason = view.blockedReason;
+          button.title = view.title;
         }
         button.addEventListener("click", (event) => {
           event.preventDefault();
@@ -6717,13 +6239,10 @@ export function createKnowledgeKanbanSurface({
           if (detailOnly) {
             const focus = issueExplanationFocus(windowId);
             syncIssuePreviewVisibility(element, state);
-            renderIssueDetailPane(windowId, state, element.querySelector(".knowledge-detail-pane"), { agentPreview: state.viewMode !== "split" });
-            if (state.error) {
-              const detail = element.querySelector(".knowledge-detail-pane");
-              if (!detail?.querySelector(".knowledge-notification-badge")) {
-                detail?.prepend(createIssueNoticeBadge("Issue load failed", issueWindowErrorKey(windowId), state.error));
-              }
-            }
+            renderIssueDetailPane(windowId, state, element.querySelector(".knowledge-detail-pane"), {
+              agentPreview: state.viewMode !== "split",
+              notice: state.error ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null,
+            });
             publishIssueControlExplanations(windowId, focus);
             if (focusPreview) focusIssuePreview(windowId, element);
           } else {
@@ -6736,14 +6255,12 @@ export function createKnowledgeKanbanSurface({
         } catch (error) {
           const message = String(error?.message || error);
           const list = element.querySelector(detailOnly ? ".knowledge-detail-pane" : ".knowledge-list");
-          if (list) {
+          const notice = issueRenderFailed(windowId, message);
+          if (list && detailOnly) {
+            drawIssueDetail(windowId, list, { view: { notice } });
+          } else if (list) {
             for (const host of list.querySelectorAll(".issue-queue-items")) keyedKnowledgeLists.get(host)?.dispose();
-            list.replaceChildren(createIssueNoticeBadge("Issue rendering failed", `issue-window:${windowId}:render`, message));
-          }
-          if (state.renderError !== message) {
-            state.renderError = message;
-            send({ kind: "report_knowledge_error", id: windowId, stage: "render", message });
-            reportSurfaceError({ key: `issue-window:${windowId}:render`, title: "Issue window", message });
+            list.replaceChildren(createIssueNoticeBadge(notice.label, notice.key, message));
           }
           throw error;
         }

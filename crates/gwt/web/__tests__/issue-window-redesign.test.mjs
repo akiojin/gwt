@@ -14,18 +14,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-async function importSurfaceModule() {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8")
-    .replace(
-      'from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-    )
-    .replace(
-      'from "./launch-pending-controller.js"',
-      'from "data:text/javascript,export function createLaunchOperationId(){return%20%22t%22}"',
-    );
-  return import(`data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`);
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function entry(number, monitorState, extra = {}) {
   return {
@@ -529,8 +518,8 @@ test("AC-25: the detail pane renders in FR-023 order with the row's badge vocabu
 
   const sections = [...pane.querySelectorAll(".issue-detail-body details.knowledge-section")];
   assert.equal(sections.length, 2);
-  assert.equal(sections[0].open, true, "the summary section is expanded");
-  assert.equal(sections[1].open, false, "other sections are folded to their heading");
+  assert.equal(sections[0].hasAttribute("open"), true, "the summary section is expanded");
+  assert.equal(sections[1].hasAttribute("open"), false, "other sections are folded to their heading");
 
   order[3].querySelector('[data-action="move-to-top"]').click();
   assert.deepEqual(sent.at(-1), {

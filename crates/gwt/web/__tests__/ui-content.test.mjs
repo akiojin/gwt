@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { markdownContent, renderUiContent } from '../ui-content.js';
 
 test('views render model-typed content without selecting Markdown or injecting a renderer', () => {
-  for (const [file, bindings] of [['board-logs-surface.js', 0], ['knowledge-kanban-surface.js', 5]]) {
+  for (const [file, bindings] of [['board-logs-surface.js', 0], ['knowledge-kanban-surface.js', 2]]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody/, file);
     assert.equal([...source.matchAll(/renderUiContent\(document, \w+\.content\b/g)].length, bindings,
@@ -13,6 +13,8 @@ test('views render model-typed content without selecting Markdown or injecting a
   }
   for (const [view, model, renderer] of [
     ['BoardTimeline', 'entry', 'MessageBody'],
+    ['IssueDetail', 'section', 'Content'],
+    ['IssueDetail', 'comment', 'Content'],
   ]) {
     const source = readFileSync(new URL('../../web-react/src/surfaces/' + view + '.jsx', import.meta.url), 'utf8');
     assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody|dangerouslySetInnerHTML/);
