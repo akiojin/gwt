@@ -4874,6 +4874,85 @@ fn roster_path_matcher<'a>(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ROSTER_SESSIONS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Which records one project's roster found to be its own.
+struct RosterSessionMatches {
+    repo_hash: Option<String>,
+    compared_at: std::time::Instant,
+    /// Keyed by the snapshot's address. The snapshot is kept, so that no other
+    /// record can get the same address.
+    known: HashMap<usize, (Arc<gwt_agent::Session>, bool)>,
+}
+
+/// A folder can be moved or linked elsewhere without a change to the records.
+const ROSTER_SESSION_MATCHES_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The Sessions that belong to the project at `normalized_root`.
+///
+/// Issue #8121: each refresh compared every record on the machine with the
+/// project, which asks the file system about the folder of each. The answer for
+/// a record that has not changed is kept for a minute.
+fn roster_project_sessions<'a>(
+    normalized_root: &Path,
+    repo_hash: Option<&str>,
+    sessions: &'a [Arc<gwt_agent::Session>],
+) -> Vec<&'a Arc<gwt_agent::Session>> {
+    static MATCHES: std::sync::OnceLock<Mutex<HashMap<PathBuf, RosterSessionMatches>>> =
+        std::sync::OnceLock::new();
+    let matches = MATCHES.get_or_init(Default::default);
+    let is_current =
+        |kept: &RosterSessionMatches| kept.compared_at.elapsed() < ROSTER_SESSION_MATCHES_KEPT;
+    // Taken out for the comparison: another project's refresh never waits.
+    let mut kept = {
+        let mut matches = lock_recover(matches);
+        matches.retain(|_, kept| is_current(kept));
+        matches
+            .remove(normalized_root)
+            .filter(|kept| kept.repo_hash.as_deref() == repo_hash)
+    };
+    let mut matches_root = roster_path_matcher(normalized_root, |path| dunce::canonicalize(path));
+    let mut known = HashMap::with_capacity(sessions.len());
+    let mut own = Vec::new();
+    for session in sessions {
+        let address = Arc::as_ptr(session) as usize;
+        let matched = kept
+            .as_mut()
+            .and_then(|kept| kept.known.remove(&address))
+            .map_or_else(
+                || {
+                    #[cfg(test)]
+                    ROSTER_SESSIONS_COMPARED.with(|count| count.set(count.get() + 1));
+                    repo_hash.is_some_and(|hash| session.repo_hash.as_deref() == Some(hash))
+                        || matches_root(
+                            session
+                                .project_state_root
+                                .as_deref()
+                                .unwrap_or(&session.worktree_path),
+                        )
+                },
+                |(_, matched)| matched,
+            );
+        known.insert(address, (Arc::clone(session), matched));
+        if matched {
+            own.push(session);
+        }
+    }
+    let compared_at = kept.map_or_else(std::time::Instant::now, |kept| kept.compared_at);
+    lock_recover(matches).insert(
+        normalized_root.to_owned(),
+        RosterSessionMatches {
+            repo_hash: repo_hash.map(str::to_owned),
+            compared_at,
+            known,
+        },
+    );
+    own
+}
+
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
@@ -4895,22 +4974,14 @@ fn agent_roster_view_from_snapshot(
     let normalized_root =
         dunce::canonicalize(&context.project_root).unwrap_or_else(|_| context.project_root.clone());
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(&context.project_root);
-    let mut matches_root = roster_path_matcher(&normalized_root, |path| dunce::canonicalize(path));
     let all_sessions = sessions;
-    let sessions: Vec<_> = sessions
-        .iter()
-        .filter(|session| {
-            repo_hash
-                .as_ref()
-                .is_some_and(|hash| session.repo_hash.as_deref() == Some(hash.as_str()))
-                || matches_root(
-                    session
-                        .project_state_root
-                        .as_deref()
-                        .unwrap_or(&session.worktree_path),
-                )
-        })
-        .collect();
+    let sessions = roster_project_sessions(
+        &normalized_root,
+        repo_hash
+            .as_ref()
+            .map(gwt_core::repo_hash::RepoHash::as_str),
+        sessions,
+    );
     let member_ids: BTreeMap<_, _> = sessions
         .iter()
         .map(|session| {
@@ -5341,12 +5412,15 @@ impl AppRuntime {
         let context_owned = context.clone();
         let sessions_dir = self.sessions_dir.clone();
         let reads = Arc::clone(&self.roster_ledger_reads);
+        // Asked for here, a read that starts once this returns can serve every
+        // project that refreshes together with this one.
+        let ticket = reads.request();
         let choices = self.member_tuning_choices(&context.project_root);
         let proxy = self.proxy.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let sessions = reads.load(
-                    reads.request(),
+                    ticket,
                     &sessions_dir,
                     gwt_agent::session_ledger::load_sessions_shared,
                 )?;
@@ -7802,6 +7876,41 @@ mod bounded_cache_merge_tests {
             matches(&root),
             "unresolved paths keep the original lexical fallback"
         );
+    }
+
+    #[test]
+    fn roster_compares_only_changed_sessions_with_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = dunce::canonicalize(temp.path()).unwrap().join("own");
+        std::fs::create_dir(&root).unwrap();
+        let session = |path: &Path| {
+            Arc::new(gwt_agent::Session::new(
+                path,
+                "work",
+                gwt_agent::AgentId::Codex,
+            ))
+        };
+        let mut sessions = vec![session(&root), session(temp.path()), session(&root)];
+        let compare = |hash, sessions: &[Arc<gwt_agent::Session>]| {
+            let before = ROSTER_SESSIONS_COMPARED.with(std::cell::Cell::get);
+            let own = roster_project_sessions(&root, hash, sessions)
+                .into_iter()
+                .map(|session| session.id.clone())
+                .collect::<Vec<_>>();
+            let compared = ROSTER_SESSIONS_COMPARED.with(std::cell::Cell::get) - before;
+            (own, compared)
+        };
+        let own = vec![sessions[0].id.clone(), sessions[2].id.clone()];
+        assert_eq!(compare(None, &sessions), (own.clone(), 3));
+        assert_eq!(compare(None, &sessions), (own, 0));
+
+        // A record that was read again is compared again, and so is every
+        // record once the project has another repository.
+        sessions[0] = session(temp.path());
+        let own = vec![sessions[2].id.clone()];
+        assert_eq!(compare(None, &sessions), (own.clone(), 1));
+        assert_eq!(compare(Some("moved"), &sessions), (own, 3));
     }
 
     #[test]
