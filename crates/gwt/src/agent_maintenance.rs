@@ -15,7 +15,7 @@ use gwt_core::process_console::{
 use serde::{Deserialize, Serialize};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

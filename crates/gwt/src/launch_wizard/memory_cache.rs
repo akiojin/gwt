@@ -173,11 +173,7 @@ impl LaunchWizardMemoryCache {
         // A completion can immediately refresh an open wizard. Resolve its
         // ledger here as well, before that cache is handed back to Tao.
         self.sessions();
-        let mut options: Vec<_> = self
-            .agent_options()
-            .into_iter()
-            .filter(|agent| agent.custom_agent.is_some())
-            .collect();
+        let mut options = self.agent_options();
         match gwt_agent::LaunchEnvironment::from_active_profile(
             config_path,
             gwt_agent::LaunchRuntimeTarget::Host,
@@ -195,6 +191,7 @@ impl LaunchWizardMemoryCache {
                         )
                     })
                     .collect();
+                options.retain(|agent| agent.custom_agent.is_some());
                 options.extend(
                     crate::build_builtin_agent_options(detected)
                         .into_iter()
@@ -202,6 +199,7 @@ impl LaunchWizardMemoryCache {
                 );
             }
             Err(error) => {
+                // The last detection still says which agents can be started.
                 tracing::warn!(%error, "cannot refresh agents in the active Host profile")
             }
         }
@@ -595,5 +593,38 @@ mod lazy_session_ledger_tests {
             .expect("stopped session remains a restore candidate");
         assert_eq!(resumed.id, stopped.id);
         assert_eq!(resumed.agent_session_id, stopped.agent_session_id);
+    }
+}
+
+#[cfg(test)]
+mod profile_refresh_tests {
+    use super::LaunchWizardMemoryCache;
+
+    #[test]
+    fn an_unreadable_profile_keeps_the_agents_detected_before() {
+        let temp = tempfile::tempdir().unwrap();
+        let known = crate::build_builtin_agent_options(vec![gwt_agent::DetectedAgent {
+            agent_id: gwt_agent::AgentId::Codex,
+            version: Some("1.2.3".to_string()),
+            path: temp.path().join("codex"),
+        }])
+        .into_iter()
+        .filter(|agent| agent.available)
+        .collect::<Vec<_>>();
+        assert!(!known.is_empty());
+        let mut cache =
+            LaunchWizardMemoryCache::load_with_agent_options(temp.path(), known.clone());
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, "not = [valid").unwrap();
+
+        cache.refresh_agent_options_for_profile(&config, temp.path());
+
+        let ids = |options: &[crate::AgentOption]| {
+            options
+                .iter()
+                .map(|agent| agent.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&cache.agent_options()), ids(&known));
     }
 }
