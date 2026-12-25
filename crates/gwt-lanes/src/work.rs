@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use crate::Reply;
+use crate::{End, Errand, Reply};
+
+pub(crate) type TagOf<D> = <<D as Decider>::Errand as Errand>::Tag;
+pub(crate) type EndOf<D> = End<<<D as Decider>::Errand as Errand>::Report>;
 
 /// A statement about the present that replaces an earlier one with the same
 /// key, so a lane that falls behind sees only the latest.
@@ -19,18 +22,26 @@ pub trait Decider: Send + Sized + 'static {
     /// Work for the storage thread, and what comes back from it.
     type Job: Send + 'static;
     type Done: Send + 'static;
+    /// Work outside the process. [`NoErrand`](crate::NoErrand) if there is none.
+    type Errand: Errand;
 
     fn decide(&mut self, event: Event<Self>, out: &mut Outbox<Self>);
 }
 
 /// Everything that can reach a [`Decider`].
 pub enum Event<D: Decider> {
-    /// First event after the records were loaded, also after a restart.
-    Started,
+    /// First event after the records were loaded, also after a restart. Then
+    /// `still_out` names the errands an earlier generation sent; their ends
+    /// arrive like any other.
+    Started {
+        still_out: Vec<TagOf<D>>,
+    },
     Order(D::Order, Reply<D::Answer>),
     Notice(D::Notice),
     Done(D::Done),
-    /// Last event before the lane closes. Jobs sent from here still run.
+    Back(TagOf<D>, EndOf<D>),
+    /// The lane closes. Jobs sent from here still run, errands do not. Ends of
+    /// jobs and errands may still follow.
     Stopping,
 }
 
@@ -49,6 +60,13 @@ pub trait Keeper: Send + 'static {
 pub struct Outbox<D: Decider> {
     pub(crate) jobs: Vec<D::Job>,
     pub(crate) timers: Vec<(Duration, D::Notice)>,
+    pub(crate) errands: Vec<Request<D::Errand>>,
+}
+
+pub(crate) struct Request<E: Errand> {
+    pub(crate) tag: E::Tag,
+    pub(crate) limit: Duration,
+    pub(crate) errand: E,
 }
 
 impl<D: Decider> Outbox<D> {
@@ -56,12 +74,24 @@ impl<D: Decider> Outbox<D> {
         Self {
             jobs: Vec::new(),
             timers: Vec::new(),
+            errands: Vec::new(),
         }
     }
 
     /// Hands work to the storage thread. Jobs run one at a time, in order.
     pub fn job(&mut self, job: D::Job) {
         self.jobs.push(job);
+    }
+
+    /// Sends someone out. Errands run side by side and end in any order. Each
+    /// one comes back exactly once, as [`Event::Back`], unless the lane starts
+    /// over before it began, or it is asked for after [`Event::Stopping`].
+    pub fn errand(&mut self, errand: D::Errand) {
+        self.errands.push(Request {
+            tag: errand.tag(),
+            limit: errand.limit(),
+            errand,
+        });
     }
 
     /// Delivers `notice` to this lane later. A later call with the same key

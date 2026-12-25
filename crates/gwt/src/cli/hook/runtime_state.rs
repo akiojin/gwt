@@ -35,6 +35,7 @@ const HOOK_SESSION_METADATA_LEASE_WAIT: Duration = Duration::from_millis(25);
 const PROMPT_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_millis(150);
 // PR dispatch can hold the Session lease across GitHub I/O. Give tool hooks
 // time to publish their lifetime after the observed 2.131s hold (Issue #7605).
+// A lost Stop is worse than a lost tool event, because nothing follows it.
 const TOOL_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_secs(5);
 const OWNED_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_secs(2);
 // Native startup identity is a mandatory durable commit, so use the normal
@@ -315,6 +316,8 @@ pub(crate) struct HookCompletionContext {
     exact: Option<CurrentHookContext>,
     native: Option<NativeHookCompletionContext>,
     observation: Option<gwt_agent::session::CurrentHookEventObservation>,
+    /// What the sidecar named when this Stop arrived, for a second try.
+    before: Option<gwt_agent::session::CurrentHookEventObservation>,
     pending_bound: Cell<bool>,
     begin_succeeded: Cell<bool>,
     runtime_published: Cell<bool>,
@@ -480,6 +483,7 @@ fn capture_hook_source(worktree: &Path, ordinary_unbound: bool) -> Option<HookCo
         exact,
         native,
         observation: None,
+        before: None,
         pending_bound: Cell::new(false),
         begin_succeeded: Cell::new(false),
         runtime_published: Cell::new(false),
@@ -491,7 +495,7 @@ fn capture_hook_source(worktree: &Path, ordinary_unbound: bool) -> Option<HookCo
 
 /// Bind one valid aggregate event before policy runs, without starting a tool
 /// lifetime or changing Session metadata. A failed begin is never retried by
-/// the later runtime step.
+/// the later runtime step; only a Stop may [`HookCompletionContext::begin_again`].
 pub(crate) fn begin_hook_event(
     worktree: &Path,
     event: &str,
@@ -501,36 +505,64 @@ pub(crate) fn begin_hook_event(
     let observation = gwt_agent::session::CurrentHookEventObservation::pending(event)?;
     let mut context = capture_hook_source(worktree, true)?;
     context.observation = Some(observation);
-    let published = context.with_current_runtime(false, |_, runtime| {
-        let Some(_) = runtime else {
-            return Ok(false);
-        };
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&context.runtime_path)?)?;
-        value["current_hook_event"] = serde_json::to_value(&context.observation)?;
-        gwt_github::cache::write_atomic_with_durability(
-            &context.runtime_path,
-            &serde_json::to_vec_pretty(&value)?,
-            gwt_github::cache::Durability::RenameOnly,
-        )?;
-        Ok(true)
-    });
-    match published {
-        Ok(Some(pending_bound)) => {
-            context.begin_succeeded.set(true);
-            context.pending_bound.set(pending_bound);
-        }
-        Err(error) => {
-            if let Some(id) = GwtSessionId::from_env() {
-                log_session_metadata_error("observe hook for session metadata", &id, &error);
-            }
-        }
-        Ok(None) => {}
+    if event == "Stop" {
+        context.before = context.published_event();
     }
+    context.begin(|_| true);
     Some(context)
 }
 
 impl HookCompletionContext {
+    /// The event the sidecar names now. Writers replace the file whole, so it
+    /// is read without their lease.
+    fn published_event(&self) -> Option<gwt_agent::session::CurrentHookEventObservation> {
+        SessionRuntimeState::load(&self.runtime_path)
+            .ok()?
+            .current_hook_event
+    }
+
+    fn begin(&self, may_begin: impl FnOnce(&SessionRuntimeState) -> bool) {
+        let published = self.with_current_runtime(false, |_, runtime| {
+            let Some(runtime) = runtime else {
+                return Ok(Some(false));
+            };
+            if !may_begin(runtime) {
+                return Ok(None);
+            }
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&self.runtime_path)?)?;
+            value["current_hook_event"] = serde_json::to_value(&self.observation)?;
+            gwt_github::cache::write_atomic_with_durability(
+                &self.runtime_path,
+                &serde_json::to_vec_pretty(&value)?,
+                gwt_github::cache::Durability::RenameOnly,
+            )?;
+            Ok(Some(true))
+        });
+        match published {
+            Ok(Some(Some(pending_bound))) => {
+                self.begin_succeeded.set(true);
+                self.pending_bound.set(pending_bound);
+            }
+            Err(error) => {
+                if let Some(id) = GwtSessionId::from_env() {
+                    log_session_metadata_error("observe hook for session metadata", &id, &error);
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+
+    pub(crate) fn began(&self) -> bool {
+        self.begin_succeeded.get()
+    }
+
+    /// Try the begin of a Stop once more after its lock was busy. An event that
+    /// arrived in the meantime is newer than this Stop and stays.
+    pub(crate) fn begin_again(&self) {
+        self.begin(|runtime| runtime.current_hook_event == self.before);
+    }
+
     fn with_current_runtime<T>(
         &self,
         require_pending: bool,
@@ -545,7 +577,7 @@ impl HookCompletionContext {
             .map_or("completion", |observation| observation.event.as_str());
         let wait = match event {
             "UserPromptSubmit" => PROMPT_RUNTIME_SESSION_LEASE_WAIT,
-            "PreToolUse" | "PostToolUse" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
+            "PreToolUse" | "PostToolUse" | "Stop" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
             _ => OWNED_RUNTIME_SESSION_LEASE_WAIT,
         };
         let deadline = operation_deadline::now() + wait;
@@ -1940,6 +1972,7 @@ mod tests {
                 exact: None,
                 native: None,
                 observation: Some(observation),
+                before: None,
                 pending_bound: Cell::new(true),
                 begin_succeeded: Cell::new(true),
                 runtime_published: Cell::new(false),
@@ -2212,6 +2245,52 @@ mod tests {
         assert_eq!(status_for_event("PreToolUse"), Some("Running"));
         assert_eq!(status_for_event("PostToolUse"), Some("Running"));
         assert_eq!(status_for_event("Stop"), Some("Idle"));
+    }
+
+    /// A Stop that lost the race for the lock used to leave the pane Running.
+    #[test]
+    fn a_stop_that_waited_in_vain_can_begin_again_unless_something_newer_came() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let worktree = dir.path().join("repo");
+        std::fs::create_dir(&worktree).unwrap();
+        let session = Session::new(&worktree, "feature/demo", AgentId::ClaudeCode);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let path = gwt_agent::runtime_state_path(&sessions, &session.id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let run = |event: &str| {
+            let context = begin_hook_event(&worktree, event, "{}").unwrap();
+            handle_with_input_owned(event, "{}", Some(&context)).unwrap();
+        };
+        let blocked_stop = || {
+            let _held = gwt_agent::session::runtime_writer_lease(&path).unwrap();
+            // test-hygiene: allow-wall-clock-deadline Already expired, so the held lease is refused at once.
+            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                std::time::Instant::now(),
+            );
+            begin_hook_event(&worktree, "Stop", "{}").unwrap()
+        };
+        let status = || SessionRuntimeState::load(&path).unwrap().status;
+
+        run("UserPromptSubmit");
+        let stop = blocked_stop();
+        assert!(!stop.began());
+        stop.begin_again();
+        assert!(stop.began());
+        handle_with_input_owned("Stop", "{}", Some(&stop)).unwrap();
+        assert_eq!(status(), AgentStatus::Idle);
+
+        run("UserPromptSubmit");
+        let stale = blocked_stop();
+        run("PreToolUse");
+        stale.begin_again();
+        assert!(!stale.began());
+        handle_with_input_owned("Stop", "{}", Some(&stale)).unwrap();
+        assert_eq!(status(), AgentStatus::Running);
     }
 
     #[test]

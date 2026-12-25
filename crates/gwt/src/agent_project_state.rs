@@ -3709,12 +3709,12 @@ fn resolve_authenticated_session_terminal_target(
 
     let principal_root =
         canonicalize_mutation_path(authenticated_project_root, "authenticated project")
-            .map_err(|_| relaunch_required_error())?;
+            .map_err(relaunch_required_because)?;
     let configured_project_root =
         strict_project_state_root(&session).map_err(classify_target_error)?;
     let project_state_root =
         canonicalize_mutation_path(&configured_project_root, "canonical repository")
-            .map_err(|_| relaunch_required_error())?;
+            .map_err(relaunch_required_because)?;
     if principal_root != project_state_root {
         return Err(AgentWorkspaceUpdateError::new(
             AgentWorkspaceUpdateErrorCode::ProvenanceMismatch,
@@ -3723,9 +3723,9 @@ fn resolve_authenticated_session_terminal_target(
     }
 
     let session_worktree = canonicalize_mutation_path(&session.worktree_path, "worktree")
-        .map_err(|_| relaunch_required_error())?;
+        .map_err(relaunch_required_because)?;
     let session_git_root =
-        git_toplevel(&session_worktree, "worktree").map_err(|_| relaunch_required_error())?;
+        git_toplevel(&session_worktree, "worktree").map_err(relaunch_required_because)?;
     if session_worktree != session_git_root {
         return Err(relaunch_required_error());
     }
@@ -3742,9 +3742,9 @@ fn resolve_authenticated_session_terminal_target(
         branch_authority,
         &session,
     )
-    .map_err(|_| relaunch_required_error())?;
+    .map_err(relaunch_required_because)?;
     validate_visible_project_state_root(&project_state_root, &declared_repo_hash, session_id)
-        .map_err(|_| relaunch_required_error())?;
+        .map_err(relaunch_required_because)?;
 
     // The resident PM observes no branch because its worktree has none. That
     // is a positive requirement, not a waiver: an observation carrying a
@@ -3886,6 +3886,14 @@ fn relaunch_required_error() -> AgentWorkspaceUpdateError {
         AgentWorkspaceUpdateErrorCode::RelaunchRequired,
         "workspace.update launch binding is missing or stale; relaunch the Session before retrying",
     )
+}
+
+/// The same refusal with what the check found, so an agent that only switched
+/// branches is not told to relaunch without knowing why.
+fn relaunch_required_because(reason: GwtError) -> AgentWorkspaceUpdateError {
+    let mut error = relaunch_required_error();
+    error.message = format!("{}: {reason}", error.message);
+    error
 }
 
 fn execution_binding_error(reason: &'static str) -> AgentWorkspaceUpdateError {
@@ -4965,6 +4973,10 @@ fn diagnose_native_session_work_mutation_target(
             let normalized = message.to_ascii_lowercase();
             let reason = if normalized.contains("invalid or unsafe session id") {
                 WorkspaceUpdateApplicabilityReason::InvalidSession
+            } else if normalized.contains("session branch mismatch") {
+                // Before the ledger check: a detached worktree's message also
+                // names the Session ledger, whose record is intact.
+                WorkspaceUpdateApplicabilityReason::BranchMismatch
             } else if normalized.contains("session ledger")
                 || normalized.contains("ledger id mismatch")
             {
@@ -4980,8 +4992,6 @@ fn diagnose_native_session_work_mutation_target(
                 || normalized.contains("project state")
             {
                 WorkspaceUpdateApplicabilityReason::RepositoryMismatch
-            } else if normalized.contains("session branch mismatch") {
-                WorkspaceUpdateApplicabilityReason::BranchMismatch
             } else if normalized.contains("workspace.ensure") || normalized.contains("work target")
             {
                 WorkspaceUpdateApplicabilityReason::WorkspaceEnsureRequired
@@ -5274,7 +5284,8 @@ fn validate_runtime_repo_and_branch(
         attached_branch_for_mutation(session, git_root, branch_identity, "runtime")?;
     if canonical_branch_identity(&observed_branch) != branch_identity {
         return Err(mutation_error(format!(
-            "Session branch mismatch for Session {}: ledger={}, runtime={observed_branch}",
+            "Session branch mismatch for Session {}: ledger={}, runtime={observed_branch}. \
+Check out {branch_identity} again to keep this Session, or relaunch it for {observed_branch}",
             session.id, session.branch
         )));
     }
@@ -7520,6 +7531,32 @@ mod tests {
             message.contains("PM registration"),
             "error must name the missing PM registration: {message}"
         );
+        let failure = diagnose_session_work_mutation_target(&pm_worktree, &session.id)
+            .expect_err("the diagnosis refuses it too");
+        assert_eq!(
+            failure.reason,
+            WorkspaceUpdateApplicabilityReason::BranchMismatch,
+            "the Session ledger itself is intact"
+        );
+    }
+
+    /// An agent that only switched branches can switch back. A bare "relaunch
+    /// the agent" hides that the branch is the reason.
+    #[test]
+    fn terminal_target_refusal_names_the_switched_branch() {
+        with_strict_target_fixture(|repo, session| {
+            let observation = observe_agent_runtime(repo).expect("runtime observation");
+            run_git(&["checkout", "-b", "work/switched-away"], repo);
+
+            let error =
+                resolve_authenticated_session_terminal_target(repo, &session.id, &observation)
+                    .expect_err("a switched branch is no longer the launched Work");
+
+            assert_eq!(error.code, AgentWorkspaceUpdateErrorCode::RelaunchRequired);
+            for branch in ["work/strict-target", "work/switched-away"] {
+                assert!(error.message.contains(branch), "{}", error.message);
+            }
+        });
     }
 
     fn bind_session_to_current_execution(

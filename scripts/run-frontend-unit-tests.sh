@@ -46,6 +46,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/split-surfaces.test.mjs \
   crates/gwt/web/__tests__/surface-layout-only.test.mjs \
   crates/gwt/web/__tests__/works-surface.test.mjs \
+  crates/gwt/web/__tests__/monitor-issues.test.mjs \
+  crates/gwt/web/__tests__/terminal-links.test.mjs \
   crates/gwt/web/__tests__/agents-surface.test.mjs \
   crates/gwt/web/__tests__/terminal-text-preview.test.mjs \
   crates/gwt/web/__tests__/pm-launcher.test.mjs \
@@ -128,6 +130,5 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/window-runtime-state.test.mjs \
   crates/gwt/web/__tests__/agent-avatar.test.mjs \
   crates/gwt/web/__tests__/board-incremental.test.mjs \
-  crates/gwt/web/__tests__/branch-list-state.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-execution-environment.test.mjs \
   crates/gwt/web/__tests__/terminal-input-commit.test.mjs

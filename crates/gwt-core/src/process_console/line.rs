@@ -40,6 +40,51 @@ pub struct ProcessLine {
     pub message: String,
     /// Local time at which `spawn_logged` observed the line.
     pub timestamp: UtcTimestamp,
+    /// The operation the line was produced for, see [`ProcessConsoleScope`].
+    #[serde(skip)]
+    pub scope: Option<ProcessConsoleScope>,
+}
+
+/// Names one operation whose processes someone wants to follow on the shared
+/// hub, such as the preparation of one launch. `spawn_id` cannot serve: it is
+/// known only once a process runs, and the Docker client counts its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcessConsoleScope(u64);
+
+thread_local! {
+    static SCOPE: std::cell::Cell<Option<ProcessConsoleScope>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl ProcessConsoleScope {
+    pub fn unique() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The scope this thread's lines belong to.
+    pub fn current() -> Option<Self> {
+        SCOPE.with(std::cell::Cell::get)
+    }
+
+    /// Give this thread's lines to `scope` until the guard is dropped.
+    pub fn enter(scope: Option<Self>) -> ProcessConsoleScopeGuard {
+        ProcessConsoleScopeGuard {
+            previous: SCOPE.with(|current| current.replace(scope)),
+            _this_thread: std::marker::PhantomData,
+        }
+    }
+}
+
+pub struct ProcessConsoleScopeGuard {
+    previous: Option<ProcessConsoleScope>,
+    _this_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Drop for ProcessConsoleScopeGuard {
+    fn drop(&mut self) {
+        SCOPE.with(|current| current.set(self.previous));
+    }
 }
 
 impl ProcessLine {
@@ -55,6 +100,7 @@ impl ProcessLine {
             stream,
             message: message.into(),
             timestamp: UtcTimestamp::now(),
+            scope: ProcessConsoleScope::current(),
         }
     }
 }

@@ -2,7 +2,7 @@
 id: terminal-execution-successor-path
 title: terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -243,6 +243,7 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 | agent の `execution.blocked` | Blocked | 次の linked-owner launch が `prepare_fresh_linked_owner_launch_successor` で解放 | 依存解消を待ってから `issue.monitor.requeue` |
 | startup / scan reaper が dead holder の Active を終端化（`reap_startup_defunct_active_generation`） | Blocked | 既存fresh coordinatorによるsuccessor activationとPrepared continue ready再送を#4734の実HTTP回帰で確認 | original nonceでexecution.continue。失敗launchは既存receiptまたはexact dead-Host proofで回収。証明不能は保持・診断 |
 | `build.complete` が authority ambiguous で失敗し Work だけ terminal 化（#4075 実例） | ECR は Active のまま / Work は terminal | dead holder 経路（`prepare_exact_terminal_active_successor`）、または reaper 経由で Blocked 化してから Blocked 経路 | `issue.monitor.stop` で launch 行を回収してから `issue.monitor.requeue` |
+| Active のまま、作業場所（worktree）が削除された | ECR は Active のまま。worktree の一覧を読む scan reaper からは見えない | `issue.monitor.stop` が owner ledger で世代を Blocked にする。削除された worktree のファイルは作り直さない。以後は Blocked 経路 | `issue.monitor.stop`（応答の `generation_release` で結果を確かめる）の後、`issue.monitor.requeue` |
 
 いずれの契機も **後継 Issue（`【#N 後継】`）を起票する理由にはならない**。successor は同一 Issue・同一 `work/issue-N` branch・新 generation で成立する。
 
@@ -286,3 +287,4 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #4074 のコメント 6354068707 / 6354068974）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001、FR-003〜FR-012、AC-001〜AC-012、目的・対象外・用語・振る舞い・依存仕様の参照。FR-002 は要約だった。設計節は無かった）。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行と ID なしの規範的な箇条を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）と箇条単位で照合した。既存の行はいずれも原典と同文で、差し替えは 0 件。原典の子 Issue の節にあって本ファイルのどこにも無かった ID なしの本文 12 件を、FR-020〜FR-031 として原文のまま追加した（#4734 節の PM 裁定 1 件、#5254 節の Goal・要件と親 AC 対応 5 箇条・AC-1 root-cause finding・v9.116.0 recurrence の 8 件、#5288 節の fresh launch recurrence・再オープンの Goal・canonical assignment recurrence の 3 件）。対象外の #5053 節の項目に、落ちていた末尾の 1 文を戻した。#5254 節・#5288 再オープン節の「Non-goals / untouched:」の段落は、付け先が未決のため追加していない。既存の ID の付け替えはない。
 - v4 r1（2026-12-25、#8526）：意味変更。live Session が使っている worktree への起動を拒否する条文（FR-003、AC-002）を、起動を拒否しない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-002〜FR-004）に合わせた。
+- v5 r1（2026-12-25、#8541）：設計の表に、作業場所が削除されて Active のまま残った世代の行を足した。

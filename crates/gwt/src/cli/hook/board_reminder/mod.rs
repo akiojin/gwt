@@ -65,7 +65,6 @@ use crate::board_audience::current_session_board_scope_from_projection;
 // concurrent host load. Keep a 100ms ceiling inside the 200ms prompt budget;
 // limiting decoded rows is what makes the successful read independent of size.
 const USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE: Duration = Duration::from_millis(100);
-const USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET: Duration = Duration::from_millis(100);
 
 pub use plan::{plan_reminder, ReminderInputs, ReminderPlan};
 
@@ -103,30 +102,26 @@ pub(crate) fn handle_with_input_for_session(
     let Some(plan) = compute_plan(event, session, UtcTimestamp::now())? else {
         return Ok(HookOutput::Silent);
     };
-    if prompt_reminder_write_has_budget(event, gwt_core::operation_deadline::current()) {
-        let written = timed_substage(event, "board-reminder/reminders-write", || {
-            write_reminders_state_for_repo_hash(
-                &session.worktree_path,
-                session.repo_hash.as_deref(),
-                &session.id,
-                &plan.next_reminders,
-            )
-        });
-        // Issue #3777: the sidecar only throttles how often a reminder repeats,
-        // and its atomic replace now gives up at the prompt deadline instead of
-        // sleeping through it. Losing one update may repeat a reminder; failing
-        // the hook over it would cost the agent the whole prompt, so the write
-        // is fatal only outside the deadline-bounded prompt path.
-        match written {
-            Ok(()) => {}
-            Err(error) if event == "UserPromptSubmit" => {
-                tracing::warn!(
-                    ?error,
-                    "reminder sidecar write skipped within prompt budget"
-                );
-            }
-            Err(error) => return Err(error.into()),
+    // The reading position and the throttle marks live in this sidecar, so it is
+    // written however little of the prompt budget is left: a terminal that is
+    // always late would otherwise repeat the same reminder on every prompt.
+    // The write neither flushes nor outlives the deadline (Issue #3777).
+    let written = timed_substage(event, "board-reminder/reminders-write", || {
+        write_reminders_state_for_repo_hash(
+            &session.worktree_path,
+            session.repo_hash.as_deref(),
+            &session.id,
+            &plan.next_reminders,
+        )
+    });
+    match written {
+        Ok(()) => {}
+        // Losing one update may repeat a reminder; failing the hook over it
+        // would cost the agent the whole prompt.
+        Err(error) if event == "UserPromptSubmit" => {
+            tracing::warn!(?error, "reminder sidecar write failed");
         }
+        Err(error) => return Err(error.into()),
     }
     debug_assert_eq!(intent_event, plan_event(&plan.output));
     Ok(plan.output)
@@ -596,14 +591,6 @@ fn timed_substage<T>(event: &str, handler: &'static str, work: impl FnOnce() -> 
     let value = work();
     super::diagnostics::record_handler_duration(event, handler, started.elapsed(), "ok");
     value
-}
-
-fn prompt_reminder_write_has_budget(event: &str, deadline: Option<Instant>) -> bool {
-    event != "UserPromptSubmit"
-        || deadline.is_none_or(|deadline| {
-            deadline.saturating_duration_since(Instant::now())
-                > USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-        })
 }
 
 fn load_user_prompt_board_read_with(
@@ -1867,29 +1854,25 @@ mod tests {
         release.send(()).expect("decoder must still be waiting");
     }
 
+    /// A terminal that always comes this far after the deadline used to repeat
+    /// the same reminder on every prompt, because its marks were never saved.
     #[test]
-    fn user_prompt_reminder_state_write_requires_settlement_budget() {
-        // Both sides derive from the production minimum. Time passing between
-        // building a deadline and reading it only shrinks what is left, so the
-        // refusal cannot flip, and the accepted case leaves an hour of slack.
-        assert!(!prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
-            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            Some(
-                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
-                Instant::now()
-                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-                    + std::time::Duration::from_secs(3600)
-            ),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "SessionStart",
-            Some(Instant::now()),
-        ));
+    fn a_late_prompt_still_saves_what_the_reminder_showed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let session = make_session(dir.path(), "feature/me", "Codex");
+        std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+        std::fs::write(dir.path().join("tasks/memory.md"), "# Memory\n").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Already expired; elapsed time cannot change that.
+        let _late = gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+        let reminded = || {
+            let output = handle_with_input_for_session("UserPromptSubmit", "", &session).unwrap();
+            matches!(output, HookOutput::HookSpecificAdditionalContext { text, .. }
+                if text.contains("# Memory Reminder"))
+        };
+        assert!(reminded());
+        assert!(!reminded(), "the six hour mark must survive a late prompt");
     }
 
     #[test]

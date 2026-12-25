@@ -105,8 +105,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectAgents } from "/project-agents.js";
-      // SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved
-      // to /branches-cleanup-surface.js.
+      // Branch cleanup state, shared by the Branches and Issue surfaces; React
+      // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
       // SPEC-3064 Phase 3 (E6c): the Board & Logs window surface (and its
       // board-surface.js helper imports) moved to /board-logs-surface.js.
@@ -163,12 +163,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         createSocketReceiveDispatcher,
       } from "/socket-receive-dispatcher.js";
       import { createTerminalOutputBatcher } from "/terminal-output-buffer.js";
-      // SPEC-3064 Phase 3 (E6b): markBranchDetailInterrupted and
-      // branchLoadStatusSummary moved with the branches cleanup surface.
-      import {
-        branchWindowNeedsResync,
-        applyBranchEntriesEvent,
-      } from "/branch-list-state.js";
 
 
       // The project rail and App tools share window selection state.
@@ -181,6 +175,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
       import { createWorksSurface } from "/works-surface.js";
+      import { issueRecord, issueStartReason, monitorIssuePanels } from "/monitor-issues.js";
+      import { createTerminalLinkProvider, opensLink } from "/terminal-links.js";
       import { createTerminalTextPreview } from "/terminal-text-preview.js";
       import { createPmWindowModel } from "/pm-chat.js";
       import { windowCommandErrorPresentation } from "/window-command-error.js";
@@ -399,24 +395,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             "renderWorkspace",
           ]),
         }),
-        branchListStateMap: Object.freeze({
-          owner: "branches-surface",
-          mutatedBy: Object.freeze([
-            "ensureBranchListState",
-            "renderBranches",
-          ]),
-        }),
-        profileStateMap: Object.freeze({
-          owner: "profile-surface",
-          mutatedBy: Object.freeze([
-            "ensureProfileState",
-            "requestProfile",
-            "renderProfile",
-            "createProfile",
-            "flushProfileSave",
-            "deleteProfile",
-          ]),
-        }),
         boardStateMap: Object.freeze({
           owner: "board-surface",
           mutatedBy: Object.freeze([
@@ -568,8 +546,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const { model: activeWorkProjectionModel, applyActiveWorkProjectionReceiveEvent } = createActiveWorkProjectionModel();
       const agentKanbanPendingPlacement =
         createAgentKanbanPendingPlacementController();
-      // SPEC-3064 Phase 3 (E6b): branchCleanupWindowId and the synthetic
-      // workspace-cleanup window id moved to /branches-cleanup-surface.js.
       let appState = {
         app_version: "",
         tabs: [],
@@ -1256,30 +1232,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           handleKnowledgeTransportChange(connected, recoverSnapshots);
         }
         if (!connected) {
-          for (const [windowId, state] of branchListStateMap.entries()) {
-            let shouldRenderBranches = false;
-            // Issue #4433: the cleanup keeps running on the backend, so a
-            // dropped socket must not be painted as a cleanup failure. Mark
-            // the status feed interrupted and re-sync on reconnect instead.
-            // The surface repaints the cleanup owner itself, because a
-            // Workspace-hosted cleanup is not a Branches list render.
-            markRunningBranchCleanupConnectionInterrupted(windowId);
-            if (failLoadingBranchesOnConnectionLoss(windowId, state)) {
-              shouldRenderBranches = true;
-            }
-            if (shouldRenderBranches) {
-              renderBranches(windowId);
-            }
-          }
-        } else {
-          // FR-064: reconnect self-heal. Re-hydrate any open Branches window
-          // whose detail check was interrupted by an evict/reconnect so the
-          // interrupted notice clears automatically — without a manual Refresh.
-          for (const [windowId, state] of branchListStateMap.entries()) {
-            if (branchWindowNeedsResync(state)) {
-              requestBranches(windowId);
-            }
-          }
+          // Issue #4433: the cleanup keeps running on the backend, so a
+          // dropped socket must not be painted as a cleanup failure. Mark
+          // the status feed interrupted and re-sync on reconnect instead.
+          markRunningBranchCleanupsInterrupted();
         }
       }
 
@@ -1325,7 +1281,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!socketProjectKey) return;
         const ids = (activeWorkspace()?.windows || []).map((entry) => entry.id);
         resyncBoardLogs(ids);
-        resyncBranches([...ids, REPOSITORY_SCREEN_ID]);
+        syncRunningBranchCleanups([...ids, REPOSITORY_SCREEN_ID]);
         resyncKnowledge(ids);
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
@@ -2127,6 +2083,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // launched, or lives in a tab that has not rendered). Resolved on the
       // next workspace render.
       let pendingFrameWindowId = null;
+
+      function openTerminalAddress(address) {
+        window.open(address, "_blank", "noopener,noreferrer");
+      }
 
       // Preserve navigation requests while their window is being created.
       function requestWindowFrame(windowId) {
@@ -3165,6 +3125,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const {
         writeClipboardText,
         updateTerminalOverlayCopyState,
+        copyTerminalOutput,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
@@ -3175,6 +3136,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reconcileAttachmentProgress,
         handleAttachmentTransportChange,
         disposeAttachmentProgress,
+        sendDroppedFileAttachments,
         installBrowserFileDropBridge,
         installNativeFileDropBridge,
       } = createTerminalAttachments({
@@ -3510,9 +3472,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           rightClickSelectsWord: false,
           // SPEC-3671 FR-008.
           disableStdin: options.readOnly === true,
+          linkHandler: { activate: (event, address) => { if (opensLink(event)) openTerminalAddress(address); } },
         });
         const fitAddon = new FitAddon();
         terminal.loadAddon(fitAddon);
+        terminal.registerLinkProvider?.(createTerminalLinkProvider(terminal, openTerminalAddress));
         terminal.open(terminalContainer);
         const commitGate = createTerminalInputCommitGate();
         const detachCommitGate = terminal.textarea
@@ -3915,31 +3879,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         while (el.firstChild) el.removeChild(el.firstChild);
       }
 
-      // SPEC-3064 Phase 3 (E6e): the Profile window surface (profile state
-      // map, draft editing + debounced save, Profile window mount, and the
-      // profile_* receive bodies) moved to /profile-window-surface.js.
-      // app.js keeps the receive() case arms, the frontendUnits registry
-      // entries, and the window-cleanup call sites, wired through this
-      // factory.
+      // SPEC-3064 Phase 3 (E6e): environment variable sets (their model, the
+      // autosave and the profile_* receive bodies) live in
+      // /profile-window-surface.js; React draws them. app.js keeps the
+      // receive() case arms and the window-cleanup call sites.
       const {
-        ensureProfileState,
-        requestProfile,
         resyncProfile,
-        renderProfile,
-        createProfile,
-        setActiveProfile,
-        flushProfileSave,
-        deleteProfile,
-        updateProfileStatus,
-        profileHasEditableFocus,
-        syncProfileDraftFromSelection,
         disposeProfileWindow,
         mountProfileWindow,
         applyProfileReceiveEvent,
       } = createProfileWindowSurface({
         send,
-        createNode,
-        windowMap,
         focusWindowLocally,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
       });
@@ -4383,41 +4333,22 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
       }
 
-      // SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface
-      // (branch list state map, branch rows/list rendering, cleanup modal
-      // flow, Workspace Overview cleanup entry, Branches window mount, and
-      // the branch_cleanup_* / branch_error receive bodies) moved to
+      // SPEC-3064 Phase 3 (E6b): branch cleanup (its state, the dialog and
+      // the branch_cleanup_* / branch_error receive bodies) lives in
       // /branches-cleanup-surface.js. app.js keeps the receive() case arms,
-      // the frontendUnits registry entries, the connection-loss sweep, and
-      // the window-cleanup call sites, wired through this factory.
+      // the connection-loss sweep and the window-cleanup call sites.
       const {
-        branchListStateMap,
-        ensureBranchListState,
-        requestBranches,
-        resyncBranches,
-        renderBranches,
-        syncBranchSelectionState,
-        openBranchCleanupModal,
         closeBranchCleanupModal,
-        renderBranchCleanupModal,
-        updateBranchCleanupProgress,
-        failRunningBranchCleanup,
-        markRunningBranchCleanupConnectionInterrupted,
+        markRunningBranchCleanupsInterrupted,
         syncRunningBranchCleanups,
-        failLoadingBranchesOnConnectionLoss,
         openWorkspaceCleanup,
         openCheckedCleanup,
-        mountBranchesWindow,
         clearBranchCleanupForWindow,
         applyBranchCleanupReceiveEvent,
       } = createBranchesCleanupSurface({
         send,
-        windowMap,
-        focusWindowLocally,
-        sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         branchCleanupModal,
         branchCleanupDialog,
-        launchPending,
         getActiveWorkProjection: () => activeWorkProjection,
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
       });
@@ -4438,12 +4369,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         launchPending,
         continueWork: (workId) =>
           continueWorkDispatcher.dispatch(workId),
-        branchesFileTreeSurface: {
-          ensureBranchListState: (...a) => ensureBranchListState(...a),
-          requestBranches: (...a) => requestBranches(...a),
-          renderBranches: (...a) => renderBranches(...a),
-          openBranchCleanupModal: (...a) => openBranchCleanupModal(...a),
-        },
       });
       // SPEC-3064 Phase 3 (E5): the Launch Wizard surface (wizard state,
       // interaction guard, field builders, state transitions,
@@ -4794,7 +4719,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         element.classList.remove(
           "surface-terminal",
           "surface-agent-kanban",
-          "surface-branches",
           "surface-board",
           "surface-logs",
           "surface-knowledge",
@@ -4862,13 +4786,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
           // terminal it already owns; the terminal itself stays interactive.
           syncIssueWindowHeader(windowData, element);
-          return;
-        }
-
-        if (surface === "branches") {
-          // SPEC-3064 Phase 3 (E6b): the Branches window mount moved to
-          // the branches cleanup surface.
-          mountBranchesWindow(windowData, body);
           return;
         }
 
@@ -5285,7 +5202,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     });
                     renderedIssueWindowHeaderKeys.delete(windowId);
                     disposeProfileWindow(windowId);
-                    branchListStateMap.delete(windowId);
                     boardStateMap.get(windowId)?.toolbarIsland?.unmount();
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
@@ -5546,29 +5462,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         render: renderLaunchWizard,
       });
 
-      const branchesFileTreeSurface = Object.freeze({
-        ensureBranchListState,
-        requestBranches,
-        renderBranches,
-        openBranchCleanupModal,
-        closeBranchCleanupModal,
-        renderBranchCleanupModal,
-        updateBranchCleanupProgress,
-      });
-
-      const profileSurface = Object.freeze({
-        ensureProfileState,
-        requestProfile,
-        renderProfile,
-        createProfile,
-        setActiveProfile,
-        flushProfileSave,
-        deleteProfile,
-        updateProfileStatus,
-        hasEditableFocus: profileHasEditableFocus,
-        syncDraftFromSelection: syncProfileDraftFromSelection,
-      });
-
       const boardSurface = Object.freeze({
         ensureBoardState,
         requestBoard,
@@ -5608,8 +5501,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         workspaceWindowManager,
         terminalHost,
         launchWizardSurface,
-        branchesFileTreeSurface,
-        profileSurface,
         boardSurface,
         logsSurface,
         agentKanbanSurface,
@@ -5636,27 +5527,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       remoteStartWorkBranchesModel.subscribe(state => state, snapshot => {
         if (snapshot) workspaceOverviewSurface.applyRemoteStartWorkBranches(snapshot);
       });
-
-      const branchEntriesViewModel = createUiStateStore(null);
-      function renderBranchEntries(event) {
-        if (!event) return;
-        const windowId = event.id;
-        const state = frontendUnits.branchesFileTreeSurface.ensureBranchListState(windowId);
-        // Ingest only the store-owned snapshot. Stale loads must not redraw
-        // branches or advance the Status Strip count.
-        // FR-065/FR-067: inventory phases keep the last verified cleanup
-        // badges instead of flashing "Safety unknown".
-        const { applied } = applyBranchEntriesEvent(state, event);
-        if (!applied) return;
-        syncBranchSelectionState(state);
-        frontendUnits.branchesFileTreeSurface.renderBranches(windowId);
-        // Read the post-ingest state and retain the guarded Status Strip path.
-        const branchesCount = Array.isArray(state.entries) ? state.entries.length : 0;
-        applyOperatorTelemetryCounts({
-          branches: branchesCount,
-        });
-      }
-      branchEntriesViewModel.subscribe(state => state, renderBranchEntries);
 
       const hubCatalogModel = createUiStateStore(null);
       hubCatalogModel.subscribe(state => state, catalog => {
@@ -5908,10 +5778,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "project_index_search_error":
             handleProjectIndexSearchError(event);
             break;
-          case "branch_entries": {
-            branchEntriesViewModel.update(() => ({ ...event }));
-            break;
-          }
           // SPEC-3064 Phase 3 (E6b): branch cleanup progress/result state
           // lives in the branches cleanup surface. Without these top-level
           // receive arms, completed backend cleanup leaves the modal in its
@@ -6275,7 +6141,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       branchCleanupModal.addEventListener("click", (event) => {
         if (event.target === branchCleanupModal) {
-          frontendUnits.branchesFileTreeSurface.closeBranchCleanupModal();
+          closeBranchCleanupModal();
         }
       });
       // SPEC-2017 US-9 — wire the Kanban Drawer close affordances:
@@ -6330,10 +6196,49 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);
       projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
       syncWorksAutonomy();
+      const monitorIssueReason = number => {
+        const { inboxByIssue, humanAttention } = issueMonitorModel.read();
+        return issueStartReason(inboxByIssue?.[number], humanAttention?.byIssue?.[number], issueWaitingReason);
+      };
       worksSurface = createWorksSurface({
         autonomyControl: worksAutonomy.element,
-        issueReason: number => issueWaitingReason(issueMonitorModel.read().inboxByIssue?.[number]),
-        onStop: id => send({ kind: "stop_window", id }),
+        issueReason: monitorIssueReason,
+        issueRecord: number => issueRecord(issueMonitorModel.read().status, number),
+        issueQuestion: number => issueMonitorModel.read().humanAttention?.byIssue?.[number]?.reason || "",
+        issueTitle: number => issueMonitorModel.read().inboxByIssue?.[number]?.issue?.title || "",
+        getIssuePanels: () => monitorIssuePanels(issueMonitorModel.read(), issueWaitingReason),
+        scheduleModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onAnswer: openHomeDecisions,
+        onTalkToPm: () => window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`),
+        onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
+        onOpenAgents: () => openAgents("project"),
+        onOpenShell: () => focusOrSpawnPreset("shell"),
+        onCopyOutput: async id => {
+          const copied = await copyTerminalOutput(id);
+          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
+            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+        },
+        onAttachFiles: id => {
+          const input = document.createElement("input");
+          input.type = "file"; input.multiple = true;
+          input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length) void sendDroppedFileAttachments(id, files);
+          }, { once: true });
+          input.click();
+        },
+        onTerminalKey: (id, data) => {
+          const runtime = terminalMap.get(id);
+          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
+          runtime.terminal.focus();
+          send({ kind: "terminal_input", id, data });
+        },
+        onStop: (id, { holdIssue = null } = {}) => {
+          // Out of the queue first, so the stop cannot bring the issue back.
+          if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
+          send({ kind: "stop_window", id });
+        },
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
@@ -6411,9 +6316,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (reply) landedMetric.apply(reply);
       });
       landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
-      // Only a changed reason of an issue someone works on redraws the list.
-      issueMonitorModel.subscribeFrame(model => JSON.stringify((agentActivityModel.read().agents || [])
-        .map(agent => agent.issue_number && issueWaitingReason(model.inboxByIssue?.[agent.issue_number]))),
+      // Only a changed reason of an issue someone works on, or a changed panel,
+      // redraws the list.
+      issueMonitorModel.subscribeFrame(model => !worksHost ? "" : JSON.stringify([monitorIssuePanels(model, issueWaitingReason),
+        (agentActivityModel.read().agents || []).map(agent => agent.issue_number && monitorIssueReason(agent.issue_number))]),
         () => { if (worksHost) worksSurface.sync(false); });
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
@@ -6860,7 +6766,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (branchCleanupModal.classList.contains("open")) {
           // Reuse the same close path as backdrop click and explicit
           // Cancel button so all three pathways behave identically.
-          frontendUnits.branchesFileTreeSurface.closeBranchCleanupModal();
+          closeBranchCleanupModal();
           event.preventDefault();
           return;
         }
