@@ -85,24 +85,6 @@ test.describe("Agent title role and worktree badges", () => {
     await page.screenshot({ path: info.outputPath("independent-review.png") });
   });
 
-  test("Board authors and replies retain assigned names in both themes", async ({ page }, info) => {
-    if (!liveBase) await installEmbeddedRoutes(page);
-    await installAgentTitleBadgeBackend(page, undefined, true);
-    await page.goto(appUrl);
-    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
-    const board = page.locator(".workspace-window[data-id='board-1']");
-    await expect(board).toBeVisible();
-    const authored = board.locator("[data-board-entry-id='named-post']");
-    await expect(authored.locator(".board-message-meta").first()).toContainText("ミオ (Codex)");
-    await expect(authored.locator(".board-replies [data-board-entry-id='reply-post']")).toContainText("了解です。");
-    await authored.locator(":scope > .board-message-actions .board-reply-button").click();
-    await expect(authored.getByRole("textbox", { name: "Reply to ミオ (Codex)" })).toBeFocused();
-    await authored.locator(".board-message-meta").first().scrollIntoViewIfNeeded();
-    const screenshot = info.outputPath("board-agent-names.png");
-    await board.screenshot({ path: screenshot });
-    await info.attach("Board agent names", { path: screenshot, contentType: "image/png" });
-  });
-
   test("Agent Kanban expands, collapses and moves a card through workspace updates", async ({ page }, info) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
@@ -286,9 +268,6 @@ async function installAgentTitleBadgeBackend(
         placement: { kind: "agent_kanban", board_id: "kanban-1", lane_id: "active", order: 0, collapsed: true } });
       windows.push({ ...windows[0], id: "kanban-1", preset: "agent_kanban", title: "Agent Kanban",
         agent_id: null, dynamic_title: null, geometry: { x: 600, y: 640, width: 720, height: 420 } });
-      windows.push({ ...windows[0], id: "board-1", preset: "board", title: "Board",
-        agent_id: null, agent_name: null, dynamic_title: null,
-        geometry: { x: 780, y: 20, width: 620, height: 540 } });
     }
     const workspaceState = {
       kind: "workspace_state",
@@ -376,17 +355,6 @@ async function installAgentTitleBadgeBackend(
         if (msg.kind === "agent_roster" && pmScenario) {
           if (rosterReleased) this.emit(rosterReply(msg.request_id));
           else heldRosterRequests.push({ socket: this, request_id: msg.request_id });
-        }
-        if (msg.kind === "load_board") {
-          const post = { id: "named-post", author_kind: "agent", author: "Codex",
-            origin_agent_name: "ミオ", origin_agent_id: "codex", origin_session_id: "closed-session",
-            origin_branch: "work/issue-3824", kind: "status", body: "対応中です。",
-            created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z",
-            mentions: [], audience: [] };
-          this.emit({ kind: "board_entries", id: msg.id, has_more_before: false,
-            entries: [post, { ...post, id: "reply-post", author_kind: "user", author: "You",
-              origin_agent_name: null, origin_session_id: null, parent_id: post.id,
-              body: "了解です。", created_at: "2026-10-15T00:01:00Z", updated_at: "2026-10-15T00:01:00Z" }] });
         }
       }
 

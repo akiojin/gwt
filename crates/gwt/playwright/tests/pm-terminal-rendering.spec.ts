@@ -386,7 +386,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     await pm.screenshot({ path: after });
     await info.attach(`after redraw ${width}`, { path: after, contentType: "image/png" });
 
-    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await expect(pm).toBeHidden();
     await settle(page);
     const oldCols = (await metrics(page)).cols;
@@ -415,7 +415,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
 
   // Visit another surface, then return through the real entry and assert that
   // the same terminal retains its state.
-  await chooseInNavigation(page, '.project-screens [data-surface="board"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
   await expect(pm).toBeHidden();
   await openPmTerminal(page);
   await expectGridConverged(page);
@@ -664,7 +664,7 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
     let connections = 0;
     const windows = [
       { id: "pm-terminal", title: "PM", preset: "agent", is_pm: true, session_id: "pm-terminal-session", agent_id: "codex" },
-      { id: "board-window", title: "Board", preset: "board" },
+      { id: "logs-window", title: "Logs", preset: "logs" },
       { id: "settings-window", title: "Settings", preset: "settings" },
     ].map((entry, index) => ({ ...entry, status: "running", geometry: { x: 40, y: 40, width: 1000, height: 720 }, z_index: index + 1, persist: true }));
     const workspace = () => ({ kind: "workspace_state", workspace: { app_version: "fixture", active_tab_id: "tab-1", recent_projects: [], tabs: [{
@@ -844,7 +844,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
       await grid("initial-1920x1080");
       await page.setViewportSize({ width: 960, height: 800 });
       await grid("resized-960x800");
-      await chooseInNavigation(page, '.project-screens [data-surface="board"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
       await expect(shell).toBeHidden();
       await page.setViewportSize({ width: 1280, height: 900 });
       await showShell();
@@ -1380,7 +1380,7 @@ exit 67
       return { history: responseHistory(state), numbers: numberedLines(state.lines) };
     };
     const expectedResponseState = { history: capturedResponseHistory, numbers: expectedNumbers };
-    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await openPmTerminal(page);
     const reentryMetrics = await metrics();
     expect({ cols: reentryMetrics.cols, rows: reentryMetrics.rows }).toEqual({ cols: reading.cols, rows: reading.rows });

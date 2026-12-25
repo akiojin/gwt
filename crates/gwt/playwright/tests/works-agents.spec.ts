@@ -86,29 +86,6 @@ test.describe("Works and Agents approved baseline", () => {
     if (failures.length > 1) throw new AggregateError(failures, "Works assertions and source post proof failed");
   });
 
-  test("Work Board follows the selected session through paged predecessor history", async ({ page }, info) => {
-    await page.setViewportSize({ width: 400, height: 900 });
-    const button = workRow(page, "agent-one").getByRole("button", { name: "Board", exact: true });
-    await expect(button).toBeVisible({ timeout: 4000 });
-    await expect(workRow(page, "agent-two").locator(".work-board")).toBeHidden();
-    await button.click();
-    const board = page.locator('.workspace-window[data-id="board-window"]');
-    await expect(board.getByText("Current update", { exact: true })).toBeVisible();
-    await expect(board.getByText("General update", { exact: true })).toBeVisible();
-    await expect(board.getByText("Other update", { exact: true })).toHaveCount(0);
-    await board.locator(".board-load-older").click();
-    await expect(board.getByText("Before handoff", { exact: true })).toBeVisible();
-    expect(await sent(page)).toContainEqual(expect.objectContaining({ kind: "load_board_history", all: true }));
-    await expect(board.locator(".board-status")).toBeEmpty({ timeout: 3000 });
-    await expect(board.locator(".board-composer-to-select")).toHaveValue("current");
-    await board.locator('[data-board-entry-id="old"] .board-reply-button').click();
-    await expect(board.locator('[data-board-entry-id="old"] .board-reply-textarea')).toBeFocused();
-    await page.screenshot({ path: info.outputPath("work-board-history.png") });
-    await board.getByRole("button", { name: "Cancel reply" }).click();
-    await board.locator(".board-all-filter").click();
-    await expect(board.getByText("Other update", { exact: true })).toBeVisible();
-  });
-
   test("Landed PRs show measured zero and clear on disconnect at narrow width", async ({ page }, info) => {
     await page.setViewportSize({ width: 400, height: 900 });
     const landed = works(page).locator('[data-metric="today-landed"]');
@@ -1982,7 +1959,6 @@ async function installWorksAgentsBackend(page: Page) {
       tab_group_id: "legacy-agent-group", tab_group_active: false, placement: { kind: "canvas" }, ...overrides,
     });
     const windows: any[] = [
-      baseWindow("board-window", { title: "Board", preset: "board", z_index: 100 }),
       baseWindow("agent-one", { preset: "codex", agent_id: "codex", session_id: "s-one", agent_name: "Aster", dynamic_title: "Current issue", linked_issue_number: 4777 }),
       baseWindow("agent-two", { preset: "claude", agent_id: "claude", session_id: "s-two", agent_name: "Birch", dynamic_title: "Second issue", linked_issue_number: 4001, status: "waiting" }),
       baseWindow("pm-window", { preset: "claude", agent_id: "claude", session_id: "s-pm", is_pm: true, agent_name: "Yuu", title: "Project Manager", dynamic_title: "Project supervision" }),
@@ -2076,7 +2052,7 @@ async function installWorksAgentsBackend(page: Page) {
       { id: "container", title: "Workspace", agents: [], works: [
         { id: "current", title: "Current issue", agents: [{ window_id: "agent-one", session_id: "s-one" }] },
       ] },
-    ], board_predecessors: { current: "previous", previous: "original" }, local_agent_activity: { project_key: projectKey, host_id: "fixture-host", observed_at: new Date(1792886400000 + activityRevision++).toISOString(), agents } } });
+    ], local_agent_activity: { project_key: projectKey, host_id: "fixture-host", observed_at: new Date(1792886400000 + activityRevision++).toISOString(), agents } } });
     class FixtureWebSocket extends EventTarget {
       static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
       readyState = FixtureWebSocket.CONNECTING;
@@ -2096,17 +2072,6 @@ async function installWorksAgentsBackend(page: Page) {
         if (message.kind === "create_window" && message.preset === "settings" && !windows.some(data => data.preset === "settings")) {
           windows.push(baseWindow("settings-window", { title: "Settings", preset: "settings", z_index: 101, surface_owner: message.surface_owner }));
           this.emit(workspace());
-        }
-        if (message.kind === "load_board" || message.kind === "load_board_history") {
-          const entry = (id: string, body: string, audience: string[], minute: number) => ({
-            id, audience, body, author: "Aster", author_kind: "agent", kind: "status", mentions: [],
-            created_at: new Date(Date.UTC(2026, 9, 25, 10, minute)).toISOString(),
-          });
-          const older = message.kind === "load_board_history";
-          this.emit({ kind: older ? "board_history_page" : "board_entries", id: message.id,
-            entries: older ? (message.all ? [entry("old", "Before handoff", ["original"], 0)] : [])
-              : [entry("now", "Current update", ["current"], 1), entry("general", "General update", [], 2),
-                entry("other", "Other update", ["unrelated"], 3)], has_more_before: !older });
         }
         if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
           request_id: message.request_id, count: 0, valid_for_ms: 120000 });

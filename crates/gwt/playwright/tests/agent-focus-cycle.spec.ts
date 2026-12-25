@@ -247,8 +247,8 @@ async function installFocusCycleBackend(page: Page): Promise<void> {
         agent_id: null,
         z_index: 3,
       }),
-      surfaceWindow("board-window", {
-        preset: "board",
+      surfaceWindow("logs-window", {
+        preset: "logs",
         agent_id: null,
         z_index: 4,
       }),

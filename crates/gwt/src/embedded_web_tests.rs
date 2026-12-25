@@ -3096,12 +3096,10 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
             );
     }
 
-    let scroll_adopters = [
-        (
-            include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
-            "knowledge-detail-scroll workspace-scroll",
-        ),
-    ];
+    let scroll_adopters = [(
+        include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
+        "knowledge-detail-scroll workspace-scroll",
+    )];
     for (source, needle) in scroll_adopters {
         assert!(
                 source.contains(needle),
