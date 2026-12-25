@@ -305,21 +305,17 @@ pub enum PaneCommand {
         started_before: String,
         apply: bool,
     },
-    /// `pane.send` (SPEC-3050: self-only injection
-    /// into the calling agent's own pane).
+    /// `pane.send` (SPEC-3050): self-only injection into the agent's own pane.
     Send { id: Option<String>, text: String },
-    /// `pm.message.send` (SPEC-3431 FR-111 / T-206): PM-privileged delivery
-    /// into another agent pane of the same project. The authenticated server
-    /// principal is the sole caller authority; `project_root` only selects an
-    /// explicit project view with the same semantics as `pm.status`.
+    /// `pm.message.send` (SPEC-3431 FR-111, FR-211): a registered PM writes
+    /// into another pane of its project. The server principal is the sole
+    /// authority; `project_root` selects a view as in `pm.status`.
     PmSend {
         project_root: Option<String>,
         id: String,
         text: String,
         operation_id: Option<String>,
-        /// Ask the agent to answer within this many seconds.
         reply_timeout_secs: Option<u64>,
-        /// The undelivered message to withdraw first.
         replaces: Option<String>,
     },
 }

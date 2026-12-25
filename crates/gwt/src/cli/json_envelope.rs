@@ -8144,7 +8144,7 @@ mod tests {
     #[test]
     fn pm_message_follow_up_operations_parse_and_bound_their_params() {
         const ID: &str = "72fc3cd4-ad49-43e3-bf3d-d791357643c2";
-        let timeout = |extra: Value| {
+        let reply_limit = |extra: Value| {
             let mut params = json!({"id": "agent", "text": "rebase"});
             params
                 .as_object_mut()
@@ -8157,10 +8157,10 @@ mod tests {
                 _ => None,
             }
         };
-        assert_eq!(timeout(json!({})), Some(None));
-        assert_eq!(timeout(json!({"reply_required": true})), Some(Some(900)));
+        assert_eq!(reply_limit(json!({})), Some(None));
+        assert_eq!(reply_limit(json!({"reply_required": true})), Some(Some(900)));
         assert_eq!(
-            timeout(json!({"reply_timeout_seconds": 120})),
+            reply_limit(json!({"reply_timeout_seconds": 120})),
             Some(Some(120))
         );
         for refused in [
@@ -8169,7 +8169,7 @@ mod tests {
             json!({"replaces": "the last one"}),
             json!({"operation_id": ID, "replaces": ID}),
         ] {
-            assert_eq!(timeout(refused), None);
+            assert_eq!(reply_limit(refused), None);
         }
 
         ok("pm.message.read", json!({"state": "overdue", "limit": 5}));

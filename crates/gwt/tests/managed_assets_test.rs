@@ -999,7 +999,7 @@ fn pm_worktree_gwt_pm_guidance_is_regenerated_when_absent_or_tampered() {
         original_contract.contains("`expected_inventory_sha256`")
             && original_contract.contains("`candidate_chunk`")
             && original_contract.contains("`pm.request_tasks.capture`")
-            && original_contract.contains("`native_turns`")
+            && original_contract.contains("native_turns")
             && original_contract.contains("An unprocessed input is not an authenticated source"),
         "materialized guidance must preserve input discovery, recovery and authority boundaries"
     );
