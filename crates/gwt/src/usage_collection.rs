@@ -731,6 +731,44 @@ fn collect_sessions(
     collect_sessions_with_clock(config, cache, ledger, UtcTimestamp::now)
 }
 
+/// Whether all these Sessions are one Session and its restores, in one
+/// project. Only the recorded links count; nothing is guessed from a name.
+fn one_restore_chain(
+    sessions: &[Arc<gwt_agent::Session>],
+    restored_from: &HashMap<String, String>,
+) -> bool {
+    let project = |session: &gwt_agent::Session| {
+        dunce::canonicalize(
+            session
+                .project_state_root
+                .as_deref()
+                .unwrap_or(&session.worktree_path),
+        )
+        .ok()
+    };
+    let Some(first) = sessions.first().and_then(|session| project(session)) else {
+        return false;
+    };
+    // The Session every chain starts from. A record that names itself, or a
+    // circle of them, starts nowhere.
+    let origin = |session: &gwt_agent::Session| {
+        let mut id = session.id.as_str();
+        let mut seen = HashSet::from([id]);
+        while let Some(source) = restored_from.get(id) {
+            if !seen.insert(source) {
+                return None;
+            }
+            id = source;
+        }
+        Some(id.to_owned())
+    };
+    let start = origin(&sessions[0]);
+    start.is_some()
+        && sessions
+            .iter()
+            .all(|session| project(session).as_ref() == Some(&first) && origin(session) == start)
+}
+
 /// Read only conversations referenced by the gwt ledger. Historical rows keep
 /// their Session/member identity for Today; only the current active conversation
 /// participates in the existing per-agent table. Missing or ambiguous evidence
@@ -757,6 +795,8 @@ fn collect_sessions_with_clock(
     }
 
     let mut out = Vec::new();
+    // What each Session was restored from.
+    let mut restored_from: HashMap<String, String> = HashMap::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
     let sessions = match ledger {
@@ -766,6 +806,9 @@ fn collect_sessions_with_clock(
     let mut references = Vec::new();
     let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
     for session in sessions {
+        if let Some(source) = &session.restore_source_session_id {
+            restored_from.insert(session.id.clone(), source.clone());
+        }
         let Some(provider) = session_provider(&session.agent_id) else {
             continue;
         };
@@ -842,7 +885,12 @@ fn collect_sessions_with_clock(
                         .iter()
                         .all(|owner| confirmed_identity(owner).as_ref() == Some(identity))
                 });
-                let ambiguous = conversation_owners.len() > 1 && !same_identity;
+                // Work that went on under another member, or under none, is
+                // the same work where the records say what it was restored
+                // from (work-slots FR-022).
+                let ambiguous = conversation_owners.len() > 1
+                    && !same_identity
+                    && !one_restore_chain(conversation_owners, &restored_from);
                 let selected_session_id = if !ambiguous && conversation_owners.len() > 1 {
                     // A restore can retain the same provider conversation across gwt
                     // Sessions. Prefer the registered PM, otherwise the newest exact
@@ -1298,6 +1346,48 @@ mod tests {
             .unwrap();
         assert_eq!(missing.state, UsageState::NoData);
         assert!(missing.telemetry.is_none());
+
+        // work-slots AC-012: the link of a restore proves it is the same work,
+        // also when its member is another one or not recorded at all.
+        let mut before = make_session("restored", "member-gone", AgentStatus::Stopped);
+        before.created_at = current.created_at - SignedDuration::seconds(2);
+        let mut between = make_session("elsewhere", "member-a", AgentStatus::Stopped);
+        between.restore_source_session_id = Some(before.id.clone());
+        let mut after = make_session("restored", "member-b", AgentStatus::Stopped);
+        after.agent_member_id = None;
+        after.restore_source_session_id = Some(between.id.clone());
+        for session in [&before, &between, &after] {
+            session.save(&sessions_dir).unwrap();
+        }
+        std::fs::copy(
+            codex_home.join("sessions/rollout-stopped.jsonl"),
+            codex_home.join("sessions/rollout-restored.jsonl"),
+        )
+        .unwrap();
+        let restored = |sessions: Vec<SessionUsage>| {
+            sessions
+                .into_iter()
+                .filter(|row| row.provider_session_id.as_deref() == Some("restored"))
+                .collect::<Vec<_>>()
+        };
+        let rows = restored(collect_sessions_at(
+            &config,
+            &mut UsageCache::default(),
+            now(),
+        ));
+        assert_eq!(rows.len(), 1, "counted once");
+        assert_eq!(rows[0].session_id, after.id);
+        assert!(rows[0].telemetry.is_some());
+        // A circle of links proves nothing.
+        before.restore_source_session_id = Some(after.id.clone());
+        before.save(&sessions_dir).unwrap();
+        let rows = restored(collect_sessions_at(
+            &config,
+            &mut UsageCache::default(),
+            now(),
+        ));
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.telemetry.is_none()));
     }
 
     /// Issue #9052 (model-capability-mapping AC-011): Claude Code replaces a
