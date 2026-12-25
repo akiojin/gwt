@@ -5828,7 +5828,9 @@ mod tests {
     }
 
     /// Every byte the intake state holds on disk: the legacy file and the
-    /// grouped store beside it (#4397).
+    /// grouped store beside it (#4397). `shard-scans` is left out: it is a
+    /// cache of directory listings that a pass writes once a directory is two
+    /// seconds old, so a slow machine writes it in the middle of a test.
     fn intake_state_files(state_path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         if let Ok(bytes) = std::fs::read(state_path) {
@@ -5841,6 +5843,9 @@ mod tests {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
+                if path.is_dir() && path.file_name() == Some("shard-scans".as_ref()) {
+                    continue;
+                }
                 if path.is_dir() {
                     pending.push(path);
                 } else {
