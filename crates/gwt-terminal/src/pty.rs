@@ -221,6 +221,29 @@ pub struct ProcessPolicy {
 /// [`PtyHandle::release_descriptors`] dropped the master and writer.
 const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the child exited";
 
+/// Tell the kernel that a character can take several bytes. Without it, a
+/// Backspace in a program that leaves editing to the terminal (`cat`, `read`)
+/// removes one byte of a Japanese character and leaves the rest.
+#[cfg(unix)]
+fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| std::io::Error::other("PTY master has no descriptor"))?;
+    // SAFETY: `fd` belongs to `master`; termios is plain data, filled in by the
+    // first call before the second one reads it.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        settings.c_iflag |= libc::IUTF8;
+        if libc::tcsetattr(fd, libc::TCSANOW, &settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Issue #4142 AC-5: descriptor exhaustion is a process-wide budget failure,
 /// not a fault of the pane that happened to ask next. The bare OS message
 /// ("Too many open files") names neither how many descriptors are open nor
@@ -671,6 +694,9 @@ impl CursorPositionReport {
 pub enum TerminalReply {
     CursorPosition(CursorPositionReport),
     PrimaryDeviceAttributes,
+    SecondaryDeviceAttributes,
+    DeviceStatus,
+    SynchronizedOutputMode,
     ForegroundColor,
     BackgroundColor,
 }
@@ -1117,6 +1143,10 @@ impl PtyHandle {
                 );
                 TerminalError::PtyCreationFailed { reason }
             })?;
+        #[cfg(unix)]
+        if let Err(error) = erase_whole_characters(&*pair.master) {
+            tracing::warn!(target: "gwt::pty", %error, "PTY line editing stays byte-wise");
+        }
 
         let mut cmd = CommandBuilder::new(&config.command);
         cmd.args(&config.args);
@@ -1397,6 +1427,10 @@ impl PtyHandle {
             // Match xterm.js and its fixed XTERM_THEME_DARK palette in app.js
             // (SPEC-2356), which applies in both application themes.
             TerminalReply::PrimaryDeviceAttributes => b"\x1b[?1;2c",
+            TerminalReply::SecondaryDeviceAttributes => b"\x1b[>0;276;0c",
+            TerminalReply::DeviceStatus => b"\x1b[0n",
+            // Known and off: an update is always over by the time it asks.
+            TerminalReply::SynchronizedOutputMode => b"\x1b[?2026;2$y",
             TerminalReply::ForegroundColor => b"\x1b]10;rgb:e8e8/eaea/eded\x1b\\",
             TerminalReply::BackgroundColor => b"\x1b]11;rgb:0a0a/0d0d/1212\x1b\\",
         };
@@ -1901,6 +1935,28 @@ impl PtyHandle {
         group_result
     }
 
+    /// Hang up on a shell and give it up to `grace` to save its history and
+    /// end by itself. Whatever is left is for [`Self::kill`]. Waits, so never
+    /// call it on an event loop. Windows has no such signal.
+    pub fn hang_up(&self, grace: Duration) {
+        #[cfg(unix)]
+        {
+            let sent = self.ensure_termination_armed().is_ok()
+                && self
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hang_up()
+                    .is_ok();
+            let started = Instant::now();
+            while sent && started.elapsed() < grace && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100).min(grace));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = grace;
+    }
+
     /// Record a teardown request before signalling the exact captured child.
     pub fn record_finalizer_stop(&self) {
         if matches!(self.child.try_wait(), Ok(None)) {
@@ -2267,7 +2323,7 @@ impl PtyInputState {
         framing: RawInputFraming,
         pending: &Arc<[u8]>,
     ) -> bool {
-        if !data.is_empty() {
+        if !data.is_empty() && !is_terminal_report(data) {
             self.ordinary_input_revision = self.ordinary_input_revision.saturating_add(1);
         }
         if human
@@ -2313,6 +2369,41 @@ fn next_unsent_user_input(unsent: bool, data: &[u8]) -> bool {
         return chunk_has_prompt_content(&data[offset + 1..]);
     }
     unsent || chunk_has_prompt_content(data)
+}
+
+/// Whether `data` holds nothing but what a terminal sends by itself: focus
+/// changes, the pointer passing over it with no button held, and answers to
+/// queries. The program asked for these, but nobody typed them, so they must
+/// not count as a person's input. Clicks and the wheel do count.
+pub fn is_terminal_report(data: &[u8]) -> bool {
+    /// "No button", with any of Shift (4), Meta (8), Control (16), moving (32).
+    fn passes_over(button: &[u8]) -> bool {
+        std::str::from_utf8(button)
+            .ok()
+            .and_then(|button| button.parse::<u16>().ok())
+            .is_some_and(|button| button & !0b1_1100 == 35)
+    }
+    let mut rest = data;
+    while let Some(body) = rest.strip_prefix(b"\x1b[") {
+        let Some(end) = body.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+            return false;
+        };
+        let report = match (&body[..end], body[end]) {
+            ([], b'I' | b'O') => true,
+            ([b'<', at @ ..], b'M' | b'm') => at
+                .split(|byte| *byte == b';')
+                .next()
+                .is_some_and(passes_over),
+            // F3 with a modifier looks like a cursor report, so `R` counts.
+            ([b'?' | b'>', ..], b'c') | (b"0", b'n') | ([b'?', .., b'$'], b'y') => true,
+            _ => false,
+        };
+        if !report {
+            return false;
+        }
+        rest = &body[end + 1..];
+    }
+    !data.is_empty() && rest.is_empty()
 }
 
 fn chunk_has_prompt_content(data: &[u8]) -> bool {
@@ -2607,7 +2698,7 @@ impl PtyInputReservation {
                 let mut state = Some(state);
                 commit(&mut || {
                     let mut state = state.take().expect("one physical write attempt");
-                    if !data.is_empty() {
+                    if !data.is_empty() && !is_terminal_report(data) {
                         state.ordinary_input_revision =
                             state.ordinary_input_revision.saturating_add(1);
                     }
@@ -3475,6 +3566,33 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn backspace_removes_a_whole_japanese_character() {
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "IFS= read -r line; printf 'read<%s>' \"$line\"; exec /bin/sleep 60".to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        let reader = handle.reader().expect("reader");
+        handle
+            .write_input("日本\x7f語\r".as_bytes())
+            .expect("type and correct");
+        let output = read_until_contains(reader, ">").expect("the line that was read");
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("read<日語>"), "{output:?}");
+        handle.kill().expect("kill");
+    }
+
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
     /// SIGKILL. A TUI that installs a SIGHUP handler (Codex at a usage-limit
     /// prompt) made that wait land on the GUI event loop and freeze pane.*.
@@ -4090,6 +4208,9 @@ mod tests {
         let current = AtomicBool::new(true);
         for reply in [
             TerminalReply::PrimaryDeviceAttributes,
+            TerminalReply::SecondaryDeviceAttributes,
+            TerminalReply::DeviceStatus,
+            TerminalReply::SynchronizedOutputMode,
             TerminalReply::ForegroundColor,
             TerminalReply::BackgroundColor,
         ] {
@@ -4097,7 +4218,7 @@ mod tests {
         }
         assert_eq!(
             std::mem::take(&mut *bytes.lock().unwrap()),
-            b"\x1b[?1;2c\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
+            b"\x1b[?1;2c\x1b[>0;276;0c\x1b[0n\x1b[?2026;2$y\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
         );
         handle.write_input(b"human").unwrap();
         let reservation = handle.reserve_input_transaction().unwrap();
@@ -4310,6 +4431,70 @@ mod tests {
     }
 
     #[test]
+    fn terminal_reports_are_told_apart_from_input() {
+        for report in [
+            b"\x1b[I".as_slice(),
+            b"\x1b[O",
+            b"\x1b[<35;10;4M",
+            b"\x1b[<51;10;4M\x1b[<35;11;4M",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[0n",
+            b"\x1b[?2026;2$y",
+        ] {
+            assert!(is_terminal_report(report), "{report:?}");
+        }
+        for input in [
+            b"".as_slice(),
+            b"a",
+            b"\r",
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1bOI",
+            b"\x1b[1;2R",
+            b"\x1b[<0;10;4M",
+            b"\x1b[<0;10;4m",
+            b"\x1b[<32;10;4M",
+            b"\x1b[<64;10;4M",
+            b"\x1b[<67;10;4M",
+            b"\x1b[<35;10;4",
+            b"\x1b[<35;10;4Mx",
+            b"\x1b[200~hi\x1b[201~",
+        ] {
+            assert!(!is_terminal_report(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_passing_pointer_reaches_the_program_without_counting_as_input() {
+        use std::io::Read as _;
+
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn sleeper");
+        handle.write_input(b"draft").unwrap();
+        let seen = handle.ordinary_input_revision();
+        let mut reader = handle.reader().expect("reader");
+        handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
+        assert_eq!(handle.ordinary_input_revision(), seen);
+        assert!(handle.has_unsent_user_input(), "the draft is still there");
+        // The terminal echoes what reached the program. `read_until_contains`
+        // leaves control sequences out, and these are nothing else.
+        let mut echoed = Vec::new();
+        while !echoed.ends_with(b"[O") {
+            let mut byte = [0];
+            reader
+                .read_exact(&mut byte)
+                .expect("the report was written");
+            echoed.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+
+        handle.write_input(b"\x1b[<0;10;4M").unwrap();
+        assert!(handle.ordinary_input_revision() > seen, "a click counts");
+        handle.kill().unwrap();
+    }
+
+    #[test]
     fn next_unsent_user_input_tracks_compose_submit_and_clear() {
         assert!(
             next_unsent_user_input(false, "ちゃんとbunx/npxで実行されてい".as_bytes()),
@@ -4343,6 +4528,41 @@ mod tests {
             !next_unsent_user_input(false, b"\x1b[1;1R"),
             "cursor-position replies are not composer content"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_can_save_its_history_before_it_is_ended() {
+        let _pty_guard = lock_pty_test();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (ready, saved) = (temp.path().join("ready"), temp.path().join("saved"));
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 60; done"
+                    .to_string(),
+                ready.display().to_string(),
+                saved.display().to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        handle.hang_up(Duration::from_secs(20));
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "history");
+        assert!(handle
+            .terminate_and_wait_for_tree(Duration::from_secs(20))
+            .expect("nothing is left"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use gwt_core::process_console::{
 use serde::{Deserialize, Serialize};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -626,6 +626,13 @@ fn install_command(descriptor: &BuiltinAgentDescriptor) -> Option<(String, Vec<S
         )),
         distribution => distribution.install_shell_command().map(shell_command),
     }
+}
+
+/// Whether installing `tool` from here runs npm.
+pub(crate) fn installs_with_npm(tool: &str) -> bool {
+    gwt_agent::builtin_agent_descriptor_for_command(tool)
+        .and_then(install_command)
+        .is_some_and(|(program, _)| program == "npm")
 }
 
 fn shell_command(command: String) -> (String, Vec<String>) {

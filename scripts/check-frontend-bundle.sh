@@ -27,8 +27,8 @@ node_check crates/gwt/web/home-quote.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js
 node_check crates/gwt/web/project-themes.js
+node_check crates/gwt/web/repository-screen.js
 node_check crates/gwt/web/branch-cleanup-modal.js
-node_check crates/gwt/web/branch-list-state.js
 node_check crates/gwt/web/migration-modal.js
 node_check crates/gwt/web/project-clone-modal.js
 node_check crates/gwt/web/board-surface.js

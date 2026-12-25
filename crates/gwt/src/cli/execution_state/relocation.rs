@@ -62,6 +62,13 @@ fn read_moves(root: &Path) -> io::Result<BTreeMap<String, String>> {
     Ok(moves)
 }
 
+/// The path hash that currently carries the generation binding `original`.
+pub(super) fn physical_binding(root: &Path, original: &str) -> io::Result<String> {
+    Ok(read_moves(root)?
+        .remove(original)
+        .unwrap_or_else(|| original.to_string()))
+}
+
 pub(super) fn binding(dir: &Path, canonical: &Path) -> io::Result<String> {
     let root = dir
         .parent()

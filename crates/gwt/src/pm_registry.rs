@@ -14,6 +14,7 @@
 //! stays testable without a running pane.
 
 mod machine_settings;
+pub mod messages;
 
 pub(crate) use machine_settings::{
     has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
@@ -337,12 +338,12 @@ fn project_manager_choice(
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
     let store = crate::execution_environments::load().ok()?;
-    let holds = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
         project_root,
     ))
-    .map(|prefs| prefs.provider_quota_holds)
     .unwrap_or_default();
-    let mut places = project_manager_places(&store, saved, &holds);
+    let store = store.used_by(&prefs);
+    let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
     loop {
         let chosen =
             crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
@@ -372,11 +373,8 @@ pub(crate) fn project_manager_places(
     let rows = crate::usage_reading::accounts();
     let mut places = Vec::new();
     for tool in project_manager_tools(store, saved) {
-        // A frontend on the ChatGPT plan runs under the limits of Codex.
-        let limits = crate::frontend_contract::limits_of(&tool);
         let held = holds
-            .get(limits)
-            .or_else(|| holds.get(&tool))
+            .get(&tool)
             .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
             .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
             .map(|until| Room {
@@ -395,7 +393,7 @@ pub(crate) fn project_manager_places(
                 // would take stands for it.
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
-                crate::usage_reading::account_with_room(&rows, store, limits, model, least, now).1
+                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
             });
             places.push(ProjectManagerPlace {
                 tool,
@@ -406,7 +404,7 @@ pub(crate) fn project_manager_places(
         }
         for account in accounts {
             let room = held.or_else(|| {
-                crate::usage_reading::room_of(&rows, limits, account, model.as_deref()?, now)
+                crate::usage_reading::room_of(&rows, &tool, account, model.as_deref()?, now)
             });
             places.push(ProjectManagerPlace {
                 tool: tool.clone(),
@@ -1352,6 +1350,16 @@ fn finish_pm_delivery_receipt_unlocked(
                 ))
             }
         }
+    }
+    // Under the lock both share, so a cancellation and this acknowledgement
+    // cannot both win. The caller then keeps the prompt from its agent.
+    if status == PmDeliveryReceiptStatus::Verified
+        && messages::cancelled_pm_message(path, operation_id)?.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the PM cancelled this message before it was delivered",
+        ));
     }
     let terminal = PmDeliveryReceipt {
         operation_id: operation_id.to_string(),

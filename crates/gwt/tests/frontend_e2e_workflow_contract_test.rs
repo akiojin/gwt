@@ -402,7 +402,8 @@ mod installer {
             "a hanging install must fail, not hang:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 60,
+            // test-hygiene: allow-wall-clock-deadline Far above the two attempts of two seconds, far below the 600-second fake install.
+            elapsed.as_secs() < 100,
             "the installer must stop a hanging attempt on its own budget, \
              took {elapsed:?}:\n{log}"
         );
@@ -544,7 +545,8 @@ exit 1
             "a lock that never clears must fail:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 30,
+            // test-hygiene: allow-wall-clock-deadline Far above the two seconds the script is told to wait, far below its default of 180.
+            elapsed.as_secs() < 100,
             "the wait must stop on its own budget, took {elapsed:?}:\n{log}"
         );
         assert!(

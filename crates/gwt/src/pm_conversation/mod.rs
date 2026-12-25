@@ -316,7 +316,13 @@ struct CachedConversation {
     snapshot: PmConversationSnapshot,
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
+    skipped_records: bool,
 }
+
+/// Shown with a conversation that has a record gwt could not read, so that
+/// what is missing is not taken for silence.
+const SKIPPED_RECORDS_DETAIL: &str =
+    "Some conversation records are too large or damaged, so they are not shown.";
 
 impl CachedConversation {
     fn page(&self, limit: usize, before: Option<&str>) -> HomeConversationPage {
@@ -338,6 +344,9 @@ impl CachedConversation {
         };
         if latest > 0 {
             snapshot.detail = Some("Showing the most recent conversation messages.".to_owned());
+        }
+        if self.skipped_records {
+            snapshot.detail = Some(SKIPPED_RECORDS_DETAIL.to_owned());
         }
         HomeConversationPage {
             latest: snapshot,
@@ -482,6 +491,7 @@ impl PmConversationReader {
             offset: 0,
             message_indices: HashMap::new(),
             identity_seen: false,
+            skipped_records: false,
         });
         let parsed = file
             .seek(SeekFrom::Start(cached.offset))
@@ -493,6 +503,7 @@ impl PmConversationReader {
                     &mut cached.snapshot,
                     &mut cached.identity_seen,
                     &mut cached.message_indices,
+                    &mut cached.skipped_records,
                 )
             });
         match parsed {
@@ -516,6 +527,41 @@ impl PmConversationReader {
 /// One-shot access for callers that do not retain a project reader.
 pub fn read_for_session(session: &Session) -> PmConversationSnapshot {
     PmConversationReader::default().read_for_session(session)
+}
+
+/// Every message of the conversation, for a caller that must find one exact
+/// turn however long ago it was written.
+pub(crate) fn read_whole_for_session(session: &Session) -> PmConversationSnapshot {
+    let mut reader = PmConversationReader::default();
+    let mut snapshot = reader.read_for_session(session);
+    if snapshot.availability == PmConversationAvailability::Ready {
+        if let Some(cached) = reader.cached.take() {
+            snapshot.messages = cached.snapshot.messages;
+        }
+    }
+    snapshot
+}
+
+/// The tracked request behind one native turn. Its source and its intake
+/// identity outlive the gwt Session, so a replacement PM names the same turn.
+pub(crate) fn native_intake_source(
+    project: &Path,
+    provider: &str,
+    conversation: &str,
+    message: &str,
+    prompt_sha256: &str,
+    original: &str,
+) -> Option<gwt_core::pm_request_tasks::IntakeSource> {
+    Some(gwt_core::pm_request_tasks::IntakeSource {
+        id: native_request_source_id(provider, conversation, message),
+        project_key: project.file_name()?.to_str()?.to_owned(),
+        original: original.to_owned(),
+        authority: gwt_core::user_instruction::InstructionAuthority {
+            session_id: serde_json::to_string(&(provider, conversation)).ok()?,
+            turn_id: message.to_owned(),
+            prompt_sha256: prompt_sha256.to_owned(),
+        },
+    })
 }
 
 pub(crate) fn native_request_source_id(
@@ -589,14 +635,17 @@ fn parse_reader(
     let mut snapshot =
         PmConversationSnapshot::empty(Some(id), PmConversationAvailability::Ready, None);
     let mut identity_seen = false;
+    let mut skipped_records = false;
     match scan_records(
         reader,
         &key,
         &mut snapshot,
         &mut identity_seen,
         &mut HashMap::new(),
+        &mut skipped_records,
     ) {
         Ok(_) if identity_seen => {
+            snapshot.detail = skipped_records.then(|| SKIPPED_RECORDS_DETAIL.to_owned());
             let start = page_start(&snapshot.messages, MAX_MESSAGES);
             snapshot.messages.drain(..start);
             snapshot
@@ -612,6 +661,7 @@ fn scan_records(
     snapshot: &mut PmConversationSnapshot,
     identity_seen: &mut bool,
     message_indices: &mut HashMap<String, usize>,
+    skipped_records: &mut bool,
 ) -> Result<u64, &'static str> {
     use std::io::{BufRead, Read};
     let mut complete_bytes = 0;
@@ -627,7 +677,25 @@ fn scan_records(
             break;
         }
         if count as u64 > MAX_RECORD_BYTES {
-            return Err("A conversation record exceeds the supported size.");
+            // One record, usually a tool result with a picture in it, must not
+            // hide the conversation around it. Read past it in bounded pieces.
+            let mut record_bytes = count as u64;
+            while buffer.last() != Some(&b'\n') {
+                buffer.clear();
+                let more = reader
+                    .by_ref()
+                    .take(MAX_RECORD_BYTES)
+                    .read_until(b'\n', &mut buffer)
+                    .map_err(|_| "The conversation store is not readable.")?;
+                if more == 0 {
+                    // Still being written: the next read starts at it again.
+                    return Ok(complete_bytes);
+                }
+                record_bytes += more as u64;
+            }
+            complete_bytes += record_bytes;
+            *skipped_records = true;
+            continue;
         }
         // Keep the byte position before a partial final record. A later append
         // re-reads that record, while all earlier complete records stay cached.
@@ -638,8 +706,10 @@ fn scan_records(
         if buffer.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let value: serde_json::Value = serde_json::from_slice(&buffer)
-            .map_err(|_| "The conversation store contains an unsupported record.")?;
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buffer) else {
+            *skipped_records = true;
+            continue;
+        };
         let message = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;

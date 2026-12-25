@@ -1417,15 +1417,25 @@ impl MobileAuthorization {
             .remove(request_id)
             .ok_or(AuthorizationError::UnknownRequest)?;
         check_time(pending.issued_at, pending.request.expires_at, now)?;
-        if self.devices.len() >= MAX_DEVICES {
-            return Err(AuthorizationError::Capacity);
-        }
         if self
             .devices
             .values()
             .any(|d| d.public_key == pending.public_key)
         {
             return Err(AuthorizationError::DuplicateKey);
+        }
+        if self.devices.len() >= MAX_DEVICES {
+            // A revoked device can never connect again. Its record makes room;
+            // one that only expired stays, since the PC user still has to
+            // revoke its access at GitHub.
+            let oldest_revoked = self
+                .devices
+                .values()
+                .filter(|device| device.revoked)
+                .min_by_key(|device| (device.issued_at, &device.id))
+                .map(|device| device.id.clone())
+                .ok_or(AuthorizationError::Capacity)?;
+            self.devices.remove(&oldest_revoked);
         }
         let device = DeviceRecord {
             id: Uuid::new_v4().to_string(),
@@ -2758,6 +2768,34 @@ mod tests {
                 .unwrap_err(),
             AuthorizationError::DuplicateKey
         );
+    }
+
+    #[test]
+    fn a_revoked_device_gives_its_place_to_a_new_one_only_when_the_list_is_full() {
+        let mut auth = MobileAuthorization::default();
+        auth.enable();
+        let devices: Vec<_> = (0..MAX_DEVICES)
+            .map(|_| paired(&mut auth, &key()))
+            .collect();
+        let refused = auth
+            .request_pairing("Phone", key().public_key().as_ref(), project(), NOW)
+            .unwrap();
+        assert_eq!(
+            auth.approve(&refused.id, NOW).unwrap_err(),
+            AuthorizationError::Capacity,
+            "phones in use are never dropped"
+        );
+
+        auth.revoke(devices[3].id()).unwrap();
+        auth.revoke(devices[5].id()).unwrap();
+        assert_eq!(auth.devices().len(), MAX_DEVICES);
+        let added = paired(&mut auth, &key());
+
+        let kept = auth.devices();
+        assert_eq!(kept.len(), MAX_DEVICES);
+        assert!(kept.iter().any(|device| device.id() == added.id()));
+        assert_eq!(kept.iter().filter(|device| device.is_revoked()).count(), 1);
+        MobileAuthorization::restore(auth.snapshot()).unwrap();
     }
 
     #[test]

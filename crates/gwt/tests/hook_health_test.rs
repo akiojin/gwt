@@ -2310,22 +2310,22 @@ mod surface_audit_cache {
         assert_eq!(cold.surface_audit_stats().refreshed, rows);
 
         let warm = ManagedHookFailureSnapshot::read();
-        let warm_started = Instant::now();
+        let warm_started = gwt_core::test_support::thread_cpu_time();
         for input in &inputs {
             warm.read_health(input);
         }
-        let warm_elapsed = warm_started.elapsed();
+        let warm_used = gwt_core::test_support::thread_cpu_time() - warm_started;
         eprintln!(
-            "hook health surface audit: rows={rows} cold={}ms warm={}ms",
+            "hook health surface audit: rows={rows} cold={}ms warm={}ms of CPU",
             cold_elapsed.as_millis(),
-            warm_elapsed.as_millis()
+            warm_used.as_millis()
         );
         assert_eq!(warm.surface_audit_stats().refreshed, 0);
         assert_eq!(warm.surface_audit_stats().reused, rows);
         assert!(
-            warm_elapsed.as_secs() < 5,
-            "warm build took {}ms",
-            warm_elapsed.as_millis()
+            warm_used.as_secs() < 5,
+            "warm build used {}ms of CPU",
+            warm_used.as_millis()
         );
     }
 }

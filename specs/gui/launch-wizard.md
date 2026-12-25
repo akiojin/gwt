@@ -2,8 +2,8 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 5
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on:
   - frontend-protocol
@@ -646,13 +646,13 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-026**: Launch Wizard frontend は version / skip permissions / Codex fast mode を `Launch settings` section に描画する
 - **FR-027**: Launch Wizard frontend は runtime target / Docker service / Docker lifecycle を `Runtime` section に描画する
 - **FR-028**: Launch Wizard frontend は `Advanced` disclosure state を持たず、上記 section は利用可能な項目がある場合のみ描画する
-- **FR-029**: Launch Wizard state machine は同一 Wizard 内で agent ごとの draft を保持し、agent 切替前に現在の model / reasoning / version / execution mode / skip permissions / Codex fast mode を保存し、切替先に draft があれば復元する（2026-12-10 のオーナー裁定により、Issue に担当を割り当てる起動では使わない。その起動は担当に設定した値で始める。specs/core/model-capability-mapping.md）
+- **FR-029**: Launch Wizard state machine は同一 Wizard 内で agent ごとの draft を保持し、agent 切替前に現在の model / reasoning / version / execution mode / skip permissions / Codex fast mode を保存し、切替先に draft があれば復元する（2026-12-10 のオーナー裁定により、Issue に担当を割り当てる起動では使わない。その起動は担当に設定した値で始める。specs/core/model-capability-mapping.md）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-030**: Draft が無い agent を選択した場合、Launch Wizard は target agent の有効な既定値へ正規化し、直前 agent の非互換設定を引き継がない
 - **FR-031**: Provider 固有の hidden draft 値は、対応していない agent の `LaunchWizardView` と launch request に反映しない
-- **FR-162**: Launch Wizard は local user の persisted session history から agent id ごとの latest launch preference を導出する（原典 FR-024・2026-05-11 節。ID 重複のため付番変更）
-- **FR-163**: Agent preference の復元対象は model、reasoning、version、execution mode、skip permissions、Codex fast mode に限定する（原典 FR-025・2026-05-11 節。ID 重複のため付番変更）
+- **FR-162**: Launch Wizard は local user の persisted session history から agent id ごとの latest launch preference を導出する（原典 FR-024・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
+- **FR-163**: Agent preference の復元対象は model、reasoning、version、execution mode、skip permissions、Codex fast mode に限定する（原典 FR-025・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-164**: Agent preference は repo / branch を跨いで適用し、runtime target、Docker service/lifecycle、Windows shell、selected branch、linked issue、resume session id、live window focus state は復元対象に含めない（原典 FR-026・2026-05-11 節。ID 重複のため付番変更。なお runtime / Docker 系の除外は 2026-05-12 節で改訂され、repo-local previous profile path が runtime / Docker 系を担う）
-- **FR-165**: 復元優先順は open Wizard draft、local user last-used agent preference、agent defaults とする（原典 FR-027・2026-05-11 節。ID 重複のため付番変更）
+- **FR-165**: 復元優先順は open Wizard draft、local user last-used agent preference、agent defaults とする（原典 FR-027・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-032**: Launch Wizard は repo-local 最新 successful Launch Agent session metadata から `runtime_target` / `docker_service` / `docker_lifecycle_intent` を復元し、通常フォーム初期値に適用する
 - **FR-033**: Saved `runtime_target=Host` の場合、現在の Docker context の有無に関わらず初期 `runtime_target` を `Host` として表示する
 - **FR-034**: Saved `runtime_target=Docker` の場合、現在 Docker context が無ければ `Host` に fallback し、context はあるが saved `docker_service` が現在の services に無ければ既存 FR-013 の正規化 (suggested → first → Host) に従う
@@ -731,18 +731,18 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-097**: Windows PTY spawn は最終防衛線として `SpawnConfig.cwd` を正規化してから `CommandBuilder::cwd` に渡さなければならない
 - **FR-098**: 正規化は通常の POSIX path、通常の Windows drive path、Docker container cwd を破壊してはならない
 - **FR-099**: 正規化 helper は Unix の非 UTF-8 path bytes を lossless に保持し、Windows prefix として UTF-8 解釈できる入力だけを文字列変換してよい
-- **FR-100**: Launch Wizard は Fast mode control を Codex 専用ではなく Claude Code / Codex の provider capability として表示しなければならない
+- **FR-100**: Launch Wizard は Fast mode control を Codex 専用ではなく Claude Code / Codex の provider capability として表示しなければならない（2026-12-25 のオーナー決定で置き換え：Claude Code の Fast は利用クレジットから払うので、許可するまで使わない。Codex の速さの欄は変わらない。後継は FR-184。削除せず明記して残す）
 - **FR-101**: Claude Code Fast mode 有効化は global user settings を編集せず、session-local `--settings` override で `fastMode=true` を渡さなければならない（Host runtime での渡し方は FR-167 でファイル渡し化される）
 - **FR-102**: Codex Fast mode は既存の `-c service_tier=fast` contract を維持し、Claude Code 実装のために挙動を変えてはならない
-- **FR-103**: Persisted session / previous profile / Start with last settings / Quick Start は Claude Code と Codex の Fast mode 選択を復元できなければならない
+- **FR-103**: Persisted session / previous profile / Start with last settings / Quick Start は Claude Code と Codex の Fast mode 選択を復元できなければならない（2026-12-25 のオーナー決定で置き換え：Claude Code の Fast は利用クレジットから払うので、許可するまで使わない。Codex の速さの欄は変わらない。後継は FR-184。削除せず明記して残す）
 - **FR-104**: Fast mode 非対応 agent では hidden draft の値が launch config に漏れてはならない
-- **FR-105**: Launch Wizard は reasoning options を snap 付きスライダーで提示し、スライダー index と `stored_value` を相互変換して既存 `set_reasoning` action に従来値を送らなければならない
-- **FR-106**: reasoning options に `auto` が含まれる場合のみ Auto トグルを表示し、ON で `"auto"` を、OFF で直近 ordinal 段階値を送らなければならない。`auto` を持たない agent では Auto トグルを表示してはならない
+- **FR-105**: Launch Wizard は reasoning options を snap 付きスライダーで提示し、スライダー index と `stored_value` を相互変換して既存 `set_reasoning` action に従来値を送らなければならない（2026-12-25 のオーナー決定で置き換え：起動画面では、gwt が熟練度を知っているツールの推論とモデルを選ばない。Issues の設定の画面では変わらない。後継は FR-183。削除せず明記して残す）
+- **FR-106**: reasoning options に `auto` が含まれる場合のみ Auto トグルを表示し、ON で `"auto"` を、OFF で直近 ordinal 段階値を送らなければならない。`auto` を持たない agent では Auto トグルを表示してはならない（2026-12-25 のオーナー決定で置き換え：起動画面では、gwt が熟練度を知っているツールの推論とモデルを選ばない。Issues の設定の画面では変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-107**: 少数・短ラベルの相互排他入力は segmented control で提示し、`role=radiogroup` と `aria-checked` で選択状態を公開しなければならない
 - **FR-108**: Agent 入力は候補件数がしきい値以内なら segmented、超過時は dropdown に fallback し、いずれの場合も利用不可候補を disabled 表示しつつ送信値契約を維持しなければならない
 - **FR-109**: Skip permissions / Fast mode はトグルスイッチで提示し、内部 checkbox semantics と既存 `set_skip_permissions` / `set_fast_mode` 契約を維持しなければならない
 - **FR-110**: 新規コントロール（slider / segmented / toggle）は SPEC-2356 design token のみでスタイルし、dark / light 両テーマで判読可能でなければならない
-- **FR-111**: Launch Wizard は Claude Opus の reasoning 候補に opt-in の `Ultracode`（`stored_value="ultracode"`, `is_default=false`）を `Max` の後に提示しなければならない。既定は xHigh を維持する（2026-12-10 のオーナー裁定で置き換え：Ultracode は、対応する実行環境が使えるときだけ、エージェント設定の詳細項目として選べる（起動のその場では選ばない）。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-015。削除せず明記して残す）
+- **FR-111**: Launch Wizard は Claude Opus の reasoning 候補に opt-in の `Ultracode`（`stored_value="ultracode"`, `is_default=false`）を `Max` の後に提示しなければならない。既定は xHigh を維持する（2026-12-10 のオーナー裁定で置き換え：Ultracode は、対応する実行環境が使えるときだけ、エージェント設定の詳細項目として選べる（起動のその場では選ばない）。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-015。削除せず明記して残す）（2026-12-25 のオーナー決定で置き換え：起動画面では、gwt が熟練度を知っているツールの推論とモデルを選ばない。Issues の設定の画面では変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-112**: `Ultracode` の表示は、選択 agent が Claude Opus であり、かつ installed Claude Code バージョン >= 2.1.154、かつ workflows 有効のときに限定しなければならない（いずれか不成立または判定不能なら非表示）。判定材料は FR-146 で selected version へ拡張される（2026-12-10 のオーナー裁定で置き換え：Ultracode は、対応する実行環境が使えるときだけ、エージェント設定の詳細項目として選べる（起動のその場では選ばない）。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-015。削除せず明記して残す）
 - **FR-113**: workflows 有効判定は env `CLAUDE_CODE_DISABLE_WORKFLOWS` と user global `~/.claude/settings.json` の `disableWorkflows` を参照する（キー不在=有効）。project/local settings の起動前判定は対象外
 - **FR-114**: Claude Code の `ultracode` 有効化は global user settings を編集せず、session-local `--settings` override で `ultracode=true` を渡さなければならない。fast mode と併用時は単一 `--settings` JSON に統合する
@@ -797,7 +797,11 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-179**: The current frontend shall render and update Fast mode using the generic fields. Reload shall replace stale browser View state with the current authoritative backend View（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
 - **FR-180**: Branch and Workspace cleanup requests shall require operation_id. Missing operation_id shall be rejected during deserialization before cleanup begins. Cleanup tasks, tracked progress/results, reconnect and reload responses shall retain the same required identity（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
 - **FR-181**: Untagged cleanup compatibility is retired under PM Board 020cbe0d. It is a transient frontend protocol contract, not a persistent-data migration subject to the v9.72.1 floor（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
-- **FR-182**: 起動画面と実行環境設定のモデル候補は経由ツールごとに同じ一覧を使う。Claude Code は Default、Opus、Fable、Sonnet、Haiku の順で、既定はモデル指定なし、系列はバージョンを固定せず CLI が解決する。Codex は現行のカタログ順で各バージョンを選べる。過去の US-3 追記の版付き Default 表示と Fable の順序は本要件で置き換える（#8925）。
+- **FR-182**: 起動画面と実行環境設定のモデル候補は経由ツールごとに同じ一覧を使う。Claude Code は Default、Opus、Fable、Sonnet、Haiku の順で、既定はモデル指定なし、系列はバージョンを固定せず CLI が解決する。Codex は現行のカタログ順で各バージョンを選べる。過去の US-3 追記の版付き Default 表示と Fable の順序は本要件で置き換える（#8925）。（2026-12-25 のオーナー決定で置き換え：起動画面では、gwt が熟練度を知っているツールの推論とモデルを選ばない。Issues の設定の画面では変わらない。後継は FR-183。削除せず明記して残す）
+- **FR-183**: 新しい作業を始める画面は、どの入口でも、熟練度の対応表にあるツール（specs/core/model-capability-mapping.md）のモデルと推論を選ばせない。課題が無い作業は、だれも決めていない時の熟練度と推論で始め、そのモデルと推論を画面に出す。「前回の設定で始める」も同じとする。続きから始める時は、その会話のモデルのままにする。対応表に無いツールは、つなぎ先を実行環境に保存できるようになるまで、今の欄を残す。
+- **FR-184**: 追加の支払いになる速さは、設定で許可するまで、起動画面に出さず、保存済みの値でも使わない。
+- **FR-185**: 起動画面から行う道具の導入、サインイン、更新は、選んでいる branch の名前を起動に渡さない。branch、worktree、リモートの branch は作らない。道具の更新は導入と同じ期限で止め、期限で止めたことを画面に返す。
+- **FR-186**: FR-139 の準備出力は、その起動のために動かしたコマンドの行だけを、その window の terminal に書く。同時に準備している別の起動の行を混ぜない。
 
 ## 受け入れ基準
 
@@ -919,6 +923,9 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-116**: regression test で `ProjectTabRuntime::main_worktree_root` が初回呼び出し以降は `main_worktree_root_cache` から返ることを固定する（原典 SC-PERF-003。転記時に付番）
 - **AC-117**: Windows 実機の手動 GUI smoke で Branch 起点 / Start Work 起点いずれの Launch Wizard も 1 秒以内に表示される (体感計測)（原典 SC-PERF-004。転記時に付番）
 - **AC-118**: 実行環境設定の入力候補は Claude Code では系列別名、Codex では版を含む識別子を使い、空欄はツール既定とする。候補にない保存値を一覧に追加したり表示時に書き換えたりしない。手入力と自動割り当ては維持する（#8925）。
+- **AC-119**: Claude Code を選ぶと、モデルと推論の欄が無く、gwt が選んだ値が出る。前回に別のモデル、推論、Fast を保存していても、熟練度 2 のモデルと標準の推論で、Fast 無しで始まる。（検証方法：自動テスト）（FR-183・FR-184）
+- **AC-120**: branch 名を入れた起動画面で道具の導入を選んだ時の起動要求に、branch も base branch も入らない。終わらない更新は、期限を過ぎると理由つきの失敗になる（FR-185）。
+- **AC-121**: 2つの Docker 起動が同時に準備している時、それぞれの window に自分の起動の行だけが出る（FR-186）。
 
 ## 非機能要件
 
@@ -940,6 +947,8 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 
 ## 変更履歴
 
+- v7 r1（2026-12-25、#8153）：道具の導入で branch と worktree を作らないこと、更新の期限（FR-185・AC-120）、同時の Docker 起動の出力を分けること（FR-186・AC-121）を定めた。
+- v6 r1（2026-12-25、#9052）：意味変更。人がモデル、熟練度、推論を選ばないオーナー決定を反映し、FR-183・FR-184・AC-119 を加え、食い違う要件に「置き換え」を明記した。
 - v5 r2（2026-12-24、#9052）：FR-029 に、Issue に担当を割り当てる起動では使わないことと、参照先を加えた。
 
 - v1 r1: Issue #2014 から初版転記（2026-10-02 再掲の3部構成 spec 成果物が原典）。重複 ID 4組の後発側を付け替え（FR-162〜FR-167、AC-106〜AC-108）、文字 ID（FR-A〜FR-G、FR-PERF-001〜003、SC-A〜SC-E、SC-PERF-001〜004）に番号を付番。FR-143・FR-144 は原典でも欠番。原典内の supersede 関係（effort 既定の3段、FR-042→FR-044、US-19 と US-29 の緊張関係、FR-101→FR-167）は注記として併記した。

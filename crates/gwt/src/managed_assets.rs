@@ -441,6 +441,19 @@ fn discard_unreadable_pm_runtime_settings(runtime: &Path) -> io::Result<()> {
     remove_pm_managed_asset_node(&settings)
 }
 
+/// Issue #9171: which project the PM's guidance is written for. The rules for
+/// developing gwt go only to the checkout whose `origin` is gwt itself.
+fn pm_guidance_scope(worktree: &Path) -> gwt_skills::pm_guidance::PmGuidanceScope {
+    let repository = crate::pm_registry::pm_worktree_for_runtime_dir(worktree)
+        .unwrap_or_else(|| worktree.to_path_buf());
+    let origin = gwt_core::repo_hash::configured_origin_url(&repository)
+        .map(|url| gwt_core::repo_hash::normalize_origin_url(&url));
+    gwt_skills::pm_guidance::PmGuidanceScope {
+        integration_branch: gwt_git::integration_base_branch(&repository),
+        is_gwt: origin.as_deref() == Some("github.com/akiojin/gwt"),
+    }
+}
+
 /// Opt-in content rides the existing generated gwt-pm leaf and its snapshot.
 fn materialize_pm_project_policy(
     worktree: &Path,
@@ -497,11 +510,13 @@ fn materialize_pm_project_policy(
     if policy.is_empty() {
         return Ok(());
     }
+    let scope = pm_guidance_scope(worktree);
     for &target in targets {
         gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
             &runtime.join(target.skills_root()),
             target,
             &policy,
+            &scope,
         )?;
     }
     Ok(())
@@ -1769,7 +1784,7 @@ fn materialize_managed_gwt_assets_for_targets(
             if is_overall_pm {
                 generate_overall_pm_guidance(worktree, target)
             } else {
-                generate_pm_guidance_for(worktree, target)
+                generate_pm_guidance_for(worktree, target, &pm_guidance_scope(worktree))
             }
             .map_err(|error| {
                 io::Error::other(format!("failed to generate {target:?} PM skill: {error}"))
@@ -1875,6 +1890,12 @@ fn regenerate_managed_hook_configs_for_targets(
         settle_hook_config(worktree, ManagedAssetTarget::Hermes, optional, result)?;
     }
     Ok(Some(hook_bin))
+}
+
+/// Whether gwt's checks on commands, and its reports of what an agent is
+/// doing, reach this tool. The others run without any of gwt's hooks.
+pub fn has_managed_hooks(agent_id: &AgentId) -> bool {
+    managed_targets_for_agent(agent_id).is_some()
 }
 
 /// A launch does not run the hooks of another tool, so their broken settings

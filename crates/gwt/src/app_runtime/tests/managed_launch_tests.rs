@@ -1,5 +1,83 @@
 use super::*;
 
+/// An Issues delivery refused for its permissions is settled with that reason,
+/// not left starting until its deadline reports a timeout.
+#[test]
+fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let mut fixture = monitor_relaunch_fixture(
+        temp.path(),
+        "permission-refusal",
+        MonitorProviderConversationFixture::Present,
+        MonitorNativeHolderFixture::None,
+        true,
+    );
+    let _owner = start_monitor_relaunch_owner(&mut fixture, false);
+    let delivery_id = fixture.delivery_id.clone().expect("durable delivery");
+    let branch = git_stdout(&fixture.worktree, &["branch", "--show-current"]);
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(&fixture.worktree)
+        .branch(&branch)
+        .linked_issue_number(3165)
+        .launch_route(gwt_agent::LaunchRoute::Autonomous)
+        .build();
+    config.args.retain(|arg| arg != "--yolo");
+    config.permission_decision = gwt_agent::validate_materialized_launch(
+        config.permission_decision,
+        &config.args,
+        &config.env_vars,
+    );
+    assert!(config.permission_decision.is_diagnostic());
+    let mut feedback = issue_monitor_feedback(3165);
+    feedback.issue_monitor_delivery_id = Some(delivery_id.clone());
+    feedback.issue_monitor_project_root = Some(fixture.project_root.clone());
+    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    fixture.runtime.blocking_tasks = spawner;
+
+    fixture
+        .runtime
+        .spawn_agent_window_with_monitor_intent(
+            "tab-1", config, None, feedback, None, None, false, None,
+        )
+        .unwrap();
+    let events = drain_owner_launch_fixtures(&mut fixture.runtime, &tasks);
+
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorLaunchFailed { issue_number: 3165, message }
+                if message.contains("launch refused"))),
+        "{events:?}"
+    );
+    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+        &fixture.project_root,
+    ))
+    .unwrap();
+    assert!(
+        !prefs
+            .pending_launch_deliveries
+            .iter()
+            .any(|delivery| delivery.delivery_id == delivery_id),
+        "a refused launch must not wait for its deadline"
+    );
+    assert!(
+        prefs
+            .failed_issues
+            .iter()
+            .any(|failure| failure.issue_number == 3165
+                && failure.message.contains("launch refused")),
+        "{:?}",
+        prefs.failed_issues
+    );
+}
+
 #[test]
 fn producing_permission_checks_precede_gui_rows() {
     let _env_lock = env_test_lock()
@@ -1392,10 +1470,22 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
+    projection.git_details = Some(gwt_core::workspace_projection::GitDetails {
+        branch: Some("work/foreign".to_string()),
+        worktree_path: Some(repo.join("work/foreign")),
+        base_branch: None,
+        pr_number: Some(901),
+        pr_state: Some("open".to_string()),
+        pr_url: Some("https://example.invalid/pull/901".to_string()),
+        pr_created_at: None,
+        created_by_start_work: false,
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
     projection.agents.push({
         let mut agent = workspace_agent_summary_for_test(&session_id, Some("work-paused"));
         agent.window_id = Some(pane.id.clone());
-        agent.branch = Some("work/paused".to_string());
+        agent.branch = None;
+        agent.worktree_path = None;
         agent.title_summary = None;
         agent.current_focus = None;
         agent
@@ -1449,6 +1539,13 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     assert_eq!(
         paused.title, "own work title",
         "pause title falls back to the session's own work item, not the shared projection"
+    );
+    let container = &paused.execution_containers[0];
+    assert_eq!(container.branch.as_deref(), Some("work/paused"));
+    assert_eq!(
+        (container.pr_number, container.pr_url.as_deref()),
+        (None, None),
+        "another Work's PR must not be recorded on this one"
     );
 }
 
@@ -2748,6 +2845,36 @@ fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
         .unwrap();
     assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
     assert!(runtime.active_agent_sessions.contains_key(&window_id));
+}
+
+// repository-browser-window.md FR-080: "Start here" and "Continue" on the
+// Branches screen, which has no backend window to name.
+#[test]
+fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    let open = |runtime: &mut AppRuntime, id: &str| {
+        let event: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "open_launch_wizard", "id": id, "branch_name": "work/test"
+        }))
+        .unwrap();
+        runtime.handle_frontend_event_in_scope("client-1".into(), event, &scope);
+        runtime
+            .project_state(&runtime.test_context())
+            .expect("test project state")
+            .launch_wizard
+            .is_some()
+    };
+    assert!(!open(&mut runtime, "no-such-window"));
+    assert!(open(
+        &mut runtime,
+        gwt::repository_screen::REPOSITORY_SCREEN_ID
+    ));
 }
 
 #[test]

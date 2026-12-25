@@ -2908,6 +2908,31 @@ fn pm_bounded_settings_reject_unscoped_fields_and_wrong_types_before_transport()
     }
 }
 
+/// The PM asked for this change, so a refusal says what GitHub said.
+#[test]
+fn pm_settings_read_failures_keep_the_reason_github_gave() {
+    for (status, body, expected) in [
+        (404, r#"{"message":"Not Found"}"#, "not found"),
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+            "not accessible by integration",
+        ),
+    ] {
+        let transport = FakeTransport::new();
+        transport.enqueue(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+        });
+        let error = client_with(transport)
+            .pm_settings_snapshot("pr.reopen", &serde_json::json!({"number":7}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.to_lowercase().contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn pm_bounded_settings_refuse_foreign_snapshots_and_unconfirmed_mutations() {
     use serde_json::json;

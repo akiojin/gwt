@@ -601,27 +601,65 @@ impl AppRuntime {
         let Some(context) = self.project_context(&address.tab_id) else {
             return Vec::new();
         };
-        let Some(state) = self.project_state(&context) else {
-            return Vec::new();
+        self.start_branch_cleanup(
+            &context,
+            judge,
+            id,
+            branches.to_vec(),
+            operation_id,
+            BranchCleanupOptions {
+                delete_remote,
+                force_filesystem_delete,
+            },
+        );
+        Vec::new()
+    }
+
+    /// Clean up what a person picked on the Branches screen. The screen is not
+    /// a window, so its project is the one of the connection.
+    pub(crate) fn run_repository_cleanup(
+        &self,
+        context: &super::ProjectContext,
+        branches: Vec<String>,
+        operation_id: &str,
+        options: BranchCleanupOptions,
+    ) {
+        self.start_branch_cleanup(
+            context,
+            BranchCleanupJudge::WorktreeRemoval,
+            gwt::repository_screen::REPOSITORY_SCREEN_ID,
+            branches,
+            operation_id,
+            options,
+        );
+    }
+
+    fn start_branch_cleanup(
+        &self,
+        context: &super::ProjectContext,
+        judge: BranchCleanupJudge,
+        owner_id: &str,
+        branches: Vec<String>,
+        operation_id: &str,
+        options: BranchCleanupOptions,
+    ) {
+        let Some(state) = self.project_state(context) else {
+            return;
         };
         spawn_branch_cleanup_async(
             self.proxy.clone(),
             BranchCleanupAsyncTask {
                 judge,
                 context: context.clone(),
-                window_id: id.to_string(),
-                project_root: tab.project_root.clone(),
-                active_session_branches: self.active_session_branches_for_tab(&address.tab_id),
-                branches: branches.to_vec(),
+                window_id: owner_id.to_string(),
+                project_root: context.project_root.clone(),
+                active_session_branches: self.active_session_branches_for_tab(&context.tab_id),
+                branches,
                 operation_id: operation_id.to_string(),
                 operations: state.branch_cleanup_operations.clone(),
-                options: BranchCleanupOptions {
-                    delete_remote,
-                    force_filesystem_delete,
-                },
+                options,
             },
         );
-        Vec::new()
     }
 
     pub(crate) fn run_workspace_cleanup_events(

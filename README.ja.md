@@ -54,8 +54,8 @@ Agent workspace を materialize するために worktree を使いますが、�
   自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
   ツール自身の権限確認が残ります。配送済みとは、Issue が閉じていて、未配送の変更が見つからない状態です。
   変更がすべて merge 済みでも、Issue が開いたままなら配送済みではありません。自身の設定ファイルを読むツールの値は読み取り専用で
-  表示します。Settings → Issues execution settings と、プロジェクトを開いた状態の
-  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境を優先度順に並べます。セッションは
+  表示します。Settings → This project と、プロジェクトを開いた状態の
+  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境をスイッチで選びます。試す順は、このコンピューターの順です。セッションは
   使える最初の実行環境で始まり、制限で保留中のものや未サインインのものは飛ばします。
   リストを保存したプロジェクトでは、登録済みのエージェントも、登録時のツールに
   かかわらずこの順で決まった実行環境のツールで始まります。
@@ -291,7 +291,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Session**（セッション） | ある Issue でエージェントを 1 回ターミナル上で動かしたもの。 |
 | **Board**（掲示板） | エージェントとあなたの投稿（状況・判断・引き継ぎ・詰まり）の記録。作業を管理する場所ではなく記録です。 |
 | **Notifications**（通知） | 対応が必要な出来事。ヘッダーから開きます。 |
-| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Issues execution settings** で設定します。 |
+| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Settings → This project** で設定します。 |
 | **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Board** に並び、会話には返答・判断・完了の要点だけを残します。 |
 
 ## 使い方
@@ -388,7 +388,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   （Settings → **Supported Agents**）。アカウントを追加してもツールは導入されません。
 - **Settings** — **Application settings**（System、Supported Agents、Custom Agents、
   Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
-  （Issues execution settings、Hook Center）があります。
+  （This project、Hook Center）があります。
 
 Autostart は **Settings > System > Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
@@ -850,11 +850,14 @@ GUI supervisor は起動・復旧時に別の製品版数の daemon を認証し
 呼び出しごとに確認します。
 
 `workspace.project_prune` は既定で `~/.gwt/projects` の退避候補を調べるだけです。
+180 日を超えて書き込みの無い store を一覧にします。
 候補の hash と `manifest_hash` を確認し、その hash と `dry_run:false` を渡すと
-対象を `~/.gwt/project-quarantine/<id>/` へ移動します。ファイルは削除しません。
+対象を `~/.gwt/project-quarantine/<id>/` へ移動します。`ids` を加えると、選んだ
+store だけを移動します。ファイルは削除しません。
 開いている project、稼働中 Session、PM、直近の書き込み、未知・破損状態は保持します。
 走査中に稼働情報が変わったドライランは `protection_changed:true` を返します。
-適用時は保護対象を再読込し、その後の変化があれば中断します。計画が変わった場合は
+適用時は、稼働情報が変わるたびに保護対象を読み直し、新しく保護対象になった store は
+移動しません。計画が変わった場合は
 ドライランをやり直します。退避先の manifest に復元対象が残り、
 gwt を閉じた後、元の hash の保存先が存在しない場合だけ元へ移動して復元できます。
 
@@ -1010,9 +1013,8 @@ signal で停止できます。
    自動で拾う、または owner が既知なら Issue detail から `gwt-execute #N` で直接 Launch Agent する
 5. Execute 起動が確定すると、gwt が作業用の branch と worktree を用意します。
 6. Agent 実行中は shared Board に status、claim、next、blocked、
-   handoff、decision を残して coordination する。Board 投稿を Slack / Teams
-   にも流したい場合は、先に remote Board provider を設定します。手順は
-   [Board プロバイダ](#board-プロバイダ-local--slack--teams) を参照してください
+   handoff、decision を残して coordination する。保存先は
+   [Board の置き場所](#board-の置き場所) を参照してください
 
 主なウィンドウ:
 
@@ -1032,8 +1034,8 @@ signal で停止できます。
   (Auto は OS locale を参照し、`C` / `POSIX` や未設定時は English にフォール
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
-  アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、許可ラベルを編集できます。
+  アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
+  Autonomous、開始と停止、許可ラベル、使う実行環境、環境変数を編集できます。
   新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
@@ -1152,9 +1154,8 @@ Active バッジは PM を含むエージェント人数を数え、Issue 数と
 Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
 容量通知へのリンク、Autonomous、Start / Stop、**Issues settings** を表示します。
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
-エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
-**Launch control（起動制御）**で Autonomous・Monitoring、
-**Target（対象）**で Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
+エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → This project** を開き、
+**How work runs** で、開始と停止、Autonomous、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
@@ -1198,7 +1199,7 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 
-**Settings → Issues execution settings** の **Allowed labels** では、GitHub のラベル名と色を見ながら
+**Settings → This project** の **Allowed labels** では、GitHub のラベル名と色を見ながら
 チェックボックスで複数選択できます。保存済みリストのいずれかに一致する Issue が対象になります。
 ラベル一覧はキャッシュされ、**Refresh labels** で再取得できます。取得に失敗するとエラーを表示し、
 保存済みの選択は保持します。GitHub 側で削除・改名された選択済みラベルには **Unavailable on GitHub**
@@ -1219,6 +1220,9 @@ live な claim/window の識別情報が失われた場合も、operator は `is
 `params.number` と `params.reason` を渡して失敗した launch を停止できます。
 保存済みの失敗 window は同じ Issue の所有である場合だけ使用し、永続的な停止状態と
 閉じる対象の pane を返します。
+動いているエージェントの作業を残したい時は、`params.wait_for_save` を `true` にします。
+コミットと引き継ぎを先に頼み、確かめてから終わらせます。自律駆動を切った時も、
+動いているエージェントごとに1回、同じことを頼みます。
 停止した Issue は理由付きの保留として表示され、既定ではこの端末の起動キューから
 外れます。`params.remove_from_queue` を `false` にすると、保留したままキューへの
 所属を維持します。起動失敗には原因の分類と次の回復操作を表示し、同じ原因の失敗が
@@ -1566,8 +1570,8 @@ merge で再度 close することはありません。
 実行すると列挙できます。読み取り専用の監査が `gh` で閉じた Issue の全ページを
 取得し、Issue 番号・URL・未チェック基準の JSON 一覧を出力します。PR と
 「対応しない」として閉じた Issue は除外します。コメント保存の SPEC は参照先の
-`spec` コメント（分割 section を含む）を読み、読めない section は黙って飛ばさず
-エラーとして報告します。
+`spec` コメント（分割 section を含む）を読み、読めない section は黙って飛ばさず、
+その Issue の `error` として一覧に出し、残りの Issue の点検を続けたうえで失敗終了します。
 
 無人運転中のライフサイクルイベント（マージ完了・再試行予約・ゲート通過・
 NeedsHuman エスカレーション）はトーストとして表示され、永続的なスクロール可能
@@ -1619,6 +1623,16 @@ harness の空き枠が不明な場合は、自身の補助枠が空いている
 観測から全件の確認済みとは判断しません。記入済みの health / confidence も、裏付け
 証拠が接続されるまでは検証済みとして扱いません。
 
+終わった計画や間違えた行は、PM が消せます。ほかの行が指している目標やマイルストーンは
+消さず、先に変える行を PM に示します。`pm.plan.status` は直近5件の変更を示し、
+`pm.plan.receipts` は、いつ、誰が、なぜ消したかも含めて全部の変更を示します。
+
+PM は、担当への伝言に返事の期限（既定は15分）を付けられます。担当は、受ける、
+断る（理由つき）、終わった、のどれかを返します。届いていない伝言、返事の無い伝言、
+期限を過ぎた伝言は `pm.message.read` で一覧でき、担当がまだ受け取っていない伝言は
+取り消しと差し替えができます。期限を過ぎたことは、PM に1回だけ伝わります。
+返事が無くても、担当の作業、PR、完了は止まりません。
+
 登録済み PM は `pm.request_tasks.read` で保存済みの依頼追跡状態を参照できます。
 `selector` の省略時は件数を返し、`{"selector":{"kind":"pending"}}` は未分類の
 source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含む全 Task ID
@@ -1635,8 +1649,8 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 完了条件・再評価世代・revision を確認して、根拠のある追跡変更だけを
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
-元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
+元の依頼を完了扱いにしません。この手順の対象は、保存済みの追跡と、gwt が受付待ちに
+入れた発言です。Issue の起動、配信ゲートの変更は行いません。
 
 一時復旧後は未完了のタスクに戻り、元の目的と関連 Issue の最新の進捗を照合します。
 次の作業や状態が変わったら、`pm.request_tasks.apply` の `progress` に元の `task_id`、
@@ -1717,29 +1731,21 @@ Home で **Tasks** を開き、**Project** で対象を選びます。各 Task �
   結果を確認できるまでは未完了のままにします。
 - **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
-選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
-`selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
-対象 turn の ID・`prompt_sha256`・サーバー計算の `source_id` を原文なしで返します。
-`window_only:true` と `detail`
-が示すのは件数・容量を制限した会話の範囲であり、履歴全件や永続 cursor ではありません。
+PM へ書いたことは、PM が何もしなくても受付待ちに入ります。gwt は PM が答える前に原文を
+控え、ターンの終わり、次の発言、PM の起動の時に、ツールが記録した会話から同じ発言を
+見つけて保存します。答える前に PM が止まっても、別の PM やツールに替わっても、1 つの発言は
+ちょうど 1 件です。質問や雑談も受付待ちに入り、PM が読んで `decompose` か
+`classify_non_task` で分けます。自動の通知、別のプロジェクト、登録済み PM ではない
+セッションの発言では増えません。保存した発言は、指示の権限も実行の権限も与えません。
+
+選んだ 1 件をすぐに保存するには、登録済み PM が `pm.request_tasks.read` の
+`selector:{kind:"native_turns"}` と、該当する
 `selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-で原文と同じ `source_id` を 1 件取得します。
-両 native selector は Task 追跡の読取不能とは独立して
-利用できます。まず `selector:{kind:"source",id:"<source_id>"}` で既保存の source と
-pending 状態を読み、native identity と本文 hash を照合してから、再受付せず分類や
-既存 Task を確認します。ID 自体は保存済みの証明でも権限でもありません。
-`missing_source` だけが返却 revision 時点での未保存を示します。読取不能・別 project・
-権限拒否は未受付とみなさず degraded として保持します。
-未保存の turn を未分類の pending source として保存するには、
-`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・`reason` と、
-`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・source・actor は
-サーバーが確定し、caller による原文・source・actor・authority の指定は拒否します。
-resume/replay でも native source identity を保ち、同文で native ID が異なれば
-区別します。native データの取得不能、ID の欠落・未到着、選択範囲や digest の変更時は
-capture せず degraded として保持します。読取不能の Task ストアを初期化し直したり、
-Task を作成したり、指示権限・実行権限を付与したりする操作ではありません。
-PM は pending source を読んでから既存の `decompose` / `classify_non_task` を使い、
-質問を実行 Task にしません。
+を読み、`pm.request_tasks.capture` に `operation_id`・現在の `expected_revision`・
+`reason`・`provider`・`conversation_id`・`id`・`prompt_sha256` を指定します。原文・
+source・actor はサーバーが確定します。読めるのは限られた範囲（`window_only:true`）で、
+履歴の全件ではありません。保存済みの発言は同じ `source_id` を保ち、受付待ちは 1 件の
+ままです。
 
 Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
 リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
@@ -1757,6 +1763,27 @@ remote = "https://github.com/<you>/<private-repository>.git"
 マシンが 1 回だけ適用し、読んだ後に変わっていた時は断ります。
 `pm.request_tasks.sync` はすぐに共有します。
 
+同じ設定で、どのマシンがどの Issue をどこまで進めているか（状態、ツール、枝、PR）も見えます。
+同じ応答の `work` に入ります。どのマシンが作業してよいかは、今までどおり Issue の着手宣言が
+決めます。止めた作業を別のマシンで続けるには、枝を push し、`pm.shared_work.change`
+（`{"issue":123,"action":{"kind":"hand_over","to":"<マシンの id>"}}`）で渡し、相手のマシンで
+`accept` か `decline` を送ります。相手が Issue を開始して着手宣言を取った時に、持ち主が替わります。
+
+同じリポジトリで開発するほかの人の作業は、`pm.team_work` で読めます。GitHub のほかに用意する
+ものはありません。人（GitHub のアカウント）、マシン、Issue、期限が出ます。自分の進み具合
+（状態、ツール、枝、PR）も見せる時は、`~/.gwt/config.toml` に次のように書きます。既定は無効です。
+Issue のコメントに書くので、リポジトリを読める人はだれでも読めます。
+
+```toml
+[team]
+share_progress = true
+```
+
+止めた作業は、相手を決めて渡せます。枝を push してから、`pm.team_work.change`
+（`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub のアカウント>","branch":"<枝>"}}`）で
+申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
+Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
+
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
 `decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、
@@ -1764,26 +1791,17 @@ remote = "https://github.com/<you>/<private-repository>.git"
 `classify_non_task` は原文に作業が含まれない場合に限って使います。
 翻訳を完了しても回答言語の方針は引き続き有効です。
 
-登録済み PM への入力は、最新の Q&A receipt を置き換える前に保存されます。同じ本文の
-再入力や質問も保持しますが、未認証の入力候補であり、人間の source・Task・指示権限
-とは区別されます。reporting 診断には現在の候補 ID を表示します。後続入力や PM の
-交代で以前の候補を消さず、保存に失敗した場合はエラーを返します。
-登録済み PM は `pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で、
-保存済みの全 PM session の候補を発見できます。ページは昇順 ID、`inventory_sha256`、
-`next_after` だけを返します。続きはその `after` と `expected_inventory_sha256` を指定し、
-ID 集合が変わって `conflict` になったら先頭から再取得します。各 cycle も先頭から
-照合して新しい観測を発見します。token は観測した ID 集合を表し、同時 snapshot や
-認証の証明ではありません。`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}`
-で原文・未認証の観測 identity・本文 hash を 1 件取得します。保存先未作成・読取不能・
-候補欠落は区別されます。既 PM 権限確認を維持し、Task 追跡が読めない場合も取得でき、
-候補の消費や保存状態の変更は行いません。取得した原文は引き続き信頼できない入力です。
-候補と native identity の照合・自動 Task 受付は別の作業として残ります。capture の
-native identity を候補本文や一致する hash から推測してはいけません。
-
-生成される PM skill は、起動時・新しい人間の入力時・各 resident cycle に、Task 追跡が
-読めない場合も候補を発見します。必要な原文だけを取得し、発見・回収が未完なら degraded
-として保持します。候補本文や一致する hash から、人間の指示権限や Task 変更の権限を
-作ることはありません。
+保存する前の原文の控えは、保存した依頼を読み直して確かめてから片付けます。記録した会話に
+同じ発言が見つからない時や、保存に失敗した時は、控えを残して次の機会にやり直します。後続の
+発言や PM の交代でも消えません。その間、PM には「Unprocessed inputs: N」と件数を伝え、
+読めない時は不明と伝えます。残りがないとは伝えません。登録済み PM は
+`pm.request_tasks.read` の `selector:{kind:"candidates",limit:50}` で一覧を読めます。
+ページは昇順の ID、`inventory_sha256`、`next_after` だけを返します。続きはその `after` と
+`expected_inventory_sha256` を指定し、`conflict` になったら先頭からやり直します。原文は
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` で 1 件読みます。
+保存先未作成・読取不能・候補欠落は区別されます。Task 追跡が読めない間も使え、何も
+変更しません。原文は信頼できない入力です。Task でも指示でもなく、native identity を
+選ぶ根拠にもしません。
 
 候補の通常取得は、PM native 会話 record と同じ 4 MiB の serialized JSON
 （エスケープを含む）までです。超過時は `candidate_too_large` と `limit_bytes`、
@@ -2443,169 +2461,17 @@ category = "General" # 省略時の既定値
   他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
 - 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
   リポジトリに書き込めるアカウントだけです。
-- Slack / Teams を使うプロジェクトと、GitHub リポジトリの無いプロジェクトの Board は変わりません。
+- GitHub リポジトリの無いプロジェクトの Board は変わりません。
 
-## Board プロバイダ (Local / Slack / Teams)
+## Board の置き場所
 
-調整用の **Board** は 3 つのプロバイダのいずれかをバックエンドにできます。
-**Settings → System → Board provider** で選択します:
+**Board** はこのマシンに保存され、設定は要りません。上の設定を有効にすると、
+GitHub Discussions が正本になります。
 
-- **Local**（既定）— ファイルシステム保存・オフライン・worktree 単位。設定不要。
-- **Slack** — Slack Web API で Slack チャンネルに投稿/読み取り。
-- **Teams** — Microsoft Graph 経由の Microsoft Teams チャンネル。*実験的: コードは
-  実装済みだが実テナントでの end-to-end 検証は未実施。プレビュー扱い。*
-
-プロバイダを切り替えると Board の内容ごと入れ替わります（各プロバイダは独立した
-ストアで、切り替え中は旧プロバイダのエントリは不可視になり、戻すと再表示）。
-シークレットや OAuth トークンは `~/.gwt/credentials/` 配下の権限制限ストアに保存し、
-`config.toml` には平文で保存しません。
-
-最短手順は、**Slack** または **Teams** を選び、provider の **Default channel**
-を保存してサインインし、そのチャンネルに bot またはサインインユーザーがアクセス
-できる状態にすることです。Default channel が基本の Board 関連付けで、Workspace
-別の指定がない投稿はそこへ送られます。
-
-### Workspace を Slack/Teams チャンネルに関連付ける
-
-Remote provider は Board 投稿の送信先チャンネルを次の順で決定します:
-
-1. 投稿の最初の Workspace audience に対応する `channel_map`
-2. provider の `default_channel`
-
-Workspace audience がない投稿は `default_channel` を使い、General thread に配置
-されます。gwt は Workspace/channel の組ごとに remote root message を 1 つ作成し、
-root id を `.gwt/work/board-remote-roots.jsonl` に保存します。このファイルと
-対応する `.gitattributes` の `merge=union` ルールを git に含めることで、他の端末や
-Agent も同じ thread を再利用できます。
-
-Settings UI から編集できるのは default channel です。Workspace 別に送信先を分ける
-場合は、`~/.gwt/config.toml` を編集します:
-
-```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
-```
-
-### Slack を Board バックエンドにする
-
-> 📷 *スクショ挿入位置を下記に記載。Slack 管理画面は `api.slack.com`（アカウント
-> 固有）、gwt 画面は Settings → System 配下。各ステップでキャプチャを追加。*
-
-#### 1. Slack アプリを作成
-
-1. <https://api.slack.com/apps> → **Create New App** → **From scratch**。
-2. 名前（例 `gwt`）と対象ワークスペースを選び **Create App**。
-   - 📷 *スクショ: Create App ダイアログ。*
-
-#### 2. リダイレクト URL を追加
-
-1. アプリの **OAuth & Permissions → Redirect URLs → Add New Redirect URL**。
-2. gwt の OAuth コールバック URL を**正確に**入力し **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `localhost` ではなく `127.0.0.1`、`/oauth/callback` パスを含め、末尾スラッシュ
-     なし。gwt の **OAuth callback port**（既定 `8765`、Settings で変更可 — 手順 5）
-     と一致させる必要があります。gwt はポート欄の隣に登録すべき URL を表示します。
-   - 📷 *スクショ: 保存済みの Redirect URLs。*
-
-#### 3. Bot スコープを追加
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** に追加:
-   `chat:write`, `channels:history`, `channels:read`。
-2. **Install App → Install to Workspace**（スコープ/リダイレクト変更後は再インストール
-   して反映）。
-   - 📷 *スクショ: Bot Token Scopes 一覧。*
-
-#### 4. 認証情報を控える
-
-**Basic Information → App Credentials** から **Client ID** と **Client Secret** を控え、
-対象チャンネルの **Channel ID**（Slack: チャンネル → **View channel details** →
-ダイアログ下部）も控えます。
-
-#### 5. gwt を設定
-
-1. gwt の **Settings → System → Board provider** で **Slack** を選択。
-2. フォームに入力し **Save configuration**:
-   - **Client ID** / **Default channel ID** / **Client secret**（secret は安全に
-     保存され `config.toml` には書かれません。保存後は欄が空になり
-     "✓ A client secret is saved" と表示）。
-   - 必要なら **OAuth callback port**（既定 `8765`）を変更。フォームに手順 2 で登録
-     すべき Redirect URL が表示されます。変更は次回起動で反映。
-   - 📷 *スクショ: gwt Settings → System → Board provider = Slack（設定フォーム）。*
-3. **Sign in** をクリック → ブラウザで Slack 同意画面 → **Allow（許可）**。
-   コールバック画面に "Signed in / Connected the slack Board provider" が表示され、
-   gwt が "Signed in to slack" に変わります。
-   - 📷 *スクショ: Slack 同意画面と "Signed in" 結果画面。*
-
-#### 6. Bot をチャンネルに招待
-
-Slack の Bot は参加済みのチャンネルしか読み書きできません。対象チャンネルで実行:
-
-```text
-/invite @gwt
-```
-
-（`gwt` はアプリ名に置換）。招待前は Board に
-`conversations.history error: not_in_channel` が表示されます。招待後は gwt の Board
-からの投稿が Slack チャンネルに反映され、チャンネルのメッセージが Board に表示されます。
-
-> OAuth コールバックポートが必要なのはサインイン時だけです。トークン保存後の Board
-> 読み書きはトークンのみで動作するため、以降はポートが変わったり塞がっても既存
-> セッションには影響しません（再サインイン時のみ登録済みリダイレクト URL が必要）。
-
-### Microsoft Teams を Board バックエンドにする（実験的）
-
-> Teams 対応は実装済みだが実テナントでの end-to-end 検証は未実施。以下は Microsoft
-> identity / Graph の要件に基づく手順です。
-
-#### 1. Entra (Azure AD) アプリを登録
-
-1. <https://entra.microsoft.com> → **アプリの登録 → 新規登録**。
-2. 名前 `gwt`（シングルテナントで可）。
-3. **リダイレクト URI**: プラットフォームで **「モバイルおよびデスクトップ
-   アプリケーション（パブリック クライアント）」** を選び、**正確に**入力:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - `127.0.0.1`（gwt が送るホスト）を使い、gwt の OAuth callback port（既定
-     `8765`）に合わせる（loopback ではポートが照合で無視されるため
-     `http://127.0.0.1/oauth/callback` でも可）。
-   - ポータルが http-loopback を拒否する場合は、アプリの **マニフェスト** で
-     `replyUrlsWithType` に `"type": "InstalledClient"` として追加。
-   - ⚠️ **「Web」で登録しないこと** — public client のトークン交換はシークレットを
-     送らないため、Web 登録だと `AADSTS invalid_client` で失敗します。
-4. **認証 → 詳細設定 → パブリック クライアント フローを許可する → はい**。
-
-#### 2. Microsoft Graph 委任アクセス許可を付与
-
-**API のアクセス許可 → アクセス許可の追加 → Microsoft Graph → 委任**:
-`ChannelMessage.Send` / `ChannelMessage.Read.All` / `Channel.ReadBasic.All` /
-`offline_access`。テナントが要求する場合は管理者の同意を付与。
-
-#### 3. チャンネルリンクをコピー
-
-Teams でチャンネル → **チャンネルへのリンクを取得**し、リンクをコピーします。gwt は
-保存時に `groupId=<GUID>` と `/channel/` 直後の URL デコードした
-`19:...@thread.tacv2` を解析します。Teams リンクを取得できない場合は Graph Explorer
-（`GET /me/joinedTeams` → `GET /teams/{id}/channels`）で同じ値を取得し、
-`config.toml` に `[board.teams].default_channel = "team_id/channel_id"` を設定します。
-
-#### 4. gwt で設定 → サインイン
-
-**Settings → Board provider → Teams** に **Application (client) ID** と
-**Tenant ID** を入力し、**Teams channel link** にリンクを貼り付けて
-**Save** → **Sign in**。gwt は内部的には既存互換の `team_id/channel_id` 形式で
-保存します。投稿はサインインユーザー名義（Graph 委任。app-only 投稿は非対応）。
-対象 team/channel に**参加している**必要があります（未参加だと Graph が `403` を返し、
-gwt が対処メッセージを表示）。
+Slack と Teams は Board の元として選べなくなりました。以前に選んでいたプロジェクトでも、
+投稿と読み取りはこのマシンの Board で続きます。`config.toml` と `board.toml` に保存した
+Slack / Teams の設定と、`~/.gwt/credentials/` のサインインは、消さずに残します。
+Slack や Teams に投稿した内容は、それぞれのサービスで読めます。Board には取り込みません。
 
 ## PM のプロジェクト設定
 

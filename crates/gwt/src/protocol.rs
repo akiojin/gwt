@@ -546,6 +546,13 @@ pub enum FrontendEvent {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Change the agents of the current project alone (settings-and-profiles
+    /// FR-035). Answered like [`Self::AgentRoster`].
+    ChangeProjectCrew {
+        project_key: String,
+        request_id: String,
+        change: Box<crate::issue_monitor::ProjectCrewChange>,
+    },
     /// Read or reassign the authenticated project's persistent Agent schedule.
     AgentSchedule {
         action: crate::issue_monitor::AgentScheduleAction,
@@ -631,11 +638,17 @@ pub enum FrontendEvent {
     CloneProjectStart {
         url: String,
         parent_path: String,
+        /// What the project uses of this computer; saved before it opens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environments: Option<OpeningEnvironments>,
     },
     ReopenRecentProject {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// What the project uses of this computer; saved before it opens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environments: Option<OpeningEnvironments>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -822,6 +835,13 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// SPEC #7007: the Branches screen reads the project's repository. Cleaning
+    /// up goes through [`FrontendEvent::RunBranchCleanup`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::repository_screen::RepositoryRequest,
     },
     /// SPEC specs-screen: read this project's spec files, or one of them in
     /// full when `spec` names it.
@@ -1318,9 +1338,19 @@ pub enum FrontendEvent {
         #[serde(default)]
         pm_name: Option<String>,
     },
+    /// Create the Project Manager and the agents of a new machine and start
+    /// (first-run-setup FR-017, FR-018). Nothing runs before it. Hub
+    /// connections only.
+    StartFirstRunSetup {
+        crew: Box<crate::first_run_setup::SetupCrew>,
+    },
+    /// Change one member of this machine's crew (agent-registry). Hub
+    /// connections only.
+    ChangeCrew {
+        change: Box<crate::first_run_setup::CrewChange>,
+    },
     /// Check the agent tools, GitHub and Git on this machine
     /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
-    /// Hub connections only, as are the two requests after it.
     GetSetupChecks,
     /// Save the name and email address Git records changes with, then check
     /// again.
@@ -1328,12 +1358,28 @@ pub enum FrontendEvent {
         name: String,
         email: String,
     },
+    /// Read what a project is like before it is opened (first-run-setup
+    /// FR-026 to FR-031): a GitHub repository (`owner/name` or its address)
+    /// or a folder. Nothing changes. Hub connections only.
+    InspectProject {
+        request_id: String,
+        #[serde(default)]
+        repository: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
-    /// sign-in terminal, under the account id `github`.
+    /// sign-in terminal, under the account id `github`. Hub connections only.
     StartGithubSignIn {
         #[serde(default)]
         add_permission: bool,
+    },
+    /// Open the terminal that signs an agent tool in the way it does on its
+    /// own, under the tool's name as the account id. Leaving it half way
+    /// leaves nothing behind. Hub connections only.
+    StartToolSignIn {
+        tool: String,
     },
     /// The agents' own GitHub Apps (github-identity-separation FR-032).
     /// Response is [`BackendEvent::GithubApps`]. A Hub connection names an
@@ -1365,6 +1411,11 @@ pub enum FrontendEvent {
     },
     UsePoolAccount {
         account_id: String,
+    },
+    /// Rename one sign-in of a tool.
+    RenamePoolAccount {
+        account_id: String,
+        name: String,
     },
     DeletePoolAccount {
         account_id: String,
@@ -1407,6 +1458,20 @@ pub enum FrontendEvent {
     /// order is the priority.
     SetProjectExecutionEnvironments {
         environment_ids: Vec<String>,
+    },
+    /// Use every execution environment and sign-in of this computer in the
+    /// project, also ones added later.
+    UseComputerEnvironments,
+    /// Take what is added to this computer later in the project too, or not
+    /// (runtime-environment-model FR-015).
+    SetProjectTakesLater {
+        on: bool,
+    },
+    /// Use one sign-in of this computer in the project, or stop using it there
+    /// (runtime-environment-model FR-020).
+    SetProjectSignIn {
+        account_id: String,
+        on: bool,
     },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
     /// current project's list starts its agents with. `null` clears a value;
@@ -1749,6 +1814,15 @@ pub enum FrontendEvent {
         /// the saved value; only integer values from 3 to 10 are accepted.
         #[serde(default)]
         works_preview_lines: Option<u32>,
+    },
+    /// SPEC settings-and-profiles FR-027..FR-030: terminal shell, settings
+    /// directory and measurement. Answered by [`BackendEvent::MachineSettings`].
+    GetMachineSettings,
+    /// Save the given fields only; the reply carries the saved state and, when
+    /// the change was refused, the reason.
+    UpdateMachineSettings {
+        #[serde(flatten)]
+        change: crate::machine_settings::MachineSettingsChange,
     },
     /// SPEC #2920 Phase 11: Settings > System opened. Backend replies with
     /// the current OS autostart registration state for this user.
@@ -2776,6 +2850,10 @@ pub struct AgentRosterView {
     #[serde(default)]
     pub revision_decimal: String,
     pub members: Vec<AgentRosterMemberView>,
+    /// What this project changes about the agents. The members above keep
+    /// this computer's own values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_crew: Option<crate::issue_monitor::ProjectCrewView>,
     pub capacity: usize,
     #[serde(default)]
     pub total_enabled: usize,
@@ -2888,6 +2966,11 @@ pub struct AgentWorkFactsView {
     pub last_action: Option<String>,
     pub elapsed_seconds: Option<u64>,
     pub warning_count: Option<usize>,
+    /// The execution environment the project runs this tool on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -2901,6 +2984,8 @@ pub enum PoolAccountDirection {
 pub struct PoolAccountProviderView {
     pub tool: String,
     pub tool_name: String,
+    /// The service the tool signs in to.
+    pub service_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
 }
@@ -2944,6 +3029,8 @@ pub struct ExecutionAccountView {
     pub name: String,
     pub tool: String,
     pub tool_name: String,
+    /// The service the account belongs to.
+    pub service_name: String,
     pub sign_in: AccountSignInView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
@@ -2985,6 +3072,9 @@ pub struct ExecutionEnvironmentView {
     /// What the tool's own settings file says, for a read-only environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_settings: Option<crate::execution_environments::ToolSettings>,
+    /// The mistake in the tool's own settings file, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_problem: Option<crate::execution_environments::ToolSettingsProblem>,
     pub projects: Vec<ExecutionEnvironmentProjectView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_impact: Option<PoolAccountDeletionImpact>,
@@ -3016,6 +3106,28 @@ pub struct ProjectExecutionEnvironmentView {
     pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
+/// What a project uses of this computer, chosen on the screen that opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningEnvironments {
+    #[serde(default)]
+    pub environments_off: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub sign_ins_off: std::collections::BTreeSet<String>,
+    /// Also use what is added to this computer later.
+    pub later: bool,
+}
+
+/// A project that uses what is added to this computer from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaterEnvironmentProjectView {
+    pub project_key: String,
+    pub title: String,
+    /// The project keeps its own environments, so only another sign-in of one
+    /// it has is used there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_ins_only: bool,
+}
+
 /// The current project's available execution environments, in priority order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectExecutionEnvironmentsView {
@@ -3023,10 +3135,19 @@ pub struct ProjectExecutionEnvironmentsView {
     /// `false` while the list is still the one derived from the project's
     /// launch candidates and has never been saved.
     pub saved: bool,
+    /// The project uses this computer's environments, also ones added later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
+    /// What is added to this computer later is used here too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_later: bool,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docker_services: Vec<String>,
+    /// Sign-ins of this computer the project does not use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins_off: Vec<String>,
 }
 
 /// Issue #7732 (SPEC #7007 item 194): this machine's Project Manager
@@ -3051,8 +3172,14 @@ pub struct ExecutionEnvironmentsView {
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
     /// Whether this machine has the shells `windows_shell` names.
     pub windows_shell_supported: bool,
+    /// Tools that run without gwt's hooks: nothing gwt forbids is stopped
+    /// there.
+    pub tools_without_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
+    /// Projects that use what is added to this computer from now on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub later_projects: Vec<LaterEnvironmentProjectView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3480,6 +3607,12 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped replies to [`FrontendEvent::Repository`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::repository_screen::RepositoryReply>,
+    },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
     /// The list, one spec in full, or why it could not be read.
     Specs {
@@ -3499,6 +3632,25 @@ pub enum BackendEvent {
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
+    },
+    /// The answer to [`FrontendEvent::InspectProject`]: the inspection, or
+    /// why there is none.
+    ProjectInspected {
+        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// Where a repository from GitHub would be put: next to the project
+        /// used last. The person can change it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        clone_parent: Option<String>,
+        /// Something with the repository's name is already in `clone_parent`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clone_exists: bool,
+        /// The project already has its own choice of execution environments.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        environments_chosen: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4052,7 +4204,8 @@ pub enum BackendEvent {
         project_root: String,
         branch: Option<String>,
         has_dirty: bool,
-        has_locked: bool,
+        /// The folders to unlock first. The migration cannot run before.
+        locked_worktrees: Vec<String>,
         has_submodules: bool,
     },
     /// SPEC-1934 FR-029: incremental progress while
@@ -4123,6 +4276,20 @@ pub enum BackendEvent {
         agent_resource: Option<AgentResourceSettings>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         works_preview_lines: Option<u32>,
+    },
+    /// Saved terminal and measurement settings of this computer. `error` holds
+    /// the reason of a change that was not saved.
+    MachineSettings {
+        /// Where gwt keeps its settings, with the home directory as `~`.
+        settings_directory: String,
+        /// None is Automatic: the login shell.
+        terminal_shell: Option<String>,
+        terminal_shells: Vec<String>,
+        measurement_enabled: bool,
+        /// Zero keeps every record.
+        measurement_retention_days: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// SPEC-2963: remote Board provider sign-in state, the editable provider
     /// configuration (non-secret), and an optional status message. The settings
@@ -4375,6 +4542,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // One request to check a cleanup is answered once per branch.
+    BackendEventPolicy::new(
+        "repository",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
     BackendEventPolicy::new(
         "specs",
         BackendEventDeliveryClass::Snapshot,
@@ -4394,6 +4567,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         "first_run_setup",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "project_inspected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
         "setup_checks",
@@ -5164,10 +5342,12 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
+            BackendEvent::Repository { .. } => "repository",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
@@ -5268,6 +5448,7 @@ impl BackendEvent {
             BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
+            BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -6604,6 +6785,31 @@ mod tests {
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
     #[test]
+    fn project_inspection_request_and_reply_keep_their_wire_shape() {
+        let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "inspect_project", "request_id": "1", "repository": "example/app",
+        }))
+        .unwrap();
+        assert!(matches!(
+            request,
+            FrontendEvent::InspectProject { path: None, repository: Some(name), .. } if name == "example/app"
+        ));
+        let reply = BackendEvent::ProjectInspected {
+            request_id: "1".into(),
+            inspection: Some(Box::default()),
+            error: None,
+            clone_parent: None,
+            clone_exists: false,
+            environments_chosen: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "project_inspected");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({ "kind": "project_inspected", "request_id": "1", "inspection": {} })
+        );
+    }
+
+    #[test]
     fn setup_check_requests_and_reply_keep_their_wire_shape() {
         use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
         let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
@@ -6621,6 +6827,18 @@ mod tests {
                 add_permission: false
             }
         ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_tool_sign_in", "tool": "claude" })),
+            FrontendEvent::StartToolSignIn { tool } if tool == "claude"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({
+                "kind": "start_first_run_setup",
+                "crew": { "pm": { "name": "Mio" }, "agents": [{ "name": "Ren", "avatar": { "color": 2 } }] },
+            })),
+            FrontendEvent::StartFirstRunSetup { crew }
+                if crew.pm.name == "Mio" && crew.agents[0].avatar.color == Some(2)
+        ));
         let reply = BackendEvent::SetupChecks {
             checks: vec![SetupCheck {
                 id: "github".into(),
@@ -6629,6 +6847,8 @@ mod tests {
                 account: Some("octo".into()),
                 email: None,
                 missing: vec!["workflow".into()],
+                install_command: None,
+                needs_first: None,
             }],
             can_continue: false,
         };
@@ -6753,6 +6973,7 @@ mod tests {
                     kind: crate::agent_names::AgentAvatarKind::Preset,
                     preset_id: Some("fox".into()),
                     image: None,
+                    ..Default::default()
                 },
             })),
             projects: vec![
@@ -7501,7 +7722,7 @@ mod tests {
         .expect("deserialize clone start event");
         assert!(matches!(
             clone,
-            FrontendEvent::CloneProjectStart { url, parent_path }
+            FrontendEvent::CloneProjectStart { url, parent_path, .. }
                 if url == "https://github.com/akiojin/gwt.git"
                     && parent_path == "/tmp/projects"
         ));

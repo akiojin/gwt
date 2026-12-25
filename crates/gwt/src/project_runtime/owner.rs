@@ -709,6 +709,8 @@ pub(crate) struct LegacyFocusPublication {
 }
 
 pub(crate) enum OwnerMessage {
+    /// The registry was busy at a projection refresh and is free again.
+    RegistryReleased,
     ExitReaped {
         id: String,
         incarnation: u64,
@@ -987,8 +989,11 @@ pub(crate) enum OwnerMessage {
         result: Result<(), String>,
     },
     Pane(PaneRuntimeEvent),
+    /// Counted until the owner has handled it, so that its reader can wait.
+    PaneOutput(PaneRuntimeEvent, pane_runtime::WaitingOutput),
     Transport(TransportEvent),
     MonitorWindowSnapshot(mpsc::Sender<Option<crate::IssueMonitorWindowSnapshot>>),
+    DriveAgentSwitch,
     GuiAttached {
         instance: uuid::Uuid,
         reply: oneshot::Sender<Result<u64, String>>,
@@ -1009,6 +1014,11 @@ pub struct OwnerHandle {
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
 }
 impl OwnerHandle {
+    /// Look at the save and switch requests now rather than at the next wake.
+    pub(crate) fn drive_agent_switch(&self) {
+        let _ = self.sender.send(OwnerMessage::DriveAgentSwitch);
+    }
+
     pub(crate) fn monitor_window_snapshot(&self) -> Option<crate::IssueMonitorWindowSnapshot> {
         let now = gwt_core::operation_deadline::now();
         let timeout = std::time::Duration::from_secs(1);
@@ -1490,6 +1500,8 @@ pub(crate) struct OwnerState {
     agent_registry: Result<super::agent_dispatch::OwnerWindowRegistry, String>,
     shared_registry_initialization: Option<Result<(), String>>,
     registry_projection: crate::persistence::PersistedWindowRegistry,
+    /// A worker is waiting for the registry on behalf of `registry_projection`.
+    registry_refresh_waiting: bool,
     pty_writers: super::agent_dispatch::PtyWriterRegistry,
     monitor_runtime_scan:
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
@@ -1581,6 +1593,7 @@ impl OwnerState {
             agent_registry,
             shared_registry_initialization: None,
             registry_projection,
+            registry_refresh_waiting: false,
             pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             monitor_runtime_scan: Arc::clone(&monitor_runtime_scan),
             agent_dispatch_jobs: 0,
@@ -1810,6 +1823,7 @@ impl OwnerState {
             if !matches!(
                 &message,
                 OwnerMessage::Pane(PaneRuntimeEvent::Output { .. })
+                    | OwnerMessage::PaneOutput(PaneRuntimeEvent::Output { .. }, _)
             ) {
                 next_project_policy_check = std::time::Instant::now();
             }
@@ -2227,6 +2241,11 @@ impl OwnerState {
                 OwnerMessage::AgentSelfCloseFinished(ticket) => {
                     self.pending_agent_self_closes.remove(ticket.id());
                     self.issuer.finish_self_close(&ticket);
+                }
+                OwnerMessage::RegistryReleased => {
+                    self.registry_refresh_waiting = false;
+                    self.refresh_registry_projection();
+                    self.resume_agent_transport();
                 }
                 OwnerMessage::NativeWorkClosed { result, reply } => {
                     self.agent_dispatch_jobs -= 1;
@@ -2796,7 +2815,12 @@ impl OwnerState {
                     }
                 }
                 OwnerMessage::Pane(event) => self.pane_event(event),
+                OwnerMessage::PaneOutput(event, _waiting) => self.pane_event(event),
                 OwnerMessage::Transport(event) => self.handle_transport_event(event),
+                OwnerMessage::DriveAgentSwitch => {
+                    let (reply, _) = oneshot::channel();
+                    self.begin_agent_switch(None, reply);
+                }
                 OwnerMessage::MonitorWindowSnapshot(reply) => {
                     let _ = reply
                         .send((!self.stopping).then(|| self.owner_monitor_window_snapshot("")));
@@ -3260,13 +3284,16 @@ impl OwnerState {
         let pty = pane.shared_pty();
         let pane = Arc::new(Mutex::new(pane));
         let send = self.sender.clone();
+        let waiting = pane_runtime::OutputWaiting::default();
+        let live = current.clone();
         let output_thread = pane_runtime::spawn_output_thread(
             id.clone(),
             incarnation,
             pane.clone(),
             current.clone(),
             move |event| {
-                let _ = send.send(OwnerMessage::Pane(event));
+                let held = waiting.hold(&event, &live);
+                let _ = send.send(OwnerMessage::PaneOutput(event, held));
             },
         );
         let send = self.sender.clone();
@@ -4548,24 +4575,33 @@ impl OwnerState {
                 Ok(entry) => {
                     let started = std::time::Instant::now();
                     self.account_input_started(&id, incarnation);
-                    self.begin_policy_input(
-                        &id,
-                        bytes
-                            .as_deref()
-                            .unwrap_or_else(|| text.as_deref().unwrap_or_default().as_bytes()),
-                    );
+                    // The pointer passing over a pane or its focus changing is
+                    // not a person answering, resuming or taking over.
+                    let reported = bytes
+                        .as_deref()
+                        .is_some_and(gwt_terminal::pty::is_terminal_report);
+                    if !reported {
+                        self.begin_policy_input(
+                            &id,
+                            bytes
+                                .as_deref()
+                                .unwrap_or_else(|| text.as_deref().unwrap_or_default().as_bytes()),
+                        );
+                    }
                     self.input_jobs += 1;
                     let writers = self.pty_writers.clone();
                     let sender = self.sender.clone();
                     spawn_owner_worker(move || {
                         // Issue #7701: human input outranks an unconfirmed wake.
-                        if let Err(error) = super::pm_delivery::release_retained_wake(
-                            &entry,
-                            None,
-                            super::pm_delivery::RetainedWakeRelease::HumanInput,
-                            std::time::Instant::now(),
-                        ) {
-                            tracing::warn!(%error, "PM wake input retention was not released");
+                        if !reported {
+                            if let Err(error) = super::pm_delivery::release_retained_wake(
+                                &entry,
+                                None,
+                                super::pm_delivery::RetainedWakeRelease::HumanInput,
+                                std::time::Instant::now(),
+                            ) {
+                                tracing::warn!(%error, "PM wake input retention was not released");
+                            }
                         }
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
@@ -4941,12 +4977,14 @@ impl OwnerState {
                         let mut started = std::time::Instant::now();
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             // Issue #7701: human mobile input outranks an unconfirmed wake.
-                            super::pm_delivery::release_retained_wake(
-                                &entry,
-                                None,
-                                super::pm_delivery::RetainedWakeRelease::HumanInput,
-                                std::time::Instant::now(),
-                            )?;
+                            if !gwt_terminal::pty::is_terminal_report(&data) {
+                                super::pm_delivery::release_retained_wake(
+                                    &entry,
+                                    None,
+                                    super::pm_delivery::RetainedWakeRelease::HumanInput,
+                                    std::time::Instant::now(),
+                                )?;
+                            }
                             let reservation = entry
                                 .handle
                                 .reserve_input_transaction()
@@ -9030,7 +9068,7 @@ impl OwnerState {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 super::events::OwnerFinalScreen {
                     screen: pane.screen().contents(),
-                    screen_ansi: pane.snapshot_bytes(),
+                    screen_ansi: pane.final_snapshot_bytes(),
                     screen_seq: pane.output_seq(),
                 }
             });
@@ -10221,8 +10259,20 @@ impl OwnerState {
 
     fn refresh_registry_projection(&mut self) {
         if let Ok(registry) = &self.agent_registry {
-            if let Ok(registry) = registry.try_lock() {
-                self.registry_projection = registry.persisted().clone();
+            match registry.try_lock() {
+                Ok(registry) => self.registry_projection = registry.persisted().clone(),
+                // This thread must not wait for a save. Read again once the
+                // holder is done, or a close would be judged by the old rows.
+                Err(std::sync::TryLockError::WouldBlock) if !self.registry_refresh_waiting => {
+                    self.registry_refresh_waiting = true;
+                    let registry = registry.clone();
+                    let sender = self.sender.clone();
+                    spawn_owner_worker(move || {
+                        drop(registry.lock());
+                        let _ = sender.send(OwnerMessage::RegistryReleased);
+                    });
+                }
+                Err(_) => {}
             }
         }
     }
@@ -14136,7 +14186,7 @@ fn keep_final_output(runtime: &WindowRuntime) {
         .pane
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .snapshot_bytes();
+        .final_snapshot_bytes();
     if let Err(error) = crate::session_output::save(
         &gwt_core::paths::gwt_sessions_dir(),
         &agent.snapshot.id,
@@ -14145,6 +14195,9 @@ fn keep_final_output(runtime: &WindowRuntime) {
         tracing::warn!(%error, session_id = %agent.snapshot.id, "the agent's last output was not kept");
     }
 }
+
+/// How long a closed shell may take to save its history.
+const SHELL_HANG_UP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn close_runtime_inner(
     id: &str,
@@ -14188,12 +14241,14 @@ fn close_runtime_inner(
             cause.restore_policy(),
             matches!(cause, CloseCause::AccountSwitch),
         )
-    } else if !crate::session_finalizer::kill_and_reap(&runtime.pty, id)
-        .map_err(|e| e.to_string())?
-    {
-        Err("owned process tree did not exit".into())
     } else {
-        Ok(false)
+        // A shell keeps its history in memory until it ends by itself.
+        runtime.pty.hang_up(SHELL_HANG_UP_GRACE);
+        if crate::session_finalizer::kill_and_reap(&runtime.pty, id).map_err(|e| e.to_string())? {
+            Ok(false)
+        } else {
+            Err("owned process tree did not exit".into())
+        }
     };
     if let Some(handoff) = runtime.close_handoff.as_mut() {
         if runtime.pty.tree_exit_confirmed() {
@@ -14594,6 +14649,7 @@ fn owner_fixture(
         agent_registry: super::agent_dispatch::load_owner_registry(root),
         shared_registry_initialization: None,
         registry_projection: crate::persistence::empty_workspace_state(),
+        registry_refresh_waiting: false,
         pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
         monitor_runtime_scan: Default::default(),
         agent_dispatch_jobs: 0,
@@ -15195,6 +15251,53 @@ mod tests {
         .unwrap();
         (session, pane)
     }
+    #[test]
+    fn registry_projection_catches_up_when_a_refresh_met_a_busy_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (mut state, receiver, _handle) = owner_fixture(root.path());
+        state.project_key = gwt_core::paths::project_scope_hash(root.path()).to_string();
+        let snapshot = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        let id = format!("{}::pane", state.project_key);
+        let registry = state.agent_registry.as_ref().unwrap().clone();
+        let row = super::super::agent_dispatch::owned_process_window_state(
+            root.path(),
+            &id,
+            Some(&snapshot),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::super::agent_dispatch::publish_owned_process_window(
+            &registry,
+            root.path(),
+            &id,
+            None,
+            row,
+            &AtomicBool::new(true),
+        )
+        .map_err(|error| error.detail)
+        .unwrap();
+        let busy = registry.lock().unwrap();
+        state.refresh_registry_projection();
+        state.refresh_registry_projection();
+        assert!(state.registry_projection.windows.is_empty());
+        drop(busy);
+        // test-hygiene: allow-wall-clock-deadline hang guard; the worker's message is the event waited for.
+        let released = receiver.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
+        let released = released.expect("the refresh is taken up again");
+        assert!(matches!(released, OwnerMessage::RegistryReleased));
+        state.registry_refresh_waiting = false;
+        state.refresh_registry_projection();
+        assert_eq!(state.registry_projection.windows.len(), 1);
+        assert!(receiver.try_recv().is_err(), "one worker per busy spell");
+    }
+
     #[tokio::test]
     async fn dispatch_close_without_writer_tears_down_runtime_and_drains_owner() {
         let root = tempfile::tempdir().unwrap();
@@ -17770,6 +17873,7 @@ mod tests {
             agent_registry: super::super::agent_dispatch::load_owner_registry(root.path()),
             shared_registry_initialization: None,
             registry_projection: crate::persistence::empty_workspace_state(),
+            registry_refresh_waiting: false,
             pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             monitor_runtime_scan: Default::default(),
             agent_dispatch_jobs: 0,

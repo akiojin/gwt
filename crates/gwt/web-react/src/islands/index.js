@@ -17,6 +17,7 @@ import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
+import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -33,8 +34,6 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { PmChat } from "../surfaces/PmChat.jsx";
-export { createPmChatHost } from "../hosts/pm-chat.js";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
@@ -44,10 +43,16 @@ import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
+import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
+import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
+import { CrewSettings } from "../surfaces/CrewSettings.jsx";
+import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
@@ -68,6 +73,7 @@ const islands = Object.freeze({
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
+  "profile-window": ProfileWindow,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
@@ -75,11 +81,11 @@ const islands = Object.freeze({
   "agent-kanban": AgentKanban,
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
+  "monitor-view": MonitorView,
   "board-toolbar": BoardToolbar,
   "board-works": BoardWorks,
   "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
-  "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
@@ -96,11 +102,16 @@ const islands = Object.freeze({
   "project-execution-environments": ProjectExecutionEnvironments,
   "pm-execution-environments": PmExecutionEnvironments,
   "home-conversation": HomePlaces,
+  "project-agents": ProjectAgents,
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
+  "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
+  "crew-settings": CrewSettings,
+  "initial-setup": InitialSetup,
+  "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
   "workspace-resume-picker": WorkspaceResumePicker,

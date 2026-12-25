@@ -506,6 +506,20 @@ export function createTerminalAttachments({
         return copied;
       }
 
+      // The session header's Copy: the selection, or the lines on screen.
+      async function copyTerminalOutput(windowId) {
+        const terminal = terminalMap.get(windowId)?.terminal;
+        if (!terminal) return false;
+        if (terminal.hasSelection()) return copyTerminalSelection(windowId);
+        const buffer = terminal.buffer.active;
+        let text = "";
+        for (let row = 0; row < terminal.rows; row += 1) {
+          const line = buffer.getLine(buffer.viewportY + row);
+          text += `${row > 0 && !line?.isWrapped ? "\n" : ""}${line?.translateToString(true) ?? ""}`;
+        }
+        return writeClipboardText(text.trimEnd(), () => terminal.focus());
+      }
+
       async function copyTerminalOverlayMessage(windowId) {
         const element = windowMap.get(windowId);
         const messageEl = element?.querySelector(".terminal-overlay .overlay-message");
@@ -760,12 +774,6 @@ export function createTerminalAttachments({
         return attachmentWindowIdFromElement(pointTarget);
       }
 
-      function eventTargetsPmReports(event) {
-        const windowId = workspaceWindowIdFromDropEvent(event);
-        return Boolean(windowId && workspaceWindowElement(windowId)
-          ?.querySelector(".pm-chat:not(.pm-chat--logs)"));
-      }
-
       function agentWindowIdFromDropEvent(event) {
         const windowId = workspaceWindowIdFromDropEvent(event);
         if (!windowId || !terminalMap.has(windowId)) {
@@ -824,7 +832,7 @@ export function createTerminalAttachments({
           }
           event.preventDefault();
           event.stopPropagation();
-          if (!eventTargetsPmReports(event) && agentWindowIdFromDropEvent(event)) {
+          if (agentWindowIdFromDropEvent(event)) {
             event.dataTransfer.dropEffect = "copy";
           } else {
             event.dataTransfer.dropEffect = "none";
@@ -841,7 +849,6 @@ export function createTerminalAttachments({
           }
           event.preventDefault();
           event.stopPropagation();
-          if (eventTargetsPmReports(event)) return;
           const windowId = agentWindowIdFromDropEvent(event);
           if (!windowId) {
             showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
@@ -887,6 +894,7 @@ export function createTerminalAttachments({
       return {
         writeClipboardText,
         updateTerminalOverlayCopyState,
+        copyTerminalOutput,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
@@ -897,6 +905,7 @@ export function createTerminalAttachments({
         reconcileAttachmentProgress,
         handleAttachmentTransportChange,
         disposeAttachmentProgress,
+        sendDroppedFileAttachments,
         installBrowserFileDropBridge,
         installNativeFileDropBridge,
       };

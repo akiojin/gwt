@@ -844,7 +844,23 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.plan.receipts",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.plan.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.cancel",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.reply",
         aliases: &[],
     },
     Operation {
@@ -872,7 +888,19 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.shared_work.change",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.team_work",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.team_work.change",
         aliases: &[],
     },
     Operation {
@@ -1097,6 +1125,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "settings.board_provider.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.machine.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.machine.set",
         aliases: &[],
     },
     Operation {

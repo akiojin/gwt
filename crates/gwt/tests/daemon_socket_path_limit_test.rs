@@ -27,9 +27,11 @@ use gwt_core::{
 use tempfile::TempDir;
 
 /// Bounded wait for the daemon to publish its endpoint and answer probes.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
+// Just under nextest's 120-second limit, so a hang still fails here with the
+// daemon's output. Nothing passes or fails by how fast the host is.
+const READY_TIMEOUT: Duration = Duration::from_secs(100);
 /// Bounded wait for a single short-lived `gwtd` invocation.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(100);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 const START_ENVELOPE: &str = r#"{"schema_version":1,"operation":"daemon.start","params":{}}"#;
@@ -173,10 +175,12 @@ fn run_envelope(command: &mut Command, envelope: &str) -> (String, String) {
         .expect("spawn gwtd");
     write_envelope(&mut child, envelope);
 
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -210,8 +214,10 @@ fn daemon_status(fixture: &LongPathFixture) -> String {
 
 /// Polls `daemon.status` until it reports a live, probeable daemon.
 fn wait_for_running_status(fixture: &LongPathFixture, daemon: &mut ChildGuard) -> String {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the reported status decides.
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut last = String::new();
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
     while Instant::now() < deadline {
         daemon.assert_alive(&format!(
             "it never became reachable. last status: {last}\n{}",
@@ -262,8 +268,10 @@ fn daemon_starts_and_serves_subscribers_on_a_long_runtime_path() {
     let mut subscriber =
         fixture.spawn_logged(&mut fixture.gwtd(), SUBSCRIBE_ENVELOPE, "daemon-subscribe");
 
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the reported status decides.
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut observed = 0usize;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
     while Instant::now() < deadline {
         subscriber.assert_alive(&format!(
             "it should have kept streaming from the daemon.\n{}",

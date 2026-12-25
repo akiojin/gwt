@@ -82,7 +82,6 @@ root_js_modules! {
     // self-heal / last-known retention / stale-load guard. app.js imports
     // this at module top level, so the asset MUST be registered or the ES
     // module load fails and the splash hangs.
-    "branch-list-state.js" => "applyBranchEntriesEvent",
     // SPEC-2013 FR-012: close project tab confirm modal renderer.
     "close-project-confirm-modal.js" => "createCloseProjectController",
     "project-execution-policy-model.js" => "createProjectExecutionPolicyModel",
@@ -201,7 +200,7 @@ root_js_modules! {
     // or the ES module load 404s and the splash hangs.
     "pm-settings-panel.js" => "createPmSettingsPanel",
     "control-explanations.js" => "bindControlExplanations",
-    "pm-chat.js" => "createPmChat",
+    "pm-chat.js" => "createPmWindowModel",
     // Issue #7648 (SPEC #7007 T-030) — Execution environments island host.
     // app.js and provider-usage-surface.js import this at module top level,
     // so the asset MUST be registered or the ES module load 404s and the
@@ -223,12 +222,23 @@ root_js_modules! {
     // settings-surface.js import this at module top level, so the asset
     // MUST be registered or the ES module load 404s.
     "first-run-setup.js" => "createFirstRunSetup",
+    // The setup in two steps; hub-app.js imports it at top level.
+    "initial-setup.js" => "createInitialSetup",
+    // What a person decides about an agent, shared by the setup and the page
+    // that changes the crew later.
+    "agent-editor-model.js" => "editorView",
+    "crew-settings.js" => "createCrewSettings",
+    // Opening a project for the first time; hub-app.js imports it at top level.
+    "open-project.js" => "createOpenProject",
     // Issue #7741 — host of a project's available execution environments
     // list. app.js imports this at module top level, so the asset
     // MUST be registered or the ES module load 404s and the splash hangs.
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
     "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
+    // SPEC #7007 — host of the Branches screen. app.js and
+    // branches-cleanup-surface.js import this at module top level.
+    "repository-screen.js" => "createRepositoryScreen",
     // SPEC #7007 T-014 — typed window command error presentation.
     // app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s and the splash hangs.
@@ -241,6 +251,7 @@ root_js_modules! {
     // registered or the ES module load fails and the splash hangs.
     "notification-center.js" => "createNotificationCenter",
     "notification-settings.js" => "createNotificationSettings",
+    "project-agents.js" => "createProjectAgents",
     "notification-storage.js" => "createNotificationStorage",
     // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface
     // (branch list state, cleanup modal flow, window mount) extracted from
@@ -272,6 +283,9 @@ root_js_modules! {
     "agent-avatar.js" => "agentAvatar",
     "agents-surface.js" => "createAgentsSurface",
     "works-surface.js" => "createWorksSurface",
+    // Imported by app.js and works-surface.js at module top level.
+    "monitor-issues.js" => "monitorIssuePanels",
+    "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 

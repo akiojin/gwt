@@ -3690,9 +3690,8 @@ impl AppRuntime {
                     name(&tool)
                 ));
             } else if fallback.is_none() {
-                fallback = Some(format!("It moves to another plan of {}.", name(&tool)));
+                fallback = Some(format!("It moves to another account of {}.", name(&tool)));
             }
-            // Hermes Agent takes its first prompt from the environment.
             let start = pm_registry::pm_bootstrap_prompt(&config.agent_id);
             let prompt = pm_registry::pm_handover_prompt(
                 &config.agent_id,
@@ -3700,7 +3699,7 @@ impl AppRuntime {
                 session_id,
                 gwt::overall_pm::is_home(project_root),
             );
-            for text in config.args.iter_mut().chain(config.env_vars.values_mut()) {
+            for text in &mut config.args {
                 if text == start {
                     text.clone_from(&prompt);
                 }

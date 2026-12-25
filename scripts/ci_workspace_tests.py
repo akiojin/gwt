@@ -2,9 +2,41 @@
 """Verify that workspace shards executed the unpartitioned test set exactly once."""
 import argparse
 import json
+import math
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
-from ci_verify_timings import durations, inventory
+
+def inventory(data):
+    result = {}
+    for binary, suite in data["rust-suites"].items():
+        for name, test in suite["testcases"].items():
+            ignored = test["ignored"]
+            selected = test["filter-match"]["status"] == "matches"
+            if not ignored and not selected:
+                raise ValueError(f"inventory excludes non-ignored test: {binary}::{name}")
+            result[(binary, name)] = ignored
+    if not result:
+        raise ValueError("empty test inventory")
+    return result
+
+
+def durations(xml, phase):
+    result = {}
+    for suite in ET.fromstring(xml).iter("testsuite"):
+        for test in suite.findall("testcase"):
+            key = (test.get("classname", suite.attrib["name"]), test.attrib["name"])
+            if key in result:
+                raise ValueError(f"duplicate JUnit test: {key}")
+            if any(test.find(tag) is not None for tag in ("failure", "error", "skipped", "rerun", "flakyFailure", "flakyError")):
+                raise ValueError(f"{phase}: JUnit contains failed, retried or skipped test: {key}")
+            seconds = float(test.attrib["time"])
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError(f"invalid JUnit duration: {key}")
+            result[key] = seconds
+    if not result:
+        raise ValueError("empty JUnit report")
+    return result
 
 
 def verify_shards(root, count):

@@ -1,0 +1,11 @@
+[package]
+name = "gwt-lanes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Per-project lanes for the resident process: decisions never wait, storage is separate, a stuck lane is replaced"
+publish = false
+
+[dependencies]

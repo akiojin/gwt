@@ -108,7 +108,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail }) {
   );
 }
 
-function UsageWindow({ window: w, limit }) {
+export function UsageWindow({ window: w, limit }) {
   const raw = w.used_percent;
   const number = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "") ? Number(raw) : NaN;
   const percent = Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : null;
@@ -239,8 +239,8 @@ export function UsageSettings({ openAccounts }) {
   return (
     <div className="settings-section">
       <h3>Usage &amp; Limits</h3>
-      <p className="settings-hint">Provider usage, reset times and limits are shown once per account, in Accounts.</p>
-      <button type="button" className="wizard-button" onClick={openAccounts}>Open Accounts</button>
+      <p className="settings-hint">What is left of each plan, reset times and limits are shown on the execution environments.</p>
+      <button type="button" className="wizard-button" onClick={openAccounts}>Open execution environments</button>
     </div>
   );
 }

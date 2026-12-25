@@ -4922,6 +4922,7 @@ fn agent_roster_view_from_snapshot(
             Ok((session.id.clone(), resolved))
         })
         .collect::<std::io::Result<_>>()?;
+    let project_key = context.project_key.as_str();
     let sessions_by_id: HashMap<_, _> = sessions
         .iter()
         .map(|&session| (session.id.as_str(), session))
@@ -4954,15 +4955,18 @@ fn agent_roster_view_from_snapshot(
         .as_ref()
         .map(|store| gwt::execution_environments::project_list(store, prefs).1)
         .unwrap_or_default();
-    let history_for = |session: &gwt_agent::Session| {
-        let posts = posts_for(&session.id);
-        let environment = environments.as_ref().and_then(|store| {
+    let environment_for = |session: &gwt_agent::Session| {
+        environments.as_ref().and_then(|store| {
             gwt::execution_environments::environment_for_candidate(
                 store,
                 &project_environments,
                 session.agent_id.command(),
             )
-        });
+        })
+    };
+    let history_for = |session: &gwt_agent::Session| {
+        let posts = posts_for(&session.id);
+        let environment = environment_for(session);
         let title = posts
             .iter()
             .filter(|entry| entry.title_summary.is_some())
@@ -5009,6 +5013,7 @@ fn agent_roster_view_from_snapshot(
     let members = roster
         .members
         .iter()
+        .filter(|member| !member.belongs_to_another_project(project_key))
         .map(|member| {
             let mut assigned: Vec<_> = sessions
                 .iter()
@@ -5041,6 +5046,11 @@ fn agent_roster_view_from_snapshot(
                     )
                 })
                 .collect::<std::io::Result<Vec<_>>>()?;
+            let mut member = member.clone();
+            if !member.only_projects.is_empty() {
+                // An agent of this project alone has no other values to show.
+                member.traits = prefs.project_crew.traits(&member);
+            }
             Ok(gwt::AgentRosterMemberView {
                 member: member.clone(),
                 provider: member.agent_id.clone(),
@@ -5208,6 +5218,8 @@ fn agent_roster_view_from_snapshot(
                         .max(0) as u64
                 }),
                 warning_count: None,
+                environment: environment_for(session).map(|environment| environment.name.clone()),
+                started_at: session.created_at.to_rfc3339(),
             },
         );
     }
@@ -5219,6 +5231,7 @@ fn agent_roster_view_from_snapshot(
         revision: roster.revision,
         revision_decimal: roster.revision.to_string(),
         members,
+        project_crew: Some(prefs.project_crew.view(roster, project_key)),
         capacity: roster.implementation_enabled_count(),
         total_enabled: roster.enabled_count(),
         recommended_capacity: capacity
@@ -5440,6 +5453,44 @@ impl AppRuntime {
         expected_revision: Option<u64>,
         request_id: Option<String>,
     ) -> Vec<OutboundEvent> {
+        self.agent_roster_reply(
+            context,
+            client_id,
+            None,
+            action,
+            expected_revision,
+            request_id,
+        )
+    }
+
+    /// Save one change to the agents of this project alone, answered with the
+    /// project's roster (settings-and-profiles FR-035).
+    pub(crate) fn change_project_crew_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &ClientId,
+        change: gwt::ProjectCrewChange,
+        request_id: String,
+    ) -> Vec<OutboundEvent> {
+        self.agent_roster_reply(
+            context,
+            client_id,
+            Some(change),
+            gwt::agent_names::AgentRosterAction::Read,
+            None,
+            Some(request_id),
+        )
+    }
+
+    fn agent_roster_reply(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &ClientId,
+        change: Option<gwt::ProjectCrewChange>,
+        action: gwt::agent_names::AgentRosterAction,
+        expected_revision: Option<u64>,
+        request_id: Option<String>,
+    ) -> Vec<OutboundEvent> {
         self.invalidate_agent_roster_refreshes(context);
         let tuning = matches!(action, gwt::agent_names::AgentRosterAction::SetTuning(_));
         if tuning && request_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
@@ -5493,6 +5544,9 @@ impl AppRuntime {
         let reply_request_id = request_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let mut immutable_snapshot = None;
+            let refused = change.and_then(|change| {
+                gwt::change_project_crew(&context_owned.project_root, &sessions_dir, change).err()
+            });
             let (prefs, error) =
                 if let gwt::agent_names::AgentRosterAction::SetTuning(request) = action {
                     let outcome = gwt::agent_registry::set_member_tuning(&request);
@@ -5554,7 +5608,7 @@ impl AppRuntime {
                         match view {
                             Ok(mut view) => {
                                 view.tuning_choices = Some(choices);
-                                view.error = error;
+                                view.error = refused.or(error);
                                 BackendEvent::AgentRoster {
                                     roster: view,
                                     request_id: reply_request_id,
@@ -8860,6 +8914,8 @@ mod bounded_cache_merge_tests {
             "read the branch from the same worktree as divergence"
         );
         assert_eq!(facts["ahead_of_develop"], 0);
+        assert_eq!(facts["started_at"], source_session.created_at.to_rfc3339());
+        assert!(facts.get("environment").is_none(), "none is registered");
         std::fs::remove_dir_all(context.project_root.join(".git")).unwrap();
         let unavailable = work_facts();
         assert!(

@@ -26,12 +26,16 @@ use gwt::{
 };
 use uuid::Uuid;
 
+/// Longest a CLI update started from the launch wizard may run.
+const WIZARD_AGENT_UPDATE_TIMEOUT: std::time::Duration = gwt::agent_maintenance::INSTALL_TIMEOUT;
+
 /// CLI updates are maintenance commands, never launch/profile-save requests.
 /// This runs entirely on the worker, including the fresh version probe.
 fn run_wizard_agent_update(
     agent_id: &str,
     config: &gwt::ShellLaunchConfig,
     config_path: Option<&Path>,
+    timeout: std::time::Duration,
 ) -> Result<gwt::AgentOption, String> {
     let config_path = config_path
         .map(Path::to_path_buf)
@@ -48,19 +52,37 @@ fn run_wizard_agent_update(
         .command_override
         .as_deref()
         .ok_or("Update command is unavailable")?;
-    let mut command = gwt_core::process::hidden_command(program);
-    command
-        .args(config.command_args_override.as_deref().unwrap_or_default())
-        .envs(&env)
-        .stdin(std::process::Stdio::null());
+    let mut options = gwt_core::process_console::SpawnOptions::new(format!("{agent_id} update"))
+        .forward_output(false);
+    for (key, value) in &env {
+        options = options.env(key, value);
+    }
     for key in &remove_env {
-        command.env_remove(key);
+        options = options.env_remove(key);
     }
     if let Some(cwd) = &config.working_dir {
-        command.current_dir(cwd);
+        options = options.current_dir(cwd);
     }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if !output.status.success() {
+    // A stalled updater would keep the wizard at "Updating" for good.
+    let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
+        &gwt_core::process_console::global(),
+        gwt_core::process_console::ProcessKind::AgentBootstrap,
+        program,
+        config.command_args_override.as_deref().unwrap_or_default(),
+        options,
+        std::time::Instant::now() + timeout,
+    )
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            format!(
+                "{agent_id} updater did not finish within {} seconds and was stopped",
+                timeout.as_secs()
+            )
+        } else {
+            error.to_string()
+        }
+    })?;
+    if !output.success() {
         let detail = if output.stderr.is_empty() {
             &output.stdout
         } else {
@@ -68,8 +90,11 @@ fn run_wizard_agent_update(
         };
         return Err(format!(
             "{agent_id} updater exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(detail).trim()
+            output.exit_code.map_or_else(
+                || "no exit code".to_string(),
+                |code| format!("exit code {code}")
+            ),
+            detail.trim()
         ));
     }
     let detected = gwt_agent::AgentDetector::detect_by_command_with_environment(
@@ -7824,8 +7849,12 @@ impl AppRuntime {
                 let config_path = self.profile_config_path.clone();
                 let proxy = self.proxy.for_project(context.clone());
                 thread::spawn(move || {
-                    let result =
-                        run_wizard_agent_update(&agent_id, &config, config_path.as_deref());
+                    let result = run_wizard_agent_update(
+                        &agent_id,
+                        &config,
+                        config_path.as_deref(),
+                        WIZARD_AGENT_UPDATE_TIMEOUT,
+                    );
                     proxy.send(UserEvent::LaunchWizardAgentUpdated {
                         wizard_id,
                         result: Box::new(result),
@@ -8522,9 +8551,11 @@ fn issue_plan_assignee_candidates(
                 .any(|id| gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent))
         })
     };
+    let project_key = prefs.agent_registry_project_key.as_deref().unwrap_or("");
     roster
         .members
         .iter()
+        .filter(|member| !member.belongs_to_another_project(project_key))
         .map(|member| {
             let profile = prefs
                 .member_launch_candidate_with_tool_filter(
@@ -8535,7 +8566,12 @@ fn issue_plan_assignee_candidates(
                 .map(|candidate| {
                     with_environment_runtime(&prefs, candidate, Some(issue_number), false)
                 });
-            let unavailable_reason = if !member.implementation_eligible() {
+            let unavailable_reason = if member.left_out && member.assignment.is_none() {
+                Some(
+                    "This project does not use this agent. Use it again in Settings → This project."
+                        .to_string(),
+                )
+            } else if !member.implementation_eligible() {
                 Some("Reserved as Project Manager.".to_string())
             } else if let Some(assignment) = member.assignment.as_ref() {
                 Some(match assignment.issue_number {
@@ -8564,7 +8600,7 @@ fn issue_plan_assignee_candidates(
             gwt::LaunchWizardAssigneeCandidate {
                 agent_member_id: member.agent_member_id.clone(),
                 name: member.name.clone(),
-                traits: member.traits.clone(),
+                traits: prefs.project_crew.traits(member),
                 unavailable_reason,
                 profile: profile.map(Into::into),
             }
@@ -10379,5 +10415,40 @@ mod codex_preflight_memo_tests {
         });
 
         assert_eq!(probes.get(), 3);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod wizard_agent_update_tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_updater_ends_with_a_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let config = gwt::ShellLaunchConfig {
+            working_dir: Some(temp.path().to_path_buf()),
+            branch: None,
+            base_branch: None,
+            display_name: "Codex Setup".to_string(),
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            docker_service: None,
+            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::default(),
+            windows_shell: None,
+            env_vars: HashMap::new(),
+            remove_env: Vec::new(),
+            command_override: Some("sh".to_string()),
+            command_args_override: Some(vec!["-c".to_string(), "exec sleep 600".to_string()]),
+        };
+
+        let error = run_wizard_agent_update(
+            "codex",
+            &config,
+            Some(&temp.path().join("config.toml")),
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("did not finish"), "{error}");
     }
 }

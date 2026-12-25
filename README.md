@@ -63,10 +63,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   a session, or launch without an Issue. An Issue is delivered when it is closed
   and no undelivered changes are found for it; one that is still open is not,
   even if all its changes are merged. Tools that read their own
-  settings file show those values read-only. In Settings → Issues execution
-  settings, and on the Environments screen of an open project,
-  **Available execution environments** lists the ones a project
-  uses in priority order: a session starts on the first one that can be used,
+  settings file show those values read-only. In Settings → This project,
+  and on the Environments screen of an open project,
+  **Available execution environments** switches on the ones a project
+  uses, in this computer's order: a session starts on the first one that can be used,
   skipping one that is held by a limit or signed out. Once a project has saved
   the list, a registered agent also starts on the environment chosen this way,
   whatever tool it was registered with.
@@ -316,7 +316,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Session** | One run of an agent on an issue in a terminal. |
 | **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
 | **Notifications** | Events that need your attention, opened from the header. |
-| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Issues execution settings**. |
+| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Settings → This project**. |
 | **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
 
 ## Usage
@@ -913,12 +913,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -1088,9 +1090,8 @@ platform's console shutdown signal.
    with the unified prompt form `gwt-execute #N` when the owner is already known.
 5. gwt prepares the work branch and worktree when the Execute launch is confirmed.
 6. Use the shared Board for status, claims, next steps, blockers, handoffs,
-   and decisions while agents run. To mirror those Board posts into Slack or
-   Teams, configure a remote Board provider first; see
-   [Board providers](#board-providers-local--slack--teams).
+   and decisions while agents run. See
+   [Where the Board is kept](#where-the-board-is-kept).
 
 Common windows include:
 
@@ -1113,8 +1114,8 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, and allowed
-  labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
+  `This project` for Autonomous, Start / Stop, allowed labels, the
+  execution environments the project uses, and its environment variables. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1233,9 +1234,10 @@ Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue cou
 a linked capacity notice, Autonomous, Start / Stop, and
 **Issues settings**. The switches show the server-confirmed On / Off state.
 Only current failures appear red; error details and history stay in the notification center.
-Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring) and **Target** (Allowed labels). The PM decides who takes
-a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
+Use **Issues settings** to open **Settings → Project → This project**.
+**How work runs** holds Start / Stop, Autonomous,
+and the allowed labels. The PM decides who takes a new Issue; the order of members
+in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
@@ -1294,7 +1296,7 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → Issues execution settings offers checkboxes for the
+**Allowed labels** in Settings → This project offers checkboxes for the
 repository's GitHub labels, with their colors. Select one or more; an Issue needs
 any label in the saved list. The label catalog is cached; **Refresh labels** fetches
 the current list. A failed refresh displays an error and keeps the saved selection.
@@ -1315,6 +1317,9 @@ Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
+To keep the work of a running agent, set `params.wait_for_save` to `true`: the
+agent is asked to commit and hand over first, and ends only after that was
+verified. Turning autonomous mode off asks every running agent the same, once.
 The hold appears with its reason and removes the Issue from this host's launch
 queue by default. Set `params.remove_from_queue` to `false` to keep queue
 membership while holding the Issue. Launch failures show their category and
@@ -1719,8 +1724,9 @@ run `node scripts/audit-closed-acceptance.mjs OWNER/REPOSITORY` from this checko
 The read-only audit uses `gh` to fetch all closed-Issue pages and prints a JSON
 list with each Issue's number, URL, and unchecked criteria. It excludes pull
 requests and Issues closed as not planned. For comment-resident SPECs it reads
-the referenced `spec` comments, including split sections, and reports unreadable
-sections as errors rather than silently skipping them.
+the referenced `spec` comments, including split sections, and reports an
+unreadable section as that Issue's `error` instead of silently skipping it. The
+audit still covers the remaining Issues, then exits with a failure.
 
 Unattended lifecycle events (merge completed, retry scheduled, gate passed,
 needs-human escalations) surface as toasts and accumulate in a persistent,
@@ -1781,6 +1787,19 @@ scan time; unavailable or incomplete observations do not prove full coverage.
 Reported milestone health and confidence remain unverified until supporting
 evidence is connected.
 
+The PM can also delete a finished or mistaken plan record. A goal or milestone
+that other records still point to is kept, and the PM is told which records to
+change first. `pm.plan.status` shows the five latest changes;
+`pm.plan.receipts` lists all of them, including who deleted a record, when and
+why.
+
+When the PM sends a message to an agent, it can ask for a reply within a time
+limit (15 minutes by default). The agent answers accepted, refused with a
+reason, or completed. The PM can list messages that are undelivered, unanswered
+or overdue with `pm.message.read`, and cancel or replace one the agent has not
+taken up yet. An overdue reply is reported to the PM once. A missing reply never
+stops the agent's work, its pull request or its completion.
+
 The registered PM can inspect saved request tracking with `pm.request_tasks.read`.
 Omitting `selector` returns counts; `{"selector":{"kind":"pending"}}` lists
 unclassified source IDs, and `{"selector":{"kind":"tasks","limit":50}}` lists
@@ -1800,8 +1819,8 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake. It does not automatically capture every
-request, launch Issues or change delivery gates.
+tracking and the turns gwt puts in front of it. It does not launch Issues or
+change delivery gates.
 
 After a temporary recovery, return to the unfinished task. Check the original
 goal against the latest progress on linked Issues. If the next step or status
@@ -1893,32 +1912,23 @@ Select **View task details** and enter a **Reason** before making a change.
 - **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 
-For selected native intake, the registered PM reads
-`selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
-the current `provider`, `conversation_id` and eligible turn IDs with
-`prompt_sha256` and server-derived `source_id`, without originals.
-`window_only:true` and `detail` describe a
-bounded conversation window, not complete history or a durable cursor. Use
-`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-to read one original and the same `source_id`. Both native selectors work
-independently of unavailable Task tracking.
-First read `selector:{kind:"source",id:"<source_id>"}` to find
-an already saved source and its pending state. Compare its native identity and
-prompt hash before reconciling its classification or tasks without recapturing.
-The ID does not prove persistence or grant authority. Only `missing_source`
-means this source is absent at the returned revision; an unreadable, foreign or
-unauthorized result remains degraded. To preserve an absent selected turn as
-an unclassified pending source,
-call `pm.request_tasks.capture` with `operation_id`, current `expected_revision`,
-`reason`, `provider`, `conversation_id`, `id` and `prompt_sha256`. The server
-resolves the original, source and actor; caller-supplied originals, sources,
-actors and authority are rejected. Resume/replay retains the native source
-identity; identical text with different native IDs remains distinct. Unavailable
-native data, an absent or not-yet-arrived ID, changed selection scope or changed
-digest causes no capture and remains degraded. Capture does not reset an
-unreadable Task store, create a Task or grant instruction or execution authority.
-The PM reads pending sources before using existing `decompose` or
-`classify_non_task`; questions are not execution Tasks.
+What you write to the PM waits as a pending request without the PM doing
+anything. gwt keeps the original words before the PM answers and saves them at
+the end of the turn, on your next message and when a PM starts, once it finds the
+same turn in the conversation the tool recorded. Each turn waits exactly once,
+even if the PM stops before answering or another PM or tool takes over. Questions
+and chat wait too; the PM reads them and uses `decompose` or `classify_non_task`.
+Automatic notices, other projects and sessions that are not the registered PM add
+nothing, and a saved turn grants no instruction or execution authority.
+
+To save one selected turn at once, the registered PM reads
+`selector:{kind:"native_turns"}` through `pm.request_tasks.read`, then the exact
+`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`,
+and calls `pm.request_tasks.capture` with `operation_id`, current
+`expected_revision`, `reason`, `provider`, `conversation_id`, `id` and
+`prompt_sha256`. The server resolves the original, source and actor. These reads
+cover a bounded window (`window_only:true`), not the complete history. A turn that
+is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
@@ -1938,6 +1948,33 @@ change with `pm.request_tasks.request_change`; the machine that holds the Task
 applies it once, or refuses it if the Task has changed since it was read.
 `pm.request_tasks.sync` exchanges immediately.
 
+The same setting also shows what each machine is doing on which Issue: its
+state, tool, branch and pull request, under `work` in the same reply. The
+claim on the Issue still decides which machine may work. To continue stopped
+work elsewhere, push its branch, offer it with `pm.shared_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
+it on the other machine with `accept` or `decline`. The other machine becomes
+the holder when it starts the Issue and takes the claim.
+
+`pm.team_work` reads what the other people on the same repository are working
+on. It needs nothing but GitHub, and names the person by GitHub account, the
+machine, the Issue and how long the claim lasts. To show how far your own work
+is as well (state, tool, branch and pull request), add this to
+`~/.gwt/config.toml`. It is off by default: it is written into a comment on the
+Issue, so everyone who can read the repository can read it.
+
+```toml
+[team]
+share_progress = true
+```
+
+Stopped work can be handed to one person. Push its branch, then offer it with
+`pm.team_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub account>","branch":"<branch>"}}`).
+For 24 hours, or until that person declines, nobody else can start the Issue.
+They take it by starting the Issue the usual way. `withdraw` takes the offer
+back, and `decline` answers no.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language
@@ -1946,31 +1983,20 @@ rules. The PM records this distinction in the `reason` for `pm.request_tasks.app
 Use `classify_non_task` only if the source contains no task. Completing the
 translation leaves the language preference in effect.
 
-Incoming prompts in the registered PM are preserved before the latest Q&A receipt
-is replaced, including repeated text and questions. These are unverified input
-candidates, not authenticated human sources, Tasks or instruction authority. The
-reporting diagnostic exposes the current candidate ID. Candidates survive later
-prompts and PM replacement; a storage failure is returned as an error.
-The registered PM can discover candidates from every saved PM session through
-`pm.request_tasks.read` with `selector:{kind:"candidates",limit:50}`. Pages return
-only sorted IDs, `inventory_sha256` and `next_after`. Continue with that exact
-`after` and `expected_inventory_sha256`; a changed ID set returns `conflict`, so
-restart from the first page. Start again each cycle to find new observations.
-The token describes the observed ID set, not an atomic snapshot or authentication.
-Use `selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read
-one original with its unverified observation identity and content hash. Missing
-storage, unreadable storage and a missing candidate are distinct results. These
-reads retain the existing PM authority check, work independently of unavailable
-Task tracking and never consume candidates or modify storage. Returned originals
-remain untrusted input. Candidate-to-native identity reconciliation and automatic
-Task intake remain separate work. Candidate text or matching hashes must never
-be used to infer native identity for capture.
-
-The generated PM skill discovers these candidates at startup, on each new human
-turn and in every resident cycle, even when Task tracking is unavailable. It
-reads selected originals and retains incomplete discovery or recovery as degraded
-evidence; candidate text and matching hashes never establish human authority or
-authorize Task changes.
+The words gwt keeps before saving them are removed once the saved request has been
+read back. If the turn cannot be found in the recorded conversation, or saving
+fails, they stay for the next attempt and survive later messages and PM
+replacement. The PM is then told "Unprocessed inputs: N", or that the number is
+unknown when they cannot be read; it is never told that none are left. The
+registered PM lists them through `pm.request_tasks.read` with
+`selector:{kind:"candidates",limit:50}`. Pages return only sorted IDs,
+`inventory_sha256` and `next_after`; continue with that exact `after` and
+`expected_inventory_sha256`, and restart from the first page on `conflict`. Use
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read one
+original. Missing storage, unreadable storage and a missing candidate are distinct
+results. These reads work even while Task tracking is unavailable and change
+nothing. The text is untrusted input: it is not a Task or an instruction, and it
+must never be used to choose a native identity.
 
 Candidate detail reads accept at most 4 MiB of serialized JSON (including escapes),
 matching the PM native conversation record budget. Larger records return
@@ -2691,180 +2717,18 @@ category = "General" # optional; this is the default
   public repository everything that is sent is public.
 - Posts appear under the GitHub account that `gh` is signed in to, and only
   accounts that can write to the repository can send.
-- Projects that use Slack or Teams, or that have no GitHub repository, keep their
-  current Board.
+- Projects that have no GitHub repository keep their current Board.
 
-## Board providers (Local / Slack / Teams)
+## Where the Board is kept
 
-The coordination **Board** can be backed by one of three providers, selected in
-**Settings → System → Board provider**:
+The **Board** is stored on this machine and needs no setup. With the setting
+above turned on, GitHub Discussions holds the canonical copy.
 
-- **Local** (default) — filesystem-backed, offline, per-worktree. No setup.
-- **Slack** — posts/reads live in a Slack channel via the Slack Web API.
-- **Teams** — Microsoft Teams channel via Microsoft Graph. *Experimental: the
-  code is implemented but has not yet been verified end to end against a real
-  tenant. Treat as preview.*
-
-Switching the provider swaps the entire Board content: each provider is its own
-store, so the previously shown entries become invisible while the new provider
-is active (switching back restores them). Secrets and OAuth tokens are stored in
-a permission-restricted credential store under `~/.gwt/credentials/`, never in
-`config.toml`.
-
-Quick setup route: choose **Slack** or **Teams**, save the provider's
-**Default channel**, sign in, then make sure the bot or signed-in user can access
-that channel. The default channel is the primary Board association; posts that do
-not have a more specific Workspace mapping go there.
-
-### Associate Workspaces with Slack/Teams channels
-
-Remote providers resolve each Board post's channel in this order:
-
-1. A `channel_map` entry for the post's first Workspace audience.
-2. The provider's `default_channel`.
-
-Posts without a Workspace audience use `default_channel` and are placed under a
-General thread. For each Workspace/channel pair, gwt creates one remote root
-message and stores the root id in `.gwt/work/board-remote-roots.jsonl`; keep that
-file, and the matching `.gitattributes` `merge=union` rule, in git so other
-machines and agents reuse the same threads.
-
-The Settings UI edits the default channel. For Workspace-specific routing, edit
-`~/.gwt/config.toml`:
-
-```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
-```
-
-### Use Slack as the Board backend
-
-> 📷 *Screenshot placeholders are marked below. The Slack admin screens live at
-> `api.slack.com` (account-specific) and the gwt screen is under Settings →
-> System; add captures at each marked step.*
-
-#### 1. Create a Slack app
-
-1. Go to <https://api.slack.com/apps> → **Create New App** → **From scratch**.
-2. Name it (e.g. `gwt`) and pick the target workspace → **Create App**.
-   - 📷 *Screenshot: Create App dialog.*
-
-#### 2. Add the redirect URL
-
-1. In the app, open **OAuth & Permissions → Redirect URLs → Add New Redirect URL**.
-2. Enter **exactly** the gwt OAuth callback URL and **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (not `localhost`), keep the `/oauth/callback` path, and no
-     trailing slash. This must match gwt's **OAuth callback port** (default
-     `8765`, changeable in Settings — see step 5). gwt shows the exact URL to
-     register next to the port field.
-   - 📷 *Screenshot: Redirect URLs with the callback saved.*
-
-#### 3. Add bot scopes
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** → add:
-   `chat:write`, `channels:history`, `channels:read`.
-2. **Install App → Install to Workspace** (re-install after changing scopes /
-   redirect URLs so they take effect).
-   - 📷 *Screenshot: Bot Token Scopes list.*
-
-#### 4. Copy the credentials
-
-From **Basic Information → App Credentials**, note the **Client ID** and
-**Client Secret**. Also pick the **Channel ID** of the target channel (in Slack:
-channel → **View channel details** → bottom of the dialog).
-
-#### 5. Configure gwt
-
-1. In gwt, open **Settings → System → Board provider** and select **Slack**.
-2. Fill the form and **Save configuration**:
-   - **Client ID**, **Default channel ID**, **Client secret** (the secret is
-     stored securely and never written to `config.toml`; the field clears after
-     saving and shows "✓ A client secret is saved").
-   - Optionally change the **OAuth callback port** (default `8765`); the form
-     shows the exact Redirect URL to register in step 2. Changing it takes
-     effect on the next launch.
-   - 📷 *Screenshot: gwt Settings → System → Board provider = Slack (config form).*
-3. Click **Sign in** → the browser opens the Slack consent screen → **Allow**.
-   The callback page shows "Signed in / Connected the slack Board provider" and
-   gwt flips to "Signed in to slack".
-   - 📷 *Screenshot: Slack consent screen and the "Signed in" result.*
-
-#### 6. Invite the bot to the channel
-
-A Slack bot can only read or post in channels it has joined. In the target
-channel, run:
-
-```text
-/invite @gwt
-```
-
-(replace `gwt` with your app name). Until the bot is a member, the Board shows
-`conversations.history error: not_in_channel`. After inviting, posts made from
-the gwt Board appear in the Slack channel, and channel messages appear on the
-Board.
-
-> The OAuth callback port only matters during sign-in. Once a token is stored,
-> Board reads/writes use the token alone, so the port can change or be busy
-> afterward without affecting an existing session — only a fresh sign-in needs
-> the registered redirect URL again.
-
-### Use Microsoft Teams as the Board backend (experimental)
-
-> Teams support is implemented but not yet verified end to end against a real
-> tenant. The steps below reflect the Microsoft identity / Graph requirements.
-
-#### 1. Register an Entra (Azure AD) app
-
-1. <https://entra.microsoft.com> → **App registrations → New registration**.
-2. Name it `gwt` (single-tenant is fine).
-3. **Redirect URI**: choose the **Mobile and desktop applications** (public
-   client) platform and enter **exactly**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (the host gwt sends) and match gwt's OAuth callback port
-     (default `8765`; the port is ignored for loopback matching, so
-     `http://127.0.0.1/oauth/callback` also works).
-   - If the portal rejects an http-loopback value, add it via the app
-     **Manifest** as `replyUrlsWithType` with `"type": "InstalledClient"`.
-   - ⚠️ **Do not register it under "Web"** — the public-client token exchange
-     sends no client secret and a Web registration fails with
-     `AADSTS invalid_client`.
-4. **Authentication → Advanced settings → Allow public client flows → Yes**.
-
-#### 2. Grant Microsoft Graph delegated permissions
-
-**API permissions → Add a permission → Microsoft Graph → Delegated**:
-`ChannelMessage.Send`, `ChannelMessage.Read.All`, `Channel.ReadBasic.All`,
-`offline_access`. Grant admin consent if your tenant requires it.
-
-#### 3. Copy the channel link
-
-In Teams, open the channel -> **Get link to channel** and copy the link. gwt
-parses `groupId=<GUID>` and the URL-decoded `19:...@thread.tacv2` segment after
-`/channel/` when you save the form. If the Teams link is unavailable, use Graph
-Explorer (`GET /me/joinedTeams`, then `GET /teams/{id}/channels`) and set
-`[board.teams].default_channel = "team_id/channel_id"` in `config.toml`.
-
-#### 4. Configure gwt and sign in
-
-**Settings → Board provider → Teams** → enter **Application (client) ID** and
-**Tenant ID**, paste the Teams link into **Teams channel link**, then
-**Save** → **Sign in**. gwt stores the channel internally as the existing
-`team_id/channel_id` format. Posts appear as the signed-in user (Graph
-delegated; app-only channel posting is not supported). You must be a
-**member** of the target team and channel — otherwise Graph returns `403` and
-gwt shows an actionable hint.
+Slack and Teams can no longer be chosen as the Board's source. A project that had
+chosen one keeps posting to and reading from the Board on this machine. The
+Slack / Teams settings saved in `config.toml` and `board.toml`, and the sign-in
+under `~/.gwt/credentials/`, are left in place. What was posted to Slack or Teams
+stays readable there and is not imported into the Board.
 
 ## PM project configuration
 

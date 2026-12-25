@@ -1786,23 +1786,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// Read the dedicated required-status-check protection for develop or main.
     pub fn required_status_checks(&self, branch: &str) -> Result<Value, ApiError> {
         let path = self.required_status_checks_path(branch)?;
-        self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(
-            &REST_BUDGET_ARGS,
-            (|| {
-                let response = self
-                    .transport
-                    .execute(HttpRequest {
-                        method: HttpMethod::Get,
-                        url: format!("{}{}", self.rest_base, path),
-                        headers: self.auth_headers(),
-                        body: None,
-                    })
-                    .map_err(|error| ApiError::Network(error.to_string()))?;
-                check_status(&response)?;
-                parse_status_checks_response(&response.body)
-            })(),
-        )
+        parse_status_checks_response(&self.rest_get(&path)?.body)
     }
 
     /// Patch only required status checks, retaining the supplied app bindings.
@@ -1847,11 +1831,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             ),
             _ => unreachable!("validated operation"),
         };
-        let body = self.workflow_get(
-            format!("{}{path}", self.rest_base),
-            "application/vnd.github+json",
-        )?;
-        let value: Value = serde_json::from_str(&body)
+        let response = self.rest_get(&path)?;
+        let value: Value = serde_json::from_str(&response.body)
             .map_err(|_| pm_settings_error(operation, "invalid settings response JSON"))?;
         self.pm_settings_projection(operation, params, &value)
     }
@@ -3792,7 +3773,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body createdAt updatedAt author{login __typename}}
+          nodes{databaseId body createdAt updatedAt authorAssociation author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }
@@ -3981,6 +3962,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             }
             cursor = Some(next_cursor.to_string());
         }
+    }
+
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        let answer = self.graphql(
+            "query{ viewer{ login } rateLimit{ cost remaining resetAt nodeCount } }",
+            json!({}),
+        )?;
+        Ok(answer
+            .pointer("/data/viewer/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string))
     }
 
     fn fetch_label_assignment(

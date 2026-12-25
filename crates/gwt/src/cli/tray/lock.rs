@@ -93,6 +93,8 @@ pub struct TrayLockHandle {
     control_token: String,
     guard_path: PathBuf,
     guard_file: File,
+    /// The guard belongs to this process alone (`GWT_FORCE_NEW_INSTANCE`).
+    guard_is_own: bool,
 }
 
 impl TrayLockHandle {
@@ -130,14 +132,13 @@ impl Drop for TrayLockHandle {
                 "failed to remove tray lock file on drop"
             );
         }
+        // The guard file stays: what counts is who holds its lock. Removing it
+        // after the unlock took it away from a successor that had just locked
+        // it, and the next gwt then saw nobody running and started beside it.
+        // A PID-scoped guard has no successor and would only pile up.
         let _ = self.guard_file.unlock();
-        if let Err(error) = fs::remove_file(&self.guard_path) {
-            tracing::debug!(
-                target: "gwt_tray_lock",
-                path = %self.guard_path.display(),
-                error = %error,
-                "failed to remove tray guard file on drop"
-            );
+        if self.guard_is_own {
+            let _ = fs::remove_file(&self.guard_path);
         }
     }
 }
@@ -250,7 +251,7 @@ fn acquire_inner(
             path: guard_path.clone(),
             source,
         })?;
-    match guard_file.try_lock_exclusive() {
+    match lock_guard(&guard_file) {
         Ok(()) => {}
         Err(_) => {
             // Another process holds the guard lock. Read the unlocked
@@ -284,7 +285,22 @@ fn acquire_inner(
         control_token,
         guard_path,
         guard_file,
+        guard_is_own: force_new_instance,
     })
+}
+
+/// [`running_instance`] holds the guard for an instant to see whether anyone
+/// does. A starting gwt must not take that look for a running instance.
+fn lock_guard(guard: &File) -> io::Result<()> {
+    const ATTEMPTS: u32 = 5;
+    let mut attempt = 1;
+    loop {
+        match guard.try_lock_exclusive() {
+            Err(_) if attempt < ATTEMPTS => attempt += 1,
+            result => return result,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The lock carries the control token, so it is readable by its owner only.
@@ -445,6 +461,55 @@ mod tests {
             guard_path.exists(),
             "discovery does not remove stale ownership files"
         );
+    }
+
+    /// The outgoing gwt removed the guard its successor had just locked, and a
+    /// third start then found no owner.
+    #[test]
+    fn an_outgoing_instance_leaves_the_guard_to_its_successor() {
+        let tmp = TempDir::new().expect("tempdir");
+        let outgoing = acquire_inner(tmp.path(), false).expect("outgoing");
+        let guard_path = outgoing.guard_path.clone();
+        // The successor opened the guard before the outgoing instance let go.
+        let successor = File::options()
+            .read(true)
+            .write(true)
+            .open(&guard_path)
+            .unwrap();
+        drop(outgoing);
+        successor.try_lock_exclusive().expect("the guard is free");
+        assert!(guard_path.exists());
+        fs::write(lock_path(tmp.path(), &current_user_id()), b"{").unwrap();
+        assert!(
+            running_instance(tmp.path()).is_err(),
+            "the successor's guard must still be seen as held"
+        );
+        drop(successor);
+
+        let forced = acquire_inner(tmp.path(), true).expect("forced");
+        let own_guard = forced.guard_path.clone();
+        drop(forced);
+        assert!(!own_guard.exists(), "a PID-scoped guard does not pile up");
+    }
+
+    #[test]
+    fn a_look_at_the_guard_does_not_refuse_a_start() {
+        let tmp = TempDir::new().expect("tempdir");
+        drop(acquire_inner(tmp.path(), false).expect("create the guard"));
+        let guard_path = guard_lock_path(&lock_path(tmp.path(), &current_user_id()));
+        let look = File::options()
+            .read(true)
+            .write(true)
+            .open(guard_path)
+            .unwrap();
+        look.try_lock_exclusive().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::yield_now();
+                drop(look);
+            });
+            acquire_inner(tmp.path(), false).expect("the look is over in an instant");
+        });
     }
 
     #[test]

@@ -1370,13 +1370,6 @@ impl LaunchWizardState {
         };
         self.apply_saved_model(model.as_deref());
         self.model_fallback_notice = None;
-        // A provider saved for another model must not go with this one.
-        if let Some(provider) = gwt_agent::resolve_agent_id(&tool)
-            .filter(|tool| *tool == gwt_agent::AgentId::Hermes)
-            .and_then(|tool| crate::frontend_contract::chatgpt_provider(&tool))
-        {
-            self.hermes_provider = provider.to_string();
-        }
         self.apply_restored_reasoning(super::options::reasoning_step(
             &tool,
             Some(&self.model),
@@ -1905,7 +1898,9 @@ impl LaunchWizardState {
 
         let config = ShellLaunchConfig {
             working_dir: self.context.worktree_path.clone(),
-            branch: (!self.branch_name.is_empty()).then(|| self.branch_name.clone()),
+            // Setup state is host-global. Naming the wizard's branch here would
+            // create it, its worktree and its remote branch for an installer.
+            branch: None,
             base_branch: None,
             display_name: format!("{} Setup", descriptor.display_name),
             runtime_target: gwt_agent::LaunchRuntimeTarget::Host,

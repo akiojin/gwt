@@ -4,6 +4,10 @@ use gwt_agent::session::GWT_SESSION_ID_ENV;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::pm_registry::messages::{
+    PmMessageFilter, PM_MESSAGE_MAX_PAGE, PM_MESSAGE_REPLY_TIMEOUT_RANGE,
+    PM_MESSAGE_REPLY_TIMEOUT_SECS,
+};
 use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 
 use super::pm_overall::OverallPmCommand;
@@ -804,12 +808,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "workspace.project_prune" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "manifest_hash"],
+                &["dry_run", "manifest_hash", "ids"],
                 "workspace.project_prune",
             )?;
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 manifest_hash: optional_string(params, "manifest_hash")?,
+                ids: optional_string_vec(params, "ids")?,
             })
         }
         "workspace.work_repair" => {
@@ -990,7 +995,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
             title: optional_string(params, "title")?,
-            body: optional_string(params, "body")?,
+            body: issue_body_edit(params)?,
+            expected_body_version: optional_string(params, "expected_body_version")?,
             // Absent or `null` means "leave labels alone"; only an explicit
             // empty array clears them.
             labels: lookup(params, "labels")
@@ -1180,18 +1186,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
             })
         }
-        "issue.monitor.stop" => CliCommand::Issue(IssueCommand::MonitorStop {
-            project_root: optional_path(params, "project_root")?,
-            number: required_u64(params, "number")?,
-            // FR-031: an unexplained stop is not auditable.
-            reason: required_string(params, "reason")?,
-            remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
-            // Which identity components are required is a property of the live
-            // launch, not of the request shape, so the state layer decides.
-            claim_id: optional_string(params, "claim_id")?,
-            delivery_id: optional_string(params, "delivery_id")?,
-            window_id: optional_string(params, "window_id")?,
-        }),
+        "issue.monitor.stop" => CliCommand::Issue(parse_monitor_stop(params)?),
         "issue.monitor.failover" => CliCommand::Issue(IssueCommand::MonitorFailover {
             project_root: optional_path(params, "project_root")?,
             number: required_u64(params, "number")?,
@@ -1423,6 +1418,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             action: crate::issue_monitor::AgentScheduleAction::Assign {
                 issue_number: required_u64(params, "issue_number")?,
                 member_id: required_string(params, "agent_member_id")?,
+                settings: work_settings_change(params)?,
                 expected_roster_revision: required_u64(params, "expected_roster_revision")?,
                 expected_queue_revision: required_string(params, "expected_queue_revision")?,
                 expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
@@ -1453,6 +1449,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
             agent_member_id: optional_string(params, "agent_member_id")?,
+            settings: work_settings_change(params)?,
         }),
         "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -1521,6 +1518,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "settings.autostart.set"
         | "settings.board_auth.read"
         | "settings.board_provider.set"
+        | "settings.machine.read"
+        | "settings.machine.set"
         | "settings.notifications.read"
         | "settings.notifications.set"
         | "settings.system.read"
@@ -2426,11 +2425,64 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                         "must be a canonical hyphenated UUID exactly as reported by pm.message.send",
                 }),
             };
+            let replaces = optional_message_id(params, "replaces")?;
+            if replaces.is_some() && replaces == operation_id {
+                return Err(CliParseError::InvalidJson(
+                    "a message cannot replace itself; omit operation_id to send a new one".into(),
+                ));
+            }
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
                 id: required_string(params, "id")?,
                 text: required_string(params, "text")?,
                 operation_id,
+                reply_timeout_secs: message_reply_timeout(params)?,
+                replaces,
+            })
+        }
+        "pm.message.read" => {
+            reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;
+            let limit = optional_usize(params, "limit")?.unwrap_or(20);
+            if !(1..=PM_MESSAGE_MAX_PAGE).contains(&limit) {
+                return Err(CliParseError::InvalidJson(format!(
+                    "limit must be 1 to {PM_MESSAGE_MAX_PAGE}"
+                )));
+            }
+            let filter = match lookup(params, "state") {
+                None => PmMessageFilter::All,
+                Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+                    CliParseError::InvalidJson(
+                        "state must be all, undelivered, awaiting_reply or overdue".into(),
+                    )
+                })?,
+            };
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageRead {
+                operation_id: optional_message_id(params, "operation_id")?,
+                filter,
+                limit,
+            })
+        }
+        "pm.message.reply" => {
+            reject_unknown_params(params, &["operation_id", "outcome", "reason"], "pm.message.reply")?;
+            let outcome = serde_json::from_value(Value::String(required_string(params, "outcome")?))
+                .map_err(|_| {
+                    CliParseError::InvalidJson(
+                        "outcome must be accepted, refused or completed".into(),
+                    )
+                })?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageReply {
+                operation_id: optional_message_id(params, "operation_id")?
+                    .ok_or(CliParseError::MissingFlag("operation_id"))?,
+                outcome,
+                reason: optional_string(params, "reason")?,
+            })
+        }
+        "pm.message.cancel" => {
+            reject_unknown_params(params, &["operation_id", "reason"], "pm.message.cancel")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::MessageCancel {
+                operation_id: optional_message_id(params, "operation_id")?
+                    .ok_or(CliParseError::MissingFlag("operation_id"))?,
+                reason: required_string(params, "reason")?,
             })
         }
         "project.execution.status" => {
@@ -2484,6 +2536,32 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 request: Box::new(request),
             })
         }
+        "pm.shared_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.shared_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
+        "pm.team_work" => {
+            reject_unknown_params(params, &[], "pm.team_work")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWork)
+        }
+        "pm.team_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.team_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
                 params,
@@ -2530,6 +2608,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "pm.plan.status" => {
             reject_unknown_params(params, &[], "pm.plan.status")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::PlanStatus)
+        }
+        "pm.plan.receipts" => {
+            reject_unknown_params(params, &["before_revision", "limit"], "pm.plan.receipts")?;
+            let limit = optional_usize(params, "limit")?.unwrap_or(50);
+            if !(1..=crate::pm_planning::MAX_RECEIPT_PAGE).contains(&limit) {
+                return Err(CliParseError::InvalidJson(format!(
+                    "limit must be 1 to {}",
+                    crate::pm_planning::MAX_RECEIPT_PAGE
+                )));
+            }
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: optional_u64(params, "before_revision")?,
+                limit,
+            })
         }
         "pm.plan.apply" => {
             reject_unknown_params(
@@ -2865,6 +2957,28 @@ fn forward_targets(
 
 fn overall_pm(command: OverallPmCommand) -> CliCommand {
     CliCommand::Pm(crate::cli::pm::PmCommand::Overall(command))
+}
+
+fn issue_body_edit(
+    params: &Map<String, Value>,
+) -> Result<Option<super::IssueBodyEdit>, CliParseError> {
+    let whole = optional_string(params, "body")?.map(super::IssueBodyEdit::Whole);
+    let Some(passage) = lookup(params, "body_replace").filter(|value| !value.is_null()) else {
+        return Ok(whole);
+    };
+    let text = |key| passage.get(key).and_then(Value::as_str);
+    match (text("old"), text("new")) {
+        (Some(old), Some(new)) if whole.is_none() && !old.is_empty() => {
+            Ok(Some(super::IssueBodyEdit::Passage {
+                old: old.to_string(),
+                new: new.to_string(),
+            }))
+        }
+        _ => Err(CliParseError::InvalidValue {
+            flag: "body_replace",
+            reason: "pass {\"old\": \"<text now in the body>\", \"new\": \"<text instead>\"}, without body",
+        }),
+    }
 }
 
 fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -3682,6 +3796,45 @@ fn optional_path(
 /// Only for operations where ignoring an unrecognised key would change what
 /// the caller believes it authorized — a mistyped `project_root` that silently
 /// falls back to the process cwd is exactly the failure #3524 recorded.
+/// A `pm.message.send` operation id, exactly as it was reported.
+fn optional_message_id(
+    params: &Map<String, Value>,
+    key: &'static str,
+) -> Result<Option<String>, CliParseError> {
+    match lookup(params, key) {
+        None => Ok(None),
+        Some(Value::String(id))
+            if uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
+        {
+            Ok(Some(id.clone()))
+        }
+        Some(_) => Err(CliParseError::InvalidValue {
+            flag: key,
+            reason: "must be a canonical hyphenated UUID exactly as reported by pm.message.send",
+        }),
+    }
+}
+
+/// `reply_required` asks for a reply within the default time;
+/// `reply_timeout_seconds` asks for one within its own.
+fn message_reply_timeout(params: &Map<String, Value>) -> Result<Option<u64>, CliParseError> {
+    let required = optional_bool(params, "reply_required")?;
+    match optional_u64(params, "reply_timeout_seconds")? {
+        Some(_) if required == Some(false) => Err(CliParseError::InvalidJson(
+            "reply_timeout_seconds needs a required reply".into(),
+        )),
+        Some(seconds) if !PM_MESSAGE_REPLY_TIMEOUT_RANGE.contains(&seconds) => {
+            Err(CliParseError::InvalidJson(format!(
+                "reply_timeout_seconds must be {} to {}",
+                PM_MESSAGE_REPLY_TIMEOUT_RANGE.start(),
+                PM_MESSAGE_REPLY_TIMEOUT_RANGE.end()
+            )))
+        }
+        Some(seconds) => Ok(Some(seconds)),
+        None => Ok((required == Some(true)).then_some(PM_MESSAGE_REPLY_TIMEOUT_SECS)),
+    }
+}
+
 fn reject_unknown_params(
     params: &Map<String, Value>,
     allowed: &[&str],
@@ -3753,6 +3906,19 @@ fn optional_u64(
         Value::Null => Ok(None),
         _ => Err(CliParseError::InvalidJson(format!("{key} must be a u64"))),
     }
+}
+
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
+fn work_settings_change(
+    params: &Map<String, Value>,
+) -> Result<crate::issue_monitor::IssueWorkSettingsChange, CliParseError> {
+    let change = ["kind", "level", "reasoning", "tool"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
+        .collect::<Map<_, _>>();
+    serde_json::from_value(Value::Object(change)).map_err(|error| {
+        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+    })
 }
 
 fn optional_usize(
@@ -3889,6 +4055,41 @@ fn optional_update_drain_control(
             )
         }),
     }
+}
+
+fn parse_monitor_stop(params: &Map<String, Value>) -> Result<IssueCommand, CliParseError> {
+    let project_root = optional_path(params, "project_root")?;
+    let number = required_u64(params, "number")?;
+    // FR-031: an unexplained stop is not auditable.
+    let reason = required_string(params, "reason")?;
+    if optional_bool(params, "wait_for_save")?.unwrap_or(false) {
+        // The seat is found and proven by its Issue, and keeps its slot until
+        // its work is saved, so what an immediate stop names has no meaning.
+        for key in ["claim_id", "delivery_id", "window_id", "remove_from_queue"] {
+            if lookup(params, key).is_some_and(|value| !value.is_null()) {
+                return Err(CliParseError::InvalidValue {
+                    flag: "wait_for_save",
+                    reason: "pass number and reason only; the launch identity and remove_from_queue belong to an immediate stop",
+                });
+            }
+        }
+        return Ok(IssueCommand::MonitorStopAfterSave {
+            project_root,
+            number,
+            reason,
+        });
+    }
+    Ok(IssueCommand::MonitorStop {
+        project_root,
+        number,
+        reason,
+        remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
+        // Which identity components are required is a property of the live
+        // launch, not of the request shape, so the state layer decides.
+        claim_id: optional_string(params, "claim_id")?,
+        delivery_id: optional_string(params, "delivery_id")?,
+        window_id: optional_string(params, "window_id")?,
+    })
 }
 
 fn optional_bool(
@@ -6594,18 +6795,22 @@ mod tests {
             ok("workspace.project_prune", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: true,
-                manifest_hash: None
+                manifest_hash: None,
+                ..
             })
         ));
         assert!(matches!(
             ok("workspace.project_scan", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectScan)
         ));
-        assert!(
-            err("workspace.project_prune", json!({"ids": ["unexpected"]}))
-                .to_string()
-                .contains("ids")
-        );
+        assert!(err("workspace.project_prune", json!({"older_than": 1}))
+            .to_string()
+            .contains("older_than"));
+        assert!(matches!(
+            ok("workspace.project_prune", json!({"ids": ["0123456789abcdef"]})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune { ids, .. })
+                if ids == ["0123456789abcdef"]
+        ));
     }
 
     /// Issue #4465 AC-8: `workspace.work_prune` mutates durable Work state, so
@@ -7630,6 +7835,35 @@ mod tests {
     /// the parser — the parser cannot know, and guessing here would either
     /// reject valid stops or let an under-specified one through.
     #[test]
+    fn issue_monitor_stop_can_wait_for_the_save() {
+        assert!(matches!(
+            ok(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "wrong plan", "wait_for_save": true}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStopAfterSave { number: 42, ref reason, .. })
+                if reason == "wrong plan"
+        ));
+        assert!(matches!(
+            ok(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "now", "wait_for_save": false}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStop { .. })
+        ));
+        assert!(matches!(
+            err(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "x", "wait_for_save": true, "window_id": "tab-1::agent-1"}),
+            ),
+            CliParseError::InvalidValue {
+                flag: "wait_for_save",
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn issue_monitor_stop_parses() {
         assert_eq!(
             ok(
@@ -7939,6 +8173,8 @@ mod tests {
                 id: "tab-1::agent-1".to_string(),
                 text: "please report status".to_string(),
                 operation_id: None,
+                reply_timeout_secs: None,
+                replaces: None,
             })
         );
         assert_ne!(
@@ -8027,6 +8263,65 @@ mod tests {
                 ..
             }) if project_root == "/projects/canonical"
         ));
+    }
+
+    #[test]
+    fn pm_message_follow_up_operations_parse_and_bound_their_params() {
+        const ID: &str = "72fc3cd4-ad49-43e3-bf3d-d791357643c2";
+        let reply_limit = |extra: Value| {
+            let mut params = json!({"id": "agent", "text": "rebase"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            match parse(&envelope("pm.message.send", params)).map(|parsed| parsed.command) {
+                Ok(CliCommand::Pane(PaneCommand::PmSend {
+                    reply_timeout_secs, ..
+                })) => Some(reply_timeout_secs),
+                _ => None,
+            }
+        };
+        assert_eq!(reply_limit(json!({})), Some(None));
+        assert_eq!(reply_limit(json!({"reply_required": true})), Some(Some(900)));
+        assert_eq!(
+            reply_limit(json!({"reply_timeout_seconds": 120})),
+            Some(Some(120))
+        );
+        for refused in [
+            json!({"reply_timeout_seconds": 1}),
+            json!({"reply_required": false, "reply_timeout_seconds": 120}),
+            json!({"replaces": "the last one"}),
+            json!({"operation_id": ID, "replaces": ID}),
+        ] {
+            assert_eq!(reply_limit(refused), None);
+        }
+
+        ok("pm.message.read", json!({"state": "overdue", "limit": 5}));
+        ok("pm.message.read", json!({"operation_id": ID}));
+        ok(
+            "pm.message.reply",
+            json!({"operation_id": ID, "outcome": "refused", "reason": "out of scope"}),
+        );
+        ok(
+            "pm.message.cancel",
+            json!({"operation_id": ID, "reason": "scope changed"}),
+        );
+        for (operation, params) in [
+            ("pm.message.read", json!({"state": "late"})),
+            ("pm.message.read", json!({"limit": 101})),
+            (
+                "pm.message.reply",
+                json!({"operation_id": ID, "outcome": "maybe"}),
+            ),
+            ("pm.message.reply", json!({"outcome": "accepted"})),
+            (
+                "pm.message.reply",
+                json!({"operation_id": ID, "outcome": "accepted", "session_id": "other"}),
+            ),
+            ("pm.message.cancel", json!({"operation_id": ID})),
+        ] {
+            assert!(parse(&envelope(operation, params)).is_err());
+        }
     }
 
     /// Issue #3478 (AC-5/AC-9): the canonical operations a human uses to see
@@ -8224,6 +8519,7 @@ mod tests {
                 action: crate::issue_monitor::AgentScheduleAction::Assign {
                     issue_number: 42,
                     member_id: "member-b".into(),
+                    settings: Default::default(),
                     expected_roster_revision: 3,
                     expected_queue_revision: "observed-queue".into(),
                     expected_schedule_revision: 2,
@@ -8235,6 +8531,21 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(required);
             let _ = err("issue.monitor.schedule.assign", incomplete);
         }
+        let mut decided = assignment.clone();
+        decided["kind"] = json!("bug_fix");
+        decided["level"] = json!("level_2");
+        decided["reasoning"] = json!("max");
+        decided["tool"] = json!("codex");
+        assert!(matches!(
+            ok("issue.monitor.schedule.assign", decided.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                action: crate::issue_monitor::AgentScheduleAction::Assign { settings, .. },
+                ..
+            }) if serde_json::to_value(settings.clone()).unwrap()
+                == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max", "tool": "codex"})
+        ));
+        decided["level"] = json!("level_9");
+        let _ = err("issue.monitor.schedule.assign", decided);
         let reassignment = json!({
             "project_root": "/tmp/project",
             "issue_number": 42,
@@ -8823,6 +9134,45 @@ mod tests {
             cleared,
             CliCommand::Issue(IssueCommand::Edit { labels: Some(ref labels), .. }) if labels.is_empty()
         ));
+    }
+
+    #[test]
+    fn issue_edit_takes_a_body_version_and_one_passage() {
+        let command = ok(
+            "issue.edit",
+            json!({"number": 7, "expected_body_version": "v1",
+                "body_replace": {"old": "drop this", "new": ""}}),
+        );
+        let CliCommand::Issue(IssueCommand::Edit {
+            body,
+            expected_body_version,
+            ..
+        }) = command
+        else {
+            panic!("issue.edit");
+        };
+        assert_eq!(expected_body_version.as_deref(), Some("v1"));
+        assert_eq!(
+            body,
+            Some(crate::cli::IssueBodyEdit::Passage {
+                old: "drop this".into(),
+                new: String::new(),
+            })
+        );
+        for refused in [
+            json!({"number": 7, "body": "b", "body_replace": {"old": "a", "new": "b"}}),
+            json!({"number": 7, "body_replace": {"old": "a"}}),
+            json!({"number": 7, "body_replace": {"old": "", "new": "b"}}),
+            json!({"number": 7, "body_replace": "a"}),
+        ] {
+            assert!(matches!(
+                err("issue.edit", refused),
+                CliParseError::InvalidValue {
+                    flag: "body_replace",
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]
@@ -9827,6 +10177,35 @@ mod tests {
                 CliParseError::InvalidJson(_)
             ));
         }
+        ok(
+            "pm.shared_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
+        );
+        ok(
+            "pm.team_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"sota","branch":"work/issue-7"}}),
+        );
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"decline","to":"sota"}}),
+        ] {
+            assert!(matches!(
+                err("pm.team_work.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"accept","to":"laptop"}}),
+            json!({"issue":7,"action":{"kind":"accept"},"actor":"forged"}),
+        ] {
+            assert!(matches!(
+                err("pm.shared_work.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
         let mut capture = request;
         capture["action"] = json!({"kind":"capture","source":{
             "id":"forged","project_key":"project","original":"forged",
@@ -9967,6 +10346,27 @@ mod tests {
                 .capabilities
                 .iter()
                 .any(|row| row.operation == operation && row.executable));
+        }
+    }
+
+    #[test]
+    fn pm_plan_receipts_bounds_its_page() {
+        assert!(matches!(
+            ok("pm.plan.receipts", json!({})),
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanReceipts {
+                before_revision: None,
+                limit: 50
+            })
+        ));
+        for params in [
+            json!({"limit": 0}),
+            json!({"limit": 201}),
+            json!({"path": "/tmp/receipts"}),
+        ] {
+            assert!(matches!(
+                err("pm.plan.receipts", params),
+                CliParseError::InvalidJson(_)
+            ));
         }
     }
 

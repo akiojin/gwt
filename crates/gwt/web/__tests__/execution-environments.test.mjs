@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPools, accountRows, environmentRows, providerRows, usagePoolAccountId } from "../execution-environments.js";
+import { accountPools, accountRows, environmentRows, providerRows, usagePoolAccountId, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -262,4 +262,60 @@ test("a new provider is listed without display changes", () => {
     accounts: [{ provider: "test_dummy", state: { kind: "ok" }, limit_reached: false, windows: [] }] });
   assert.equal(row.name, "Test Dummy");
   assert.equal(row.poolAccountId, "dummy");
+});
+
+const pooled = () => {
+  const account = (id, tool, name, service_name) => ({ id, tool, name, service_name, tool_name: name.replace(/ \d$/, ""), sign_in: "signed_in" });
+  const environment = (id, account_id, via_tool, kind = "set") => ({ id, name: id, kind, account_id, account_name: account_id, via_tool, via_tool_name: via_tool, tool_installed: true });
+  const view = {
+    accounts: [account("claude", "claude", "Claude Code 1", "Claude"), account("claude-2", "claude", "Claude Code 2", "Claude"), account("codex", "codex", "Codex 1", "ChatGPT")],
+    environments: [environment("claude", "claude", "claude"), environment("codex", "codex", "codex"), environment("codex:hermes", "codex", "hermes", "via")],
+    pm: { entries: ["codex", "claude"].map(environment_id => ({ environment_id })) },
+    pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude" }],
+    via_options: [
+      { account_id: "claude", via_tool: "openclaw", via_tool_name: "OpenClaw", blocked_reason: "No." },
+      { account_id: "codex", via_tool: "openclaw", via_tool_name: "OpenClaw" },
+    ],
+  };
+  return { view, rows: connectionRows(view, accountPools(view, []), environmentRows(view, { accounts: [] }, null)) };
+};
+
+test("each sign-in is a row in the machine's order, and what the PM leaves out comes last", () => {
+  const { rows } = pooled();
+  assert.deepEqual(rows.map(row => [row.place, row.id, row.name, row.connection]), [
+    [1, "codex", "codex", "ChatGPT sign-in"],
+    [2, "claude", "Claude Code 1", "Claude sign-in"],
+    [3, "claude-2", "Claude Code 2", "Claude sign-in"],
+    [null, "codex:hermes", "codex:hermes", "ChatGPT plan, set up in hermes"],
+  ]);
+  assert.deepEqual(rows.map(row => [row.canMoveUp, row.canMoveDown]), [[false, true], [true, true], [true, false], [false, false]]);
+});
+
+test("a row moves among the sign-ins of its tool, and past them with the whole tool", () => {
+  const { rows } = pooled();
+  assert.deepEqual(moveRequest(rows[2], rows, "up"), { kind: "move_pool_account", account_id: "claude-2", direction: "up" });
+  assert.deepEqual(moveRequest(rows[1], rows, "up"), { kind: "set_pm_execution_environments", environment_ids: ["claude", "codex"] });
+  assert.deepEqual(moveRequest(rows[0], rows, "down"), { kind: "set_pm_execution_environments", environment_ids: ["claude", "codex"] });
+  assert.equal(moveRequest(rows[0], rows, "up"), null);
+  assert.equal(moveRequest(rows[3], rows, "up"), null);
+});
+
+test("adding offers each tool with everything it can connect to", () => {
+  assert.deepEqual(addChoices(pooled().view).map(tool => [tool.id, tool.connections.map(item => [item.label, item.blockedReason])]), [
+    ["claude", [["Sign in to Claude", null]]],
+    ["openclaw", [["Claude plan (Claude Code 1)", "No."], ["ChatGPT plan", null]]],
+  ]);
+});
+
+test("a tool gwt's hooks do not reach says so where it is chosen and where it is shown", () => {
+  const { view } = pooled();
+  const plain = addChoices(view).map(tool => tool.note);
+  assert.ok(plain.every(note => note === null));
+  const id = view.environments[0].via_tool;
+  const marked = { ...view, tools_without_hooks: [id] };
+  const notes = addChoices(marked).filter(tool => tool.note).map(tool => tool.id);
+  assert.ok(notes.every(tool => tool === id));
+  const rows = connectionRows(marked, accountPools(marked, []), environmentRows(marked, { accounts: [] }, null));
+  assert.deepEqual([...new Set(rows.filter(row => row.hookNote).map(row => row.tool))], [id]);
+  assert.match(rows.find(row => row.hookNote).hookNote, /cannot stop a forbidden command/);
 });

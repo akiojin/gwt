@@ -72,6 +72,25 @@ pub(crate) struct OverallPmRuntime {
     limit_checked: Option<Instant>,
 }
 
+/// Read the switch and the deliveries and hand them to the event loop. Runs on
+/// a worker.
+pub(super) fn send_observation(proxy: &AppEventProxy) {
+    let observed = overall_pm::load().and_then(|state| {
+        Ok(OverallPmObservation {
+            enabled: state.enabled,
+            due: if state.enabled {
+                delivery::due(gwt_core::timestamp::UtcTimestamp::now())?
+            } else {
+                Due::default()
+            },
+        })
+    });
+    match observed {
+        Ok(observed) => proxy.send(UserEvent::OverallPmObserved(observed)),
+        Err(error) => tracing::warn!(%error, "the overall PM's files could not be read"),
+    }
+}
+
 impl ProjectTabRuntime {
     /// Whether this is the overall PM's own place and not a project.
     pub(crate) fn is_overall_pm_home(&self) -> bool {
@@ -93,23 +112,17 @@ impl AppRuntime {
             return;
         }
         let proxy = self.proxy.clone();
+        // On a new machine the PM waits for the person to start it.
+        let may_wait = self.overall_pm_tab().is_none() && !self.knows_a_project();
         let _ = self.blocking_tasks.try_spawn(move || {
-            let observed = overall_pm::load().and_then(|state| {
-                Ok(OverallPmObservation {
-                    enabled: state.enabled,
-                    due: if state.enabled {
-                        delivery::due(gwt_core::timestamp::UtcTimestamp::now())?
-                    } else {
-                        Due::default()
-                    },
-                })
-            });
-            match observed {
-                Ok(observed) => proxy.send(UserEvent::OverallPmObserved(observed)),
-                Err(error) => {
-                    tracing::warn!(%error, "the overall PM's files could not be read")
-                }
+            if may_wait
+                && overall_pm::enabled()
+                // A ledger that cannot be read is no sign of a start.
+                && gwt::first_run_setup::waits_for_start().unwrap_or(true)
+            {
+                return;
             }
+            send_observation(&proxy);
         });
     }
 

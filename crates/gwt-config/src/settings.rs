@@ -186,6 +186,14 @@ pub struct ServerConfig {
     pub embedded_port: Option<NonZeroU16>,
 }
 
+/// Terminals the person opens (`[terminal]`). Agent launches never read this.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Shell program for new terminals. None follows the login shell.
+    pub shell: Option<String>,
+}
+
 /// Host-wide canonical verification capacity (`[verification]`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -440,10 +448,14 @@ pub struct Settings {
     pub work_history: crate::WorkHistoryConfig,
     /// Request tasks shared between one person's machines (Issue #7063).
     pub task_sharing: crate::TaskSharingConfig,
+    /// Working on one repository with other people (Issue #7063).
+    pub team: crate::TeamConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
     pub project_owner: ProjectOwnerConfig,
+    /// Shell for the terminals the person opens (`[terminal]`).
+    pub terminal: TerminalConfig,
 }
 
 impl Default for Settings {
@@ -477,8 +489,10 @@ impl Default for Settings {
             notifications: crate::NotificationsConfig::default(),
             work_history: crate::WorkHistoryConfig::default(),
             task_sharing: crate::TaskSharingConfig::default(),
+            team: crate::TeamConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 }

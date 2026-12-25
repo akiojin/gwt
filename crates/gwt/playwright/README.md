@@ -53,6 +53,7 @@ the terminal-rendering suite's passing cases, including native hide/show.
 | `tests/index-status.spec.ts` | SPEC-1939 Phase 13 Index status surface (per-tab dot / Settings.Index / per-cell rebuild) | embedded-frontend fixture |
 | `tests/home-conversation.spec.ts` | Issue #7639 Home (PM conversation) / Projects view of the page at `/` | embedded-frontend fixture |
 | `tests/first-run-setup.spec.ts` | Issue #7731 first-run setup on the page at `/` (tool gate, Project Manager row, reopening a step from Settings) | embedded-frontend fixture |
+| `tests/initial-setup.spec.ts` | The first setup in two steps (checks, Project Manager and agents, editing one) and opening a project (choose, look inside), pictured at four widths | embedded-frontend fixture |
 | `tests/agent-history-plans.spec.ts` | Issue #7649 agent history and planned assignments on the project's Agents screen; the ledger shows neither | embedded-frontend fixture |
 | `tests/task-experience.spec.ts` | SPEC #7007 T-022 (Issue #7640) verifies Home decisions, PM conversation history, the Agents terminal and direct Notifications | isolated checkout (`GWT_PLAYWRIGHT_TASK_EXPERIENCE=1`, real `decision.*` gwtd operations) |
 | `tests/v3-regression.spec.ts` | SPEC #7007 T-036 (Issue #7654) drives every v3 screen, checks that decision counts agree across header, Decisions, Home and status bar before and after an answer, and that the PM view is gone | isolated checkout (`GWT_PLAYWRIGHT_TASK_EXPERIENCE=1`, real `decision.*` gwtd operations) |

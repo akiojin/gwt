@@ -3,7 +3,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
 
-test.describe("Profile environment variable grid", () => {
+test.describe("Environment variable sets", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   let browserErrors: string[] = [];
   test.beforeEach(({ page }) => {
@@ -13,101 +13,55 @@ test.describe("Profile environment variable grid", () => {
   });
   test.afterEach(() => expect(browserErrors).toEqual([]));
 
-  test("renders OS rows, auto-switches overrides, and saves added variables", async ({
-    page,
-  }) => {
+  test("hides every value, and saves what a set changes about this computer's variables", async ({ page }) => {
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
-
     await page.goto(APP_URL);
-
     const profile = page.locator(".surface-profile");
-    await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(profile.getByText("Save now")).toHaveCount(0);
-    await expect(profile.getByText("Merged preview")).toHaveCount(0);
+    await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({ timeout: 10_000 });
+    const saved = () => page.evaluate(() => (window as any).__profileFixtureSends
+      .filter((message) => message.kind === "save_profile").at(-1));
+    const editor = profile.locator(".profile-editor-pane");
+    await expect(profile.locator(".profile-computer summary")).toHaveText("From this computer · 37 variables");
+    expect(await editor.innerHTML(), "a closed group holds no value").not.toContain("/usr/bin");
 
-    const pathRow = profile.locator(".profile-env-row", { hasText: "PATH" });
-    const gridMetrics = await profile.locator(".profile-env-grid").evaluate((node) => ({
-      clientWidth: node.clientWidth,
-      scrollWidth: node.scrollWidth,
-    }));
-    expect(gridMetrics.scrollWidth).toBeLessThanOrEqual(gridMetrics.clientWidth + 1);
-    await expect(pathRow).toHaveCSS("grid-template-columns", /px/);
-    const renderedColumns = await pathRow.evaluate((node) =>
-      getComputedStyle(node).gridTemplateColumns.split(/\s+/).filter(Boolean).length,
-    );
-    expect(renderedColumns).toBe(5);
-    await expect(pathRow.locator("select")).toHaveValue("use_os");
-    await expect(pathRow.locator("select option")).toHaveText([
-      "Use OS",
-      "Override",
-      "Disabled",
-    ]);
-    await expect(pathRow.locator(".profile-env-result")).toHaveText("/usr/bin");
+    const row = (key: string) => profile.locator(`.profile-env-row[data-env-key="${key}"]`);
+    await profile.locator(".profile-computer summary").click();
+    await expect(row("PATH").locator(".profile-env-os-value")).toHaveText("••••••••");
+    await row("PATH").getByRole("button", { name: "Show the value of PATH" }).click();
+    await expect(row("PATH").locator(".profile-env-os-value")).toHaveText("/usr/bin");
+    await expect(row("FIXTURE_ENV_00").locator(".profile-env-os-value")).toHaveText("••••••••");
 
-    await pathRow.locator('input[aria-label^="Set value"]').fill("/custom/bin");
-    await expect(pathRow.locator("select")).toHaveValue("override");
-    await expect(pathRow.locator(".profile-env-result")).toHaveText("/custom/bin");
-    await page.waitForFunction(() =>
-      window.__profileFixtureSends.some(
-        (message) =>
-          message.kind === "save_profile" &&
-          message.env_vars.some(
-            (entry) => entry.key === "PATH" && entry.value === "/custom/bin",
-          ),
-      ),
-    );
+    // Choosing a variable saves nothing until something is typed.
+    const path = await setComputerValue(profile, "PATH");
+    await expect(path).toBeFocused();
+    await path.blur();
+    expect(await saved()).toBeUndefined();
+    await path.fill("/custom/bin");
+    await expect.poll(async () => (await saved())?.env_vars).toEqual([{ key: "PATH", value: "/custom/bin" }]);
+    expect(await editor.innerHTML(), "a field keeps its value out of the markup").not.toContain("/custom/bin");
 
-    const tokenRow = profile.locator(".profile-env-row", { hasText: "GITHUB_TOKEN" });
-    await expect(tokenRow.locator(".profile-env-os-value")).toHaveText("fixture-token");
-    await expect(tokenRow.locator("select")).toHaveValue("disabled");
-    await expect(tokenRow.locator(".profile-env-result")).toHaveText("Disabled");
+    // The fixture's set already leaves GITHUB_TOKEN out.
+    await expect(row("GITHUB_TOKEN")).toHaveClass(/is-disabled/);
+    await expect(row("GITHUB_TOKEN")).not.toContainText("fixture-token");
+    await row("GITHUB_TOKEN").getByRole("button", { name: "Pass GITHUB_TOKEN again" }).click();
+    await expect.poll(async () => (await saved())?.disabled_env).toEqual([]);
+    await profile.getByLabel("Name of a variable not to pass").fill("HTTP_PROXY");
+    await profile.getByRole("button", { name: "Add to the variables not passed" }).click();
+    await expect.poll(async () => (await saved())?.disabled_env).toEqual(["HTTP_PROXY"]);
 
     await profile.getByRole("button", { name: "+ Add variable" }).click();
-    const pendingRow = profile.locator(".profile-env-row").last();
-    await expect(pendingRow.locator("select")).toHaveValue("override");
-    await expect(pendingRow.locator("select option")).toHaveText(["Enabled", "Disabled"]);
-    await profile
-      .locator('input[aria-label^="Environment variable key"]')
-      .last()
-      .fill("CUSTOM_FLAG");
-    await page.waitForFunction(() =>
-      window.__profileFixtureSends.some(
-        (message) =>
-          message.kind === "save_profile" &&
-          message.env_vars.some((entry) => entry.key === "CUSTOM_FLAG"),
-      ),
-    );
-    const addedRow = profile.locator('.profile-env-row[data-env-key="CUSTOM_FLAG"]');
-    await expect(addedRow).toHaveCount(1);
-
-    const addedValueInput = addedRow.locator('input[aria-label^="Set value"]');
-    await addedValueInput.fill("1");
-    await expect(addedValueInput).toHaveValue("1");
-    await addedValueInput.blur();
-    await page.waitForFunction(() =>
-      window.__profileFixtureSends.some(
-        (message) =>
-          message.kind === "save_profile" &&
-          message.env_vars.some(
-            (entry) => entry.key === "CUSTOM_FLAG" && entry.value === "1",
-          ),
-      ),
-    );
+    await profile.locator('input[aria-label^="Environment variable key"]').last().fill("CUSTOM_FLAG");
+    const flag = row("CUSTOM_FLAG").locator('input[aria-label^="Set value"]');
+    await flag.fill("1");
+    await flag.blur();
+    await expect.poll(async () => (await saved())?.env_vars)
+      .toEqual([{ key: "CUSTOM_FLAG", value: "1" }, { key: "PATH", value: "/custom/bin" }]);
     await waitForProfileIdle(profile);
-
-    await addedRow.locator("select").selectOption("disabled");
-    await expect(addedRow.locator("select")).toHaveValue("disabled");
-    await expect(addedRow.locator(".profile-env-result")).toHaveText("Disabled");
-    await page.waitForFunction(() =>
-      window.__profileFixtureSends.some(
-        (message) =>
-          message.kind === "save_profile" &&
-          message.disabled_env.includes("CUSTOM_FLAG"),
-      ),
-    );
+    await profile.getByRole("button", { name: "Refresh environment variable sets" }).click();
+    await waitForProfileIdle(profile);
+    await row("PATH").getByRole("button", { name: "Use this computer's value for PATH again" }).click();
+    await expect.poll(async () => (await saved())?.env_vars).toEqual([{ key: "CUSTOM_FLAG", value: "1" }]);
   });
 
   test("keeps focus while autosaving a newly added custom variable", async ({
@@ -141,59 +95,23 @@ test.describe("Profile environment variable grid", () => {
     await expect(keyInput).toHaveValue("CUSTOM_FOCUS_NEXT");
   });
 
-  test("keeps metadata fixed while only the environment grid scrolls", async ({
-    page,
-  }) => {
+  test("the whole screen scrolls as one and never sideways", async ({ page }) => {
+    // Lower than the content, whatever the number of variables.
+    await page.setViewportSize({ width: 1440, height: 480 });
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
-
     await page.goto(APP_URL);
-
     const profile = page.locator(".surface-profile");
-    await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({
-      timeout: 10_000,
-    });
-
-    const editor = profile.locator(".profile-editor-pane");
-    const metadata = profile.locator(".profile-editor-pane > .profile-section").first();
-    const envSection = profile.locator(".profile-env-section");
-    const envGrid = profile.locator(".profile-env-grid");
-    const metadataName = profile.locator(".profile-field input").first();
-    const metadataBox = await metadata.boundingBox();
-    const envSectionBox = await envSection.boundingBox();
-    const nameBoxBefore = await metadataName.boundingBox();
-
-    expect(metadataBox?.height).toBeGreaterThan(160);
-    expect(envSectionBox?.y || 0).toBeGreaterThan(
-      (metadataBox?.y || 0) + (metadataBox?.height || 0),
-    );
-
-    const editorMetrics = await editor.evaluate((node) => ({
-      clientHeight: node.clientHeight,
-      overflowY: getComputedStyle(node).overflowY,
-      scrollHeight: node.scrollHeight,
-      scrollTop: node.scrollTop,
-    }));
-    expect(editorMetrics.overflowY).toBe("hidden");
-    expect(editorMetrics.scrollTop).toBe(0);
-    expect(editorMetrics.scrollHeight).toBeLessThanOrEqual(
-      editorMetrics.clientHeight + 1,
-    );
-
-    const gridMetrics = await envGrid.evaluate((node) => ({
-      clientHeight: node.clientHeight,
-      overflowY: getComputedStyle(node).overflowY,
-      scrollHeight: node.scrollHeight,
-    }));
-    expect(gridMetrics.overflowY).toBe("auto");
-    expect(gridMetrics.scrollHeight).toBeGreaterThan(gridMetrics.clientHeight);
-
-    await envGrid.evaluate((node) => {
-      node.scrollTop = node.scrollHeight;
-    });
-    const nameBoxAfter = await metadataName.boundingBox();
-    expect(nameBoxAfter?.y).toBeCloseTo(nameBoxBefore?.y || 0, 1);
-    await expect(editor).toHaveJSProperty("scrollTop", 0);
+    await waitForProfileIdle(profile);
+    await profile.locator(".profile-computer summary").click();
+    await expect(profile.locator('.profile-env-row[data-env-key="PATH"]')).toBeVisible();
+    const root = profile.locator(".profile-root");
+    const metrics = await root.evaluate((node) => ({ overflowY: getComputedStyle(node).overflowY,
+      taller: node.scrollHeight > node.clientHeight, sideways: node.scrollWidth - node.clientWidth }));
+    expect(metrics).toEqual({ overflowY: "auto", taller: true, sideways: 0 });
+    const last = profile.getByText("Changes apply to the next session that starts.", { exact: true });
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
   });
 
   test("keeps a newer unfocused draft when an older save ACK arrives", async ({ page }) => {
@@ -202,7 +120,7 @@ test.describe("Profile environment variable grid", () => {
     await page.goto(APP_URL);
     const profile = page.locator(".surface-profile");
     await waitForProfileIdle(profile);
-    const value = profile.locator('.profile-env-row[data-env-key="PATH"] input');
+    const value = await setComputerValue(profile, "PATH");
     await value.fill("/older/bin");
     await value.blur();
     await page.waitForFunction(() => window.__profileFixturePendingSaves.length === 1);
@@ -213,7 +131,6 @@ test.describe("Profile environment variable grid", () => {
 
     await page.evaluate(() => window.__profileFixtureReplyNext());
     await expect(value).toHaveValue("/newer/bin");
-    await expect(profile.locator('.profile-env-row[data-env-key="PATH"] .profile-env-result')).toHaveText("/newer/bin");
     await page.evaluate(() => window.__profileFixtureReplyNext());
     await waitForProfileIdle(profile);
     await profile.getByRole("button", { name: "Refresh environment variable sets" }).click();
@@ -245,7 +162,7 @@ test.describe("Profile environment variable grid", () => {
     await waitForPendingSaves(page, 1);
     await page.keyboard.insertText("FLAG");
     await waitForPendingSaves(page, 2);
-    const value = profile.locator('.profile-env-row').last().locator('input[aria-label^="Set value"]');
+    const value = profile.locator(".profile-env-row.is-override").last().locator('input[aria-label^="Set value"]');
     // Leaving the key field sends its save at once.
     await value.click();
     await waitForPendingSaves(page, 3);
@@ -261,17 +178,18 @@ test.describe("Profile environment variable grid", () => {
   test("keeps a row added while the previous value is being saved", async ({ page }) => {
     const profile = await openHeldProfile(page);
     await page.evaluate(() => (window as any).__profileFixtureDeactivate());
-    const useAsDefault = profile.getByRole("button", { name: "Use as device default" });
+    const useAsDefault = profile.getByRole("button", { name: "Use default as device default" });
     await expect(useAsDefault).toBeEnabled();
-    await profile.locator('.profile-env-row[data-env-key="PATH"] input').click();
+    await setComputerValue(profile, "PATH");
     await page.keyboard.insertText("/a");
     await profile.getByRole("button", { name: "+ Add variable" }).click();
     const key = profile.locator('input[aria-label^="Environment variable key"]');
     await key.click();
-    await expect(useAsDefault).toBeDisabled();
     // The autosave timer may have fired before the click left the field.
     const pending = await page.evaluate(() => (window as any).__profileFixturePendingSaves.length);
     expect(pending).toBeGreaterThan(0);
+    // A save on its way takes no click away from the other buttons.
+    await expect(useAsDefault).toBeEnabled();
     for (let reply = 0; reply < pending; reply += 1) await replyToSave(page);
     await expect(useAsDefault).toBeEnabled();
     await expect(key).toBeFocused();
@@ -296,16 +214,15 @@ test.describe("Profile environment variable grid", () => {
   ]) {
     test(`keeps an added row nobody has focused yet when ${name}`, async ({ page }) => {
       const profile = await openHeldProfile(page);
-      const rows = profile.locator(".profile-env-row");
-      const before = await rows.count();
+      const rows = profile.locator(".profile-env-row.is-override");
       await typeWithSavesHeld(page, profile, texts);
       await profile.getByRole("button", { name: "+ Add variable" }).click();
-      await expect(rows).toHaveCount(before + 1);
+      await expect(rows).toHaveCount(2);
       // Leaving the value field may have sent one more save.
       const pending = await page.evaluate(() => (window as any).__profileFixturePendingSaves.length);
       expect(pending).toBeGreaterThanOrEqual(texts.length);
       for (let reply = 0; reply < pending; reply += 1) await replyToSave(page, errors[reply] ?? errors.at(-1));
-      await expect(rows).toHaveCount(before + 1);
+      await expect(rows).toHaveCount(2);
 
       await profile.locator('input[aria-label^="Environment variable key"]').click();
       await page.keyboard.insertText("ADDED");
@@ -328,7 +245,7 @@ test.describe("Profile environment variable grid", () => {
     await profile.getByRole("button", { name: "+ Add variable" }).click();
     await expect(emptyKeys).toHaveCount(1);
 
-    await sets.filter({ hasText: "other" }).click();
+    await sets.filter({ hasText: "other" }).locator(".profile-row-select").click();
     await expect(profile.locator(".profile-row.selected")).toContainText("other");
     while (await page.evaluate(() => (window as any).__profileFixturePendingSaves.length)) await replyToSave(page);
     await expect(profile.locator(".profile-row.selected")).toContainText("other");
@@ -352,7 +269,7 @@ test.describe("Profile environment variable grid", () => {
     await expect(profile.locator(".profile-row.selected .profile-row-title")).toHaveText("renamed");
     await expect(keys).toBeFocused();
     await page.keyboard.insertText("ADDED");
-    await profile.locator(".profile-env-row").last().locator('input[aria-label^="Set value"]').click();
+    await profile.locator(".profile-env-row.is-override").last().locator('input[aria-label^="Set value"]').click();
     await page.keyboard.insertText("1");
     await expectSavedSet(page, "renamed", [{ key: "ADDED", value: "1" }]);
     await expect(keys).toHaveValue("ADDED");
@@ -363,7 +280,7 @@ test.describe("Profile environment variable grid", () => {
     await profile.getByRole("button", { name: "+ Add variable" }).click();
     await keys.click();
     await page.keyboard.insertText("ADDED");
-    const value = profile.locator(".profile-env-row").last().locator('input[aria-label^="Set value"]');
+    const value = profile.locator(".profile-env-row.is-override").last().locator('input[aria-label^="Set value"]');
     await value.click();
     await page.keyboard.insertText("1");
     await expectSavedSet(page, "renamed", [{ key: "ADDED", value: "1" }]);
@@ -457,7 +374,7 @@ test.describe("Profile environment variable grid", () => {
     await expect(profile.locator(".profile-status.error")).toHaveText("fixture save failed");
     await expect(name).toHaveValue("unsaved-name");
     await expect(profile.locator(".profile-row.selected .profile-row-title")).toHaveText("default");
-    await expect(profile.locator('.profile-env-row[data-env-key="PATH"] .profile-env-os-value')).toHaveText("/usr/bin");
+    await expect(profile.locator(".profile-computer summary")).toHaveText("From this computer · 37 variables");
     await name.fill("default");
     await name.blur();
     await profile.getByRole("button", { name: "Refresh environment variable sets" }).click();
@@ -523,7 +440,7 @@ test.describe("Profile environment variable grid", () => {
       }, id)).toEqual({ sameRoot: true, sameInput: true, draft: "Unsent reconnect draft",
         selection: [2, 7], recovered: ["load_profile"] });
       await info.attach(`profile-reconnect-${theme}`, { body: await profile.screenshot({
-        mask: [profile.locator(".profile-env-grid")],
+        mask: [profile.locator(".profile-env-list input, .profile-env-os-value")],
       }), contentType: "image/png" });
     } finally {
       await page.evaluate(() => (window as any).__profileReconnect?.restore());
@@ -622,7 +539,7 @@ test.describe("Profile environment variable grid", () => {
         return { sameInput: state.input === state.root.querySelector(".profile-textarea"), recovered: state.recovered };
       })).toEqual({ sameInput: true, recovered: [] });
       await info.attach(`profile-rename-reconnect-${theme}`, { body: await profile.screenshot({
-        mask: [profile.locator(".profile-env-grid")],
+        mask: [profile.locator(".profile-env-list input, .profile-env-os-value")],
       }), contentType: "image/png" });
     } finally {
       await page.evaluate(() => (window as any).__profileRename?.restore());
@@ -641,17 +558,16 @@ test.describe("Profile environment variable grid", () => {
       await chooseInNavigation(page, '.op-rail__item[data-cmd="open-profile"]');
       const profile = page.locator('.workspace-window[data-preset="profile"]').first();
       await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible();
-      await expect(profile.getByText("Assigned to 1 project", { exact: true })).toBeVisible();
+      await expect(profile.locator(".profile-row-meta").first()).toContainText("Assigned to 1 project");
       const token = profile.locator('.profile-env-row[data-env-key="GITHUB_TOKEN"]');
-      await expect(token.locator("select")).toHaveValue("disabled");
-      await expect(token.locator(".profile-env-result")).toHaveText("Disabled");
+      await expect(token).toHaveClass(/is-disabled/);
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", {
         detail: { section: "issues" },
       })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const assigned = settings.getByRole("combobox", { name: "Environment variable set" });
       await expect(assigned).toHaveValue("default");
-      await expect(settings.locator(".profile-env-grid")).toHaveCount(0);
+      await expect(settings.locator(".profile-root"), "its own tab was not opened").toHaveCount(0);
       await assigned.selectOption("");
       await expect(assigned).toBeEnabled();
       await expect(assigned).toHaveValue("");
@@ -729,7 +645,7 @@ test.describe("Profile environment variable grid", () => {
         path: screenshot,
         mask: [
           profile.locator(".profile-env-os-value"),
-          profile.locator(`.profile-env-row:not([data-env-key="${key}"])`).locator("input, .profile-env-result"),
+          profile.locator(`.profile-env-row:not([data-env-key="${key}"])`).locator("input"),
           profile.locator(".profile-field input, .profile-field textarea"),
         ],
       });
@@ -737,8 +653,7 @@ test.describe("Profile environment variable grid", () => {
     });
   });
 
-  // SPEC #6476 T-005pf (AC-1): on a phone the Profile controls kept their
-  // desktop sizes and the five-column environment grid needed ~440px.
+  // SPEC #6476 T-005pf (AC-1), profile-window AC-012.
   test.describe("Profile touch targets", () => {
     test.use({ hasTouch: true });
     test("Profile controls are 44px tap targets and the editor fits a phone", async ({ page }, info) => {
@@ -746,67 +661,53 @@ test.describe("Profile environment variable grid", () => {
       await installProfileBackend(page);
       await page.goto(APP_URL);
       const profile = page.locator(".surface-profile");
-      await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({ timeout: 10_000 });
-      const controls = ".surface-profile .profile-root :is(button, input, select, textarea):visible";
-      const measure = () => page.locator(controls).evaluateAll(nodes => nodes.map(node => {
-        const box = node.getBoundingClientRect();
-        return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40) || node.className,
-          left: box.left, right: box.right, width: box.width, height: box.height, minHeight: getComputedStyle(node).minHeight };
-      }));
-      // The window heading renders before the profile snapshot reply. Take the
-      // desktop baseline only after the editor rows exist, otherwise it holds
-      // just the list-pane buttons and the 601px comparison sees new controls.
-      const pathRow = profile.locator(".profile-env-row", { hasText: "PATH" });
-      await expect(pathRow).toBeVisible();
-      await expect(profile.getByRole("button", { name: "+ Add variable" })).toBeVisible();
+      await waitForProfileIdle(profile);
+      const measure = () => page.locator(".surface-profile .profile-root :is(button, input, textarea, summary):visible")
+        .evaluateAll(nodes => nodes.map(node => {
+          const box = node.getBoundingClientRect();
+          return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40) || node.className,
+            left: box.left, right: box.right, width: box.width, height: box.height, minHeight: getComputedStyle(node).minHeight };
+        }));
+      // Take the desktop baseline only after the snapshot's rows exist.
+      await profile.locator(".profile-computer summary").click();
+      await expect(profile.locator('.profile-env-row[data-env-key="PATH"]')).toBeVisible();
       const desktop = (await measure()).map(control => control.minHeight);
       expect(desktop).not.toContain("44px");
       await page.setViewportSize({ width: 601, height: 900 });
       await expect.poll(async () => (await measure()).map(control => control.minHeight),
         { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
-      expect(await pathRow.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(" ").length),
-        "601px keeps the five-column environment grid").toBe(5);
-      const assertOnce = async (width: number) => {
-        const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-        const measured = await measure();
-        expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(
-          ["New environment variable set", "Refresh environment variable sets", "+ Add variable"]));
-        for (const control of measured) {
-          expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
-          expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
-          expect(control.left, `${control.name} is on screen at ${width}px`).toBeGreaterThanOrEqual(0);
-          expect(control.right, `${control.name} is on screen at ${width}px`).toBeLessThanOrEqual(viewport);
-        }
-        for (const selector of [".profile-root", ".profile-env-grid"]) {
-          expect(await profile.locator(selector).evaluate(node => node.scrollWidth - node.clientWidth),
-            `${selector} must not scroll sideways at ${width}px`).toBeLessThanOrEqual(0);
-        }
-      };
-      // A pending custom row carries a key input instead of key text.
+      // A new variable carries a key input instead of a name.
       await profile.getByRole("button", { name: "+ Add variable" }).click();
       await expect(profile.locator('input[aria-label^="Environment variable key"]')).toHaveCount(1);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
-        await expect(() => assertOnce(width)).toPass({ timeout: 5_000 });
-        expect((await profile.locator(".profile-list-pane").boundingBox())!.height,
-          `the profile list leaves room for the editor at ${width}x${height}`).toBeLessThanOrEqual(height * 0.3 + 1);
+        await expect(async () => {
+          const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+          const measured = await measure();
+          expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(
+            ["New environment variable set", "Refresh environment variable sets", "+ Add variable"]));
+          for (const control of measured) {
+            expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
+            expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
+            expect(control.left, `${control.name} is on screen at ${width}px`).toBeGreaterThanOrEqual(0);
+            expect(control.right, `${control.name} is on screen at ${width}px`).toBeLessThanOrEqual(viewport);
+          }
+          expect(await profile.locator(".profile-root").evaluate(node => node.scrollWidth - node.clientWidth),
+            `no sideways scroll at ${width}px`).toBeLessThanOrEqual(0);
+        }).toPass({ timeout: 5_000 });
         await page.screenshot({ path: info.outputPath(`profile-${width}.png`) });
-        expect(await profile.locator(".profile-env-grid").evaluate(node => node.scrollHeight > node.clientHeight),
-          `the variable grid keeps its own scroll at ${width}px`).toBe(true);
-        const value = pathRow.locator('input[aria-label^="Set value"]');
-        await value.scrollIntoViewIfNeeded();
-        const mode = (await pathRow.locator("select").boundingBox())!;
-        const input = (await value.boundingBox())!;
-        expect(Math.abs(mode.y - input.y), `mode and value share a row at ${width}px`).toBeLessThan(2);
-        await value.tap();
-        await value.fill(`/phone/${width}`);
-        await expect(pathRow.locator("select")).toHaveValue("override");
-        await expect(pathRow.locator(".profile-env-result")).toHaveText(`/phone/${width}`);
-        await page.screenshot({ path: info.outputPath(`profile-env-${width}.png`) });
       }
     });
   });
 });
+
+/** Gives one of this computer's variables a value of the open set. */
+async function setComputerValue(profile, key: string) {
+  const computer = profile.locator(".profile-computer");
+  if (await computer.getAttribute("open") === null) await computer.locator("summary").click();
+  await computer.getByRole("button", { name: `Set a value for ${key}`, exact: true }).click();
+  return profile.locator(`.profile-env-row[data-env-key="${key}"] input`);
+}
 
 async function waitForProfileIdle(profile) {
   await expect(profile.locator(".profile-status")).toContainText(/^Device default:/);
@@ -824,8 +725,7 @@ async function openHeldProfile(page) {
 /** `/a` and `/ab` are both sent, unanswered, from one focused field. */
 async function openWithOverlappingSaves(page) {
   const profile = await openHeldProfile(page);
-  const value = profile.locator('.profile-env-row[data-env-key="PATH"] input');
-  await value.click();
+  const value = await setComputerValue(profile, "PATH");
   await page.keyboard.insertText("/a");
   await waitForPendingSaves(page, 1);
   await page.keyboard.insertText("b");
@@ -837,7 +737,7 @@ async function openWithOverlappingSaves(page) {
 async function openWithRenameHeld(page) {
   const profile = await openHeldProfile(page);
   await page.evaluate(() => (window as any).__profileFixtureAddSet("work"));
-  await profile.locator(".profile-row", { hasText: "work" }).click();
+  await profile.locator(".profile-row", { hasText: "work" }).locator(".profile-row-select").click();
   const name = profile.locator(".profile-field input").first();
   await expect(name).toHaveValue("work");
   await name.fill("renamed");
@@ -860,7 +760,7 @@ async function expectSavedSet(page, name: string, envVars: { key: string; value:
 
 /** Each text leaves in its own unanswered save, all from the PATH field. */
 async function typeWithSavesHeld(page, profile, texts: string[]) {
-  await profile.locator('.profile-env-row[data-env-key="PATH"] input').click();
+  await setComputerValue(profile, "PATH");
   for (const [index, text] of texts.entries()) {
     await page.keyboard.insertText(text);
     await waitForPendingSaves(page, index + 1);
@@ -882,10 +782,11 @@ async function replyToSave(page, error = "") {
   await nextFrames(page);
 }
 
-/** A snapshot that answers no save still refreshes the grid, also in focus. */
+/** A snapshot that answers no save still refreshes the screen, also in focus. */
 async function expectSnapshotUpdatesScreen(page, profile) {
-  await page.evaluate(() => (window as any).__profileFixtureChangeOsPath("/changed/bin"));
-  await expect(profile.locator('.profile-env-row[data-env-key="PATH"] .profile-env-os-value')).toHaveText("/changed/bin");
+  const count = await page.evaluate(() => (window as any).__profileFixtureAddComputerVariable());
+  // PATH has a value of this set, and GITHUB_TOKEN is not passed.
+  await expect(profile.locator(".profile-computer summary")).toHaveText(`From this computer · ${count - 2} variables`);
 }
 
 async function waitForLiveProfileReply(page, id: string, after: number, key?: string, value?: string, kind = "profile_snapshot") {
@@ -997,9 +898,10 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
       snapshot.profiles[0].is_active = false;
       liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
     };
-    window.__profileFixtureChangeOsPath = (value) => {
-      snapshot.os_env[1].value = value;
+    window.__profileFixtureAddComputerVariable = () => {
+      snapshot.os_env.push({ key: `LATER_${snapshot.os_env.length}`, value: "later" });
       liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
+      return snapshot.os_env.length;
     };
 
     class FixtureWebSocket extends EventTarget {

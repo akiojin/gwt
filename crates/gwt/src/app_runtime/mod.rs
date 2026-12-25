@@ -1249,6 +1249,7 @@ mod launch;
 pub(crate) use launch::LaunchPermissionChecked;
 mod first_run_setup;
 mod github_apps;
+use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
 mod home_sessions;
@@ -1274,6 +1275,7 @@ mod project_route;
 mod project_specs;
 mod project_tabs;
 mod pty_io;
+mod repository;
 mod runtime_events;
 mod settings_update;
 mod startup;
@@ -2199,7 +2201,7 @@ pub(crate) struct PreparedProjectSwitch {
 pub(crate) struct PreparedMigrationSnapshot {
     pub(crate) branch: Option<String>,
     pub(crate) has_dirty: bool,
-    pub(crate) has_locked: bool,
+    pub(crate) locked_worktrees: Vec<String>,
     pub(crate) has_submodules: bool,
     pub(crate) has_backup: bool,
 }
@@ -12477,6 +12479,7 @@ impl AppRuntime {
             | FrontendEvent::GetPmRepair { .. }
             | FrontendEvent::RepairPmRegistration { .. }
             | FrontendEvent::AgentRoster { .. }
+            | FrontendEvent::ChangeProjectCrew { .. }
             | FrontendEvent::AgentSchedule { .. }
             | FrontendEvent::AgentSwitch { .. }
             | FrontendEvent::OpenIssueMonitor
@@ -12616,13 +12619,30 @@ impl AppRuntime {
             FrontendEvent::SaveFirstRunSetup {
                 pm_member_id,
                 pm_name,
-            } => self.first_run_setup_events(client_id, Some((pm_member_id, pm_name))),
+            } => self.first_run_setup_events(
+                client_id,
+                Some(SetupSave::ProjectManager(pm_member_id, pm_name)),
+            ),
+            FrontendEvent::StartFirstRunSetup { crew } => {
+                self.first_run_setup_events(client_id, Some(SetupSave::Crew(crew)))
+            }
+            FrontendEvent::ChangeCrew { change } => {
+                self.first_run_setup_events(client_id, Some(SetupSave::Change(change)))
+            }
             FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
             FrontendEvent::SaveGitIdentity { name, email } => {
                 self.setup_check_events(client_id, Some((name, email)))
             }
+            FrontendEvent::InspectProject {
+                request_id,
+                repository,
+                path,
+            } => self.project_inspection_events(client_id, request_id, repository, path),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
+            }
+            FrontendEvent::StartToolSignIn { tool } => {
+                self.start_tool_sign_in_events(&client_id, &tool)
             }
             FrontendEvent::GithubApps {
                 action,
@@ -12656,12 +12676,20 @@ impl AppRuntime {
             FrontendEvent::GithubRepositorySearch { query } => {
                 self.github_repository_search_events(&client_id, &query)
             }
-            FrontendEvent::CloneProjectStart { url, parent_path } => {
-                self.clone_project_start_events(&client_id, &url, &parent_path)
-            }
-            FrontendEvent::ReopenRecentProject { path, request_id } => {
-                self.open_project_path_with_request_events(PathBuf::from(path), request_id)
-            }
+            FrontendEvent::CloneProjectStart {
+                url,
+                parent_path,
+                environments,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+            FrontendEvent::ReopenRecentProject {
+                path,
+                request_id,
+                environments,
+            } => self.open_project_path_with_request_events(
+                PathBuf::from(path),
+                request_id,
+                environments,
+            ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
             FrontendEvent::ApplyUpdateStart => self.apply_update_start_events(&client_id),
@@ -12731,6 +12759,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
             | FrontendEvent::PoolAccountLoginInput { .. }
@@ -12740,6 +12769,9 @@ impl AppRuntime {
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
+            | FrontendEvent::SetProjectSignIn { .. }
+            | FrontendEvent::UseComputerEnvironments
+            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, None, event)
@@ -12841,6 +12873,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)
@@ -13066,9 +13102,16 @@ impl AppRuntime {
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
-            | FrontendEvent::GetSetupChecks
-            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::StartFirstRunSetup { .. }
+            | FrontendEvent::ChangeCrew { .. }
+            | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
+            // Settings shows the same checks (settings-and-profiles FR-032).
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
+            }
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {
@@ -13240,6 +13283,25 @@ impl AppRuntime {
                     )
                 }
             }
+            FrontendEvent::ChangeProjectCrew {
+                project_key,
+                request_id,
+                change,
+            } => {
+                if project_key == context.project_key.as_str() {
+                    self.change_project_crew_events(context, &client_id, *change, request_id)
+                } else {
+                    vec![OutboundEvent::reply(
+                        &client_id,
+                        BackendEvent::AgentRosterError {
+                            project_key,
+                            message: "This project is not open here. Open it, then try again."
+                                .into(),
+                            request_id: Some(request_id),
+                        },
+                    )]
+                }
+            }
             FrontendEvent::GithubApps { action, .. } => self.github_apps_events(
                 &client_id,
                 Some(context.project_root.clone()),
@@ -13336,12 +13398,20 @@ impl AppRuntime {
             FrontendEvent::GithubRepositorySearch { query } => {
                 self.github_repository_search_events(&client_id, &query)
             }
-            FrontendEvent::CloneProjectStart { url, parent_path } => {
-                self.clone_project_start_events(&client_id, &url, &parent_path)
-            }
-            FrontendEvent::ReopenRecentProject { path, request_id } => {
-                self.open_project_path_with_request_events(PathBuf::from(path), request_id)
-            }
+            FrontendEvent::CloneProjectStart {
+                url,
+                parent_path,
+                environments,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+            FrontendEvent::ReopenRecentProject {
+                path,
+                request_id,
+                environments,
+            } => self.open_project_path_with_request_events(
+                PathBuf::from(path),
+                request_id,
+                environments,
+            ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. } => self
@@ -13682,6 +13752,24 @@ impl AppRuntime {
                 delete_remote,
                 force_filesystem_delete,
                 operation_id,
+            } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => {
+                self.run_repository_cleanup(
+                    context,
+                    branches,
+                    &operation_id,
+                    gwt::BranchCleanupOptions {
+                        delete_remote,
+                        force_filesystem_delete,
+                    },
+                );
+                Vec::new()
+            }
+            FrontendEvent::RunBranchCleanup {
+                id,
+                branches,
+                delete_remote,
+                force_filesystem_delete,
+                operation_id,
             } => self.run_branch_cleanup_events(
                 &client_id,
                 &id,
@@ -13836,6 +13924,19 @@ impl AppRuntime {
             FrontendEvent::ResumeBranchLatestAgent { id, branch_name } => {
                 self.resume_branch_latest_agent_events(&client_id, &id, &branch_name)
             }
+            // The Branches screen is not a backend window: the project it was
+            // asked from is the one the wizard opens in.
+            FrontendEvent::OpenLaunchWizard {
+                id,
+                branch_name,
+                linked_issue_number,
+            } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => self
+                .open_active_work_launch_wizard(
+                    context,
+                    &client_id,
+                    &branch_name,
+                    linked_issue_number,
+                ),
             FrontendEvent::OpenLaunchWizard {
                 id,
                 branch_name,
@@ -14203,6 +14304,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
             | FrontendEvent::PoolAccountLoginInput { .. }
@@ -14212,6 +14314,9 @@ impl AppRuntime {
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
+            | FrontendEvent::SetProjectSignIn { .. }
+            | FrontendEvent::UseComputerEnvironments
+            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
@@ -14219,6 +14324,10 @@ impl AppRuntime {
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
             }
+            FrontendEvent::Repository {
+                request_id,
+                request,
+            } => self.repository_events(client_id, context, request_id, request),
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
@@ -14338,6 +14447,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)

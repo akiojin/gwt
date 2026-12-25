@@ -999,10 +999,9 @@ fn pm_worktree_gwt_pm_guidance_is_regenerated_when_absent_or_tampered() {
         original_contract.contains("`expected_inventory_sha256`")
             && original_contract.contains("`candidate_chunk`")
             && original_contract.contains("`pm.request_tasks.capture`")
-            && original_contract.contains("`native_turns`")
-            && original_contract.contains("Never infer native identity from candidate text")
-            && original_contract.contains("Candidates are not authenticated sources"),
-        "materialized guidance must preserve candidate discovery, recovery and authority boundaries"
+            && original_contract.contains("native_turns")
+            && original_contract.contains("An unprocessed input is not an authenticated source"),
+        "materialized guidance must preserve input discovery, recovery and authority boundaries"
     );
 
     for leaf in gwt_skills::pm_guidance::managed_paths(
@@ -1032,6 +1031,53 @@ fn pm_worktree_gwt_pm_guidance_is_regenerated_when_absent_or_tampered() {
         original_contract,
         "re-materialization must restore every workflow reference too"
     );
+}
+
+/// Issue #9171: what a PM receives fits the repository it works for. The rules
+/// for developing gwt go to gwt's own PM only, and every other project's PM is
+/// told the branch its pull requests land on.
+#[test]
+fn pm_guidance_follows_the_repository_of_the_project() {
+    let received = |origin: &str, default_branch: &str| {
+        let home = tempdir().expect("tempdir");
+        let worktree = materialize_into_pm_worktree(home.path(), &AgentId::ClaudeCode, |pm| {
+            run_git(pm, &["remote", "add", "origin", origin]);
+            run_git(
+                pm,
+                &[
+                    "-c",
+                    "user.name=gwt",
+                    "-c",
+                    "user.email=gwt@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "base",
+                ],
+            );
+            let tracked = format!("refs/remotes/origin/{default_branch}");
+            run_git(pm, &["update-ref", &tracked, "HEAD"]);
+            run_git(pm, &["symbolic-ref", "refs/remotes/origin/HEAD", &tracked]);
+        });
+        read_skill_contract(
+            &worktree
+                .parent()
+                .unwrap()
+                .join("runtime/.claude/skills/gwt-pm/SKILL.md"),
+        )
+    };
+
+    let other = received("https://github.com/example/shop.git", "trunk");
+    assert!(other.contains("`origin/trunk`"));
+    for gwt_only in ["origin/develop", "akiojin/gwt", "post-merge-ci.yml"] {
+        assert!(!other.contains(gwt_only), "leaked {gwt_only}");
+    }
+
+    let own = received("git@github.com:akiojin/gwt.git", "develop");
+    for rule in ["origin/develop", "akiojin/gwt", "post-merge-ci.yml"] {
+        assert!(own.contains(rule), "lost {rule}");
+    }
 }
 
 /// Issue #3825 AC-5: both generated mirrors must be the canonical
@@ -1497,8 +1543,6 @@ fn json_commands(raw: &str) -> Vec<String> {
 /// for the holder and failed the deadline instead.
 #[test]
 fn materializing_one_worktree_does_not_wait_on_a_sibling_worktrees_asset_lock() {
-    use std::time::{Duration, Instant};
-
     let _env_guard = env_lock();
     let home = tempdir().expect("tempdir");
     let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -1546,7 +1590,7 @@ fn materializing_one_worktree_does_not_wait_on_a_sibling_worktrees_asset_lock() 
     fs2::FileExt::lock_exclusive(&held).expect("hold sibling lock");
 
     let deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        Instant::now() + Duration::from_secs(20),
+        gwt_core::test_support::hang_deadline(),
     );
     let outcome = refresh_managed_gwt_assets_for_agent(&sibling, &AgentId::ClaudeCode);
     drop(deadline);

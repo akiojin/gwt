@@ -37,6 +37,33 @@ pub enum StartGateAction {
     AskAboutOutsideIssue { issue_number: u64, summary: String },
 }
 
+/// What `issue.edit` does to an Issue's body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueBodyEdit {
+    /// The new body, whole.
+    Whole(String),
+    /// Replace one passage and leave the rest as it is on GitHub.
+    Passage { old: String, new: String },
+}
+
+impl IssueBodyEdit {
+    /// The body after the edit, or why `current` cannot take it.
+    pub(super) fn apply(self, current: &str) -> Result<String, &'static str> {
+        match self {
+            Self::Whole(body) => Ok(body),
+            Self::Passage { old, new } => match current.matches(old.as_str()).count() {
+                1 => Ok(current.replacen(old.as_str(), &new, 1)),
+                0 => Err(
+                    "body_replace.old is not in the current body; read it again with issue.view",
+                ),
+                _ => Err(
+                    "body_replace.old is in the current body more than once; pass a longer passage",
+                ),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueCommand {
     SpecReadAll {
@@ -168,8 +195,11 @@ pub enum IssueCommand {
     Edit {
         number: u64,
         title: Option<String>,
-        body: Option<String>,
+        body: Option<IssueBodyEdit>,
         labels: Option<Vec<String>>,
+        /// Issue #9151: the `body_version` that the edit was made from. The
+        /// edit is refused when the body has another one by now.
+        expected_body_version: Option<String>,
     },
     /// SPEC #4249 FR-001: move a plain or SPEC Issue to closed. `reason`
     /// is the GitHub `state_reason`; `comment` is posted before the close so the
@@ -277,6 +307,7 @@ pub enum IssueCommand {
         position: Option<usize>,
         force: bool,
         agent_member_id: Option<String>,
+        settings: crate::issue_monitor::IssueWorkSettingsChange,
     },
     MonitorQueueRemove {
         project_root: Option<std::path::PathBuf>,
@@ -371,6 +402,13 @@ pub enum IssueCommand {
         claim_id: Option<String>,
         delivery_id: Option<String>,
         window_id: Option<String>,
+    },
+    /// Issue #9165: ask one seat to save its work first. The seat ends once the
+    /// saved work was verified, and stays when it gives no answer.
+    MonitorStopAfterSave {
+        project_root: Option<std::path::PathBuf>,
+        number: u64,
+        reason: String,
     },
     /// SPEC-3431 FR-029〜031: revoke one launch and requeue its issue at the
     /// head so the currently saved launch profile picks it up.

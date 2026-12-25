@@ -127,15 +127,15 @@ test.describe.serial("Agent process-tree resource isolation (live backend)", () 
     expect(consoleErrors, "console errors").toEqual([]);
   });
 
-  test("Settings > System exposes and persists the agent resource controls", async ({
+  test("Settings > Work exposes and persists the agent resource controls", async ({
     page,
   }, testInfo) => {
-    await openSystemSettings(page);
-    const panel = page.locator("[data-settings-panel='system']").first();
-    const enabled = panel.locator("#settings-system-agent-resource-enabled");
-    const preset = panel.locator("#settings-system-agent-preset");
+    await openWorkSettings(page);
+    const panel = page.locator("[data-settings-panel='work']").first();
+    const enabled = panel.locator("[id$=-settings-system-agent-resource-enabled]");
+    const preset = panel.locator("[id$=-settings-system-agent-preset]");
     const custom = panel.locator("[data-role='agent-resource-custom']");
-    const status = () => panel.locator("[data-role='system-settings-status']");
+    const status = () => page.locator("[data-role='system-settings-status']").first();
 
     await expect(enabled).toBeVisible();
     await expect(enabled).toBeChecked();
@@ -152,41 +152,41 @@ test.describe.serial("Agent process-tree resource isolation (live backend)", () 
     await preset.selectOption("gui-responsiveness");
     await preset.blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
-    await expect(panel.locator("#settings-system-agent-preset")).toHaveValue("gui-responsiveness");
+    await expect(panel.locator("[id$=-settings-system-agent-preset]")).toHaveValue("gui-responsiveness");
     await expect(panel.locator("[data-role='agent-resource-custom']")).toBeHidden();
 
     // Custom reveals the explicit controls; an explicit value round-trips.
-    await panel.locator("#settings-system-agent-preset").selectOption("custom");
-    await panel.locator("#settings-system-agent-preset").blur();
+    await panel.locator("[id$=-settings-system-agent-preset]").selectOption("custom");
+    await panel.locator("[id$=-settings-system-agent-preset]").blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
     await expect(panel.locator("[data-role='agent-resource-custom']")).toBeVisible();
-    const jobs = panel.locator("#settings-system-agent-build-jobs");
+    const jobs = panel.locator("[id$=-settings-system-agent-build-jobs]");
     await expect(jobs).toHaveClass(/settings-input/);
     await expect(jobs).toHaveAttribute("placeholder", "Automatic");
     await jobs.fill("4");
     await jobs.dispatchEvent("change");
     await jobs.blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
-    await expect(panel.locator("#settings-system-agent-build-jobs")).toHaveValue("4");
+    await expect(panel.locator("[id$=-settings-system-agent-build-jobs]")).toHaveValue("4");
 
     // Empty input returns to automatic mode (null) rather than a magic zero.
-    const jobsAgain = panel.locator("#settings-system-agent-build-jobs");
+    const jobsAgain = panel.locator("[id$=-settings-system-agent-build-jobs]");
     await jobsAgain.fill("");
     await jobsAgain.dispatchEvent("change");
     await jobsAgain.blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
-    await expect(panel.locator("#settings-system-agent-build-jobs")).toHaveValue("");
+    await expect(panel.locator("[id$=-settings-system-agent-build-jobs]")).toHaveValue("");
 
     // Out-of-range input is rejected locally and never persisted.
-    const cpuInput = panel.locator("#settings-system-agent-cpu-limit");
+    const cpuInput = panel.locator("[id$=-settings-system-agent-cpu-limit]");
     await cpuInput.fill("0");
     await cpuInput.dispatchEvent("change");
     await expect(status()).toContainText("CPU limit must be a whole number between 1 and 100");
-    await expect(panel.locator("#settings-system-agent-cpu-limit")).toHaveValue("");
+    await expect(panel.locator("[id$=-settings-system-agent-cpu-limit]")).toHaveValue("");
 
     // Back to the recommended preset so the latency test starts from defaults.
-    await panel.locator("#settings-system-agent-preset").selectOption("automatic");
-    await panel.locator("#settings-system-agent-preset").blur();
+    await panel.locator("[id$=-settings-system-agent-preset]").selectOption("automatic");
+    await panel.locator("[id$=-settings-system-agent-preset]").blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
     await expect(panel.locator("[data-role='agent-resource-custom']")).toBeHidden();
   });
@@ -519,17 +519,17 @@ async function measureLatency(
   return { label, ...result };
 }
 
-async function openSystemSettings(page: Page): Promise<void> {
+async function openWorkSettings(page: Page): Promise<void> {
   await page.evaluate(() => {
     document.dispatchEvent(
-      new CustomEvent("settings:open", { detail: { target: "system" }, bubbles: true }),
+      new CustomEvent("settings:open", { detail: { target: "work" }, bubbles: true }),
     );
   });
-  await expect(page.locator("[data-settings-panel='system']").first()).toBeVisible({
+  await expect(page.locator("[data-settings-panel='work']").first()).toBeVisible({
     timeout: 10_000,
   });
   await expect(
-    page.locator("[data-settings-panel='system'] #settings-system-agent-resource-enabled").first(),
+    page.locator("[data-settings-panel='work'] [id$=-settings-system-agent-resource-enabled]").first(),
   ).toBeVisible({ timeout: 10_000 });
 }
 

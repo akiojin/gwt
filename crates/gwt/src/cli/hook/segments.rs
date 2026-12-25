@@ -11,7 +11,7 @@
 //! without re-running `hook_block_*_test` suites.
 
 /// Split a raw command string on unquoted shell control operators and
-/// strip simple redirections (`> file`, `<< EOF`, ...). Heredoc bodies are
+/// take redirections (`> file`, `<< EOF`, ...) out. Heredoc bodies are
 /// masked out first — they are data, not command structure, so operators
 /// inside them must not produce segments (issue #3265). Comment segments and
 /// empty segments are dropped.
@@ -420,6 +420,8 @@ fn split_unquoted_control_operators(command: &str) -> Vec<&str> {
                 // `>&` is a redirection (`2>&1`), not a control operator; keep
                 // it inside the segment so the redirection pass strips it.
                 b'&' if i > 0 && bytes[i - 1] == b'>' => {}
+                // So is `&>`.
+                b'&' if bytes.get(i + 1) == Some(&b'>') => {}
                 // A newline separates commands like `;`. This is only safe
                 // because heredoc bodies are masked before splitting; an
                 // escaped newline (line continuation) stays in the segment.
@@ -447,41 +449,25 @@ enum Quote {
     Double,
 }
 
-/// Drop everything from the first redirection operator onward, then trim.
+/// Take each unquoted redirection (`2>/dev/null`, `<<EOF`, `&> log`) out of the
+/// segment and keep the words around it. The shell accepts a redirection
+/// anywhere in a command, so what follows one is still an argument.
 ///
-/// The Node helper uses two passes (`[<>].*` and `<<.*`). The heredoc
-/// pattern is covered by the first pass too, but we keep the two passes
-/// separate to match the original behaviour on edge cases like `cat <<EOF`.
-fn normalize_segment(s: &str) -> String {
-    let s = match first_unquoted_redirection(s) {
-        Some(idx) => &s[..idx],
-        None => s,
-    };
-    // Heredoc already stripped above, but run a defensive second pass
-    // against `<<` just like the Node code so that any future refactor
-    // does not silently change behaviour.
-    let s = match s.find("<<") {
-        Some(idx) => &s[..idx],
-        None => s,
-    };
-    s.trim().to_string()
-}
-
-fn first_unquoted_redirection(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
+/// A process substitution (`<(...)`) is an argument and stays as written.
+fn normalize_segment(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut kept = String::with_capacity(segment.len());
+    let mut copied = 0;
     let mut i = 0;
     let mut quote = Quote::None;
     let mut escaped = false;
-
     while i < bytes.len() {
         let b = bytes[i];
-
         if escaped {
             escaped = false;
             i += 1;
             continue;
         }
-
         match quote {
             Quote::Single => {
                 if b == b'\'' {
@@ -497,15 +483,65 @@ fn first_unquoted_redirection(s: &str) -> Option<usize> {
                 b'\\' => escaped = true,
                 b'\'' => quote = Quote::Single,
                 b'"' => quote = Quote::Double,
-                b'<' | b'>' => return Some(i),
+                b'<' | b'>' if bytes.get(i + 1) != Some(&b'(') => {
+                    kept.push_str(without_descriptor(&segment[copied..i]));
+                    kept.push(' ');
+                    i = redirection_end(bytes, i);
+                    copied = i;
+                    continue;
+                }
                 _ => {}
             },
         }
-
         i += 1;
     }
+    kept.push_str(&segment[copied..]);
+    kept.trim().to_string()
+}
 
-    None
+/// `text` without the descriptor (`2` in `2>`) or the `&` (in `&>`) that belongs
+/// to the operator after it.
+fn without_descriptor(text: &str) -> &str {
+    if let Some(text) = text.strip_suffix('&') {
+        return text;
+    }
+    let rest = text.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    if rest.is_empty() || rest.ends_with(char::is_whitespace) {
+        rest
+    } else {
+        text
+    }
+}
+
+/// Byte index just past the redirection operator at `start` and its target.
+fn redirection_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while matches!(bytes.get(i), Some(b'<' | b'>' | b'&' | b'|')) {
+        i += 1;
+    }
+    if bytes[start..i] == *b"<<" && bytes.get(i) == Some(&b'-') {
+        i += 1;
+    }
+    while matches!(bytes.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    let mut quote = None;
+    while let Some(&b) = bytes.get(i) {
+        match quote {
+            Some(open) if b == open => quote = None,
+            Some(b'\'') => {}
+            _ if b == b'\\' => i += 1,
+            Some(_) => {}
+            None => match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'<' | b'>' => break,
+                _ if b.is_ascii_whitespace() => break,
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    i.min(bytes.len())
 }
 
 #[cfg(test)]
@@ -538,6 +574,33 @@ mod tests {
     fn strips_redirection_tail() {
         let segments = split_command_segments("echo hi > out.log");
         assert_eq!(segments, vec!["echo hi"]);
+    }
+
+    #[test]
+    fn keeps_the_words_after_a_redirection() {
+        for (command, expected) in [
+            ("tool 2>/dev/null sub --flag", vec!["tool sub --flag"]),
+            ("tool &>/dev/null sub", vec!["tool sub"]),
+            ("tool >& log sub", vec!["tool sub"]),
+            ("tool < in > 'a b' sub 2>&1", vec!["tool sub"]),
+            (">log tool sub", vec!["tool sub"]),
+            (
+                "tool <<-EOF sub\n\tbody\n\tEOF\nnext",
+                vec!["tool sub", "next"],
+            ),
+            ("tool <<< word sub", vec!["tool sub"]),
+            // A digit that ends a word is no descriptor.
+            ("tool v2>log sub", vec!["tool v2 sub"]),
+            ("tool >\"日本 語\" sub", vec!["tool sub"]),
+            ("diff <(tool a) b", vec!["diff <(tool a) b"]),
+            ("a & b", vec!["a", "b"]),
+            ("a >", vec!["a"]),
+            ("a > \\", vec!["a"]),
+        ] {
+            let words = |segment: &String| segment.split_whitespace().collect::<Vec<_>>().join(" ");
+            let segments: Vec<String> = split_command_segments(command).iter().map(words).collect();
+            assert_eq!(segments, expected, "{command}");
+        }
     }
 
     #[test]
@@ -732,12 +795,12 @@ mod tests {
     #[test]
     fn masking_stays_linear_on_large_heredoc_marker_spam() {
         let command = "x <<a\n".repeat(66_000);
-        let start = std::time::Instant::now();
+        let start = gwt_core::test_support::thread_cpu_time();
         let masked = mask_heredoc_bodies(&command);
+        let used = gwt_core::test_support::thread_cpu_time() - start;
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "masking 400KB took {:?}",
-            start.elapsed()
+            used < std::time::Duration::from_secs(10),
+            "masking 400KB used {used:?} of CPU"
         );
         assert!(!masked.is_empty());
     }

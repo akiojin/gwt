@@ -209,9 +209,6 @@ fn observation_entries(
 }
 
 fn local_history_is_current(repo: &Path, expected_total: Option<usize>) -> io::Result<()> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Ok(());
-    }
     #[derive(Deserialize)]
     struct Manifest {
         segments: Vec<Segment>,
@@ -307,9 +304,6 @@ fn unread_cursor_path(repo: &Path, session: &str) -> PathBuf {
 /// Capture a position represented by the manifest before starting a complete
 /// read. Uncommitted or later appends remain after this position.
 pub fn complete_read_cursor(repo: &Path) -> Option<PromptBoardCursor> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return None;
-    }
     #[derive(Deserialize)]
     struct Manifest {
         active_segment: String,
@@ -370,11 +364,6 @@ fn read_cursor(path: &Path) -> io::Result<PromptBoardCursor> {
 }
 
 pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Result<String> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let path = unread_cursor_path(repo, session);
     let _lock = lock_cursor(&path)?;
     let cursor = read_cursor(&path)?;
@@ -402,11 +391,6 @@ pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Resul
 }
 
 fn bounded_pm_unread(repo: &Path, session: &str) -> io::Result<(Vec<BoardEntry>, bool)> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let scope = crate::board_audience::current_session_board_scope(repo, Some(session))
         .map_err(io::Error::other)?;
     let cursor = read_cursor(&unread_cursor_path(repo, session))?;
