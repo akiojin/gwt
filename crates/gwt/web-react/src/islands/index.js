@@ -36,9 +36,7 @@ import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
-import { createElement } from "react";
-import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { mountInPage } from "./PageRoot.jsx";
 export { createWindowElement } from "../hosts/window-element.js";
 export { parkLiveView, showLiveView } from "../hosts/live-view.js";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
@@ -163,19 +161,17 @@ const islands = Object.freeze({
 export function mountIsland(name, container, props) {
   const Component = islands[name];
   if (!Component) throw new Error(`Unknown React island: ${name}`);
-  const root = createRoot(container);
+  const island = mountInPage(Component, container, props);
   let mounted = true;
-  const render = next => flushSync(() => root.render(createElement(Component, next)));
-  render(props);
   return {
     update(next) {
       if (!mounted) throw new Error(`React island ${name} is unmounted`);
-      render(next);
+      island.update(next);
     },
     unmount() {
       if (!mounted) return;
       mounted = false;
-      root.unmount();
+      island.unmount();
     },
   };
 }
