@@ -353,6 +353,27 @@ pub struct ExecutionAccount {
     pub owner_identity: Option<String>,
 }
 
+impl ExecutionAccount {
+    /// Stands for the variable of a credential home where the work runs on a
+    /// model server, which has none.
+    const MODEL_SERVER: &'static str = "GWT_MODEL_SERVER";
+
+    pub fn model_server(id: impl Into<String>) -> Self {
+        Self {
+            account_id: id.into(),
+            env_key: Self::MODEL_SERVER.into(),
+            credential_home: None,
+            owner_identity: None,
+        }
+    }
+
+    /// Whether this is a server the user gave the address of. What was said
+    /// there never goes on at a maker's service by itself.
+    pub fn is_model_server(&self) -> bool {
+        self.env_key == Self::MODEL_SERVER
+    }
+}
+
 /// Reason the account changed when starting a session again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

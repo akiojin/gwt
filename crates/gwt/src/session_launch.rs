@@ -169,6 +169,12 @@ pub fn launch_config_to_go_on(
     }
 
     let mut config = builder.build();
+    // Work on a model server stays there, with or without its conversation.
+    config.execution_account_id = session
+        .execution_account
+        .as_ref()
+        .filter(|account| account.is_model_server())
+        .map(|account| account.account_id.clone());
     // Retained records keep their original bytes. A proven migration alias
     // also identifies Sessions that predate the member-ID field.
     let member_id = crate::agent_names::registered_session_member_id(session)

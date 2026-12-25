@@ -814,7 +814,10 @@ pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
     let Some(account) = session.execution_account.as_ref() else {
         return gwt_core::usage::claude::claude_home();
     };
-    if account.env_key != "CLAUDE_CONFIG_DIR" || account.account_id.trim().is_empty() {
+    // A model server has no home of its own; the tool uses its usual one.
+    if !(account.env_key == "CLAUDE_CONFIG_DIR" || account.is_model_server())
+        || account.account_id.trim().is_empty()
+    {
         return None;
     }
     let Some(path) = account.credential_home.as_deref() else {
@@ -859,7 +862,8 @@ pub(crate) fn claude_conversation_owner_matches(
 ) -> bool {
     match account.owner_identity.as_deref() {
         Some(owner) => current == Some(owner),
-        None => account.credential_home.is_some(),
+        // No sign-in owns a conversation on the user's own server.
+        None => account.credential_home.is_some() || account.is_model_server(),
     }
 }
 
