@@ -2096,7 +2096,9 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -5295,7 +5297,9 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
-                    session_history_reader: Default::default(),
+                    session_history_reader: Arc::new(Mutex::new(
+                        gwt::pm_conversation::PmConversationReader::for_sessions(),
+                    )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -12284,6 +12288,7 @@ impl AppRuntime {
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
+            | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13736,6 +13741,14 @@ impl AppRuntime {
                 session_id,
                 before,
                 include_output,
+            ),
+            FrontendEvent::LoadSessionWork {
+                request_id,
+                session_id,
+                work_id,
+                before,
+            } => self.load_session_work_events(
+                context, client_id, request_id, session_id, work_id, before,
             ),
             FrontendEvent::ContinueSession {
                 operation_id,
