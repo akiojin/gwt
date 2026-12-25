@@ -704,6 +704,10 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("0");
     await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "25");
     await expect(workRow(page, "agent-one").locator('[data-stat="context"]')).toHaveText("0%");
+    // The detail panel narrows the list: an ordinary title still shows whole.
+    const purposeOne = workRow(page, "agent-one").locator(".work-purpose");
+    await expect(purposeOne).toHaveText("Updated before opening terminal");
+    expect(await purposeOne.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
     await page.screenshot({ path: info.outputPath("works-measured-zero.png") });
   });
 

@@ -480,7 +480,7 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
-  test("long work headlines preserve the fixed name, scrollable purpose and accessible full title", async ({ page }, info) => {
+  test("long work headlines preserve the fixed name, a wrapped purpose and the accessible full title", async ({ page }, info) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
     await openWorks(page);
@@ -491,11 +491,12 @@ test.describe("Surface rail", () => {
     await expect(name).toHaveText("Aster"); await expect(purposeNode).toHaveText(purpose);
     await expect(purposeNode).toHaveAttribute("title", `Aster — ${purpose}`);
     await expect(row).toHaveAttribute("aria-label", new RegExp(`Aster.*${purpose.slice(0, 24)}`));
-    for (const headline of [name, purposeNode]) expect(await headline.evaluate(node => getComputedStyle(node).whiteSpace)).toBe("nowrap");
+    expect(await name.evaluate(node => getComputedStyle(node).whiteSpace)).toBe("nowrap");
     const before = await name.boundingBox();
-    expect(await purposeNode.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
-    await purposeNode.hover(); await page.mouse.wheel(250, 0);
-    await expect.poll(() => purposeNode.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+    // Three lines at most, with no scroll bar inside the row.
+    const shown = await purposeNode.evaluate(node => ({ lines: Math.round(node.clientHeight / parseFloat(getComputedStyle(node).lineHeight)),
+      wide: node.scrollWidth > node.clientWidth, cut: node.scrollHeight > node.clientHeight, overflow: getComputedStyle(node).overflowX }));
+    expect(shown).toEqual({ lines: 3, wide: false, cut: true, overflow: "hidden" });
     expect((await name.boundingBox())!.x).toBe(before!.x);
     await row.focus(); await expect(row).toBeFocused();
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { agent_name: "Vireo" }));
@@ -506,7 +507,7 @@ test.describe("Surface rail", () => {
       aggregate: { revision: 100, running_count: 5, block_count: 2, idle_count: 1, error_count: 0, unread: false },
     }));
     await expect(page.locator('.works-surface .works-heading [data-count="running"]')).toHaveText("5");
-    await page.screenshot({ path: info.outputPath("agent-title-one-line.png") }); expect(errors).toEqual([]);
+    await page.screenshot({ path: info.outputPath("agent-title-long.png") }); expect(errors).toEqual([]);
   });
 
   test("Settings launch controls and PM controls share hover and keyboard explanations without changing settings", async ({ page }, testInfo) => {

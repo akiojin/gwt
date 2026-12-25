@@ -167,7 +167,9 @@
   overflow: auto;
 }
 .works-surface button.work-name { color: var(--color-link); text-align: start; }
-.work-purpose { max-width: 100%; overflow-x: auto; white-space: nowrap; }
+/* Read at a glance: the title wraps, and only a very long one is cut. The whole
+   text stays in its tooltip and in the details beside the list. */
+.work-purpose { display: -webkit-box; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .work-identity { overflow-wrap: anywhere; }
 /* Mock v4: why an agent is not moving, in its own words. */
 .work-reason {
