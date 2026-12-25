@@ -8,12 +8,19 @@
 
 use std::{fs, io, path::PathBuf};
 
+use gwt_agent::{
+    model_connection::{form_for, ApiForm, ModelService},
+    AgentId,
+};
 use gwt_ai::{look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook, EndpointProblem};
 use serde::{Deserialize, Serialize};
 
 use crate::github_apps::keys::SecretStore;
 
 const SCHEMA_VERSION: u32 = 1;
+/// Tells a server from an account of a maker wherever only the id is known,
+/// also after the server is deleted.
+pub(crate) const ID_PREFIX: &str = "model-server-";
 
 /// One saved server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,23 +75,41 @@ pub enum NotReady {
     NoTool,
 }
 
-/// The tools that speak one of `formats`, as their makers document them:
-/// Claude Code only Messages, Codex only Responses, Qwen Code either of the
-/// OpenAI ones. Qwen Code also has a Messages mode, but its documentation names
-/// no setting for one launch that selects it.
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NoModel => "Choose a model for this local model first.",
+            Self::ModelGone => {
+                "The server no longer lists the chosen model. Choose another one or start it there."
+            }
+            Self::NoTool => "This server does not speak an API that a tool of gwt can use.",
+        })
+    }
+}
+
+/// The tools that can be started on a server which speaks one of `formats`.
 pub fn tools_for(formats: &[ApiFormat]) -> Vec<&'static str> {
-    let speaks = |format| formats.contains(&format);
+    let forms: Vec<_> = formats.iter().map(form).collect();
+    let service = ModelService::Server {
+        url: "",
+        forms: &forms,
+    };
     [
-        ("claude", speaks(ApiFormat::AnthropicMessages)),
-        ("codex", speaks(ApiFormat::Responses)),
-        (
-            "qwen",
-            speaks(ApiFormat::ChatCompletions) || speaks(ApiFormat::Responses),
-        ),
+        (AgentId::ClaudeCode, "claude"),
+        (AgentId::Codex, "codex"),
+        (AgentId::QwenCode, "qwen"),
     ]
     .into_iter()
-    .filter_map(|(tool, fits)| fits.then_some(tool))
+    .filter_map(|(tool, name)| form_for(&tool, &service).is_ok().then_some(name))
     .collect()
+}
+
+pub(crate) fn form(format: &ApiFormat) -> ApiForm {
+    match format {
+        ApiFormat::AnthropicMessages => ApiForm::Messages,
+        ApiFormat::Responses => ApiForm::Responses,
+        ApiFormat::ChatCompletions => ApiForm::ChatCompletions,
+    }
 }
 
 /// Why a request about a server was refused.
@@ -129,7 +154,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
     let look = look_at_endpoint(&address, key)?;
     let root = address.root().to_owned();
     let mut server = ModelServer {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
         name: given(Some(new.name))
             .unwrap_or_else(|| root.split("://").nth(1).unwrap_or(&root))
             .to_owned(),

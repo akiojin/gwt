@@ -274,6 +274,25 @@ fn the_built_binaries_report_the_release_version() {
     assert!(compiled < checked && checked < packed);
 }
 
+/// Only a candidate may trade speed of the program for a shorter build. The
+/// formal release, and any run that is not known to be a candidate, uses the
+/// slow settings that Cargo.toml also states.
+#[test]
+fn the_formal_release_keeps_the_full_link_step() {
+    let workflow = release_workflow();
+    let build = release_job(&workflow, "build-gwt");
+    for setting in [
+        "CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}",
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}",
+    ] {
+        assert!(build.contains(setting), "build-gwt must set: {setting}");
+    }
+    let manifest = std::fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
+    let profile = manifest.split("\n[profile.release]\n").nth(1).unwrap();
+    let profile = profile.split("\n[").next().unwrap();
+    assert!(profile.contains("\nlto = true\n") && profile.contains("\ncodegen-units = 1\n"));
+}
+
 /// The candidate is built from develop, whose Cargo.toml carries the last
 /// formal version. Every build job must stamp the candidate version, or the
 /// binary reports the old version and never sees the next candidate as newer.

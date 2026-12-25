@@ -1934,6 +1934,15 @@ For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
 
+The PMs of two people can also ask each other questions while the Board is
+shared on GitHub Discussions (`[board.discussions] enabled = true`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language

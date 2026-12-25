@@ -222,7 +222,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
+      # A candidate is built with a lighter link step, which takes about 24
+      # minutes instead of 57 on macOS. The formal release keeps the profile in
+      # Cargo.toml. The numbers are in docs/build-profiles.md.
       - name: Build gwt bundle binaries
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}
         run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd
       # Nothing else runs the files that ship. The Intel macOS build has no
       # runner of its own architecture here; on Windows gwt has no console.
