@@ -112,8 +112,9 @@ test("without a connection nothing is lost: the text stays and the conversation 
   page.model.actions.submit();
   assert.equal(page.model.store.read().composer.draft, "Go on");
   assert.match(page.text(".task-talk__composer p")[0], /Not connected/);
-  page.model.show(task([agent("b")], { key: "p:8" }));
+  page.model.show(task([agent("b", { running: false, state: "stopped" })], { key: "p:8" }));
   assert.match(page.text("[role=alert]")[0], /Not connected/);
+  assert.match(page.text(".task-talk__composer p")[0], /could not be read/);
   page.line("sent");
   page.model.refresh();
   page.history("b", [words("m2", "assistant", "Back.", 1)]);

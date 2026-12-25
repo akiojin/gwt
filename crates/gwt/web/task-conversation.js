@@ -198,7 +198,7 @@ export function taskConversationView(state) {
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     composer: !selected ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
-      blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : "loading",
+      blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
       // Without its earlier conversation the agent starts from the record.
       fresh: !running && Boolean(continuation?.available) && !continuation.keeps_conversation,
       resumes: !running,

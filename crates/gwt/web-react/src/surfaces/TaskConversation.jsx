@@ -24,6 +24,7 @@ const LAUNCH_STAGES = {
 };
 const BLOCKED = {
   loading: "Reading the conversation…",
+  unread: "The conversation could not be read, so nothing can be sent yet.",
   running: "This agent is running. Its state is being read again.",
   project_manager: "Write to the Project Manager in its own conversation.",
   no_conversation: "This agent left no conversation to go on from. Start the task again instead.",
@@ -210,7 +211,7 @@ function Composer({ composer, actions }) {
   return (
     <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
       <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
-        disabled={Boolean(blocked) && composer.blocked !== "loading"} readOnly={composer.sending}
+        disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
         onChange={event => actions.edit(event.target.value)}
         onKeyDown={event => {
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
