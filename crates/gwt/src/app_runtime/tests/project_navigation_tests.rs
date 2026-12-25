@@ -693,7 +693,7 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     runtime.blocking_tasks = blocking_tasks;
 
     assert!(runtime
-        .open_project_path_with_request_events(existing, Some("client-open-1".to_string()))
+        .open_project_path_with_request_events(existing, Some("client-open-1".to_string()), None)
         .is_empty());
     drain_queued_blocking_tasks(&queued_tasks);
     let prepared = take_project_navigation_completion(&recorded_events);
@@ -882,8 +882,11 @@ fn project_prepare_spawn_failure_is_visible_for_open_and_switch() {
     let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-first"));
     runtime.blocking_tasks = BlockingTaskSpawner::failing("worker unavailable");
 
-    let open_events =
-        runtime.open_project_path_with_request_events(pending, Some("client-open-2".to_string()));
+    let open_events = runtime.open_project_path_with_request_events(
+        pending,
+        Some("client-open-2".to_string()),
+        None,
+    );
     assert!(open_events.iter().any(|event| matches!(
         &event.event,
         BackendEvent::ProjectOpenError { message, request_id } if message == "worker unavailable" && request_id.as_deref() == Some("client-open-2")

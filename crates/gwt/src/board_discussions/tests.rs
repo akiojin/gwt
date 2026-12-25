@@ -1074,7 +1074,12 @@ fn the_switch_is_off_until_the_setting_says_otherwise() {
     )
     .unwrap();
     let shown = sharing(repo.path()).unwrap();
-    assert_eq!(shown.problem.unwrap().reason, Reason::OtherProvider);
+    assert_eq!(
+        shown.repository.as_deref(),
+        Some("octo/app"),
+        "a saved Slack choice does not stop the Board"
+    );
+    assert!(shown.problem.is_none());
 }
 
 #[test]

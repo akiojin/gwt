@@ -7,12 +7,8 @@
 # unmaintained crates is now controlled by the top-level `[advisories]`
 # ignore list instead.
 #
-# Scope: this config currently only covers the advisories check
-# (`cargo deny check advisories`). License/ban policy is intentionally
-# left unconfigured pending owner review — the historical license
-# allowlist did not enumerate every license actually present in the
-# transitive graph (e.g. `bzip2-1.0.6`, `CDLA-Permissive-2.0`,
-# `Unicode-3.0`, `MPL-2.0`), and the bans table flagged every
+# Scope: `cargo deny check advisories licenses sources`. Ban policy is
+# intentionally left unconfigured: the bans table flagged every
 # `dep.workspace = true` reference as a "wildcard" due to a known
 # cargo-deny resolution issue with workspace deps.
 
@@ -38,3 +34,35 @@ ignore = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# Issue #9159. The licenses in use on 2026-12-25; a crate under any other
+# license fails until it is reviewed. The npm side has the same rule in
+# scripts/check-frontend-deps.mjs.
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# A license outside the list is accepted for one crate and one exact version.
+# The comment line right above each entry is the review reason and is
+# mandatory; crates/gwt/tests/ci_pre_pr_contract_test.rs checks both.
+exceptions = [
+    # File-level copyleft: used unmodified from crates.io, where its source stays available.
+    { crate = "cssparser@=0.38.0", allow = ["MPL-2.0"] },
+    # File-level copyleft: used unmodified from crates.io, where its source stays available.
+    { crate = "dtoa-short@=0.3.5", allow = ["MPL-2.0"] },
+    # File-level copyleft: used unmodified from crates.io, where its source stays available.
+    { crate = "option-ext@=0.2.0", allow = ["MPL-2.0"] },
+    # Permissive, BSD-like license that only this bzip2 port uses.
+    { crate = "libbz2-rs-sys@=0.2.3", allow = ["bzip2-1.0.6"] },
+    # Permissive data license: the Mozilla root certificates, no code.
+    { crate = "webpki-roots@=1.0.10", allow = ["CDLA-Permissive-2.0"] },
+]

@@ -34,6 +34,7 @@ use super::{
     ProjectNavigationPayload, ProjectNavigationPrepared, ProjectNavigationRequest,
     ProjectNavigationSource, ProjectOpenTarget, ProjectTabRuntime, UserEvent, Uuid, WindowRegistry,
 };
+use gwt::protocol::OpeningEnvironments;
 
 #[derive(Clone, Copy)]
 enum PickerPurpose {
@@ -420,6 +421,7 @@ impl AppRuntime {
                     events.extend(self.open_project_path_with_request_events(
                         path,
                         Some(format!("picker:{request_id}")),
+                        None,
                     ));
                 }
                 selected
@@ -452,7 +454,11 @@ impl AppRuntime {
         let Some(path) = selected else {
             return Vec::new();
         };
-        self.request_project_open(path, ProjectNavigationSource::Open { request_id: None })
+        self.request_project_open(
+            path,
+            ProjectNavigationSource::Open { request_id: None },
+            None,
+        )
     }
 
     pub(crate) fn select_clone_project_parent_events(
@@ -501,6 +507,7 @@ impl AppRuntime {
         client_id: &str,
         url: &str,
         parent_path: &str,
+        environments: Option<OpeningEnvironments>,
     ) -> Vec<OutboundEvent> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() {
@@ -565,14 +572,27 @@ impl AppRuntime {
                 client_id: worker_client_id.clone(),
                 message: "Cloning repository...".to_string(),
             });
-            match gwt_git::clone_project_as_nested_bare(&url, &parent) {
+            let cloned = gwt_git::clone_project_as_nested_bare(&url, &parent)
+                .map_err(|error| error.to_string())
+                .and_then(|outcome| {
+                    // Before the project opens, so nothing starts in one it
+                    // leaves out.
+                    environments.map_or(Ok(()), |chosen| {
+                        super::execution_environments::save_opening_environments(
+                            &outcome.workspace_home,
+                            chosen,
+                        )
+                    })?;
+                    Ok(outcome)
+                });
+            match cloned {
                 Ok(outcome) => proxy.send(UserEvent::CloneProjectDone {
                     client_id: worker_client_id,
                     workspace_home: outcome.workspace_home,
                 }),
-                Err(error) => proxy.send(UserEvent::CloneProjectError {
+                Err(message) => proxy.send(UserEvent::CloneProjectError {
                     client_id: worker_client_id,
-                    message: error.to_string(),
+                    message,
                     existing_project_key: None,
                 }),
             }
@@ -587,15 +607,24 @@ impl AppRuntime {
     }
 
     pub(crate) fn open_project_path_events(&mut self, path: PathBuf) -> Vec<OutboundEvent> {
-        self.request_project_open(path, ProjectNavigationSource::Open { request_id: None })
+        self.request_project_open(
+            path,
+            ProjectNavigationSource::Open { request_id: None },
+            None,
+        )
     }
 
     pub(crate) fn open_project_path_with_request_events(
         &mut self,
         path: PathBuf,
         request_id: Option<String>,
+        environments: Option<OpeningEnvironments>,
     ) -> Vec<OutboundEvent> {
-        self.request_project_open(path, ProjectNavigationSource::Open { request_id })
+        self.request_project_open(
+            path,
+            ProjectNavigationSource::Open { request_id },
+            environments,
+        )
     }
 
     pub(crate) fn handle_clone_project_done(
@@ -609,6 +638,7 @@ impl AppRuntime {
                 client_id: client_id.to_string(),
                 workspace_home: workspace_home.to_path_buf(),
             },
+            None,
         )
     }
 
@@ -634,13 +664,14 @@ impl AppRuntime {
 
     /// Create the overall PM's place when it is not there yet, and open it.
     pub(super) fn request_overall_pm_home(&mut self) -> Vec<OutboundEvent> {
-        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm)
+        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm, None)
     }
 
     fn request_project_open(
         &mut self,
         path: PathBuf,
         source: ProjectNavigationSource,
+        environments: Option<OpeningEnvironments>,
     ) -> Vec<OutboundEvent> {
         let request = self.reserve_project_navigation(source, None);
         tracing::info!(request_id = request.id, path = %path.display(), "project-open preparation started");
@@ -660,7 +691,13 @@ impl AppRuntime {
                             .map_err(|error| error.to_string())
                             .and_then(|home| prepare_project_open(home, sessions_dir))
                     } else {
-                        prepare_project_open(path, sessions_dir)
+                        environments
+                            .map_or(Ok(()), |chosen| {
+                                super::execution_environments::save_opening_environments(
+                                    &path, chosen,
+                                )
+                            })
+                            .and_then(|()| prepare_project_open(path, sessions_dir))
                     },
                 },
             )));

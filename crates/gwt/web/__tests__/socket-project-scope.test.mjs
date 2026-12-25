@@ -54,12 +54,14 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterHost: null,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
     resyncCalls: [],
     resyncBoardLogs: (ids) => context.resyncCalls.push(["board-logs", ...ids]),
+    REPOSITORY_SCREEN_ID: "repository-screen",
+    updateRepositoryConnection() {},
     resyncBranches: (ids) => context.resyncCalls.push(["branches", ...ids]),
     resyncKnowledge: (ids) => context.resyncCalls.push(["knowledge", ...ids]),
     resyncProfile: (ids) => context.resyncCalls.push(["profile", ...ids]),
@@ -647,7 +649,7 @@ test("receive recovery requests pane and open surface snapshots only on the owni
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" }]);
   context.releaseNotesWindow.handlePayload({ id: "release-2", entries: [] });
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"],
     ["index", "pane-a"], ["settings"],
   ]);
@@ -777,7 +779,7 @@ test("foreground recovery replaces the native backlog without replaying mutation
   assert.equal(context.droppedInputs, 0);
   assert.deepEqual(replacement.sent, [{ kind: "frontend_ready" }, { kind: "get_system_settings" }], "one full sync and no mutation replay");
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"], ["index", "pane-a"], ["settings"],
   ]);
   oldDispatcher.onResync("visible");

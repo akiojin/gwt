@@ -63,10 +63,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   a session, or launch without an Issue. An Issue is delivered when it is closed
   and no undelivered changes are found for it; one that is still open is not,
   even if all its changes are merged. Tools that read their own
-  settings file show those values read-only. In Settings → Issues execution
-  settings, and on the Environments screen of an open project,
-  **Available execution environments** lists the ones a project
-  uses in priority order: a session starts on the first one that can be used,
+  settings file show those values read-only. In Settings → This project,
+  and on the Environments screen of an open project,
+  **Available execution environments** switches on the ones a project
+  uses, in this computer's order: a session starts on the first one that can be used,
   skipping one that is held by a limit or signed out. Once a project has saved
   the list, a registered agent also starts on the environment chosen this way,
   whatever tool it was registered with.
@@ -316,7 +316,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Session** | One run of an agent on an issue in a terminal. |
 | **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
 | **Notifications** | Events that need your attention, opened from the header. |
-| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Issues execution settings**. |
+| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Settings → This project**. |
 | **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
 
 ## Usage
@@ -1088,9 +1088,8 @@ platform's console shutdown signal.
    with the unified prompt form `gwt-execute #N` when the owner is already known.
 5. gwt prepares the work branch and worktree when the Execute launch is confirmed.
 6. Use the shared Board for status, claims, next steps, blockers, handoffs,
-   and decisions while agents run. To mirror those Board posts into Slack or
-   Teams, configure a remote Board provider first; see
-   [Board providers](#board-providers-local--slack--teams).
+   and decisions while agents run. See
+   [Where the Board is kept](#where-the-board-is-kept).
 
 Common windows include:
 
@@ -1113,8 +1112,8 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, and allowed
-  labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
+  `This project` for Autonomous, Start / Stop, allowed labels, the
+  execution environments the project uses, and its environment variables. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1233,9 +1232,10 @@ Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue cou
 a linked capacity notice, Autonomous, Start / Stop, and
 **Issues settings**. The switches show the server-confirmed On / Off state.
 Only current failures appear red; error details and history stay in the notification center.
-Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring) and **Target** (Allowed labels). The PM decides who takes
-a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
+Use **Issues settings** to open **Settings → Project → This project**.
+**How work runs** holds Start / Stop, Autonomous,
+and the allowed labels. The PM decides who takes a new Issue; the order of members
+in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
@@ -1294,7 +1294,7 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → Issues execution settings offers checkboxes for the
+**Allowed labels** in Settings → This project offers checkboxes for the
 repository's GitHub labels, with their colors. Select one or more; an Issue needs
 any label in the saved list. The label catalog is cached; **Refresh labels** fetches
 the current list. A failed refresh displays an error and keeps the saved selection.
@@ -2691,180 +2691,18 @@ category = "General" # optional; this is the default
   public repository everything that is sent is public.
 - Posts appear under the GitHub account that `gh` is signed in to, and only
   accounts that can write to the repository can send.
-- Projects that use Slack or Teams, or that have no GitHub repository, keep their
-  current Board.
+- Projects that have no GitHub repository keep their current Board.
 
-## Board providers (Local / Slack / Teams)
+## Where the Board is kept
 
-The coordination **Board** can be backed by one of three providers, selected in
-**Settings → System → Board provider**:
+The **Board** is stored on this machine and needs no setup. With the setting
+above turned on, GitHub Discussions holds the canonical copy.
 
-- **Local** (default) — filesystem-backed, offline, per-worktree. No setup.
-- **Slack** — posts/reads live in a Slack channel via the Slack Web API.
-- **Teams** — Microsoft Teams channel via Microsoft Graph. *Experimental: the
-  code is implemented but has not yet been verified end to end against a real
-  tenant. Treat as preview.*
-
-Switching the provider swaps the entire Board content: each provider is its own
-store, so the previously shown entries become invisible while the new provider
-is active (switching back restores them). Secrets and OAuth tokens are stored in
-a permission-restricted credential store under `~/.gwt/credentials/`, never in
-`config.toml`.
-
-Quick setup route: choose **Slack** or **Teams**, save the provider's
-**Default channel**, sign in, then make sure the bot or signed-in user can access
-that channel. The default channel is the primary Board association; posts that do
-not have a more specific Workspace mapping go there.
-
-### Associate Workspaces with Slack/Teams channels
-
-Remote providers resolve each Board post's channel in this order:
-
-1. A `channel_map` entry for the post's first Workspace audience.
-2. The provider's `default_channel`.
-
-Posts without a Workspace audience use `default_channel` and are placed under a
-General thread. For each Workspace/channel pair, gwt creates one remote root
-message and stores the root id in `.gwt/work/board-remote-roots.jsonl`; keep that
-file, and the matching `.gitattributes` `merge=union` rule, in git so other
-machines and agents reuse the same threads.
-
-The Settings UI edits the default channel. For Workspace-specific routing, edit
-`~/.gwt/config.toml`:
-
-```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
-```
-
-### Use Slack as the Board backend
-
-> 📷 *Screenshot placeholders are marked below. The Slack admin screens live at
-> `api.slack.com` (account-specific) and the gwt screen is under Settings →
-> System; add captures at each marked step.*
-
-#### 1. Create a Slack app
-
-1. Go to <https://api.slack.com/apps> → **Create New App** → **From scratch**.
-2. Name it (e.g. `gwt`) and pick the target workspace → **Create App**.
-   - 📷 *Screenshot: Create App dialog.*
-
-#### 2. Add the redirect URL
-
-1. In the app, open **OAuth & Permissions → Redirect URLs → Add New Redirect URL**.
-2. Enter **exactly** the gwt OAuth callback URL and **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (not `localhost`), keep the `/oauth/callback` path, and no
-     trailing slash. This must match gwt's **OAuth callback port** (default
-     `8765`, changeable in Settings — see step 5). gwt shows the exact URL to
-     register next to the port field.
-   - 📷 *Screenshot: Redirect URLs with the callback saved.*
-
-#### 3. Add bot scopes
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** → add:
-   `chat:write`, `channels:history`, `channels:read`.
-2. **Install App → Install to Workspace** (re-install after changing scopes /
-   redirect URLs so they take effect).
-   - 📷 *Screenshot: Bot Token Scopes list.*
-
-#### 4. Copy the credentials
-
-From **Basic Information → App Credentials**, note the **Client ID** and
-**Client Secret**. Also pick the **Channel ID** of the target channel (in Slack:
-channel → **View channel details** → bottom of the dialog).
-
-#### 5. Configure gwt
-
-1. In gwt, open **Settings → System → Board provider** and select **Slack**.
-2. Fill the form and **Save configuration**:
-   - **Client ID**, **Default channel ID**, **Client secret** (the secret is
-     stored securely and never written to `config.toml`; the field clears after
-     saving and shows "✓ A client secret is saved").
-   - Optionally change the **OAuth callback port** (default `8765`); the form
-     shows the exact Redirect URL to register in step 2. Changing it takes
-     effect on the next launch.
-   - 📷 *Screenshot: gwt Settings → System → Board provider = Slack (config form).*
-3. Click **Sign in** → the browser opens the Slack consent screen → **Allow**.
-   The callback page shows "Signed in / Connected the slack Board provider" and
-   gwt flips to "Signed in to slack".
-   - 📷 *Screenshot: Slack consent screen and the "Signed in" result.*
-
-#### 6. Invite the bot to the channel
-
-A Slack bot can only read or post in channels it has joined. In the target
-channel, run:
-
-```text
-/invite @gwt
-```
-
-(replace `gwt` with your app name). Until the bot is a member, the Board shows
-`conversations.history error: not_in_channel`. After inviting, posts made from
-the gwt Board appear in the Slack channel, and channel messages appear on the
-Board.
-
-> The OAuth callback port only matters during sign-in. Once a token is stored,
-> Board reads/writes use the token alone, so the port can change or be busy
-> afterward without affecting an existing session — only a fresh sign-in needs
-> the registered redirect URL again.
-
-### Use Microsoft Teams as the Board backend (experimental)
-
-> Teams support is implemented but not yet verified end to end against a real
-> tenant. The steps below reflect the Microsoft identity / Graph requirements.
-
-#### 1. Register an Entra (Azure AD) app
-
-1. <https://entra.microsoft.com> → **App registrations → New registration**.
-2. Name it `gwt` (single-tenant is fine).
-3. **Redirect URI**: choose the **Mobile and desktop applications** (public
-   client) platform and enter **exactly**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (the host gwt sends) and match gwt's OAuth callback port
-     (default `8765`; the port is ignored for loopback matching, so
-     `http://127.0.0.1/oauth/callback` also works).
-   - If the portal rejects an http-loopback value, add it via the app
-     **Manifest** as `replyUrlsWithType` with `"type": "InstalledClient"`.
-   - ⚠️ **Do not register it under "Web"** — the public-client token exchange
-     sends no client secret and a Web registration fails with
-     `AADSTS invalid_client`.
-4. **Authentication → Advanced settings → Allow public client flows → Yes**.
-
-#### 2. Grant Microsoft Graph delegated permissions
-
-**API permissions → Add a permission → Microsoft Graph → Delegated**:
-`ChannelMessage.Send`, `ChannelMessage.Read.All`, `Channel.ReadBasic.All`,
-`offline_access`. Grant admin consent if your tenant requires it.
-
-#### 3. Copy the channel link
-
-In Teams, open the channel -> **Get link to channel** and copy the link. gwt
-parses `groupId=<GUID>` and the URL-decoded `19:...@thread.tacv2` segment after
-`/channel/` when you save the form. If the Teams link is unavailable, use Graph
-Explorer (`GET /me/joinedTeams`, then `GET /teams/{id}/channels`) and set
-`[board.teams].default_channel = "team_id/channel_id"` in `config.toml`.
-
-#### 4. Configure gwt and sign in
-
-**Settings → Board provider → Teams** → enter **Application (client) ID** and
-**Tenant ID**, paste the Teams link into **Teams channel link**, then
-**Save** → **Sign in**. gwt stores the channel internally as the existing
-`team_id/channel_id` format. Posts appear as the signed-in user (Graph
-delegated; app-only channel posting is not supported). You must be a
-**member** of the target team and channel — otherwise Graph returns `403` and
-gwt shows an actionable hint.
+Slack and Teams can no longer be chosen as the Board's source. A project that had
+chosen one keeps posting to and reading from the Board on this machine. The
+Slack / Teams settings saved in `config.toml` and `board.toml`, and the sign-in
+under `~/.gwt/credentials/`, are left in place. What was posted to Slack or Teams
+stays readable there and is not imported into the Board.
 
 ## PM project configuration
 
