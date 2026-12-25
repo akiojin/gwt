@@ -6862,6 +6862,7 @@ mod tests {
                 missing: vec!["workflow".into()],
                 install_command: None,
                 needs_first: None,
+                tool: None,
             }],
             can_continue: false,
         };

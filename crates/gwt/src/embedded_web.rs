@@ -288,6 +288,7 @@ root_js_modules! {
     // Imported by app.js and works-surface.js at module top level.
     "monitor-issues.js" => "monitorIssuePanels",
     "terminal-links.js" => "createTerminalLinkProvider",
+    "terminal-widths.js" => "installServerWidths",
     "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 

@@ -46,6 +46,7 @@ mod runtime_health_poller;
 mod runtime_support;
 mod session_ledger_cache;
 mod session_retention;
+mod shutdown_signals;
 mod update_front_door;
 mod usage_poller;
 mod work_events_ingest;
@@ -11904,34 +11905,16 @@ fn main() -> std::io::Result<()> {
         );
     }
 
-    // SPEC #2920 Phase 4 / FR-097: cross-platform graceful shutdown via
-    // SIGINT / SIGTERM. Both route through `UserEvent::QuitApp` so the
-    // event loop closure runs the same cleanup as the tray Quit click.
+    // SPEC #2920 Phase 4 / FR-097: a stop signal goes through
+    // `UserEvent::QuitApp`, so the event loop closure runs the same cleanup as
+    // the tray Quit click.
     {
-        let proxy_for_int = proxy.clone();
-        drop(runtime.handle().spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                eprintln!("gwt: SIGINT received, shutting down…");
-                let _ = proxy_for_int.send_event(UserEvent::QuitApp {
-                    reason: GuiShutdownReason::QuitApp,
-                });
-            }
-        }));
-        #[cfg(unix)]
-        {
-            let proxy_for_term = proxy.clone();
-            drop(runtime.handle().spawn(async move {
-                use tokio::signal::unix::{signal, SignalKind};
-                if let Ok(mut sig) = signal(SignalKind::terminate()) {
-                    if sig.recv().await.is_some() {
-                        eprintln!("gwt: SIGTERM received, shutting down…");
-                        let _ = proxy_for_term.send_event(UserEvent::QuitApp {
-                            reason: GuiShutdownReason::QuitApp,
-                        });
-                    }
-                }
-            }));
-        }
+        let proxy = proxy.clone();
+        shutdown_signals::watch(runtime.handle(), move || {
+            let _ = proxy.send_event(UserEvent::QuitApp {
+                reason: GuiShutdownReason::QuitApp,
+            });
+        });
     }
 
     if let Some(parent) = transient_parent {

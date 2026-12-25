@@ -219,8 +219,12 @@ pub enum DistributionRoute {
     Homebrew { formula: &'static str },
     /// Installed as a GitHub CLI extension (`gh extension install <repo>`).
     GhExtension { repository: &'static str },
-    /// Vendor-provided installer run through the user's shell.
-    Installer { shell_command: &'static str },
+    /// Command the vendor documents, run through the user's shell.
+    Installer {
+        shell_command: &'static str,
+        /// The same on Windows, where the vendor's script is another one.
+        windows_command: &'static str,
+    },
     /// No known route; the user installs the executable by hand.
     None,
 }
@@ -242,11 +246,26 @@ impl DistributionRoute {
     /// Shell command that installs the agent ahead of time. `None` for npm
     /// (runtime `latest` covers it) and for agents without a route.
     pub fn install_shell_command(self) -> Option<String> {
+        self.install_shell_command_on(cfg!(windows))
+    }
+
+    /// [`Self::install_shell_command`] for the platform named.
+    pub fn install_shell_command_on(self, windows: bool) -> Option<String> {
         match self {
             Self::Npm { .. } | Self::None => None,
             Self::Homebrew { formula } => Some(format!("brew install {formula}")),
             Self::GhExtension { repository } => Some(format!("gh extension install {repository}")),
-            Self::Installer { shell_command } => Some(shell_command.to_string()),
+            Self::Installer {
+                shell_command,
+                windows_command,
+            } => Some(
+                if windows {
+                    windows_command
+                } else {
+                    shell_command
+                }
+                .to_string(),
+            ),
         }
     }
 }
@@ -327,6 +346,7 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         // `DistributionRoute::Npm` here, even if one of them looks populated.
         distribution: DistributionRoute::Installer {
             shell_command: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            windows_command: r#"powershell -NoProfile -Command "irm https://antigravity.google/cli/install.ps1 | iex""#,
         },
         setup_args: &[],
         color: AgentColor::Green,
@@ -375,7 +395,9 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         // SPEC-3864 FR-011: the npm bridges for Hermes are third-party and
         // unofficial, so only the vendor installer is a default route.
         distribution: DistributionRoute::Installer {
-            shell_command: "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash",
+            shell_command:
+                "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
+            windows_command: r#"powershell -NoProfile -Command "iex (irm https://hermesagent.com/install.ps1)""#,
         },
         setup_args: &["setup"],
         color: AgentColor::Magenta,
@@ -388,9 +410,12 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         id: AgentId::Copilot,
         command: "gh",
         display_name: "GitHub Copilot",
-        // SPEC-3864 FR-012: `gh copilot` is a GitHub CLI extension.
-        distribution: DistributionRoute::GhExtension {
-            repository: "github/gh-copilot",
+        // SPEC-3864 FR-012: `gh copilot` runs the `copilot` found on PATH. The
+        // extension it once was is retired. This is not `Npm`: the package's
+        // command is `copilot`, so a package runner could not start `gh`.
+        distribution: DistributionRoute::Installer {
+            shell_command: "npm install -g @github/copilot@latest",
+            windows_command: "npm install -g @github/copilot@latest",
         },
         setup_args: &[],
         color: AgentColor::Blue,
@@ -407,6 +432,7 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         // `@muse-code/sdk` on npm is a client library, not the CLI.
         distribution: DistributionRoute::Installer {
             shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+            windows_command: r#"powershell -NoProfile -Command "irm https://dev.meta.ai/install.ps1 | iex""#,
         },
         setup_args: &[],
         color: AgentColor::Blue,
@@ -791,6 +817,7 @@ mod tests {
             (
                 DistributionRoute::Installer {
                     shell_command: "curl -fsSL https://example.test/install.sh | bash",
+                    windows_command: "install.cmd",
                 },
                 None,
                 false,
@@ -841,6 +868,7 @@ mod tests {
                 AgentId::Antigravity,
                 DistributionRoute::Installer {
                     shell_command: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                    windows_command: r#"powershell -NoProfile -Command "irm https://antigravity.google/cli/install.ps1 | iex""#,
                 },
             ),
             (
@@ -858,19 +886,22 @@ mod tests {
             (
                 AgentId::Hermes,
                 DistributionRoute::Installer {
-                    shell_command: "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash",
+                    shell_command: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
+                    windows_command: r#"powershell -NoProfile -Command "iex (irm https://hermesagent.com/install.ps1)""#,
                 },
             ),
             (
                 AgentId::Copilot,
-                DistributionRoute::GhExtension {
-                    repository: "github/gh-copilot",
+                DistributionRoute::Installer {
+                    shell_command: "npm install -g @github/copilot@latest",
+                    windows_command: "npm install -g @github/copilot@latest",
                 },
             ),
             (
                 AgentId::MuseCode,
                 DistributionRoute::Installer {
                     shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+                    windows_command: r#"powershell -NoProfile -Command "irm https://dev.meta.ai/install.ps1 | iex""#,
                 },
             ),
             (

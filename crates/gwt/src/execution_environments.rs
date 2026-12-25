@@ -9,6 +9,8 @@
 //! ([`crate::issue_monitor::ProjectExecutionEnvironment`]). Agent priorities
 //! are machine-wide and are saved with the definitions they reference.
 
+pub mod model_servers;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -63,6 +65,17 @@ pub struct Account {
     /// The login reported by Copilot itself. This is public account metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
+}
+
+impl Account {
+    /// Whether the person named it, instead of gwt: the tool's name, with a
+    /// number from the second account on.
+    pub fn has_given_name(&self) -> bool {
+        let tool = tool_name(&self.tool);
+        self.name
+            .strip_prefix(tool.as_str())
+            .is_none_or(|rest| !rest.trim_start().bytes().all(|byte| byte.is_ascii_digit()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

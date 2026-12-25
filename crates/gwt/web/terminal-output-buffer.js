@@ -141,6 +141,9 @@ export function createTerminalOutputBatcher({
   write,
   onFlush,
   onError,
+  isShown,
+  onStale,
+  onNeedsSnapshot,
   maxCharsPerFlush = DEFAULT_MAX_CHARS_PER_FLUSH,
   maxWindowsPerFlush = DEFAULT_MAX_WINDOWS_PER_FLUSH,
   maxTotalCharsPerFlush = DEFAULT_MAX_TOTAL_CHARS_PER_FLUSH,
@@ -168,10 +171,14 @@ export function createTerminalOutputBatcher({
   const mergeChunksImpl =
     typeof mergeChunks === "function" ? mergeChunks : defaultMergeChunks;
   const canWriteImpl = typeof canWrite === "function" ? canWrite : () => true;
+  const isShownImpl = typeof isShown === "function" ? isShown : () => true;
   const pendingByWindow = new Map();
   const quiescedWindows = new Set();
   const failedWindows = new Set();
   const snapshotWindows = new Set();
+  // Windows whose unseen backlog was dropped. The value says whether their
+  // snapshot has been asked for; only a new snapshot makes them current again.
+  const staleWindows = new Map();
   const retainedByWindow = new Map();
   const retainedByProject = new Map();
   let scheduled = false;
@@ -200,7 +207,7 @@ export function createTerminalOutputBatcher({
   }
 
   function writable(windowId) {
-    return !failedWindows.has(windowId) && !snapshotWindows.has(windowId) && canWriteImpl(windowId);
+    return !failedWindows.has(windowId) && !staleWindows.has(windowId) && !snapshotWindows.has(windowId) && canWriteImpl(windowId);
   }
 
   function entryFor(windowId, account) {
@@ -220,6 +227,31 @@ export function createTerminalOutputBatcher({
     scheduleImpl(flushPending);
   }
 
+  // Nobody sees a hidden terminal, so its backlog is worth less than the
+  // connection: drop it and ask for a snapshot once the terminal is shown.
+  function markStale(windowId) {
+    discardPending(windowId);
+    snapshotWindows.delete(windowId);
+    staleWindows.set(windowId, false);
+    onStale?.(windowId);
+  }
+
+  function refreshStale(windowId) {
+    if (staleWindows.get(windowId) !== false || !isShownImpl(windowId)) return;
+    staleWindows.set(windowId, true);
+    onNeedsSnapshot?.(windowId);
+  }
+
+  function dropHiddenBacklogs(project, bytes) {
+    const hidden = Array.from(pendingByWindow)
+      .filter(([id, entry]) => entry.account.project === project && !isShownImpl(id))
+      .sort(([, left], [, right]) => right.bytes - left.bytes);
+    for (const [id] of hidden) {
+      if (project.bytes + bytes <= maxPendingBytesPerProject) return;
+      markStale(id);
+    }
+  }
+
   function enqueue(windowId, text) {
     if (windowId === null || windowId === undefined || text === ""
       || (failedWindows.has(windowId) && !snapshotWindows.has(windowId))) {
@@ -229,13 +261,26 @@ export function createTerminalOutputBatcher({
     if (!normalized) {
       return false;
     }
+    if (staleWindows.has(windowId)) {
+      refreshStale(windowId);
+      return false;
+    }
     const bytes = measureBytes(normalized);
     let account = retainedByWindow.get(windowId);
     const projectKey = account ? account.project.key : projectForWindow(windowId);
     const project = account?.project || retainedByProject.get(projectKey) || { key: projectKey, bytes: 0 };
-    if (!Number.isSafeInteger(bytes) || bytes <= 0
-      || (account?.bytes || 0) + bytes > maxPendingBytesPerWindow
-      || project.bytes + bytes > maxPendingBytesPerProject) {
+    const validBytes = Number.isSafeInteger(bytes) && bytes > 0;
+    const windowFull = (account?.bytes || 0) + bytes > maxPendingBytesPerWindow;
+    if (validBytes && !windowFull && project.bytes + bytes > maxPendingBytesPerProject) {
+      dropHiddenBacklogs(project, bytes);
+      if (staleWindows.has(windowId)) return false;
+      account = retainedByWindow.get(windowId);
+    }
+    if (!validBytes || windowFull || project.bytes + bytes > maxPendingBytesPerProject) {
+      if (validBytes && !isShownImpl(windowId)) {
+        markStale(windowId);
+        return false;
+      }
       failWindow(windowId, new RangeError("Terminal RAW retention limit exceeded"), projectKey);
       return false;
     }
@@ -297,6 +342,7 @@ export function createTerminalOutputBatcher({
     // its suffix and reject new output until a snapshot applies successfully.
     discardPending(windowId);
     snapshotWindows.delete(windowId);
+    staleWindows.delete(windowId);
     failedWindows.add(windowId);
     try {
       onError?.(error, windowId, projectKey);
@@ -467,7 +513,10 @@ export function createTerminalOutputBatcher({
   }
 
   function clear(windowId, { preserveFailure = false } = {}) {
-    if (!preserveFailure) failedWindows.delete(windowId);
+    if (!preserveFailure) {
+      failedWindows.delete(windowId);
+      staleWindows.delete(windowId);
+    }
     snapshotWindows.delete(windowId);
     const removed = discardPending(windowId);
     if (!preserveFailure) {
@@ -482,12 +531,13 @@ export function createTerminalOutputBatcher({
 
   function beginSnapshot(windowId) {
     discardPending(windowId);
+    staleWindows.delete(windowId);
     snapshotWindows.add(windowId);
   }
 
   function prune(retainedWindowIds) {
     const removed = [];
-    for (const id of new Set([...retainedByWindow.keys(), ...failedWindows, ...snapshotWindows])) {
+    for (const id of new Set([...retainedByWindow.keys(), ...failedWindows, ...snapshotWindows, ...staleWindows.keys()])) {
       if (retainedWindowIds.has(id)) continue;
       clear(id);
       removed.push(id);
@@ -504,6 +554,7 @@ export function createTerminalOutputBatcher({
   }
 
   function schedulePending(windowId) {
+    refreshStale(windowId);
     if (!pendingByWindow.has(windowId)) {
       return false;
     }

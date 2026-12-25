@@ -125,8 +125,11 @@ impl BoundedDailyWriter {
 
     fn write_record(&self, record: &[u8]) -> io::Result<()> {
         self.append_record(record).inspect_err(|_| {
-            // The worker thread has nobody to return the error to.
-            WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
+            // The worker thread has nobody to return the error to. An empty
+            // record only checks the size limit, so nothing is lost with it.
+            if !record.is_empty() {
+                WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
         })
     }
 
@@ -509,6 +512,12 @@ mod tests {
         writer.log_dir = dir.path().to_path_buf();
 
         let before = WRITE_FAILURES.load(Ordering::Relaxed);
+        assert!(writer.write_record(&[]).is_err());
+        assert_eq!(
+            WRITE_FAILURES.load(Ordering::Relaxed),
+            before,
+            "no record, no loss"
+        );
         assert!(writer.write_all(b"{}\n").is_err());
         assert!(WRITE_FAILURES.load(Ordering::Relaxed) > before);
     }
