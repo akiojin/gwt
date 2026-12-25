@@ -21,7 +21,7 @@ mod view_model;
 use options::*;
 
 pub use memory_cache::LaunchWizardMemoryCache;
-pub(crate) use options::{apply_agent_traits, default_launch_tuning};
+pub(crate) use options::{apply_agent_speed, apply_reasoning, default_launch_tuning};
 
 pub use options::{
     agent_setup_affordance, build_agent_options, build_builtin_agent_options, load_agent_options,
@@ -441,8 +441,6 @@ pub struct LaunchWizardAssigneeView {
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub reasoning: String,
-    pub speed: String,
     pub personality: Option<String>,
 }
 
@@ -489,6 +487,10 @@ pub struct LaunchWizardView {
     pub agent_member_options: Vec<LaunchWizardOptionView>,
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
+    /// gwt starts the model and reasoning of the work itself, so the form
+    /// shows the choice and offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_is_chosen: bool,
     pub model_options: Vec<LaunchWizardOptionView>,
     pub selected_model: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
