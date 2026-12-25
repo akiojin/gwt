@@ -21,7 +21,7 @@ test.describe("Machine settings", () => {
       localStorage.setItem("gwt:ui:theme", theme);
       const sent: any[] = [];
       (window as any).__settingsSent = sent;
-      const machine: any = { settings_directory: "~/.gwt", terminal_shell: null,
+      const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
