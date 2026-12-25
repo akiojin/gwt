@@ -4528,7 +4528,7 @@ summary.profile-group-title:focus-visible {
   border-radius: var(--radius-md);
   color: var(--color-text);
   background: var(--color-surface-elevated);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--shadow-2);
   font-family: var(--font-body);
   font-size: var(--type-sm);
 }
@@ -4538,7 +4538,7 @@ summary.profile-group-title:focus-visible {
 }
 
 .attachment-progress[data-state="error"] {
-  border-color: var(--color-danger);
+  border-color: var(--color-state-blocked);
 }
 
 .attachment-progress__row {
@@ -4554,6 +4554,12 @@ summary.profile-group-title:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A failure says what to do next, so its message is never cut off. */
+.attachment-progress[data-state="error"] .attachment-progress__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .attachment-progress__track {
@@ -4572,7 +4578,7 @@ summary.profile-group-title:focus-visible {
 }
 
 .attachment-progress[data-state="error"] .attachment-progress__bar {
-  background: var(--color-danger);
+  background: var(--color-state-blocked);
 }
 
 .logs-root { display: flex; flex-direction: column; min-width: 0; container-type: inline-size; }
@@ -5798,7 +5804,7 @@ summary.profile-group-title:focus-visible {
   padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
 }
 
 .launch-agent-setup__title {
@@ -5820,7 +5826,7 @@ summary.profile-group-title:focus-visible {
   padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
 }
 
 .launch-environment__title,
@@ -5942,7 +5948,7 @@ summary.profile-group-title:focus-visible {
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-mono);
   color: var(--color-text-strong);
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 4px;
   padding: 8px 10px;
@@ -7119,7 +7125,7 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 }
 .project-autonomy__state[data-state="running"] { color: var(--color-state-active); }
 .project-autonomy__state[data-state="stop_pending"] {
-  color: var(--color-state-needs);
+  color: var(--color-state-needs-input);
   white-space: normal;
   overflow-wrap: anywhere;
 }

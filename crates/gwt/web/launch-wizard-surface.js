@@ -26,6 +26,7 @@ import {
   buildReasoningField,
   buildToggleField,
   ultrafastUnavailableReason,
+  unavailableOption,
 } from "/launch-controls.js";
 
 // SPEC-2359 W-24 (FR-572) / #3410: conversation history and Execution
@@ -113,6 +114,7 @@ export function createLaunchWizardSurface({
             clearLaunchWizardOpening();
             if (deferred.wizard) {
               launchWizardOpenError = null;
+              resetWizardPromptForOpening();
             }
             launchWizard = deferred.wizard;
           } else if (deferred.kind === "launch_wizard_open_error") {
@@ -605,10 +607,12 @@ export function createLaunchWizardSurface({
         select.setAttribute("aria-label", label);
         if (options.length === 0) {
           select.disabled = true;
+          if (selectedValue) select.appendChild(unavailableOption(document, selectedValue));
           const option = document.createElement("option");
           option.value = "";
           option.textContent = emptyLabel;
           select.appendChild(option);
+          select.value = selectedValue || "";
         } else {
           for (const item of options) {
             const option = document.createElement("option");
@@ -617,7 +621,10 @@ export function createLaunchWizardSurface({
             select.appendChild(option);
           }
           const hasSelected = options.some((item) => item.value === selectedValue);
-          select.value = hasSelected ? selectedValue : options[0].value;
+          if (!hasSelected && selectedValue) {
+            select.insertBefore(unavailableOption(document, selectedValue), select.firstChild);
+          }
+          select.value = hasSelected || selectedValue ? selectedValue : options[0].value;
           select.addEventListener("change", () => onChange(select.value));
         }
         field.appendChild(select);
@@ -895,6 +902,20 @@ export function createLaunchWizardSurface({
       // for showing the optional work-registration prompt and advisory.
       function isStartWorkLaunch() {
         return Boolean(launchWizard) && launchWizard.show_branch_controls === false;
+      }
+
+      // A wizard that opens starts without the text written in the last one:
+      // that text would be shown here but never reach the new launch.
+      function resetWizardPromptForOpening() {
+        if (launchWizard) return;
+        clearTimeout(wizardAdvisoryTimer);
+        wizardAdvisoryTimer = 0;
+        wizardAdvisoryRequestSeq += 1;
+        wizardAdvisoryLatestRequestId = wizardAdvisoryRequestSeq;
+        wizardAdvisoryLoading = false;
+        wizardAdvisoryResults = [];
+        wizardPromptDraft = "";
+        wizardPromptBackendValue = "";
       }
 
       function flushWizardPromptDraft() {
@@ -2052,7 +2073,7 @@ export function createLaunchWizardSurface({
               );
             } else if ((launchWizard.model_options || []).length > 0
               || (launchWizard.selected_agent_id === "codex" && launchWizard.selected_model)) {
-              const modelField = appendSelectField(
+              appendSelectField(
                 grid,
                 "Model",
                 launchWizard.model_options || [],
@@ -2063,15 +2084,6 @@ export function createLaunchWizardSurface({
                     model: value,
                   }),
               );
-              if (launchWizard.selected_agent_id === "codex" && launchWizard.selected_model
-                && !(launchWizard.model_options || []).some(option => option.value === launchWizard.selected_model)) {
-                const select = modelField.querySelector("select");
-                const saved = createNode("option", "", `${launchWizard.selected_model} · unavailable`);
-                saved.value = launchWizard.selected_model;
-                saved.disabled = true;
-                select.prepend(saved);
-                select.value = saved.value;
-              }
             }
             // Explain restored model status beside the model field.
             if (launchWizard.model_fallback_notice) {
@@ -2448,6 +2460,7 @@ export function createLaunchWizardSurface({
         clearLaunchWizardOpening();
         if (event.wizard) {
           launchWizardOpenError = null;
+          resetWizardPromptForOpening();
         }
         launchWizard = event.wizard;
         publishLaunchWizardVisibility();

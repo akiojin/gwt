@@ -147,6 +147,13 @@ case "$1 $2" in
     fi
     echo "  status: Accepted"
     ;;
+  "stapler staple")
+    calls=$(grep -c '^stapler staple ' "$FAKE_LOG")
+    if (( calls <= ${FAKE_STAPLE_FAILURES:-0} )); then
+      echo "The staple and validate action failed! Error 65."
+      exit 65
+    fi
+    ;;
 esac
 """
 
@@ -198,6 +205,20 @@ class NotarizeStepTests(unittest.TestCase):
         self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
         self.assertEqual(len(self.calls(lines, "notarytool wait ")), 5)
         self.assertEqual(self.calls(lines, "stapler "), [])
+
+    def test_a_ticket_that_is_not_ready_yet_is_asked_for_again(self):
+        result, lines = self.notarize(FAKE_STAPLE_FAILURES="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
+        self.assertEqual(len(self.calls(lines, "stapler staple ")), 3)
+        self.assertEqual(len(self.calls(lines, "stapler validate ")), 1)
+
+    def test_a_ticket_that_never_arrives_fails_the_step(self):
+        result, lines = self.notarize(FAKE_STAPLE_FAILURES="99")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls(lines, "stapler staple ")), 11)
+        self.assertEqual(self.calls(lines, "stapler validate "), [])
+        self.assertEqual(self.calls(lines, "spctl "), [])
 
     def test_a_refused_submission_fails_at_once(self):
         result, lines = self.notarize(FAKE_SUBMIT_FAILS="1")

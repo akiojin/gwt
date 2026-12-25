@@ -700,3 +700,42 @@ test("#8354 Home renders typed PM Markdown but leaves user messages literal", as
   assert.ok(timeline.querySelector(".gwt-home__msg--me").textContent.includes(text));
   assert.equal(timeline.querySelector("script, .gwt-home__msg--me strong"), null);
 });
+
+// linkedom has no input events that React listens to, so the handlers are called.
+const handlers = node => node[Object.keys(node).find(key => key.startsWith("__reactProps"))];
+
+test("a decision can be answered in words while the project's PM is stopped", async () => {
+  const { home, load, topics } = fixture();
+  load([alpha, beta], [project(alpha, [dNew], { pm_available: false }), project(beta, [])]);
+  await click(topics()[0].querySelector("[data-home-reply]"));
+  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Only the first two files" } });
+  await settle();
+  assert.doesNotMatch(home().querySelector(".gwt-home__composer-status").textContent, /No Project Manager/);
+  assert.equal(home().querySelector("[data-home-send]").disabled, false);
+});
+
+test("retrying a failed attachment sends only the files that have not arrived", async () => {
+  const { home, load, sends } = fixture();
+  load([alpha], [project(alpha, [])]);
+  const uploaded = [];
+  let broken = true;
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => {
+    uploaded.push(file.name);
+    if (broken && file.name === "two.txt") throw new Error("network");
+    return { upload_id: `id-${file.name}` };
+  };
+  handlers(home().querySelector('input[type="file"]')).onChange({ target: { files: [{ name: "one.txt" }, { name: "two.txt" }] } });
+  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Read these" } });
+  await settle();
+  const send = async () => {
+    handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+    await settle();
+    await settle();
+  };
+  await send();
+  assert.match(home().querySelector(".gwt-home__composer-status").textContent, /Attachment upload failed: network/);
+  broken = false;
+  await send();
+  assert.deepEqual(uploaded, ["one.txt", "two.txt", "two.txt"]);
+  assert.deepEqual(sends()[0].attachments.map(({ upload_id }) => upload_id), ["id-one.txt", "id-two.txt"]);
+});

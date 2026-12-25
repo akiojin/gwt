@@ -822,10 +822,16 @@ export function createSettingsSurface({
         };
       }
 
+      const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
+      // What the backend last said is saved. A refused save goes back to it, so
+      // the screen never keeps showing a choice that is not in effect.
+      let savedSystemSettings = {};
+
       function applySystemSettingsEvent(event) {
         systemSettingsModel.update(state => {
           if (event.kind === "system_settings_error") {
-            return { ...state, statusMessage: event.message || "Failed to update system settings.", statusKind: "error" };
+            return { ...state, ...savedSystemSettings,
+              statusMessage: event.message || "Failed to update system settings.", statusKind: "error" };
           }
           const updated = event.kind === "system_settings_updated";
           const clearStatus = !state.statusMessage || state.statusKind === "info";
@@ -840,6 +846,10 @@ export function createSettingsSurface({
             statusKind: updated ? "success" : clearStatus ? "" : state.statusKind,
           };
         });
+        if (event.kind !== "system_settings_error") {
+          const saved = systemSettingsModel.read();
+          savedSystemSettings = Object.fromEntries(SAVED_SYSTEM_SETTINGS.map(name => [name, saved[name]]));
+        }
       }
 
       // Empty input = automatic (null). A non-integer or value below 1 is

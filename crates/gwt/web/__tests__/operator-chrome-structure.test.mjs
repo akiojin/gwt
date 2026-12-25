@@ -308,7 +308,7 @@ test("SPEC #5016 AC-HS1: Status Strip renders the server summary, never a census
   ];
   let summary = { running: 4, block: 3, idle: 2, error: 1 };
   let counts, activeWorks = [{ active_agents: 9 }];
-  const dependencies = { window: { __operatorShell: { applyTelemetryCounts() {} } },
+  const dependencies = { activeWorkProjection: {}, window: { __operatorShell: { applyTelemetryCounts() {} } },
     agentActivityModel: { read: () => activity },
     windowCatalogModel: { read: () => ({ catalog: { appState: { tabs: [
       { id: "active", project_key: "this-project", workspace: { windows } },
@@ -333,7 +333,10 @@ test("SPEC #5016 AC-HS1: Status Strip renders the server summary, never a census
   activity = { count: null, agents: [] }; recompute();
   assert.equal(counts.waiting, 1, "an unavailable census does not hide the server summary");
   activeWorks = []; recompute();
-  assert.equal(Object.hasOwn(counts, "branches"), false, "catalog refresh preserves independent branch inventory");
+  assert.equal(counts.branches, 0, "the last finished work leaves no old number behind");
+  Function(...Object.keys(dependencies), extractFunctionBody(appSource, "recomputeOperatorTelemetry"))(
+    ...Object.values({ ...dependencies, activeWorkProjection: null }));
+  assert.equal(Object.hasOwn(counts, "branches"), false, "before the work list is read, the count stays unknown");
   assert.doesNotMatch(extractFunctionBody(appSource, "recomputeOperatorTelemetry"), /counts\[state\]\s*\+=/,
     "the strip must not count agent states itself");
 });
@@ -4192,4 +4195,12 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }
   assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
+});
+
+test("a failed attachment's message wraps instead of being cut off", () => {
+  const rule = inlineStyle.match(
+    /\.attachment-progress\[data-state="error"\] \.attachment-progress__label \{([^}]*)\}/,
+  )?.[1] || "";
+  assert.match(rule, /white-space:\s*normal/);
+  assert.match(rule, /overflow-wrap:\s*anywhere/);
 });
