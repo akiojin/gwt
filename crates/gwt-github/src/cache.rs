@@ -30,7 +30,10 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::SystemTime,
 };
 
@@ -209,6 +212,9 @@ struct SummaryFileStamp {
     modified: SystemTime,
     created: Option<SystemTime>,
     length: u64,
+    /// Another file behind the name, even within one tick of the clock.
+    #[cfg(unix)]
+    inode: u64,
 }
 
 impl SummaryFileStamp {
@@ -218,6 +224,8 @@ impl SummaryFileStamp {
                 modified: metadata.modified()?,
                 created: metadata.created().ok(),
                 length: metadata.len(),
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&metadata),
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -233,6 +241,15 @@ pub struct IssueSummaryStamp {
     body: SummaryFileStamp,
 }
 
+impl IssueSummaryStamp {
+    fn read(directory: &Path) -> Option<Self> {
+        Some(Self {
+            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
+            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SummaryCacheKey {
     root: SummaryFileStamp,
@@ -242,7 +259,21 @@ struct SummaryCacheKey {
 struct SummaryCacheEntry {
     root: PathBuf,
     key: SummaryCacheKey,
-    summaries: Mutex<Option<Arc<Vec<IssueSummary>>>>,
+    /// A writer of this process moved on, so the next reader makes a new pass.
+    /// The rows stay until then: that pass keeps those that still stand.
+    evicted: AtomicBool,
+    scan: Mutex<Option<SummaryScan>>,
+}
+
+/// One pass over a root. The next pass takes from it every Issue whose files
+/// still stand, so one changed Issue costs one read, not a read of them all.
+#[derive(Clone)]
+struct SummaryScan {
+    rows: Arc<Vec<Arc<IssueSummary>>>,
+    /// The stamp of each row, taken before its files were read.
+    stamps: Arc<Vec<IssueSummaryStamp>>,
+    /// No writer overlapped the pass, so its key vouches for all of it.
+    settled: bool,
 }
 
 fn summary_cache() -> &'static Mutex<Vec<Arc<SummaryCacheEntry>>> {
@@ -530,7 +561,9 @@ impl Cache {
         summary_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|entry| entry.root != self.root);
+            .iter()
+            .filter(|entry| entry.root == self.root)
+            .for_each(|entry| entry.evicted.store(true, Ordering::SeqCst));
         // Every canonical writer publishes a new disk stamp, including edits
         // inside an existing issue directory that do not change root mtime.
         write_atomic_with_durability(
@@ -1037,11 +1070,7 @@ impl Cache {
     /// Read the same Issue fields as the list view without opening comments.
     /// `None` when `load_summary` has nothing complete to read.
     pub fn summary_stamp(&self, number: IssueNumber) -> Option<IssueSummaryStamp> {
-        let directory = self.issue_dir(number);
-        Some(IssueSummaryStamp {
-            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
-            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
-        })
+        IssueSummaryStamp::read(&self.issue_dir(number))
     }
 
     pub fn load_summary(&self, number: IssueNumber) -> Option<IssueSummary> {
@@ -1054,8 +1083,9 @@ impl Cache {
 
     /// List readable Issue fields without opening comments or parsing SPECs.
     /// Unchanged roots reuse one shared, bounded cache across `Cache` instances;
-    /// warm reads inspect only root and writer-stamp metadata.
-    pub fn list_summaries(&self) -> Result<Arc<Vec<IssueSummary>>, CacheError> {
+    /// warm reads inspect only root and writer-stamp metadata. After a change,
+    /// only the Issues whose files moved are read again.
+    pub fn list_summaries(&self) -> Result<Arc<Vec<Arc<IssueSummary>>>, CacheError> {
         let Some(key) = self.summary_cache_key()? else {
             return Ok(Arc::new(Vec::new()));
         };
@@ -1066,12 +1096,20 @@ impl Cache {
             let mut cached = summary_cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = cached
-                .iter()
-                .find(|entry| entry.root == self.root && entry.key == key)
-            {
+            if let Some(entry) = cached.iter().find(|entry| {
+                entry.root == self.root && entry.key == key && !entry.evicted.load(Ordering::SeqCst)
+            }) {
                 Arc::clone(entry)
             } else {
+                // A pass that is still running is not waited for.
+                let previous = cached
+                    .iter()
+                    .find(|entry| entry.root == self.root)
+                    .and_then(|entry| entry.scan.try_lock().ok()?.clone())
+                    .map(|scan| SummaryScan {
+                        settled: false,
+                        ..scan
+                    });
                 cached.retain(|entry| entry.root != self.root);
                 if cached.len() >= SUMMARY_CACHE_ROOT_LIMIT {
                     cached.remove(0);
@@ -1079,40 +1117,61 @@ impl Cache {
                 let entry = Arc::new(SummaryCacheEntry {
                     root: self.root.clone(),
                     key,
-                    summaries: Mutex::new(None),
+                    evicted: AtomicBool::new(false),
+                    scan: Mutex::new(previous),
                 });
                 cached.push(Arc::clone(&entry));
                 entry
             }
         };
-        let mut shared = slot.summaries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rows) = shared.as_ref() {
-            return Ok(Arc::clone(rows));
+        let mut shared = slot.scan.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scan) = shared.as_ref().filter(|scan| scan.settled) {
+            return Ok(Arc::clone(&scan.rows));
         }
 
-        let mut summaries = Vec::new();
+        let known = shared
+            .iter()
+            .flat_map(|scan| scan.rows.iter().zip(scan.stamps.iter()))
+            .map(|(row, stamp)| (row.number, (row, stamp)))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut rows = Vec::with_capacity(known.len());
+        let mut stamps = Vec::with_capacity(known.len());
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
-            if !entry.file_type()?.is_dir()
-                || entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| name.parse::<u64>().ok())
-                    .is_none()
-            {
+            if !entry.file_type()?.is_dir() {
                 continue;
             }
-            if let Some(summary) = read_issue_summary(&entry.path()) {
-                summaries.push(summary);
-            }
+            let Some(number) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let directory = entry.path();
+            let Some(stamp) = IssueSummaryStamp::read(&directory) else {
+                continue;
+            };
+            let row = match known.get(&number) {
+                Some((row, known)) if **known == stamp => Arc::clone(row),
+                _ => match read_issue_summary(&directory) {
+                    Some(summary) => Arc::new(summary),
+                    None => continue,
+                },
+            };
+            rows.push(row);
+            stamps.push(stamp);
         }
-        let summaries = Arc::new(summaries);
+        drop(known);
+        let rows = Arc::new(rows);
         // A refresh overlapping the scan must not make that scan reusable.
         // Like list_entries, a single scan is not a multi-Issue transaction.
-        if self.summary_cache_key()?.as_ref() == Some(&slot.key) {
-            *shared = Some(Arc::clone(&summaries));
-        }
-        Ok(summaries)
+        *shared = Some(SummaryScan {
+            rows: Arc::clone(&rows),
+            stamps: Arc::new(stamps),
+            settled: self.summary_cache_key()?.as_ref() == Some(&slot.key),
+        });
+        Ok(rows)
     }
 
     /// Read a single section by name. Returns `Ok(None)` if the section is
@@ -1618,7 +1677,7 @@ mod summary_tests {
         let cold = cache.list_summaries().unwrap();
         let reads = take_payload_reads();
         assert_eq!(cold[0].body, "summary body");
-        assert_eq!(cold.as_slice(), &[single]);
+        assert_eq!(*cold[0], single);
         assert_eq!(reads.comment_bytes, 0);
         assert!(reads.bytes > 0);
 
@@ -1712,6 +1771,56 @@ mod summary_tests {
         let after = cache.list_summaries().unwrap();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after[0].body, "after external write");
+    }
+
+    #[test]
+    fn summaries_read_only_the_issue_that_changed() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=64 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let cache = Cache::new(temp.path().to_path_buf());
+        let first = cache.list_summaries().unwrap();
+        let mut snapshot = cache.load_entry(IssueNumber(7)).unwrap().snapshot;
+        snapshot.body = "changed body".to_owned();
+        cache.write_snapshot(&snapshot).unwrap();
+        let meta_len = fs::metadata(temp.path().join("7/meta.json")).unwrap().len() as usize;
+        let _ = take_payload_reads();
+
+        let second = cache.list_summaries().unwrap();
+        assert_eq!(
+            take_payload_reads().bytes,
+            snapshot.body.len() + meta_len,
+            "the other Issues keep their rows"
+        );
+        let row = |rows: &[Arc<IssueSummary>], number| {
+            Arc::clone(rows.iter().find(|row| row.number == number).unwrap())
+        };
+        assert_eq!(second.len(), 64);
+        assert_eq!(row(&second, 7).body, "changed body");
+        assert!(Arc::ptr_eq(&row(&first, 8), &row(&second, 8)));
+    }
+
+    /// A sync writes Issue after Issue, so a pass often ends in another
+    /// generation than it began in. The next pass still keeps its rows.
+    #[test]
+    fn summaries_keep_the_rows_of_a_pass_that_a_writer_overlapped() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=8 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let cache = Cache::new(temp.path().to_path_buf());
+        let first = cache.list_summaries().unwrap();
+        for entry in summary_cache().lock().unwrap().iter() {
+            if entry.root == temp.path() {
+                entry.scan.lock().unwrap().as_mut().unwrap().settled = false;
+            }
+        }
+        let _ = take_payload_reads();
+        let second = cache.list_summaries().unwrap();
+        assert_eq!(take_payload_reads().bytes, 0);
+        assert_eq!(first, second);
+        assert!(!Arc::ptr_eq(&first, &second), "the pass ran again");
     }
 
     #[test]

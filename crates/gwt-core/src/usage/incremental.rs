@@ -11,6 +11,8 @@ use std::{
 pub(crate) struct JsonlCache<T> {
     files: HashMap<PathBuf, CachedFile<T>>,
     bytes_read: u64,
+    #[cfg(test)]
+    pub(crate) opened: usize,
 }
 
 impl<T> Default for JsonlCache<T> {
@@ -18,15 +20,61 @@ impl<T> Default for JsonlCache<T> {
         Self {
             files: HashMap::new(),
             bytes_read: 0,
+            #[cfg(test)]
+            opened: 0,
         }
     }
 }
 
+/// A transcript as this poll's directory listing saw it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ListedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) modified: SystemTime,
+    pub(crate) len: u64,
+}
+
+impl ListedFile {
+    pub(crate) fn new(path: PathBuf, metadata: &Metadata) -> Option<Self> {
+        Some(Self {
+            path,
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+        })
+    }
+}
+
+/// Newest first; equal times keep the order of the listing.
+pub(crate) fn sort_newest_first(files: &mut [ListedFile]) {
+    files.sort_by_key(|file| std::cmp::Reverse(file.modified));
+}
+
 impl<T: Default> JsonlCache<T> {
+    /// Like [`Self::read`], for a file that this poll just listed. A host keeps
+    /// the transcript of every conversation, and nearly all of them ended long
+    /// ago: one that is listed as it was read is not opened (Issue #8121).
+    pub(crate) fn read_listed(
+        &mut self,
+        file: &ListedFile,
+        apply: impl FnMut(&mut T, &str),
+    ) -> Option<&T> {
+        let unchanged = self.files.get(&file.path).is_some_and(|cached| {
+            cached.version.modified == Some(file.modified) && cached.version.len == file.len
+        });
+        if unchanged {
+            return self.cached(&file.path);
+        }
+        self.read(&file.path, apply)
+    }
+
     /// Cache parsed state, retaining only the last unterminated line as text.
     /// Provider JSONL files are append-only; a changed length on the same file
     /// identity is treated as append unless the file became shorter.
     pub(crate) fn read(&mut self, path: &Path, mut apply: impl FnMut(&mut T, &str)) -> Option<&T> {
+        #[cfg(test)]
+        {
+            self.opened += 1;
+        }
         // Remove first so failures cannot return an old aggregate. Open even
         // unchanged files to check that they remain readable.
         let previous = self.files.remove(path);
