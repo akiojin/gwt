@@ -31,10 +31,13 @@ fn board_refresh_cache_discards_views_and_late_finish_from_previous_generation()
     queue.begin(&old).unwrap();
     queue.finish(
         &old,
-        std::collections::HashMap::from([("tab-a::board-1".to_string(), view)]),
+        crate::app_runtime::BoardScopedViews {
+            windows: std::collections::HashMap::from([("tab-a::board-1".to_string(), view)]),
+            ..Default::default()
+        },
     );
     assert!(
-        queue.begin(&new).unwrap().is_empty(),
+        queue.begin(&new).unwrap().windows.is_empty(),
         "a reopened Board with the same window ID must rebuild its view"
     );
     assert!(!queue.finish(&new, Default::default()));

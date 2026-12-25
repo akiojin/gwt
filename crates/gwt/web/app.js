@@ -971,7 +971,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -4998,7 +4998,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pane_send_result":
           case "decision_result": {
             applyPmWindowReceiveEvent(event);
-            if (event.kind === "pane_send_result") taskReplyModel.update(() => event);
+            if (["pane_send_result", "decision_result"].includes(event.kind)) taskReplyModel.update(() => event);
             break;
           }
           case "decision_counts":
@@ -5194,6 +5194,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "session_history":
           case "session_work":
+          case "task_notes":
+          case "task_notes_changed":
           case "session_continue_result":
             taskReplyModel.update(() => event);
             break;
@@ -5651,7 +5653,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
       taskScreen = createTaskScreen({
-        document, send,
+        document, send, project: routeProjectKey,
         read: () => ({
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
@@ -5663,8 +5665,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onStop: stopAgentWindow,
         onOpen: () => requestAgentRoster(),
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
+        onOpenDecisions: () => openSurface("needs"),
         onBack: () => openSurface("issues"),
       });
+      // A question that was asked or answered changes how many wait.
+      decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {

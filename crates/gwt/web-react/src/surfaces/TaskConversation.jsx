@@ -207,7 +207,9 @@ function Question({ question, actions }) {
       <div className="task-talk__options">{(question.options || []).map((option, index) => (
         <button type="button" key={index} className={`wizard-button${index === question.recommended ? " primary" : ""}`} data-option={index}
           title={index === question.recommended ? "Recommended" : undefined} disabled={question.status === "sending"} onClick={() => actions.answer(index)}>{option}</button>
-      ))}</div>
+      ))}
+        {actions.openDecisions ? <button type="button" className="text-button" data-action="open-decisions" onClick={actions.openDecisions}>{question.options?.length ? "See the details" : "Answer"}</button> : null}
+      </div>
       {question.error ? <p className="task-talk__error" role="alert">{question.error}</p> : null}
     </section>
   );

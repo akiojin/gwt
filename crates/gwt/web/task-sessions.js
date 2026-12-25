@@ -119,6 +119,10 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
 // What agents and the Project Manager put on record about this task, one line
 // each with its replies. Reports of ordinary progress stay out: the agents'
 // own words already say it.
+// The decision that waits for the person, in the words the queue has for it.
+export const questionFrom = item => ({ id: String(item.id), text: item.question || "Decision needed", options: item.options || [],
+  recommended: (item.options || []).indexOf(item.recommendation), status: null, error: null });
+
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
 export function notesOf(number, entries) {
