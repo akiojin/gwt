@@ -20,6 +20,8 @@ import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
+import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
+import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
 import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
@@ -27,7 +29,7 @@ export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/f
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { setDocumentTheme, setPageIcon } from "../hosts/page.js";
+export { focusPage, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -86,6 +88,8 @@ const islands = Object.freeze({
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,
   "terminal-host": TerminalHost,
+  "project-execution-status": ProjectExecutionStatus,
+  "route-not-found": RouteNotFound,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,

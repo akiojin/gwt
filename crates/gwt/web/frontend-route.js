@@ -3,6 +3,7 @@
 // The hash is the canonical 16-hex ProjectKey; a route never carries a path.
 
 import { createAppChrome } from "./app-chrome.js";
+import { createDetachedIslandContainer, mountIsland, replacePage } from "./react/islands.js";
 
 const PROJECT_KEY_PATTERN = /^[0-9a-f]{16}$/;
 
@@ -69,27 +70,14 @@ export function routeWebSocketUrl(locationHref, projectKey) {
 // server's `/p/<invalid>` response.
 export function renderRouteNotFound(doc) {
   doc.title = "gwt — Project not found";
-  const main = doc.createElement("main");
-  main.className = "route-not-found";
-  main.dataset.routeNotFound = "";
-  const title = doc.createElement("h1");
-  title.className = "route-not-found__title";
-  title.textContent = "Project not found";
-  const copy = doc.createElement("p");
-  copy.className = "route-not-found__copy";
-  copy.textContent = "This project URL does not match an open or recent gwt project.";
-  const home = doc.createElement("a");
-  home.className = "wizard-button primary route-not-found__home";
-  home.href = HUB_URL_PATH;
-  home.textContent = "Go to Hub";
-  main.append(title, copy, home);
-  doc.body.className = "route-body";
+  const content = createDetachedIslandContainer(doc);
+  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH });
   // Issue #7740: every page carries the shared header and footer.
   const view = doc.defaultView;
   const page = createAppChrome({ document: doc, handlers: {
     pm: () => view.location.assign(HUB_URL_PATH),
     projects: () => view.location.assign(HUB_PROJECTS_URL_PATH),
   } }).mountPage();
-  doc.body.replaceChildren(page.header, page.side, main, page.footer, page.tabs);
-  return main;
+  replacePage(doc, "route-body", [page.header, page.side, content, page.footer, page.tabs]);
+  return content;
 }

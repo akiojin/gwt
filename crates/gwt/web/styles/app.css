@@ -6452,7 +6452,7 @@ body.route-body {
 
 .route-body .app-head { grid-area: head; }
 .route-body > .gwt-hub-page { grid-area: page; }
-.route-body > .route-not-found { grid-area: page; align-self: start; }
+.route-body .route-not-found { grid-area: page; align-self: start; }
 
 @media (max-width: 860px) {
   body.route-body {
