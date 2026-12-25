@@ -117,6 +117,9 @@ pub enum AgentScheduleAction {
     Assign {
         issue_number: u64,
         member_id: String,
+        /// The kind, level and reasoning decided with it. Omitted ones stay.
+        #[serde(default, skip_serializing_if = "IssueWorkSettingsChange::is_empty")]
+        settings: IssueWorkSettingsChange,
         expected_roster_revision: u64,
         expected_queue_revision: String,
         expected_schedule_revision: u64,
@@ -149,10 +152,9 @@ pub struct AgentMemberSchedule {
     pub busy_issue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// Absent means the normal speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proficiency: Option<crate::agent_names::Proficiency>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_level: Option<crate::agent_names::TraitReasoningLevel>,
+    pub speed: Option<crate::agent_names::TraitSpeed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +168,17 @@ pub struct AgentScheduleSnapshot {
     /// Queued Issues that wait for an assignment, in queue order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unassigned: Vec<AgentAssignmentWait>,
+    /// What each queued Issue starts with, in queue order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_work: Vec<AgentQueuedWork>,
+}
+
+/// The kind, level and reasoning of one queued Issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQueuedWork {
+    pub issue_number: u64,
+    #[serde(flatten)]
+    pub settings: IssueWorkSettings,
 }
 
 /// Decisions kept per project. Retention also drops those of closed Issues.
@@ -430,8 +443,7 @@ impl IssueMonitorPrefs {
                         .as_ref()
                         .and_then(|assignment| assignment.issue_number),
                     unavailable_reason: None,
-                    proficiency: member.traits.proficiency,
-                    reasoning_level: member.traits.reasoning_level,
+                    speed: member.traits.speed,
                 }
             })
             .collect();
@@ -442,7 +454,36 @@ impl IssueMonitorPrefs {
             schedule_revision: self.agent_issue_schedule.revision,
             members,
             unassigned: self.assignment_waits(host),
+            queued_work: self
+                .terminal_queues
+                .get(host)
+                .into_iter()
+                .flat_map(|queue| &queue.entries)
+                .map(|entry| AgentQueuedWork {
+                    issue_number: entry.number,
+                    settings: self.issue_work_settings(entry.number),
+                })
+                .collect(),
         })
+    }
+
+    /// Save the settings that came with an assignment, if there were any.
+    pub(crate) fn decide_work_settings(
+        &mut self,
+        issue_number: u64,
+        change: &IssueWorkSettingsChange,
+        decided_by: AgentAssignmentDecider,
+    ) -> Result<(), String> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let author = match decided_by {
+            AgentAssignmentDecider::Pm => WorkSettingsAuthor::Pm,
+            AgentAssignmentDecider::User | AgentAssignmentDecider::CarriedOver => {
+                WorkSettingsAuthor::Person
+            }
+        };
+        self.set_issue_work_settings(issue_number, change.clone(), author)
     }
 
     fn work_failure(&self, number: u64) -> Option<&AutonomousWorkFailure> {
@@ -1043,6 +1084,7 @@ fn mutate_project_agent_schedule_with_probe(
         AgentScheduleAction::Assign {
             issue_number,
             member_id,
+            settings,
             expected_roster_revision,
             expected_queue_revision,
             expected_schedule_revision,
@@ -1053,7 +1095,10 @@ fn mutate_project_agent_schedule_with_probe(
                 expected_queue_revision,
                 *expected_schedule_revision,
             )?;
-            prefs.assign_queued_issue(&host, *issue_number, member_id, decided_by)
+            prefs.assign_queued_issue(&host, *issue_number, member_id, decided_by)?;
+            prefs
+                .decide_work_settings(*issue_number, settings, decided_by)
+                .map_err(io::Error::other)
         }
         AgentScheduleAction::Reassign {
             issue_number,
@@ -1610,6 +1655,7 @@ mod tests {
         AgentScheduleAction::Assign {
             issue_number,
             member_id: member.into(),
+            settings: IssueWorkSettingsChange::default(),
             expected_roster_revision: snapshot.roster_revision,
             expected_queue_revision: snapshot.queue_revision.clone(),
             expected_schedule_revision: snapshot.schedule_revision,
@@ -1687,7 +1733,8 @@ mod tests {
     }
 
     /// Issue #8526: a project needs one member. A member's kind is a label, so
-    /// it neither refuses an assignment nor is shown as something to weigh.
+    /// it neither refuses an assignment nor is shown as something to weigh. The
+    /// PM sees only the speed.
     #[test]
     fn issue_8526_one_member_of_any_kind_can_take_every_issue() {
         use crate::agent_names::{AgentRosterAction, AgentTraits, PresetKind};
@@ -1701,6 +1748,7 @@ mod tests {
                 member_id: member.clone(),
                 traits: AgentTraits {
                     preset_kind: Some(PresetKind::Verification),
+                    speed: Some(crate::agent_names::TraitSpeed::Fast),
                     ..Default::default()
                 },
             },
@@ -1715,6 +1763,9 @@ mod tests {
             let read =
                 mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
             assert_eq!(read.members.len(), 1);
+            let shown = serde_json::to_value(&read.members[0]).unwrap();
+            assert_eq!(shown["speed"], "fast");
+            assert!(shown.get("preset_kind").is_none());
             assert_eq!(
                 read.unassigned[0].recommended_member_id.as_deref(),
                 Some(member.as_str())
@@ -1728,6 +1779,54 @@ mod tests {
             .unwrap();
         assert!(monitor.assignment_waits().is_empty());
         assert_eq!(monitor.agent_schedule_launch_exclusion(41), None);
+    }
+
+    /// The PM decides what the work starts with together with its member. It
+    /// belongs to the Issue, so it stays when another member takes over.
+    #[test]
+    fn an_assignment_carries_the_settings_of_the_issue() {
+        use crate::agent_names::{PresetKind, Proficiency, TraitReasoningLevel};
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let mut read =
+            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        assert!(read
+            .queued_work
+            .iter()
+            .all(|work| !work.settings.level_decided && !work.settings.reasoning_decided));
+        for (member, change) in [
+            (0, serde_json::json!({"kind": "design", "level": "level_2"})),
+            (1, serde_json::json!({})),
+            (1, serde_json::json!({"reasoning": "max"})),
+        ] {
+            read = mutate_project_agent_schedule(
+                &root,
+                &sessions,
+                AgentScheduleAction::Assign {
+                    issue_number: 42,
+                    member_id: roster.members[member].agent_member_id.clone(),
+                    settings: serde_json::from_value(change).unwrap(),
+                    expected_roster_revision: read.roster_revision,
+                    expected_queue_revision: read.queue_revision.clone(),
+                    expected_schedule_revision: read.schedule_revision,
+                },
+            )
+            .unwrap();
+            let work = read.queued_work.iter().find(|work| work.issue_number == 42);
+            let settings = &work.unwrap().settings;
+            assert_eq!(settings.kind, Some(PresetKind::Design));
+            assert_eq!(settings.level, Proficiency::Level2);
+        }
+        let saved = load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
+            .unwrap();
+        assert_eq!(
+            saved.issue_work_settings(42).reasoning,
+            TraitReasoningLevel::Max
+        );
+        assert_eq!(
+            planned_member(&saved, 42),
+            Some(roster.members[1].agent_member_id.clone())
+        );
+        assert_eq!(saved.work_settings.len(), 1, "41 and 43 stay undecided");
     }
 
     #[test]

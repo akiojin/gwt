@@ -8132,6 +8132,7 @@ fn assign_recommended_members(root: &Path, sessions: &Path) {
             AgentScheduleAction::Assign {
                 issue_number: wait.issue_number,
                 member_id: wait.recommended_member_id.unwrap(),
+                settings: Default::default(),
                 expected_roster_revision: read.roster_revision,
                 expected_queue_revision: read.queue_revision.clone(),
                 expected_schedule_revision: read.schedule_revision,

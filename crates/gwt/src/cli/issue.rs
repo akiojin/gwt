@@ -392,13 +392,14 @@ pub(super) fn run_with_data<E: CliEnv>(
             position,
             force,
             agent_member_id,
+            settings,
         } => run_monitor_queue_push(
             env,
             project_root.as_deref(),
             &issue_numbers,
             position,
             force,
-            agent_member_id.as_deref(),
+            (agent_member_id.as_deref(), settings),
             out,
         )?,
         IssueCommand::MonitorQueueRemove {
@@ -2248,7 +2249,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     numbers: &[u64],
     position: Option<usize>,
     force: bool,
-    agent_member_id: Option<&str>,
+    (agent_member_id, settings): (Option<&str>, crate::issue_monitor::IssueWorkSettingsChange),
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let root = issue_monitor_project_root(env, project_root)?;
@@ -2259,6 +2260,12 @@ fn run_monitor_queue_push<E: CliEnv>(
         force.then_some("only a person takes over another owner's claim; push without force"),
     )?;
     let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    if !settings.is_empty() {
+        guard_assignment_authority(
+            &root,
+            "issue.monitor.queue.push with kind, level, reasoning or tool",
+        )?;
+    }
     if let Some(member) = agent_member_id {
         guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
         crate::load_issue_monitor_prefs(&path)
@@ -2536,6 +2543,11 @@ fn run_monitor_queue_push<E: CliEnv>(
             for number in &accepted_numbers {
                 prefs.assign_queued_issue(&host, *number, member, decided_by)?;
             }
+        }
+        for number in &accepted_numbers {
+            prefs
+                .decide_work_settings(*number, &settings, decided_by)
+                .map_err(io::Error::other)?;
         }
         Ok(())
     })
@@ -11329,6 +11341,7 @@ mod tests {
                     position: None,
                     force: false,
                     agent_member_id: None,
+                    settings: Default::default(),
                 },
                 &mut out
             )
@@ -13870,6 +13883,7 @@ mod tests {
                     position: Some(3),
                     force: false,
                     agent_member_id: None,
+                    settings: Default::default(),
                 },
                 &mut out
             )
@@ -14055,6 +14069,7 @@ mod tests {
                 position: None,
                 force,
                 agent_member_id: None,
+                settings: Default::default(),
             },
             &mut out,
         )
@@ -14124,6 +14139,7 @@ mod tests {
                     position: None,
                     force: true,
                     agent_member_id: None,
+                    settings: Default::default(),
                 },
                 "push without force",
             ),
@@ -14215,6 +14231,10 @@ mod tests {
             position: None,
             force: false,
             agent_member_id: Some(agent_member_id.into()),
+            settings: serde_json::from_value(
+                serde_json::json!({"kind": "bug_fix", "level": "level_1"}),
+            )
+            .unwrap(),
         };
         let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
         {
@@ -14231,6 +14251,7 @@ mod tests {
                     action: crate::issue_monitor::AgentScheduleAction::Assign {
                         issue_number: 42,
                         member_id: member.clone(),
+                        settings: Default::default(),
                         expected_roster_revision: 0,
                         expected_queue_revision: String::new(),
                         expected_schedule_revision: 0,
@@ -14268,6 +14289,20 @@ mod tests {
         assert!(run(&mut env, push(&member), &mut String::new()).is_err());
         assert_eq!(env.client.call_log(), calls);
         crate::save_issue_monitor_prefs(&path, &saved).unwrap();
+        assert_eq!(
+            serde_json::to_value(saved.issue_work_settings(42)).unwrap(),
+            serde_json::json!({
+                "kind": "bug_fix",
+                "level": "level_1",
+                "reasoning": "high",
+                "level_decided": true,
+                "reasoning_decided": false,
+            })
+        );
+        assert_eq!(
+            saved.work_settings[&42].decided_by,
+            crate::issue_monitor::WorkSettingsAuthor::Pm
+        );
         assert_eq!(
             saved
                 .agent_issue_schedule
@@ -14360,7 +14395,7 @@ mod tests {
                     &[481003],
                     Some(0),
                     true,
-                    None,
+                    (None, Default::default()),
                     &mut queue_out
                 )
                 .unwrap(),
