@@ -40,8 +40,8 @@ mod switch_checkpoint;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
-    AgentMemberSchedule, AgentScheduleAction, AgentScheduleReason, AgentScheduleSnapshot,
-    AgentScheduledIssue, ASSIGNMENT_REQUIRED,
+    AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
+    AgentScheduleSnapshot, AgentScheduledIssue, ASSIGNMENT_REQUIRED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -96,15 +96,27 @@ pub use start_gate::{
     refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
+mod work_settings;
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
     IssueMonitorConfirmedLaunchTier, IssueMonitorTierFacts, IssueMonitorTierLandingStats,
     IssueMonitorTierProfileProjection, IssueMonitorTierRecord, IssueMonitorTierSelection,
     IssueMonitorTierSelectionProjection,
 };
+pub use work_settings::{
+    first_reasoning, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
+    WorkSettingsAuthor,
+};
 mod environments;
+mod project_crew;
 mod quota;
-pub use environments::{normalize_project_execution_environments, ProjectExecutionEnvironment};
+pub use environments::{
+    normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
+};
+pub use project_crew::{
+    change_project_crew, project_member_personality, ProjectCrew, ProjectCrewChange,
+    ProjectCrewMember, ProjectCrewView,
+};
 pub(crate) use quota::provider_quota_reset_label;
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
@@ -1240,6 +1252,23 @@ pub struct IssueMonitorPrefs {
     /// choose exactly as they did before the list existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub execution_environments: Vec<ProjectExecutionEnvironment>,
+    /// Set while the project uses this computer's execution environments, with
+    /// the ones it leaves out (runtime-environment-model FR-015, inherited).
+    /// `execution_environments` then only keeps the project's Docker values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments_off: Option<BTreeSet<String>>,
+    /// Sign-ins of this computer that this project does not use
+    /// (runtime-environment-model FR-020). A new sign-in is used at once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sign_ins_off: BTreeSet<String>,
+    /// Set while the project does not take what is added to this computer
+    /// later (runtime-environment-model FR-015, own): the environments and
+    /// sign-ins that were there when it chose. One that is not named is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments_known: Option<BTreeSet<String>>,
+    /// What this project changes about this computer's agents.
+    #[serde(default, skip_serializing_if = "ProjectCrew::is_unset")]
+    pub project_crew: ProjectCrew,
     /// One-shot, project-scoped migration marker. The serde default is
     /// intentionally the numeric default (0) for pre-migration JSON, while
     /// [`Default`] uses the current version for genuinely fresh projects.
@@ -1264,6 +1293,9 @@ pub struct IssueMonitorPrefs {
     pub issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tier_overrides: BTreeMap<u64, u8>,
+    /// What each Issue's work starts with, decided per Issue.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
 
     /// Legacy in-memory compatibility field. Old JSON values are ignored and
     /// the retired threshold is never written back to preferences.
@@ -1605,6 +1637,10 @@ impl Default for IssueMonitorPrefs {
             terminal_queue_exclusions: BTreeMap::new(),
             terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
+            project_crew: ProjectCrew::default(),
+            sign_ins_off: BTreeSet::new(),
+            environments_known: None,
+            environments_off: None,
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             launch_profile: None,
@@ -1613,6 +1649,7 @@ impl Default for IssueMonitorPrefs {
             launch_tiers: Vec::new(),
             issue_tiers: BTreeMap::new(),
             tier_overrides: BTreeMap::new(),
+            work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
             provider_quota_hold_evidence: BTreeMap::new(),
@@ -6090,6 +6127,14 @@ pub struct IssueMonitorState {
     terminal_queue_auto_refill_limit: Option<usize>,
     #[serde(default)]
     execution_environments: Vec<ProjectExecutionEnvironment>,
+    #[serde(default)]
+    project_crew: ProjectCrew,
+    #[serde(default)]
+    sign_ins_off: BTreeSet<String>,
+    /// See [`IssueMonitorPrefs::environments_known`].
+    environments_known: Option<BTreeSet<String>>,
+    #[serde(default)]
+    environments_off: Option<BTreeSet<String>>,
     /// SPEC #3914 FR-001: the ordered launch candidate pool (see
     /// [`IssueMonitorPrefs::launch_profile_pool`]).
     #[serde(default)]
@@ -6102,6 +6147,7 @@ pub struct IssueMonitorState {
     issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tier_overrides: BTreeMap<u64, u8>,
+    work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
 
     #[serde(skip, default = "default_launch_usage_threshold_percent")]
     launch_usage_threshold_percent: u8,
@@ -9782,11 +9828,16 @@ impl IssueMonitorState {
             terminal_queue_exclusions: BTreeMap::new(),
             terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
+            project_crew: ProjectCrew::default(),
+            sign_ins_off: BTreeSet::new(),
+            environments_known: None,
+            environments_off: None,
             launch_profiles: Vec::new(),
             launch_auto: false,
             launch_tiers: Vec::new(),
             issue_tiers: BTreeMap::new(),
             tier_overrides: BTreeMap::new(),
+            work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
             provider_quota_hold_evidence: BTreeMap::new(),
@@ -9886,6 +9937,7 @@ impl IssueMonitorState {
         state.launch_tiers = prefs.launch_tiers.clone();
         state.issue_tiers = prefs.issue_tiers.clone();
         state.tier_overrides = prefs.tier_overrides.clone();
+        state.work_settings = prefs.work_settings.clone();
         state.launch_usage_threshold_percent = prefs.launch_usage_threshold_percent;
         state.allowed_labels = normalize_issue_monitor_allowed_labels(prefs.allowed_labels);
         state.priority_order = prefs.priority_order;
@@ -9900,6 +9952,10 @@ impl IssueMonitorState {
         state.terminal_queue_exclusions = prefs.terminal_queue_exclusions;
         state.terminal_queue_auto_refill_limit = prefs.terminal_queue_auto_refill_limit;
         state.execution_environments = prefs.execution_environments;
+        state.project_crew = prefs.project_crew;
+        state.sign_ins_off = prefs.sign_ins_off;
+        state.environments_known = prefs.environments_known;
+        state.environments_off = prefs.environments_off;
         state.last_scan_at = prefs.last_scan_at;
         state.last_scan_error = prefs.last_scan_error;
         state.agent_blackout_since = prefs.agent_blackout_since;
@@ -10093,6 +10149,10 @@ impl IssueMonitorState {
             terminal_queue_exclusions: self.terminal_queue_exclusions.clone(),
             terminal_queue_auto_refill_limit: self.terminal_queue_auto_refill_limit,
             execution_environments: self.execution_environments.clone(),
+            project_crew: self.project_crew.clone(),
+            sign_ins_off: self.sign_ins_off.clone(),
+            environments_known: self.environments_known.clone(),
+            environments_off: self.environments_off.clone(),
             legacy_git_launch_failure_migration_version: self
                 .legacy_git_launch_failure_migration_version,
             launch_profile: self.launch_profiles.first().cloned(),
@@ -10101,6 +10161,7 @@ impl IssueMonitorState {
             launch_tiers: self.launch_tiers.clone(),
             issue_tiers: self.issue_tiers.clone(),
             tier_overrides: self.tier_overrides.clone(),
+            work_settings: self.work_settings.clone(),
             launch_usage_threshold_percent: self.launch_usage_threshold_percent,
             provider_quota_holds: self.provider_quota_holds.clone(),
             provider_quota_hold_evidence: self.provider_quota_hold_evidence.clone(),
@@ -13795,6 +13856,10 @@ impl IssueMonitorState {
         self.terminal_queue_auto_refill = disk.terminal_queue_auto_refill;
         self.terminal_queue_auto_refill_limit = disk.terminal_queue_auto_refill_limit;
         self.execution_environments = disk.execution_environments.clone();
+        self.project_crew = disk.project_crew.clone();
+        self.sign_ins_off = disk.sign_ins_off.clone();
+        self.environments_known = disk.environments_known.clone();
+        self.environments_off = disk.environments_off.clone();
         self.set_allowed_labels(disk.allowed_labels.clone());
         self.apply_terminal_queue_retirements();
         self.apply_priority_order_to_queue();
@@ -13809,6 +13874,7 @@ impl IssueMonitorState {
         self.launch_auto = disk.launch_auto;
         self.launch_tiers = disk.launch_tiers.clone();
         self.tier_overrides = disk.tier_overrides.clone();
+        self.work_settings = disk.work_settings.clone();
         for (number, record) in &disk.issue_tiers {
             self.issue_tiers.entry(*number).or_default().merge(record);
         }

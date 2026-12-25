@@ -21,6 +21,9 @@ function render(island, kind, panel, { view, error = null, send }) {
     store: mount.store,
     onSave: ids => mount.send({ kind, environment_ids: ids }),
     onSaveDocker: (id, docker) => mount.send({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
+    onSameAsComputer: () => mount.send({ kind: "use_computer_environments" }),
+    onLater: on => mount.send({ kind: "set_project_takes_later", on }),
+    onSignIn: (id, on) => mount.send({ kind: "set_project_sign_in", account_id: id, on }),
     onManage: () => document.dispatchEvent(
       new document.defaultView.CustomEvent("environments:open", { detail: { view: "environments" } })),
   });
