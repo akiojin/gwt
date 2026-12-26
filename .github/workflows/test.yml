@@ -692,7 +692,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     outputs:
-      e5_failed: ${{ steps.home-guard.outcome == 'failure' || steps.hf-cache.outcome == 'failure' || steps.assets.outcome == 'failure' || steps.home-check.outcome == 'failure' }}
+      e5_failed: ${{ steps.home-guard.outcome == 'failure' || steps.hf-cache.outcome == 'failure' || steps.assets.outcome == 'failure' || steps.real-model.outcome == 'failure' || steps.home-check.outcome == 'failure' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -764,6 +764,7 @@ jobs:
           cp crates/gwt-core/runtime/chroma_index_runner.py "$runtime_dir/runners/chroma_index_runner-${runner_hash}.py"
           cp crates/gwt-core/runtime/index_path_policy.json "$runtime_dir/runners/"
       - name: Run ignored e2e tests with real e5 model
+        id: real-model
         if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.assets.outcome == 'success' }}
         env:
           HOME: ${{ steps.runtime.outputs.home }}
@@ -782,7 +783,7 @@ jobs:
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
   # Preserve the old optional job's failure/notification signal without
-  # allocating a second runner when its shared preparation succeeds.
+  # allocating a second runner when the shared steps succeed.
   test-index-e2e:
     name: Test (e5 e2e, optional)
     needs: [source-sync, test-python-runner]
@@ -792,7 +793,7 @@ jobs:
     runs-on: ubuntu-slim
     if: ${{ !cancelled() && needs.test-python-runner.outputs.e5_failed == 'true' }}
     steps:
-      - name: Report real-model preparation failure
+      - name: Report real-model failure
         run: exit 1
 
   # Issue #5565: compile one core feature set, then share the same harnesses.
@@ -1581,7 +1582,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - name: Run verification reporter regressions
-        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs scripts/measure-startup.test.mjs
+        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs scripts/measure-startup.test.mjs scripts/measure-pull-render.test.mjs
       # SPEC #6943 AC-2: the committed React bundle must match a fresh,
       # lockfile-pinned build of crates/gwt/web-react.
       - name: Check React bundle freshness and run React tests

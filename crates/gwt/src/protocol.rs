@@ -1365,6 +1365,11 @@ pub enum FrontendEvent {
         request_id: u64,
         issue_number: u64,
     },
+    /// What one task has used in tokens so far, over everyone who worked on it.
+    LoadTaskTokens {
+        request_id: u64,
+        issue_number: u64,
+    },
     /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
     /// that wrote in it are told.
     ReplyToTaskNote {
@@ -4872,6 +4877,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadTaskTokens`].
+    TaskTokens {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<Box<crate::task_tokens::TaskTokens>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadTaskNotes`]: the threads
     /// that name the task, oldest first, and the question it waits with.
     TaskNotes {
@@ -6073,6 +6087,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "task_tokens",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6472,6 +6491,7 @@ impl BackendEvent {
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
             BackendEvent::SessionHistory { .. } => "session_history",
             BackendEvent::SessionWork { .. } => "session_work",
+            BackendEvent::TaskTokens { .. } => "task_tokens",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",

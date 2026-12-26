@@ -744,21 +744,18 @@ fn process_descends_from(system: &sysinfo::System, pid: u32, root: u32) -> bool 
 }
 
 fn integration_tip(project_root: &Path) -> Option<(String, String)> {
-    for base_ref in gwt_git::integration_base_candidates(project_root) {
-        let output = gwt_core::process::hidden_command("git")
-            .arg("-C")
-            .arg(project_root)
-            .args(["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])
-            .output()
-            .ok()?;
-        if output.status.success() {
-            let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
-            if !sha.is_empty() {
-                return Some((base_ref, sha));
-            }
-        }
-    }
-    None
+    let base_ref = format!(
+        "origin/{}",
+        gwt_git::known_integration_base_branch(project_root)?
+    );
+    let output = gwt_core::process::hidden_command("git")
+        .arg("-C")
+        .arg(project_root)
+        .args(["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])
+        .output()
+        .ok()?;
+    let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (output.status.success() && !sha.is_empty()).then_some((base_ref, sha))
 }
 
 fn merge_in_base(project_root: &Path, merge: &str, base: &str) -> Option<bool> {

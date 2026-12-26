@@ -69,8 +69,8 @@
 ## Step 6: Decide PR readiness before pushing
 
 - Apply the Ready PR Gate before any code-changing push or PR write.
-- Create a Ready PR. For `akiojin`, enable auto-merge at creation and
-  confirm activation. If the change is not a releaseable slice, has
+- Create a Ready PR. The repository decides whether auto-merge is enabled;
+  do not enable it yourself. If the change is not a releaseable slice, has
   known blockers or Remaining acceptance, or lacks pre-PR PASS evidence,
   repair the failure before creating a PR. Report NO ACTION if no safe
   in-scope repair can proceed.

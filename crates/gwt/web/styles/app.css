@@ -4482,7 +4482,6 @@ summary.profile-group-title:focus-visible {
   box-shadow: var(--shadow-2);
 }
 
-/* A sheet: the title and the buttons stay in view while the middle scrolls. */
 .modal-shell h2 {
   margin: 0 0 10px;
   font-family: var(--font-display);
@@ -4515,6 +4514,7 @@ summary.profile-group-title:focus-visible {
   margin-top: 10px;
 }
 
+/* A sheet: the title and the buttons stay in view while the middle scrolls. */
 .modal-shell.is-sheet { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .is-sheet > .modal-header { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .modal-shell.is-sheet h2 { margin: 0; }

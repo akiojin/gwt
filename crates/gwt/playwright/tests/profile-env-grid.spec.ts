@@ -257,7 +257,8 @@ test.describe("Environment variable sets", () => {
     await expect(emptyKeys).toHaveCount(1);
 
     await sets.filter({ hasText: "other" }).locator(".profile-row-select").click();
-    await expect(profile.locator(".profile-row.selected")).toContainText("other");
+    // The other set opens once what was typed in this one is saved.
+    await expect(profile.locator(".profile-row.selected")).toContainText("default");
     while (await page.evaluate(() => (window as any).__profileFixturePendingSaves.length)) await replyToSave(page);
     await expect(profile.locator(".profile-row.selected")).toContainText("other");
     await expect(emptyKeys).toHaveCount(0);

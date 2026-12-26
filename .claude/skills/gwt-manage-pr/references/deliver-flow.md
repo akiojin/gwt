@@ -12,14 +12,17 @@ Response steps. Deliver only adds "make it merge, then watch until it does."
 
 ## Who merges: gwtd has no merge operation
 
-Across projects, the agent creating a PR as `akiojin` must open it Ready by
-default and enable auto-merge at creation. Confirm that GitHub reports it
-enabled, including when a repository workflow enables it on opening.
-Keep it enabled. Required checks and review rules still govern merging.
-
-Use Draft only to pause merging. Wait for an explicit instruction to resume
-before returning a paused PR to Ready, even if every check passes.
+Merging belongs to the repository: its CI, its protection rules and its own
+merge automation decide. Open the PR Ready, and never enable or disable
+auto-merge yourself, at creation or afterwards. Where the repository enables it
+on opening, leave it enabled. Not being able to enable it is not a blocker.
 gwtd has no merge operation. The agent never merges the PR itself.
+
+You cannot pause a merge. When you are asked to hold a PR, say so at once and
+name what a person can do: stop the project in gwt, or turn the PR into a Draft
+or turn its auto-merge off on GitHub. Push nothing more to that PR meanwhile.
+A Draft that a person made to hold a merge stays a Draft without an
+explicit instruction to resume, even if every check passes.
 
 ## Preserve enabled auto-merge
 
@@ -109,10 +112,7 @@ auto-merge enabled while resolving blockers; CI remains the delivery gate.
 
 ## Step 4: Confirm the PR has merge automation
 
-For `akiojin`, verify the PR's actual `autoMergeRequest` at creation. A
-workflow definition alone does not confirm activation. If activation fails,
-report the blocker and keep the existing protection rules.
-For other PRs, confirm that one of these applies:
+Confirm that one of these applies:
 
 - GitHub auto-merge is enabled on it (read-only `gh pr view --json
   autoMergeRequest`), or
@@ -129,8 +129,8 @@ ledger.
 
 ## Step 5: Check for a merge hold
 
-If a Draft is holding a merge, leave it in Draft until explicitly instructed
-to resume. A green CI run never releases a hold. After release, or for an
+If a person holds the merge with a Draft, leave it in Draft until explicitly
+instructed to resume. A green CI run never releases a hold. After release, or for an
 inherited Draft without a hold, recheck the Ready PR Gate on the current
 head and resolve Step 3 blockers before calling `pr.ready`.
 
@@ -274,7 +274,7 @@ Report using the skill's Final Report Contract. When the PR reached the
 |---|---|
 | Treat a missing or legacy `pending` field as an owner request | Require fresh automated PASS and honor only explicit owner requests (Step 1) |
 | Require disabling auto-merge before routine pushes | Keep auto-merge enabled and verify before each code-changing push |
-| Turn off auto-merge to pause merging | Convert to Draft and wait for explicit release (Step 5) |
+| Enable or disable auto-merge, or convert the PR to Draft | Leave merging to the repository; ask a person to hold it (see "Who merges") |
 | Leave review blockers unresolved | Resolve threads through Fix and preserve repository protection settings |
 | Auto-route a manual launch into Deliver without an explicit request | Manual Deliver is opt-in; autonomous delivery follows its launch contract |
 
