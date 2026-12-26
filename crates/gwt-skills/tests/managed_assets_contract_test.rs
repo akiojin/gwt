@@ -321,12 +321,7 @@ fn technique_playbooks_are_complete_and_their_examples_exist() {
                 for pair in quoted.chunks(2) {
                     let source = fs::read_to_string(workspace_root.join(pair[0]))
                         .unwrap_or_else(|error| panic!("{example}: {error}"));
-                    assert!(
-                        source.contains(pair[1]),
-                        "{} has no `{}`",
-                        pair[0],
-                        pair[1]
-                    );
+                    assert!(source.contains(pair[1]), "{} has no `{}`", pair[0], pair[1]);
                 }
             }
         }
