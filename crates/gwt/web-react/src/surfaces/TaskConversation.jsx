@@ -3,7 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
-import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
@@ -362,6 +362,18 @@ function Answered({ said, actions }) {
   );
 }
 
+// What the task used over everyone who worked on it.
+function TaskTokens({ tokens }) {
+  return (
+    <section className="task-talk__used" aria-label="The whole task">
+      <h2>The whole task</h2>
+      {tokens.reading && !tokens.facts.length ? <p role="status">Adding up the tokens…</p> : null}
+      {tokens.facts.length ? <SessionFacts facts={tokens.facts} /> : null}
+      {tokens.error ? <p className="task-talk__error" role="alert">{tokens.error}</p> : null}
+    </section>
+  );
+}
+
 // What matters of the agent at a glance; the rest is behind "Session".
 const SHOWN_FACTS = ["Level", "Kind", "Reasoning", "Model", "Context left"];
 function Glance({ view, actions }) {
@@ -432,6 +444,7 @@ function Conversation({ view, actions, askToStop }) {
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length]);
+  useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -494,6 +507,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const root = useRef(null);
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
+  useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
   if (!view) return null;
   const { selected } = view;
   return (
@@ -523,7 +537,8 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
-        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} /></aside> : null}
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} />
+          {view.number && view.tokens ? <TaskTokens tokens={view.tokens} /> : null}</aside> : null}
       </div>
       {view.followUp && view.tab === "conversation" ? <FollowUp followUp={view.followUp} actions={actions} /> : null}
       {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}

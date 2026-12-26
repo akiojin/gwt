@@ -127,6 +127,8 @@ const ROOT_MODULES = new Set([
   "launch-pending-controller.js",
   // SPEC-3064 Phase 3 (E5) — Launch Wizard surface.
   "launch-wizard-surface.js",
+  "confirm-sheet.js",
+  "start-by-hand.js",
   "connection-overlay.js",
   // Issue #2698 PR 1 (B7) — defer destructive wizard re-renders.
   // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface.
@@ -134,7 +136,7 @@ const ROOT_MODULES = new Set([
   "control-explanations.js",
   "migration-modal.js",
   "operator-shell.js",
-  "project-clone-modal.js",
+  "folder-picker.js",
   // SPEC-3064 Phase 3 (E6e) — Profile window surface.
   "profile-window-surface.js",
   // SPEC-3064 Phase 3 (E3) — Project Index window surface.
@@ -189,7 +191,6 @@ const ROOT_MODULES = new Set([
   "update-cta.js",
   "issue-other-surface.js",
   // SPEC-2359 US-42 — Workspace Resume Picker modal renderer.
-  "workspace-resume-picker-modal.js",
 ]);
 
 /** `origin` stands for the address the person reached gwt at. */

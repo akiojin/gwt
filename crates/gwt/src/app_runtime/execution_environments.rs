@@ -398,7 +398,12 @@ fn account_session_view(
     let account = session.execution_account?;
     Some(PoolAccountSessionView {
         id: active.window_id,
-        title: active.display_name,
+        title: account_session_title(
+            &active.display_name,
+            is_pm,
+            session.linked_issue_number,
+            project_root,
+        ),
         is_pm,
         execution_account: PoolExecutionAccountView {
             account_id: account.account_id,
@@ -408,6 +413,20 @@ fn account_session_view(
         issue_number: session.linked_issue_number.filter(|_| !is_pm),
         project_key: None,
     })
+}
+
+/// Tells the sessions of one tool apart: "Project Manager · notes-app",
+/// "Claude Code · #2 · notes-app".
+fn account_session_title(
+    tool: &str,
+    is_pm: bool,
+    issue: Option<u64>,
+    project_root: Option<&Path>,
+) -> String {
+    let mut parts = vec![if is_pm { "Project Manager" } else { tool }.to_string()];
+    parts.extend(issue.map(|number| format!("#{number}")));
+    parts.extend(project_root.map(gwt::project_title_from_path));
+    parts.join(" · ")
 }
 
 /// Issue #7652 (SPEC #7007 items 243 and 251): the execution environment a
@@ -1725,6 +1744,23 @@ mod tests {
         assert_eq!(after("codex-2"), Some("codex"));
         assert_eq!(after("claude"), None);
         assert_eq!(after("deleted"), None);
+    }
+
+    #[test]
+    fn sessions_of_one_tool_are_told_apart() {
+        let root = Some(Path::new("/home/me/Workspace/notes-app"));
+        assert_eq!(
+            account_session_title("Claude Code", true, None, root),
+            "Project Manager · notes-app"
+        );
+        assert_eq!(
+            account_session_title("Claude Code", false, Some(2), root),
+            "Claude Code · #2 · notes-app"
+        );
+        assert_eq!(
+            account_session_title("Claude Code", false, None, None),
+            "Claude Code"
+        );
     }
 
     #[test]

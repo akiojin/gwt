@@ -433,3 +433,31 @@ test("what is written in a finished task becomes the next task, once", () => {
   assert.ok(at.calls.includes("issue 12"));
   at.close();
 });
+
+test("what the whole task used is read once its details are opened", async () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })] });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.deepEqual(at.asked("load_task_tokens"), [], "a task on the screen reads nothing more");
+  at.click('[data-action="facts"]');
+  await settle();
+  const [request] = at.asked("load_task_tokens");
+  assert.equal(request.issue_number, 7);
+  const used = () => at.host.querySelector(".task-talk__used")?.textContent ?? "";
+  assert.match(used(), /Adding up/);
+  const tokens = { input: 1200, cached: 0, output: 30, conversations: 1, unknown: 0, restarts: 0, read_again: 0, agents: {} };
+  assert.equal(at.screen.receive({ kind: "task_tokens", request_id: request.request_id + 1, tokens }), false);
+  assert.equal(at.screen.receive({ kind: "task_tokens", request_id: request.request_id, tokens }), true);
+  await settle();
+  assert.match(used(), /1\.2K in · 0 cached · 30 out/);
+  at.click('[data-action="facts"]');
+  await settle();
+  at.click('[data-action="facts"]');
+  await settle();
+  const again = at.asked("load_task_tokens").at(-1);
+  assert.notEqual(again.request_id, request.request_id, "opened again, it is read anew");
+  at.screen.receive({ kind: "task_tokens", request_id: again.request_id, error: "The records could not be read: gone" });
+  await settle();
+  assert.match(used(), /1\.2K in.*could not be read/, "what was read before stays");
+  at.close();
+});

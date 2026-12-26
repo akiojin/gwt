@@ -233,15 +233,10 @@ fn checked_git_output(worktree: &Path, args: &[&str]) -> Result<Vec<u8>, String>
 /// Fail-closed: without a resolvable base the committed branch work would
 /// silently vanish from the matrix, so derivation refuses instead.
 pub(crate) fn integration_merge_base(worktree: &Path) -> Option<String> {
-    for base_ref in gwt_git::integration_base_candidates(worktree) {
-        if let Some(base) = git_lines(worktree, &["merge-base", &base_ref, "HEAD"])
-            .into_iter()
-            .next()
-        {
-            return Some(base);
-        }
-    }
-    None
+    let base = gwt_git::known_integration_base_branch(worktree)?;
+    git_lines(worktree, &["merge-base", &format!("origin/{base}"), "HEAD"])
+        .into_iter()
+        .next()
 }
 
 /// Collect the changed paths: the committed span against the integration
@@ -256,12 +251,19 @@ fn changed_paths(worktree: &Path) -> Result<Vec<String>, TrivialReason> {
         .next()
         .unwrap_or_default();
     if matches!(head_branch.as_str(), "develop" | "main" | "master")
-        || gwt_git::chosen_base_branch(worktree).as_ref() == Some(&head_branch)
+        || gwt_git::known_integration_base_branch(worktree).as_ref() == Some(&head_branch)
     {
         return Err(TrivialReason::IntegrationBranch);
     }
-    let base = integration_merge_base(worktree).ok_or(TrivialReason::MergeBaseUnavailable)?;
-    changed_source_paths_since(worktree, &base).map_err(|_| TrivialReason::MergeBaseUnavailable)
+    // Without a base what is not committed is known all the same, and an empty
+    // matrix would call it verified.
+    let base = integration_merge_base(worktree);
+    let paths = changed_source_paths_since(worktree, base.as_deref().unwrap_or("HEAD"))
+        .map_err(|_| TrivialReason::MergeBaseUnavailable)?;
+    if base.is_none() && paths.is_empty() {
+        return Err(TrivialReason::MergeBaseUnavailable);
+    }
+    Ok(paths)
 }
 
 /// The source paths `worktree` holds that `base` does not: the committed span,
@@ -1716,19 +1718,64 @@ mod tests {
         assert!(plan.commands.contains(&CI_CLIPPY_GATE.to_string()));
     }
 
+    /// Committed work is compared with the project's own default branch, also
+    /// when it is `master` or `trunk` and an old `main` is still around.
+    #[test]
+    fn committed_changes_are_verified_against_any_default_branch() {
+        for (name, stale_main) in [("master", false), ("trunk", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            let commit = |path: &str| {
+                write(dir.path(), path, "# text");
+                git(dir.path(), &["add", path]);
+                git(dir.path(), &["commit", "-qm", path]);
+            };
+            if stale_main {
+                git(
+                    dir.path(),
+                    &["update-ref", "refs/remotes/origin/main", "HEAD"],
+                );
+                commit("docs/earlier.md");
+                git(
+                    dir.path(),
+                    &[
+                        "symbolic-ref",
+                        "refs/remotes/origin/HEAD",
+                        "refs/remotes/origin/trunk",
+                    ],
+                );
+            }
+            let remote = format!("refs/remotes/origin/{name}");
+            git(dir.path(), &["update-ref", &remote, "HEAD"]);
+            git(dir.path(), &["checkout", "-q", "-B", name]);
+            assert_eq!(
+                derive(dir.path()).unwrap().trivial_reason,
+                Some(TrivialReason::IntegrationBranch)
+            );
+            git(dir.path(), &["checkout", "-q", "-b", "work/fixture"]);
+            commit("docs/mine.md");
+            assert_eq!(changed_paths(dir.path()).unwrap(), ["docs/mine.md"]);
+            assert!(!derive(dir.path()).unwrap().commands.is_empty(), "{name}");
+        }
+    }
+
     #[test]
     fn unresolvable_base_and_integration_branch_are_trivial() {
         // No origin/develop|main|HEAD refs at all.
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         git(dir.path(), &["checkout", "-q", "-b", "work/fixture"]);
-        write(dir.path(), "README.md", "# readme");
         let plan = derive(dir.path()).unwrap();
         assert!(plan.commands.is_empty());
         assert_eq!(
             plan.trivial_reason,
             Some(TrivialReason::MergeBaseUnavailable)
         );
+        // What is not committed yet is still verified.
+        write(dir.path(), "README.md", "# readme");
+        let plan = derive(dir.path()).unwrap();
+        assert!(!plan.commands.is_empty());
+        assert_eq!(plan.trivial_reason, None);
 
         // Sitting on the integration branch itself.
         let dir = tempfile::tempdir().unwrap();

@@ -49,7 +49,7 @@ function createSurface(mod, sent, preset = "issue", options = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     issueThemes: options.issueThemes,
   });
@@ -1230,7 +1230,7 @@ test("offline retries never enter the generic pending queue; reconnect restarts 
       focusWindowLocally() {},
       sendWindowFocus() {},
       focusOrSpawnPreset() {},
-      openIssueLaunchWizard() {},
+      startByHand() {},
       launchPending: {},
     });
     const state = seedListAndAuthoritativeA(surface, "issue");

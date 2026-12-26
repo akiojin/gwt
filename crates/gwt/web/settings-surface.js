@@ -73,6 +73,7 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   document = globalThis.document,
+  confirm,
   onOpenTools = () => {},
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
@@ -630,8 +631,8 @@ export function createSettingsSurface({
         setSettingsStatus("Backend Override moved to Agent Backends. Add your Claude Code / Codex backend there.", "success");
       },
       editCustomAgent, saveCustomAgent,
-      deleteCustomAgent: id => {
-        if (document.defaultView.confirm(`Delete custom agent "${id}"?`)) send({ kind: "delete_custom_agent", agent_id: id });
+      deleteCustomAgent: async id => {
+        if (await confirm(`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: "Delete this agent", action: "Delete" })) send({ kind: "delete_custom_agent", agent_id: id });
       },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
       setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),

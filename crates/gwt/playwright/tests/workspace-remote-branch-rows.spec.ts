@@ -2,7 +2,7 @@
 // fold into the SAME Workspace list as ordinary rows, distinguished only by the
 // shared "Remote" tag (no separate "Start work on a branch" section, no
 // local/remote split). Picking ▶ continues on the branch via the existing
-// open_launch_wizard path. This E2E renders the real UI so the rows are proven
+// "Start by hand" path. This E2E renders the real UI so the rows are proven
 // to appear, styled, on the reachable Issue Other surface.
 
 import { expect, test } from "@playwright/test";
@@ -40,15 +40,9 @@ test("remote branches fold into the Issue Other list as Remote-tagged rows", asy
   await expect(firstRemote).toHaveAttribute("data-attention", "remote");
   await expect(firstRemote.locator(".workspace-overview-lifecycle")).toHaveCount(0);
 
-  // ▶ continues on the branch via open_launch_wizard; the backend normalizes
-  // the (already stripped) name to continue-on-branch.
+  // ▶ opens the sheet "Start by hand" on the branch.
   await firstRemote.locator("[data-action='launch-workspace-row']").click();
-  const sent = await page.evaluate(
-    () => (window as unknown as { __sent: Array<{ kind: string; branch_name?: string }> }).__sent,
-  );
-  const launch = sent.find((m) => m.kind === "open_launch_wizard");
-  expect(launch).toBeTruthy();
-  expect(launch?.branch_name).toBe("feature-foo");
+  await expect(page.getByRole("dialog", { name: "Start by hand" }).getByLabel("Branch")).toHaveValue("feature-foo");
 });
 
 async function installBackend(page: any) {

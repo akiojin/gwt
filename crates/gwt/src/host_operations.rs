@@ -618,6 +618,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Set the name and email Git records in gwt's settings, under General.",
     ),
     (
+        "StartByHand",
+        "Press Start by hand on the Tasks screen in gwt. The PM starts a task by putting it in the queue.",
+    ),
+    (
         "SaveStartNote",
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),

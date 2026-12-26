@@ -18,6 +18,7 @@ import { notResumed } from "./task-sessions.js";
 //     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
 //     earlier: the same for those who worked on it before, the last one first,
 //     theme: { number, title } | null,
+//     tokens: what the whole task used, { reading, error, facts } | null,
 //     stop: { state, line, detail, busy, error } | null,
 //     finished: whether its issue is closed or its change is in,
 //     answered: { id, question, answer, busy, error } | null, the last answer
@@ -248,7 +249,7 @@ function taskConversationView(state) {
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     writing: state.writing, items, typing, notes: task.notes || [],
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],

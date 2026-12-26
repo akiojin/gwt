@@ -398,6 +398,7 @@ test("Other holds only work without a task, and steps aside for a search", async
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
   // What can be done with the work is on top; gwt's own records stay folded.
+  await row(page, "other-paused").click();
   const detail = page.locator(".workspace-overview-detail-pane");
   await expect(detail.locator('[data-action="continue-work"]')).toBeVisible();
   await expect(detail.locator('details[data-section="records"]')).not.toHaveAttribute("open");
@@ -476,9 +477,10 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await expect(replacement).toHaveAttribute("aria-selected", "true");
   await page.screenshot({ path: info.outputPath("remote-branch-snapshot.png") });
   await replacement.locator('[data-action="launch-workspace-row"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/replacement" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/replacement");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await emitBranches("tab-other::issue-1", []);
   await expect(replacement).toHaveCount(0);
   await expect(row(page, "other-paused")).toBeVisible();
@@ -491,9 +493,10 @@ test("Other keeps branch launch, conversation resume and backend-approved cleanu
   await row(page, "other-paused").click();
   const other = page.locator(".issue-other-group");
   await other.locator('[data-action="launch-workspace"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/other" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/other");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await other.locator('[data-action="resume-session"]').click();
   await expect.poll(() => messages(page, "resume_workspace_agent")).toEqual([
     expect.objectContaining({ session_id: "ledger-other", agent_session_id: "conversation-other" }),
