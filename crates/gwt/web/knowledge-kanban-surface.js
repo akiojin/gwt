@@ -4,6 +4,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
 import { givenUp, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { decisionWaitsView } from "./project-page-metadata.js";
 import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -3443,7 +3444,7 @@ export function createKnowledgeKanbanSurface({
       // The bar on top: what the project's queue does now and what limits it.
       function issueRunView(queued, running) {
         const { status, statusObserved, counts } = schedulerModel.read();
-        const { autonomy } = projectAutonomy();
+        const { autonomy, pmKind } = projectAutonomy();
         const held = autonomy?.monitor_enabled ? queuedIssueWaitReason(null)?.text || "" : "";
         const capacity = schedulerCapacityNotice();
         const diagnostics = schedulerDiagnosticsKey(effectiveSchedulerState(status, normalizedSchedulerQuotaHold(status)));
@@ -3452,6 +3453,7 @@ export function createKnowledgeKanbanSurface({
           running, queued, doneToday: completedToday,
           held: Boolean(held),
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held }),
+          waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
           setup: status.enabled === false && counts.active === 0 && ["default", "last_settings"].includes(status.launch_profile_source)
             ? "No agent settings are saved yet. Save them in Settings, then turn this on." : "",
           limit: counts.maxActive ? `Up to ${counts.maxActive} at once` : "Settings",

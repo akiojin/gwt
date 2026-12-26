@@ -65,6 +65,7 @@ pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;
+pub mod log_export;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod machine_memory_guard;

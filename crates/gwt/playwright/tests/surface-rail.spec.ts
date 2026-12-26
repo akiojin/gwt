@@ -122,6 +122,12 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
     await page.locator("#op-strip-needs-human").evaluate(node => {
       node.removeAttribute("hidden");
