@@ -2,7 +2,7 @@
 id: gwt-cli
 title: GWT CLI — dual-mode binary、gwt hook、GitHub workflow parity
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -261,8 +261,8 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 - **AC-046**: Given 同 Bash で `cd /etc` (worktree 外への cd) を実行、when `gwt hook block-bash-policy` が呼ばれる、then cd をブロック、decision JSON + exit 2。worktree 内の `cd subdir` は allow（原典 US-3 Acceptance Scenarios 3）。
 - **AC-047**: Given 同 Bash で `rm -rf /etc/foo` (worktree 外への絶対パス) を実行、when `gwt hook block-bash-policy` が呼ばれる、then rm をブロック。`mkdir <worktree>/new-dir` のように worktree 内の絶対パス、または `rm -rf target/` のように cwd 配下に解決される相対パスは allow（原典 US-3 Acceptance Scenarios 4）。
 - **AC-048**: Given 同 Bash で `GIT_DIR=/other/.git git status` (env var 上書き) を実行、when `gwt hook block-bash-policy` が呼ばれる、then `GIT_DIR` 上書きをブロック。`git --git-dir=/other/.git status` のような flag 形式は本 SPEC では allow (Node 実装と互換)（原典 US-3 Acceptance Scenarios 5）。
-- **AC-049**: Given 同 Bash で `gh issue view 1942`、`gh pr checks 1949`、`gh run view 123456789` のように canonical replacement が存在する GitHub workflow command を実行、when `gwt hook block-bash-policy` が呼ばれる、then direct GitHub CLI command を block し、stop reason では `gwt issue ...` / `gwt pr ...` / `gwt actions ...` と `gwt-search`、`~/.gwt/cache/issues/` を canonical alternative として案内する（原典 US-3 Acceptance Scenarios 6。#4309 amendment により read 側の扱いは変更されている）。
-- **AC-050**: Given 同 Bash で `gh api repos/akiojin/gwt/issues` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1) { id } } }'` のように Issue/PR/review-thread/actions-log resource を直接読む command を実行、when `gwt hook block-bash-policy` が呼ばれる、then workflow-focused `gh api` / `gh api graphql` を block する（原典 US-3 Acceptance Scenarios 7。#4309 amendment により read 側の扱いは変更されている）。
+- **AC-049**: Given 同 Bash で `gh issue view 1942`、`gh pr checks 1949`、`gh run view 123456789` のように canonical replacement が存在する GitHub workflow command を実行、when `gwt hook block-bash-policy` が呼ばれる、then direct GitHub CLI command を block し、stop reason では `gwt issue ...` / `gwt pr ...` / `gwt actions ...` と `gwt-search`、`~/.gwt/cache/issues/` を canonical alternative として案内する（原典 US-3 Acceptance Scenarios 6。#4309 amendment により read 側の扱いは変更されている）。（一部置き換え、2026-12-26 に明記：`gh` で読むだけの命令と GraphQL の query は通し、記録に残す。止めるのは書き込みだけである。後継は FR-4309-1。削除せず明記して残す）
+- **AC-050**: Given 同 Bash で `gh api repos/akiojin/gwt/issues` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1) { id } } }'` のように Issue/PR/review-thread/actions-log resource を直接読む command を実行、when `gwt hook block-bash-policy` が呼ばれる、then workflow-focused `gh api` / `gh api graphql` を block する（原典 US-3 Acceptance Scenarios 7。#4309 amendment により read 側の扱いは変更されている）。（一部置き換え、2026-12-26 に明記：`gh` で読むだけの命令と GraphQL の query は通し、記録に残す。止めるのは書き込みだけである。後継は FR-4309-1。削除せず明記して残す）
 - **AC-051**: Given 許可対象のコマンド (`git branch --list`、`gh auth status`、`gh repo view`、`gh release list` 等)、when `gwt hook block-bash-policy` が呼ばれる、then exit 0 で通過する（原典 US-3 Acceptance Scenarios 8）。
 - **AC-052**: Given `gwt hook` だけを引数なしで呼ぶ、when 実行、then 使用可能な hook 名一覧を stderr に表示して exit 2（原典 US-3 Acceptance Scenarios 9）。
 - **AC-053**: Given `gwt hook forward` が呼ばれる、when 実行、then stdin を drain して silent に exit 0 を返す。本 SPEC では hook surface を追加し、registration target と live bridge の owner は follow-up SPEC-2022/#2022 が担う（原典 US-3 Acceptance Scenarios 10）。
@@ -297,9 +297,9 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 - **AC-082**: Given `gwt pr review-threads 1949` を実行、when unresolved thread が必要、then thread state を live fetch して返す（原典 US-10 Acceptance Scenarios 6）。
 - **AC-083**: Given `gwt pr review-threads reply-and-resolve 1949 -f response.md` を実行、when 投稿が成功、then live mutation で reply + resolve を完了する（原典 US-10 Acceptance Scenarios 7）。
 - **AC-084**: Given `gwt actions logs --run 123456789` または `gwt actions job-logs --job 987654321` を実行、when log が必要、then always live fetch で log を取得する（原典 US-10 Acceptance Scenarios 8）。
-- **AC-085**: Given `gwt issue view/comments/create/comment/linked-prs` が同じ release で利用可能、when `gh issue view 1942` または `gh api repos/akiojin/gwt/issues/1942` を実行、then hook は block し、stop reason で `gwt issue ...` を案内する（原典 US-11 Acceptance Scenarios 1）。
-- **AC-086**: Given `gwt pr current/create/edit/view/comment/checks/review-threads` が同じ release で利用可能、when `gh pr view 1949` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1949) { id } } }'` を実行、then hook は block し、stop reason で `gwt pr ...` を案内する（原典 US-11 Acceptance Scenarios 2）。
-- **AC-087**: Given `gwt actions logs/job-logs` が同じ release で利用可能、when `gh run view 123456789` または Actions log を取る `gh api` を実行、then hook は block し、stop reason で `gwt actions ...` を案内する（原典 US-11 Acceptance Scenarios 3）。
+- **AC-085**: Given `gwt issue view/comments/create/comment/linked-prs` が同じ release で利用可能、when `gh issue view 1942` または `gh api repos/akiojin/gwt/issues/1942` を実行、then hook は block し、stop reason で `gwt issue ...` を案内する（原典 US-11 Acceptance Scenarios 1）。（一部置き換え、2026-12-26 に明記：`gh` で読むだけの命令と GraphQL の query は通し、記録に残す。止めるのは書き込みだけである。後継は FR-4309-1。削除せず明記して残す）
+- **AC-086**: Given `gwt pr current/create/edit/view/comment/checks/review-threads` が同じ release で利用可能、when `gh pr view 1949` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1949) { id } } }'` を実行、then hook は block し、stop reason で `gwt pr ...` を案内する（原典 US-11 Acceptance Scenarios 2）。（一部置き換え、2026-12-26 に明記：`gh` で読むだけの命令と GraphQL の query は通し、記録に残す。止めるのは書き込みだけである。後継は FR-4309-1。削除せず明記して残す）
+- **AC-087**: Given `gwt actions logs/job-logs` が同じ release で利用可能、when `gh run view 123456789` または Actions log を取る `gh api` を実行、then hook は block し、stop reason で `gwt actions ...` を案内する（原典 US-11 Acceptance Scenarios 3）。（一部置き換え、2026-12-26 に明記：`gh` で読むだけの命令と GraphQL の query は通し、記録に残す。止めるのは書き込みだけである。後継は FR-4309-1。削除せず明記して残す）
 - **AC-088**: Given `gh auth status`、`gh repo view`、`gh release list` のように workflow parity の対象外な command、when hook が呼ばれる、then allow のままにする（原典 US-11 Acceptance Scenarios 4）。
 - **AC-089**: Given parity が未実装の workflow、when corresponding `gh` command を実行、then no intermediate release may block that workflow. guardrail は same change set で canonical `gwt` replacement が入るまで inactive のままとする（原典 US-11 Acceptance Scenarios 5）。
 - **AC-090**: Given 新しい `gwt issue` または `gwt pr` surface を追加する、when parsing と dispatch を実装する、then 変更は owning command-family module と薄い top-level route table に局所化される（原典 US-12 Acceptance Scenarios 1）。
@@ -342,3 +342,4 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 
 - v1（2026-12-04、#8148）：Issue #1942 から転記。原典はコメント格納型（2026-11-14 再投稿）。FR-029 の argv 形式と現行 JSON-envelope 方針の乖離を差異注記として記録し、原文どおり転記した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1942 のコメント 6871073395・6871073636）と箇条単位で照合した。要約だった受け入れ基準 3 件（AC-029・AC-030・AC-034）の文面を原典のシナリオ全文へ差し替え、転記されていなかった受け入れシナリオ 74 件（US-1〜US-12 の 56 件、US-14 の 7 件と 2026-05-20 Amendment の新シナリオ 1・シナリオ 3'、US-15 の 6 件、#4309／#4488／#4319 amendment の各 1 件）を AC-037〜AC-110 として原文で追加した。「Edge Cases（原典）」の 2 項目は原典に無かったため原典の 12 項目へ置き換え、対象外に落ちていた項目（#4488 の index repair、#3693 の PM-only restrictions と Host bridge failure の修復）を追記した。
+- v3 r1（2026-12-26、#8149）：意味変更。読むだけの `gh` を止める受け入れ基準に、FR-4309-1 への置き換えを明記した。文面は変えていない。
