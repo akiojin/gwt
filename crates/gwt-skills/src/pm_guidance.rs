@@ -118,6 +118,12 @@ every criterion), `closed_without_acceptance`, `cancelled`, `awaiting_confirmati
 `in_progress`, `not_at_work` and `unread`. A milestone is `late` only when its
 target date has passed and an Issue is still open; `unknown` names why in
 `reasons`. Never call closed work accepted, and never guess past an `unknown`.
+The top-level `waiting` rows list the queued Issues that something keeps from
+starting, the longest wait first: each reason with its beginning, the goals and
+milestones it concerns, the Issues of its bundle that are `closed`,
+`worked_on_alone` or `in_another_bundle`, and the saved limits it has passed. It
+changes no order, assignment or start; you decide what to move, and it judges no
+limit that the plan does not hold.
 Each `policy.roadmap_items` row observes only its own directly saved Issues.
 Preserve the saved `issues` order and duplicates; `observed_issue_states` and
 `unobserved_issues` use distinct Issue numbers in ascending order. Typed states
