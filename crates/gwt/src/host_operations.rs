@@ -149,13 +149,6 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: None,
         effect: "Installs or updates this AI tool on this machine.",
     },
-    read(
-        "metrics.landed",
-        "LoadLandedMetric",
-        Reach::Project,
-        &[],
-        &["landed_metric"],
-    ),
     HostOperation {
         name: "container.change",
         event: "ChangeContainer",
@@ -172,6 +165,13 @@ pub const TABLE: &[HostOperation] = &[
         Reach::Project,
         &[],
         &["containers"],
+    ),
+    read(
+        "metrics.landed",
+        "LoadLandedMetric",
+        Reach::Project,
+        &[],
+        &["landed_metric"],
     ),
     HostOperation {
         name: "pm.loop_interval.set",

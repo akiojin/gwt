@@ -145,10 +145,11 @@ impl Changing {
     fn begin(folder: &Path, service: &str) -> Option<Self> {
         let key = (folder.to_path_buf(), service.to_string());
         let mut changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        // Built only when it is new: dropping one takes the lock again.
         changing
             .get_or_insert_default()
             .insert(key.clone())
-            .then_some(Self(key))
+            .then(|| Self(key))
     }
 
     fn is_running(folder: &Path, service: &str) -> bool {
