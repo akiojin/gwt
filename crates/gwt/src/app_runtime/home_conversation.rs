@@ -408,10 +408,12 @@ impl AppRuntime {
                     client_id,
                     key.to_string(),
                     pm_registry::pm_worktree_path_for_repo_path(root),
-                    text.to_owned(),
                     request_id,
-                    attachments,
-                    from,
+                    super::overall_pm::Said {
+                        text: text.to_owned(),
+                        attachments,
+                        from,
+                    },
                 );
             }
         }
