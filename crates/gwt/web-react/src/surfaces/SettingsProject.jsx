@@ -3,6 +3,7 @@ import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { SettingsButton, SettingsCopy, SettingsLink, SettingsNumber, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { explainedProps } from "../components/explained.js";
+import { takeFile } from "../hosts/file-input.js";
 import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -15,17 +16,40 @@ const PROJECT = { key: "settings-project-autonomy",
 
 const MARKS = ["🌱", "📦", "🧰", "🎮", "📚", "🧪", "🛒", "🗓️"];
 const selectProjects = state => state.projects;
-const markNote = project => project.ownIcon ? "You chose this mark."
-  : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one."
-    : "The first letter of its name.";
+const markNote = project => project.picture ? "You chose this image."
+  : project.ownIcon ? "You chose this mark."
+    : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one."
+      : "The first letter of its name.";
 
-// FR-042: what stands for this project in the navigation of every page.
-function Mark({ side, store, actions }) {
+// The images of the project's repository, and any file of this computer.
+function Pictures({ store, chosen, onChoose }) {
+  const { pictures, error } = useStoreSelector(store, selectState);
+  const input = useRef(null);
+  return <div className="settings-mark-pictures">
+    <p className="settings-help" id="settings-mark-pictures">Or an image</p>
+    <div className="settings-mark-choices" role="group" aria-labelledby="settings-mark-pictures">
+      {(pictures ?? []).map(({ path, data }) => <button key={path} type="button" className="settings-mark-choice" title={path} aria-label={path}
+        aria-pressed={chosen === path} onClick={() => onChoose(data, path)}><img src={data} alt="" draggable={false} /></button>)}
+      <button type="button" className="wizard-button" onClick={() => input.current.click()}>Choose a file…</button>
+      <input ref={input} type="file" accept="image/*,.ico" hidden data-mark-file="" onChange={event => {
+        const file = takeFile(event.currentTarget);
+        if (file) onChoose(file, file.name);
+      }} />
+    </div>
+    <p className="settings-help" role="status">{error ? `The icons of this project could not be listed: ${error}`
+      : pictures === null ? "Looking for icons in this project…"
+        : pictures.length ? "" : "This project has no icon files."}</p>
+  </div>;
+}
+
+// FR-042 and FR-044: what stands for this project in the navigation of every page.
+function Mark({ side, store, pictures, actions }) {
   const projects = useStoreSelector(side, selectProjects);
   const { pending, error, saved } = useStoreSelector(store, selectState);
-  // `text` is what is being typed; the form leaves once the mark is saved.
+  // What is being chosen: letters in `text`, or an image in `picture`. The form
+  // leaves once the mark is saved.
   const [form, setForm] = useState(null);
-  const field = useRef(null), change = useRef(null);
+  const field = useRef(null), change = useRef(null), asked = useRef(0);
   const open = form !== null && form.saved === saved, left = form !== null && !open;
   useLayoutEffect(() => { if (open) focusElement(field.current); }, [open]);
   useLayoutEffect(() => { if (left) { setForm(null); focusElement(change.current); } }, [left]);
@@ -33,27 +57,39 @@ function Mark({ side, store, actions }) {
   if (!project) return null;
   const mark = open ? actions.cleanMark(form.text) : "";
   const other = mark && projects.find(other => other !== project && other.icon === mark);
-  const choose = text => setForm({ text, saved });
+  const picture = open ? form.picture : null;
+  const choose = text => { asked.current += 1; setForm({ text, saved }); };
+  const start = () => { choose(""); actions.listPictures(); };
+  // The last image that was asked for counts, not the last one that is ready.
+  const choosePicture = async (source, name) => {
+    const ask = asked.current += 1;
+    let chosen;
+    try { chosen = { text: "", picture: await actions.drawPicture(source), name, saved }; } catch (failure) { chosen = { problem: failure.message }; }
+    if (asked.current === ask) setForm(form => form && { ...form, problem: "", ...chosen });
+  };
   return <div data-settings-mark="">
     <h3 className="settings-card-title">Appearance</h3>
     <div className="settings-card">
       <SettingsRow title="Mark" help={markNote(project)} details={open ? <form className="settings-mark-form" onSubmit={event => {
         event.preventDefault();
-        if (mark && !other) actions.setProjectMark(mark);
+        if (picture) actions.setProjectMark({ picture });
+        else if (mark && !other) actions.setProjectMark({ mark });
       }}>
-        <div className="settings-mark-choices" role="group" aria-label="Choose a picture">
+        <div className="settings-mark-choices" role="group" aria-label="Choose an emoji">
           {MARKS.map(choice => <button key={choice} type="button" className="settings-mark-choice" aria-pressed={mark === choice} onClick={() => choose(choice)}>{choice}</button>)}
         </div>
         <label className="settings-inline-field">Up to two letters, or one emoji
           <input ref={field} type="text" className="settings-input" autoComplete="off" maxLength={24} value={form.text} onChange={event => choose(event.target.value)} /></label>
+        <Pictures store={pictures} chosen={picture ? form.name : null} onChoose={choosePicture} />
+        {picture ? <p className="settings-help settings-mark-chosen"><ProjectIcon project={{ picture }} /> {form.name}</p> : null}
         <div className="settings-link-row">
-          <button type="submit" className="wizard-button" disabled={!mark || Boolean(other) || pending}>Use this mark</button>
-          {project.ownIcon ? <SettingsButton disabled={pending} onClick={() => actions.setProjectMark(null)}>Back to automatic</SettingsButton> : null}
+          <button type="submit" className="wizard-button" disabled={!(picture || (mark && !other)) || pending}>Use this mark</button>
+          {project.ownIcon ? <SettingsButton disabled={pending} onClick={() => actions.setProjectMark({})}>Back to automatic</SettingsButton> : null}
         </div>
-        <p className="settings-help settings-row-reason" role="alert">{other ? `${other.name} has this mark now.` : error}</p>
+        <p className="settings-help settings-row-reason" role="alert">{form.problem || (other ? `${other.name} has this mark now.` : error)}</p>
       </form> : null}>
         <ProjectIcon project={project} />
-        <button ref={change} type="button" className="wizard-button" aria-expanded={open} onClick={() => open ? setForm(null) : choose("")}>{open ? "Cancel" : "Change"}</button>
+        <button ref={change} type="button" className="wizard-button" aria-expanded={open} onClick={() => open ? setForm(null) : start()}>{open ? "Cancel" : "Change"}</button>
       </SettingsRow>
     </div>
   </div>;
@@ -99,14 +135,14 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>
     <fieldset className="settings-card settings-project-work" aria-label="How work runs" disabled={!status}>
-      {mounts.autonomy ? <SettingsRow title="Project" help="Stopping starts nothing new. Agents already working finish first." stacked data-settings-launch-action="project-autonomy">
+      {mounts.autonomy ? <SettingsRow title="Run automatically" help="Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first." data-settings-launch-action="project-autonomy">
         <DrawnBy className="react-island" start={mounts.autonomy} value={autonomy} {...explainedProps(PROJECT)} />
       </SettingsRow> : null}
-      <SettingsRow title="Autonomous" help="Eligible issues start without waiting for your approval." data-settings-launch-action="monitor-autonomous">
+      <SettingsRow title="Work without asking" help="Agents go on without waiting for your approval." data-settings-launch-action="monitor-autonomous">
         {/* It shows what the server confirmed, not what was pressed. */}
-        <SettingsSwitch data-action="monitor-autonomous" aria-label="Autonomous" disabled={!status} checked={status?.autonomous_mode === true} onSwitch={actions.setAutonomous}
+        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status} checked={status?.autonomous_mode === true} onSwitch={actions.setAutonomous}
           {...explainedProps({ key: "settings-monitor-autonomous",
-            text: `Allow eligible issues to run without waiting for human approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
+            text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
       <SettingsRow title="At the same time" help={projectCapacityNote(status)} data-project-capacity="">
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
@@ -148,7 +184,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
   const { environments = null, environmentsError = null } = state;
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
-    {project.root ? <Mark side={stores.side} store={stores.projectMark} actions={actions} /> : null}
+    {project.root ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
     {project.root ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
@@ -156,6 +192,8 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
     {/* Which GitHub identity this project uses. */}
     <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
     <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
+    {/* Its containers, when it uses Docker Compose. */}
+    <MountPoint mount={mounts.containers} active={active && Boolean(project.root)} />
     {project.root ? <>
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} actions={actions} />
       <MountPoint mount={mounts.scripts} />

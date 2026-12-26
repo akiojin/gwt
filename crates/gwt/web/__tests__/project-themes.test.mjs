@@ -316,6 +316,65 @@ test("a theme is stopped, started again and put back to not finished, and the PM
   page.themes.dispose();
 });
 
+test("a stop that is half done can be done again", async () => {
+  const page = fixture();
+  page.themes.reload();
+  await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
+  page.themes.openTheme(7);
+  await settle();
+  await page.click("[data-theme-stop]");
+  await page.click("[data-theme-stop-dialog] [data-dialog-confirm]");
+  await page.reply({ kind: "theme_error", request_id: 2, message: "Theme #7 is stopped, but #8 did not leave the queue: busy" });
+  await page.click("[data-theme-stop-dialog] [data-dialog-cancel]");
+  const stopped = { ...view([]), ended: [{ ...theme(7), state: { kind: "stopped", at: "2026-12-26T05:00:00Z", queued: [8] } }] };
+  await page.reply({ kind: "themes", request_id: 3, view: stopped });
+  assert.match(page.text(), /may still wait in the queue/);
+  assert.equal(page.document.querySelector("[data-theme-delete]"), null);
+  await page.click("[data-theme-stop]");
+  await page.click("[data-theme-stop-dialog] [data-dialog-confirm]");
+  assert.deepEqual(page.sent.at(-1), { kind: "change_theme", number: 7, change: "stop", request_id: 4 });
+  await page.reply({ kind: "themes", request_id: 4, view: stopped });
+  assert.equal(page.document.querySelector("[data-theme-stop]"), null, "nothing is left to stop");
+  page.themes.dispose();
+});
+
+test("a change whose connection was lost says so, is not sent again, and the themes are read", async () => {
+  const page = fixture();
+  page.themes.reload();
+  await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
+  page.themes.openTheme(7);
+  await settle();
+  await page.click("[data-theme-edit-open]");
+  await page.click("[data-theme-stop]");
+  await page.click("[data-theme-stop-dialog] [data-dialog-confirm]");
+  page.themes.updateConnection(false);
+  await settle();
+  assert.match(page.document.querySelector("[data-theme-stop-dialog] [role=alert]").textContent, /was lost before it answered/);
+  page.themes.updateConnection(true);
+  assert.deepEqual(page.sent.slice(2), [{ kind: "load_themes", request_id: 3 }]);
+  await page.reply({ kind: "themes", request_id: 3, view: view([theme(7)]) });
+  await page.click("[data-theme-stop-dialog] [data-dialog-confirm]");
+  assert.equal(page.sent.at(-1).change, "stop", "it can be done again");
+  page.themes.dispose();
+});
+
+test("a theme is not deleted while its change is on the way", async () => {
+  const page = fixture();
+  page.themes.reload();
+  await page.reply({ kind: "themes", request_id: 1, view: view([theme(7)]) });
+  page.themes.openTheme(7);
+  await settle();
+  await page.click("[data-theme-edit-open]");
+  await page.type("[data-theme-edit] textarea", "Newer words");
+  const form = page.document.querySelector("[data-theme-edit]");
+  form[Object.keys(form).find(key => key.startsWith("__reactProps$"))].onSubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(page.sent.length, 2);
+  assert.ok(page.document.querySelector("[data-theme-delete]").hasAttribute("disabled"));
+  assert.ok(page.document.querySelector("[data-theme-stop]").hasAttribute("disabled"));
+  page.themes.dispose();
+});
+
 test("every stopped theme and the newest finished ones are listed", async () => {
   const page = fixture();
   page.themes.reload();

@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { createProjectPageMetadata } from "../project-page-metadata.js";
 import { setPageIcon } from "../react/islands.js";
 
-function setup(project = true, permissions = null) {
+function setup(project = true, permissions = null, readImage = undefined) {
   const frames = [];
   const scheduleFrame = callback => { frames.push(callback); return () => {}; };
   const flush = () => { for (const callback of frames.splice(0)) callback(); };
@@ -21,7 +21,7 @@ function setup(project = true, permissions = null) {
   window.Notification = { permission: "default", requestPermission() { throw new Error("must not prompt"); } };
   document.hasFocus = () => false;
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event),
+  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, readImage, send: (event) => sent.push(event),
     showIcon: (href, data) => setPageIcon(document, href, data) }) };
 }
 test("server aggregate renders exact project counts, unread, and semantic favicon state", () => {
@@ -231,4 +231,30 @@ test("SPEC #5016 AC-HS1: one derived operator summary owns every count and reaso
   const unknown = controller.summary.read();
   assert.deepEqual([unknown.queued, unknown.active, unknown.maxActive, unknown.awaitingDecision.count, unknown.stuck],
     [0, 0, 1, null, ""], "an unobserved monitor is unknown attention, never zero");
+});
+
+// project-per-browser-tab FR-046 (3).
+test("a chosen image becomes the browser tab's icon, with the state as a dot", async () => {
+  const asked = [];
+  const { document, controller, flush } = setup(true, null, async address => {
+    asked.push(address);
+    if (address === "gone") throw new Error("offline");
+    return `data:image/png;base64,${address}`;
+  });
+  const icon = () => decodeURIComponent(document.querySelector('link[rel="icon"]').href);
+  controller.setProjectName("Repo A");
+  controller.update({ running_count: 0, block_count: 1, error_count: 1, unread: true, revision: 1 });
+  flush();
+  const plain = icon();
+  await controller.setPicture("one");
+  assert.match(icon(), /<image [^>]*href="data:image\/png;base64,one"\/><circle [^>]*fill="red"/);
+  assert.equal((icon().match(/<circle/g) || []).length, 2, "the state and what is unread");
+  const slow = controller.setPicture("two");
+  await controller.setPicture("gone");
+  await slow;
+  assert.equal(icon(), plain, "without its image it is the state alone, whatever arrives late");
+  await controller.setPicture("one");
+  await controller.setPicture(null);
+  assert.equal(icon(), plain);
+  assert.deepEqual(asked, ["one", "two", "gone", "one"]);
 });

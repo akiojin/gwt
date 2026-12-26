@@ -10,7 +10,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { typeInto } from "./type-into.mjs";
 import { choose, chosen, createSettings, enterNumber, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
-const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
+const autonomous = body => body.querySelector('[aria-label="Work without asking"]');
 
 test("other screens open one section of the open window, or of the one that opens next", () => {
   const { document, body, show, open, focused, sent } = createSettings();
@@ -136,7 +136,7 @@ test("the project's state stands below its stop and start", () => {
   assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
-test("this project starts, stops and runs Autonomous, and never writes a capacity", () => {
+test("this project starts, stops and works without asking, and never writes a capacity", () => {
   const controls = [];
   const { surface, document, body, show, sent } = createSettings({ createProjectAutonomyControl: options => {
     const control = { element: document.createElement("span"), shown: [], ended: false, ...options,
@@ -147,9 +147,10 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   show(body);
   const project = panel(body, "issues"), [control] = controls;
   assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Project", "Autonomous", "At the same time"]);
+  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Run automatically", "Work without asking", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
+  assert.equal(control.switchLabel, "Run automatically");
   assert.deepEqual(control.shown, [null]);
   assert.equal(project.querySelector("fieldset").hasAttribute("disabled"), true);
   assert.equal(autonomous(body).disabled, true);
@@ -323,7 +324,7 @@ test("AC-6: a control of this project explains itself to the pointer and the key
   const popup = document.getElementById("settings-control-explanation-settings"), control = autonomous(body), asked = sent.length;
   const event = name => control.dispatchEvent(new document.defaultView.Event(name, { bubbles: true }));
   const text = control.getAttribute("aria-description");
-  assert.match(text, /human approval.*without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent.*capacity/i);
+  assert.match(text, /for your approval.*without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent.*capacity/i);
   for (const [enter, leave] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
     event(enter);
     assert.deepEqual([popup.hidden, popup.textContent], [false, text], enter);
@@ -430,7 +431,7 @@ test("a project's mark can be chosen, may not be another project's, and can go b
   assert.equal(button("📚").getAttribute("aria-pressed"), "true");
   const submit = () => mark().querySelector("form").dispatchEvent(new globalThis.window.Event("submit", { bubbles: true, cancelable: true }));
   submit();
-  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: "📚" });
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: "📚", picture: null });
   surface.applyProjectMark({ error: "game already has this mark." });
   await settle();
   assert.match(mark().querySelector('[role="alert"]').textContent, /game already has this mark/, "a refusal keeps what was typed");
@@ -442,5 +443,56 @@ test("a project's mark can be chosen, may not be another project's, and can go b
   button("Change").click();
   await settle();
   button("Back to automatic").click();
-  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null });
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null, picture: null });
+});
+
+test("an image of the repository or of this computer can be the mark", async () => {
+  const mine = { key: "a", name: "gwt", icon: "G", wideIcon: false, picture: null, ownIcon: false, current: true };
+  const sideStore = createUiStateStore({ projects: [mine] });
+  const draw = async (window, source) => {
+    if (source.includes("broken")) throw new Error("This file could not be read as an image. Choose another one.");
+    return "data:image/png;base64,DRAWN";
+  };
+  const { surface, body, show, sent, window } = createSettings({ sideStore, draw });
+  show(body);
+  openTab(body, "issues");
+  const mark = () => body.querySelector("[data-settings-mark]");
+  const button = name => [...mark().querySelectorAll("button")].find(button => (button.getAttribute("aria-label") ?? button.textContent) === name);
+  const submit = () => mark().querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  button("Change").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "list_project_pictures" });
+  assert.match(mark().textContent, /Looking for icons in this project/);
+  surface.applyProjectPictures({ pictures: [{ path: "assets/icon.svg", data: "data:image/svg+xml;base64,AAAA" }, { path: "bad.png", data: "data:image/png;base64,broken" }] });
+  await settle();
+  typeInto(mark().querySelector('input[type="text"]'), "x");
+  button("assets/icon.svg").click();
+  await settle();
+  assert.equal(button("assets/icon.svg").getAttribute("aria-pressed"), "true");
+  assert.equal(mark().querySelector('input[type="text"]').value, "", "one mark is chosen at a time");
+  assert.equal(mark().querySelector(".settings-mark-chosen img").getAttribute("src"), "data:image/png;base64,DRAWN");
+  button("bad.png").click();
+  await settle();
+  assert.match(mark().querySelector('[role="alert"]').textContent, /could not be read as an image/);
+  assert.equal(button("assets/icon.svg").getAttribute("aria-pressed"), "true", "a file that fails keeps the choice");
+  submit();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null, picture: "DRAWN" });
+  surface.applyProjectMark({});
+  sideStore.update(() => ({ projects: [{ ...mine, picture: "/project-pictures/1.png", ownIcon: true }] }));
+  await settle();
+  assert.equal(mark().querySelector("form"), null);
+  const icon = () => mark().querySelector(".side-row__icon");
+  assert.equal(icon().querySelector("img").getAttribute("src"), "/project-pictures/1.png");
+  assert.match(mark().textContent, /You chose this image/);
+  icon().querySelector("img").dispatchEvent(new window.Event("error"));
+  await settle();
+  assert.equal(icon().textContent, "G", "the letters come back when the image cannot be shown");
+
+  button("Change").click();
+  await settle();
+  surface.applyProjectPictures({ pictures: [] });
+  await settle();
+  assert.match(mark().textContent, /This project has no icon files/);
+  button("Back to automatic").click();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null, picture: null });
 });

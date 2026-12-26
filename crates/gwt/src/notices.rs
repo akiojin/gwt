@@ -169,6 +169,11 @@ impl NoticeSignal {
             _ => return None,
         };
         match event {
+            BackendEvent::SchedulerToast { message, .. }
+                if ANSWERS_ON_SCREEN.contains(&message.as_str()) =>
+            {
+                None
+            }
             BackendEvent::SchedulerToast {
                 level,
                 message,
@@ -295,6 +300,9 @@ struct SavedNotices {
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
+
+/// The dialog that opened or closed already answers the press.
+const ANSWERS_ON_SCREEN: [&str; 2] = ["Issues settings opened", "Issues settings saved"];
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
@@ -520,18 +528,31 @@ impl NoticeList {
         if standing.blackout.is_some() != blackout.is_some() || first {
             match &blackout {
                 None => self.resolve(&blackout_row),
-                // After a restart of gwt the same state is reported again.
-                Some(_) if first && self.is_open(&blackout_row) => {}
+                // After a restart of gwt the same state is reported again. A
+                // row from before rows named their state learns it here.
+                Some(_) if first && self.is_open(&blackout_row) => self.update(|row| {
+                    let learns = row.id == blackout_row && row.state.is_none();
+                    if learns {
+                        row.state = Some(NoticeState::NoAgent);
+                    }
+                    learns
+                }),
                 Some(text) => {
+                    // Tasks that are not ready say themselves what they need.
+                    let plain = text.starts_with(crate::scheduler::NOTHING_READY);
                     let mut row = Notice::new(
                         blackout_row,
                         Some(project_key.clone()),
                         NotificationCategory::Info,
                         "error",
-                        "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned(),
+                        if plain {
+                            text.clone()
+                        } else {
+                            "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned()
+                        },
                         now,
                     );
-                    row.set_details(Some(text));
+                    row.set_details((!plain).then_some(text.as_str()));
                     row.state = Some(NoticeState::NoAgent);
                     self.record(row);
                 }

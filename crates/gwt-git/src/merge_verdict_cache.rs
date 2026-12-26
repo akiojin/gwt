@@ -19,13 +19,13 @@
 //! (Issue #8121).
 
 use std::{
-    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
 
-use gwt_core::{GwtError, Result};
+use gwt_core::{per_key::PerKey, GwtError, Result};
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
@@ -96,11 +96,12 @@ struct NotReadyVerdict {
 /// before any per-branch `merge-base`: the gained commits of a base advance
 /// include a merge-commit landing's own patches, so it is still detected.
 pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result<bool> {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     // The memoised file outlives this call, so it is only modified once a
     // verdict exists: a failed computation must not leave an empty entry.
     let known = file
@@ -152,11 +153,12 @@ pub(crate) fn cached_readiness(
     branch_sha: &str,
     base_sha: &str,
 ) -> Option<Option<ReadinessReason>> {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     if let Some(verdict) = file
         .cache
         .readiness
@@ -203,11 +205,12 @@ pub(crate) fn store_readiness(
     base_sha: &str,
     reason: Option<ReadinessReason>,
 ) {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     let Some(reason) = reason else {
         let verdicts = file
             .cache
@@ -498,14 +501,9 @@ struct MemoizedFile {
     pending_stores: u32,
 }
 
-/// Decoded cache files by path. Lives inside [`file_lock`], so the lock that
-/// serialises file access also guards the memo.
-type CacheMemo = HashMap<PathBuf, MemoizedFile>;
-
-fn file_lock() -> &'static Mutex<CacheMemo> {
-    static LOCK: OnceLock<Mutex<CacheMemo>> = OnceLock::new();
-    LOCK.get_or_init(Default::default)
-}
+/// Decoded cache files by path. The lock of a file serialises the access to it
+/// and is held while Git computes a verdict, so it is one for each repository.
+static MEMO: PerKey<PathBuf, Option<MemoizedFile>> = PerKey::new(MAX_MEMOIZED_FILES);
 
 fn file_stamp(path: &Path) -> FileStamp {
     let metadata = std::fs::metadata(path).ok()?;
@@ -515,36 +513,25 @@ fn file_stamp(path: &Path) -> FileStamp {
 /// The decoded cache for `path` (Issue #8121). The file is read and decoded
 /// again only when its stamp differs from the one recorded at the last load or
 /// save, which is how a write by another process is noticed.
-fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut MemoizedFile {
+fn memoized<'memo>(kept: &'memo mut Option<MemoizedFile>, path: &Path) -> &'memo mut MemoizedFile {
     // Stamp before reading: a write racing the read is then seen as a change
     // on the next call instead of being missed.
     let stamp = file_stamp(path);
-    if memo.len() >= MAX_MEMOIZED_FILES && !memo.contains_key(path) {
-        memo.clear();
+    // A stamp change while this process holds unflushed verdicts is this
+    // process racing another writer; keep the dirty copy rather than silently
+    // dropping verdicts computed in this process.
+    if kept
+        .as_ref()
+        .is_some_and(|file| file.stamp != stamp && !file.dirty)
+    {
+        *kept = None;
     }
-    match memo.entry(path.to_path_buf()) {
-        Entry::Occupied(entry) => {
-            let file = entry.into_mut();
-            // A stamp change while this process holds unflushed verdicts is
-            // this process racing another writer; keep the dirty copy rather
-            // than silently dropping verdicts computed in this process.
-            if file.stamp != stamp && !file.dirty {
-                *file = MemoizedFile {
-                    stamp,
-                    cache: load(path),
-                    dirty: false,
-                    pending_stores: 0,
-                };
-            }
-            file
-        }
-        Entry::Vacant(entry) => entry.insert(MemoizedFile {
-            stamp,
-            cache: load(path),
-            dirty: false,
-            pending_stores: 0,
-        }),
-    }
+    kept.get_or_insert_with(|| MemoizedFile {
+        stamp,
+        cache: load(path),
+        dirty: false,
+        pending_stores: 0,
+    })
 }
 
 /// Write the memoised cache and record the resulting stamp, so the next call
@@ -570,14 +557,13 @@ fn defer_save(path: &Path, file: &mut MemoizedFile) {
 
 /// Write any verdicts stored since the last flush for `repo_path`.
 pub(crate) fn flush(repo_path: &Path) {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    if let Some(file) = memo.get_mut(&path) {
-        if file.dirty {
-            save_memoized(&path, file);
-        }
+    if let Some(file) = kept.as_mut().filter(|file| file.dirty) {
+        save_memoized(&path, file);
     }
 }
 
@@ -633,10 +619,18 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 pub(crate) fn forget_memoized_file(repo_path: &Path) {
-    file_lock()
+    *MEMO
+        .of(&cache_path(repo_path))
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&cache_path(repo_path));
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Run `work` while a verdict of `repo_path` is being computed.
+#[cfg(test)]
+pub(crate) fn while_held(repo_path: &Path, work: impl FnOnce()) {
+    let kept = MEMO.of(&cache_path(repo_path));
+    let _held = kept.lock().unwrap();
+    work();
 }
 
 /// What the cache file holds once the scan-end [`flush`] has run.

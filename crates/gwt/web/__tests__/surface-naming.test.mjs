@@ -24,7 +24,7 @@ const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
 test("the status strip names Tasks", () => {
   const { document } = operatorPage();
-  assert.equal(document.querySelector('[aria-label="Open Tasks: Off"] .op-status-strip__label').textContent, "Auto-run");
+  assert.equal(document.querySelector('[aria-label="Open Tasks: Off"] .op-status-strip__label').textContent, "Run automatically");
 });
 
 function presetRoleLabels() {

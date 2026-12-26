@@ -661,13 +661,13 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await expect(settings).toBeVisible();
   const controls = settings.locator("[data-settings-issues-controls]");
   const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
-  const state = project.locator("[data-project-autonomy-state]");
+  const state = project.locator("[data-project-autonomy-state]"), run = project.getByRole("switch", { name: "Run automatically", exact: true });
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await page.evaluate(event => { (window as any).__queueStatus({ enabled: true, active_count: 1 }); (window as any).__queueEvent(event); }, pm(false));
   await expect(state).toHaveText("Running");
 
   const dialog = page.getByRole("dialog", { name: "Stop this project?" });
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("New assignments and the Project Manager patrol stop now");
   await expect(dialog).toContainText("Until then, Keep running takes the stop back");
@@ -678,7 +678,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([]);
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await dialog.getByRole("button", { name: "Stop project" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: false }]);
@@ -691,7 +691,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
   await page.evaluate(() => (window as any).__queueStatus({ enabled: false, active_count: 0 }));
   await expect(state).toHaveText("Stopped");
-  await project.getByRole("button", { name: "Start" }).click();
+  await run.click();
   await expect(dialog).toHaveCount(0);
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
 });
@@ -743,7 +743,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   for (const name of ["Max active", "Max active mode", "Apply Max active"]) {
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
   }
-  await expect(controls.getByLabel("Autonomous", { exact: true })).toBeVisible();
+  await expect(controls.getByLabel("Work without asking", { exact: true })).toBeVisible();
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
   await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
@@ -758,7 +758,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await openSettingsTab(settings, "issues");
   await expect(controls).not.toContainText(/labels/i);
-  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
+  const autonomous = controls.getByRole("switch", { name: "Work without asking", exact: true });
   await autonomous.focus();
   await confirm(page, [3, 4]);
   await expect(autonomous).toBeFocused();
@@ -1060,6 +1060,34 @@ test("a task the scheduler skipped says why, and its Issue takes the place of th
   await expect(page.locator(".issue-list-empty")).toContainText("No tasks are in this state.");
   await page.locator('[data-action="issue-list-filter"]').click();
   await expect(row(page, 3)).toBeVisible();
+});
+
+test("a task that is not ready says what a person can do (scheduler FR-100)", async ({ page }, info) => {
+  const link = "https://github.com/example/project/settings/branches";
+  for (const [code, message, action] of [
+    ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-criteria"],
+    ["branch_protection", "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.", "open-branch-settings"],
+  ]) {
+    await confirm(page, [3]);
+    await page.evaluate(([code, message, link]) => (window as any).__queueInbox([{ issue: { number: 3 }, state: "not_ready",
+      exclusion_reason: "the gate's own words", start_waits: [{ code, message, ...(code === "branch_protection" ? { link } : {}) }] }]), [code, message, link]);
+    const detail = await openTask(page, 3);
+    const place = detail.locator(".issue-place");
+    await expect(place).toContainText(message);
+    await expect(place).not.toContainText("the gate's own words");
+    await expect(place.locator(`[data-action="${action}"]`)).toBeVisible();
+    if (code === "branch_protection") await expect(place.locator("a")).toHaveAttribute("href", link);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(place.locator(`[data-action="${action}"]`)).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      const path = info.outputPath(`task-not-ready-${code}-${width}.png`);
+      await page.screenshot({ path });
+      await info.attach(`task-not-ready-${code}-${width}`, { path, contentType: "image/png" });
+    }
+    await page.setViewportSize({ width: 1600, height: 1100 });
+    await detail.locator('[data-action="close-issue-preview"]').click();
+  }
 });
 
 test("T-7a: the states of a task explain themselves with keyboard focus and hover", async ({ page }) => {

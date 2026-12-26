@@ -54,7 +54,8 @@ export function accountsWaiting(view, usage) {
   const usable = accountColumn(view, connections).filter(row => project.accounts.includes(row.id) && row.on && !NOT_NOW.has(row.state.kind));
   if (!usable.length) return { reason: "unusable" };
   if (usable.some(row => row.state.kind !== "limit")) return null;
-  const resets = usable.map(row => Date.parse(row.usage?.lastLimit?.resetsAt || row.usage?.resetsAt)).filter(at => at > Date.now());
+  // The limit seen last may be over while the usage read since tells of another.
+  const resets = usable.map(({ usage }) => [usage?.lastLimit?.resetsAt, usage?.resetsAt].map(at => Date.parse(at)).find(at => at > Date.now())).filter(Boolean);
   // The tool whose limit can sometimes be reset for free.
   const provider = usable.some(row => row.signInTool === "codex") ? "codex" : null;
   return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null, provider };

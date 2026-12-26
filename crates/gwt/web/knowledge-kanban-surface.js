@@ -248,10 +248,10 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
     const { provider, reset_at: until } = status?.quota_hold ?? {};
     return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
   }
-  if (state === "settings_required") return project("The agent settings are not saved yet. Save them in Settings, and the queue goes on.");
+  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
   if (entry?.monitor_state === "not_ready") {
-    return { scope: "issue", text: String(entry.exclusion_reason || entry.error_message || "").trim()
+    return { scope: "issue", text: startWaitLabel(startWaitsOf(entry)[0]) || String(entry.exclusion_reason || entry.error_message || "").trim()
       || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
   }
   if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
@@ -953,7 +953,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:agent_failed": "The launched agent did not complete this issue successfully.",
           "monitor:blocked_by_claim": "Another agent holds the execution claim, so the scheduler will not start the same work twice.",
           "monitor:skipped": "The scheduler skipped this task during its scan.",
-          "monitor:needs_human": "This issue needs a human decision before automatic work can continue.",
+          "monitor:needs_human": "This issue needs a human decision before the work can go on.",
           "monitor:held": "The PM deliberately stopped this issue. It stays held until an explicit recovery decision.",
           "agent:running": "The agent is working on this issue.",
           "agent:starting": "The agent session is starting.",
@@ -1053,7 +1053,9 @@ export function createKnowledgeKanbanSurface({
       let issueWorkAssociationKey = workAssociationKey(getActiveWorkProjection?.());
       function schedulerCounts(status = {}) {
         const count = value => Number.isInteger(value) && value >= 0 ? value : 0;
-        return { queue: count(status.queue_len), active: count(status.active_count),
+        // The queue of this computer counts too; a task that started is not in line.
+        const line = (status.terminal_queue || []).filter(entry => entry.number !== status.active_issue_number).length;
+        return { queue: Math.max(count(status.queue_len), line), active: count(status.active_count),
           maxActive: count(status.max_active_agents ?? 1) };
       }
 
@@ -1084,17 +1086,6 @@ export function createKnowledgeKanbanSurface({
       const knowledgeAutoRefreshModel = createUiStateStore({ revision: 0 });
       const knowledgeCompletionViewModel = createUiStateStore({ windowId: null });
 
-
-      function schedulerSettingsSourceLabel(source) {
-        switch (source) {
-          case "saved":
-            return "Saved";
-          case "last_settings":
-            return "Last settings";
-          default:
-            return "Missing saved profile";
-        }
-      }
 
       // Issue #4366 AC-6b: what launches actually use while a provider hold
       // diverts them. Rendered on its own line so the saved settings above it
@@ -1401,12 +1392,18 @@ export function createKnowledgeKanbanSurface({
       let newIssueIsland = null;
       let addTaskRequest = 0;
 
+      // Says why nothing was added. A dialog that was closed meanwhile opens
+      // again: the person would take the task for added.
+      function refuseNewIssue(error) {
+        newIssueModel.update(form => ({ ...form, open: true, adding: false, error }));
+      }
+
       // The answer to the last request. The task exists from here on, so what
       // went wrong after that is said beside the list and not in the dialog.
       taskAddedModel.subscribe(({ reply }) => reply, ({ request_id: requestId, task, error }) => {
         if (requestId !== addTaskRequest || !newIssueModel.read().adding) return;
         if (!task) {
-          newIssueModel.update(form => ({ ...form, adding: false, error: error || "The task could not be added." }));
+          refuseNewIssue(error || "The task could not be added.");
           return;
         }
         newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
@@ -2092,6 +2089,11 @@ export function createKnowledgeKanbanSurface({
         const disconnected = knowledgeTransportOnline && !online;
         if (disconnected) startNotes.disconnected();
         knowledgeTransportOnline = online;
+        // The answer went to the lost connection. gwt finds a task it already
+        // added by its words, so the same button is the way on.
+        if (disconnected && newIssueModel.read().adding) {
+          refuseNewIssue("The connection to gwt was lost before it answered. Press Add again once it is back. A task that was already added is not added twice.");
+        }
         for (const [windowId, state] of knowledgeBridgeStateMap.entries()) {
           if (disconnected && state.loading && !state.loadQueued) {
             // Only a read sent before this disconnect needs a replacement.
@@ -2895,13 +2897,13 @@ export function createKnowledgeKanbanSurface({
         const { entry, queue } = context;
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
-        const live = issueRowActionAvailable("open-window", context);
+        const live = issueRowActionAvailable("open-window", context), group = issueListGroupForEntry(entry, context.windowId);
         // A button that the band above already shows is not repeated here.
         const above = issueDetailActionModel(context).actions;
         return {
           priority: {
-            status: queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
-            actions: (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
+            status: group === "active" ? "It has started" : queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
+            actions: group === "active" ? [] : (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
               .filter(action => !above.includes(action) && issueRowActionAvailable(action, context))
               .map(action => issueRowActionView(action, context)),
           },
@@ -3009,16 +3011,27 @@ export function createKnowledgeKanbanSurface({
           ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
       }
 
+      // What a person can do about a reason that does not lift by itself.
+      function issuePlaceHelp(entry) {
+        const waits = startWaitsOf(entry), protection = waits.find(wait => wait.code === "branch_protection" && wait.link);
+        if (waits.some(wait => wait.code === "criteria_missing")) return { kind: "ask", label: "Ask the PM to write it" };
+        return protection ? { kind: "link", label: "Open the branch settings on GitHub", href: protection.link } : null;
+      }
+
       // Where a task that did not begin stands: its turn, why it waits, and the
       // tasks next to it in the queue.
       function issuePlaceView(windowId, { entry, queue, state }) {
+        const group = issueListGroupForEntry(entry, windowId);
+        // The queue still names a task for a moment after it started.
+        if (group === "active") return null;
         if (!queue) {
-          return issueListGroupForEntry(entry, windowId) === "backlog"
+          return group === "backlog"
             ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
         }
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
         const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
         return {
+          help: issuePlaceHelp(entry),
           title: first ? "Next to start" : `${queue.index + 1} in line to start`,
           waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
             : "It starts once the tasks before it have started and a place is free."),
@@ -3081,6 +3094,8 @@ export function createKnowledgeKanbanSurface({
           },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
+          askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
+            request: "Please write what counts as done for this task." }),
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
           openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
@@ -3497,12 +3512,10 @@ export function createKnowledgeKanbanSurface({
         return {
           running, queued, doneToday: completedToday,
           held: Boolean(held),
-          note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held }),
+          note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
-          setup: status.enabled === false && counts.active === 0 && ["default", "last_settings"].includes(status.launch_profile_source)
-            ? "No agent settings are saved yet. Save them in Settings, then turn this on." : "",
           limit: counts.maxActive ? `Up to ${counts.maxActive} at once` : "Settings",
-          limitTitle: [`Agent settings ${schedulerSettingsSourceLabel(status.launch_profile_source)}: ${status.launch_profile_summary || "configure before auto start"}`,
+          limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
             schedulerEffectiveLaunchText(status.effective_launch_profile)].filter(Boolean).join("\n"),
           capacity: capacity && { attention: capacity.attention, label: capacity.badge },
           failure: diagnostics ? "Details of the failure" : "",

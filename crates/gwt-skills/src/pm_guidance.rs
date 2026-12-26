@@ -602,7 +602,8 @@ Supported direct scoped operations:
 
 - `discussion.create {title, body, category, sync_board?, board_provider?}`
   creates a Discussion in this repository. Set `sync_board:true` to bind it
-  to the local Board.
+  to the local Board. Copying starts only after the user approves the Decide
+  card of `board.config.set`; call that again with the same params afterwards.
   If creation succeeded but binding needs recovery, use
   `board.config.set {github_discussion, provider?}` with the existing Discussion
   number, without creating another Discussion. The repository is fixed by PM context.

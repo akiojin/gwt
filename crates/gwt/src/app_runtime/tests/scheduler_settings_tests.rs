@@ -1510,7 +1510,7 @@ fn app_runtime_scheduler_profile_save_reports_authority_epoch_overflow() {
 }
 
 #[test]
-fn app_runtime_scheduler_start_without_saved_profile_opens_global_settings_before_enable() {
+fn app_runtime_scheduler_start_without_an_account_says_so_and_changes_nothing() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1549,17 +1549,18 @@ fn app_runtime_scheduler_start_without_saved_profile_opens_global_settings_befor
     assert!(events.iter().any(|event| {
         matches!(
             &event.event,
-            BackendEvent::SchedulerToast { message, issue_number, .. }
-                if message == "Scheduler settings opened" && issue_number.is_none()
+            BackendEvent::SchedulerToast { message, level, .. }
+                if message.starts_with("No account on this computer") && level == "error"
         )
     }));
-    assert!(runtime
-        .project_state(&runtime.test_context())
-        .expect("test project state")
-        .launch_wizard
-        .as_ref()
-        .and_then(|session| session.scheduler_profile_save.as_ref())
-        .is_some_and(|context| context.issue_number.is_none()));
+    assert!(
+        runtime
+            .project_state(&runtime.test_context())
+            .expect("test project state")
+            .launch_wizard
+            .is_none(),
+        "no form opens"
+    );
     let status = events
         .iter()
         .find_map(|event| match &event.event {
@@ -1574,17 +1575,12 @@ fn app_runtime_scheduler_start_without_saved_profile_opens_global_settings_befor
         "missing saved profile must not spawn an agent window"
     );
     let after_start = gwt::load_scheduler_prefs(&prefs_path).expect("reload saved monitor");
-    assert_eq!(
-        after_start.agent_roster.as_ref().unwrap().enabled_count(),
-        before_start.max_active_agents
-    );
     let mut expected = before_start;
-    expected.agent_roster = after_start.agent_roster.clone();
-    expected.schema_version = 2;
+    expected.schema_version = after_start.schema_version;
     assert_eq!(
         serde_json::to_value(&after_start).unwrap(),
         serde_json::to_value(&expected).unwrap(),
-        "settings-open only registers people; queue, profiles, claims and deliveries are unchanged"
+        "a refused start leaves the queue, the profiles and the people as they were"
     );
 }
 
@@ -3296,10 +3292,10 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     assert!(!paused(&roots[1]), "project start resumes the PM patrol");
 }
 
-/// Issue #7728: a start that cannot assign work yet (no launch profile) opens
-/// the profile setup and keeps the PM patrol stopped (fail closed).
+/// Issue #7728 and first-run-setup FR-041: a start that cannot assign work yet
+/// (no account) says so and keeps the PM patrol stopped (fail closed).
 #[test]
-fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
+fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3328,7 +3324,7 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::SchedulerToast { message, .. } if message == "Scheduler settings opened"
+        BackendEvent::SchedulerToast { message, .. } if message.starts_with("No account on this computer")
     )));
     assert!(
         gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(&repo))
@@ -3826,6 +3822,50 @@ fn a_project_docker_change_keeps_the_value_it_does_not_name() {
         change(serde_json::json!({"docker_lifecycle_intent": "Restart"})),
         (None, None)
     );
+}
+
+/// first-run-setup FR-041: a project that never saved a launch list starts on
+/// the accounts of this computer, in their order, and opens no form.
+#[test]
+fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    gwt::execution_environments::ensure_accounts(&["codex".into(), "claude".into()]).unwrap();
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let autonomy = runtime.hub_state_view().projects.remove(0).autonomy;
+    assert!(autonomy.unwrap().start_notice, "the notice comes first");
+
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::SetProjectAutonomy {
+            automatic: true,
+            force_stop: None,
+            project_key: None,
+            running: true,
+        },
+    );
+
+    let prefs = gwt::load_scheduler_prefs(&path).unwrap();
+    let tools: Vec<_> = prefs
+        .launch_profile_pool()
+        .into_iter()
+        .map(|profile| profile.agent_id)
+        .collect();
+    assert_eq!(tools, ["codex", "claude"]);
+    assert!(prefs.enabled && prefs.autonomous_mode);
+    assert!(runtime
+        .project_state(&runtime.test_context())
+        .unwrap()
+        .launch_wizard
+        .is_none());
 }
 
 /// Issue #3200 (issue-monitor-autonomous-mode FR-172): a project from before

@@ -1079,6 +1079,54 @@ fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
     );
 }
 
+/// The first project of a new user is converted after it opens; its PM waited
+/// for that and used to stay away until the project was opened again.
+#[test]
+fn the_pm_starts_once_the_repository_is_converted() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.migration_pending = true;
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let windows = |runtime: &AppRuntime| {
+        let tab = runtime.tab("tab-1").expect("tab");
+        tab.workspace.persisted().windows.len()
+    };
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    assert_eq!(
+        windows(&runtime),
+        0,
+        "nothing starts before it is converted"
+    );
+
+    let context = runtime.project_context("tab-1").expect("project context");
+    let events = runtime.handle_migration_done(&context, &repo);
+    // The new incarnation has no view; the page that is open is asked again.
+    let (client, generation, nonce) = events
+        .iter()
+        .find_map(|event| match (&event.target, &event.event) {
+            (
+                DispatchTarget::Client(client),
+                BackendEvent::ProjectViewChallenge {
+                    generation, nonce, ..
+                },
+            ) => Some((client.clone(), *generation, nonce.clone())),
+            _ => None,
+        })
+        .expect("the open page is asked for its view");
+    let migrated = runtime.project_context("tab-1").expect("migrated context");
+    runtime.accept_project_view_ready(&migrated, &client, generation, &nonce, "page");
+    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    assert_eq!(windows(&runtime), 1);
+}
+
 #[test]
 fn pm_codex_hook_trust_uses_runtime_paths_and_relative_codex_home() {
     let temp = tempdir().unwrap();

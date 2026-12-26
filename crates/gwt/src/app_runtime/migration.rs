@@ -129,12 +129,15 @@ impl AppRuntime {
                 }
             }
         }
-        self.refresh_project_tab_incarnation(tab_id);
+        let ask_views_again = self.refresh_incarnation_with_its_views(context);
         self.register_project_log_scope(tab_id);
         let _ = self.persist();
 
+        let migrated = self
+            .project_context(tab_id)
+            .expect("migrated project context");
         // Deliver completion before the snapshot switches the client's project key.
-        vec![
+        let mut events = vec![
             OutboundEvent::project(
                 context.project_key.clone(),
                 BackendEvent::MigrationDone {
@@ -146,16 +149,14 @@ impl AppRuntime {
                 context.project_key.clone(),
                 BackendEvent::WorkspaceState {
                     workspace: self
-                        .project_state_view(
-                            &self
-                                .project_context(tab_id)
-                                .expect("migrated project context"),
-                        )
+                        .project_state_view(&migrated)
                         .expect("migrated project state"),
                 },
             ),
-            self.hub_state_broadcast(),
-        ]
+        ];
+        events.push(self.hub_state_broadcast());
+        events.extend(ask_views_again);
+        events
     }
 
     /// SPEC-1934 US-6.6: migration failed. Drop the pending flag (the
@@ -174,8 +175,8 @@ impl AppRuntime {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
             tab.migration_pending = false;
         }
-        self.refresh_project_tab_incarnation(tab_id);
-        vec![OutboundEvent::project(
+        let ask_views_again = self.refresh_incarnation_with_its_views(context);
+        let mut events = vec![OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::MigrationError {
                 tab_id: tab_id.to_string(),
@@ -183,7 +184,33 @@ impl AppRuntime {
                 message,
                 recovery: recovery_state_label(recovery).to_string(),
             },
-        )]
+        )];
+        events.extend(ask_views_again);
+        events
+    }
+
+    /// A new incarnation knows no view, so nothing may start in it. The pages
+    /// that still show the project are asked again; their answer starts the PM
+    /// that had to wait for the migration.
+    fn refresh_incarnation_with_its_views(
+        &mut self,
+        context: &ProjectContext,
+    ) -> Vec<OutboundEvent> {
+        let clients: Vec<String> = self
+            .project_state(context)
+            .map(|state| state.project_views.view_receipts().into_keys().collect())
+            .unwrap_or_default();
+        self.refresh_project_tab_incarnation(&context.tab_id);
+        let Some(current) = self
+            .project_context(&context.tab_id)
+            .filter(|current| current.project_key == context.project_key)
+        else {
+            return Vec::new();
+        };
+        clients
+            .iter()
+            .flat_map(|client| self.project_view_challenge_events(&current, client))
+            .collect()
     }
 
     /// SPEC-1934 US-6.8: user chose Quit. Leave the repository untouched and

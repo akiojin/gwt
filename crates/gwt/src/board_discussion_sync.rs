@@ -49,7 +49,7 @@ fn record_local_root(root: &Path, entry: &BoardEntry) -> std::io::Result<()> {
 /// Record only locally authored posts; remote exact imports never call this.
 /// No sync lock/network, and failure cannot change the local post result.
 pub(crate) fn local_post_committed(root: &Path, entry: &BoardEntry) {
-    if binding_for(root).is_some() {
+    if binding_for(root).is_some_and(|binding| is_allowed(root, &binding)) {
         if let Err(error) = record_local_root(root, entry) {
             tracing::warn!(%error, "cannot record local Discussion topic origin");
         }
@@ -180,12 +180,51 @@ fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
         .github_discussion
 }
 
+/// The repository the user allowed on this computer. `board.toml` comes with
+/// the repository, so whoever can change that file must not decide for them.
+fn allowed_path(root: &Path) -> std::path::PathBuf {
+    coordination::coordination_dir(root).join("discussion-copy-allowed.json")
+}
+
+#[derive(Serialize, Deserialize)]
+struct Allowed {
+    repository: String,
+}
+
+fn repository_of(binding: &GitHubDiscussionConfig) -> String {
+    format!("{}/{}", binding.owner, binding.repo).to_ascii_lowercase()
+}
+
+/// Called only after the user approved the copy on its card.
+pub(crate) fn allow(root: &Path, binding: &GitHubDiscussionConfig) -> std::io::Result<()> {
+    let path = allowed_path(root);
+    std::fs::create_dir_all(path.parent().expect("Board directory"))?;
+    let allowed = Allowed {
+        repository: repository_of(binding),
+    };
+    gwt_github::cache::write_atomic(&path, &serde_json::to_vec(&allowed)?)
+}
+
+fn is_allowed(root: &Path, binding: &GitHubDiscussionConfig) -> bool {
+    std::fs::read(allowed_path(root))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Allowed>(&raw).ok())
+        .is_some_and(|allowed| allowed.repository == repository_of(binding))
+}
+
+const NOT_ALLOWED: &str = "gwt stopped this copy until you allow it on this computer. \
+     Ask the PM to turn it on and approve its card, or share messages with the switch here.";
+
 /// What the Board screen shows about the copy. Never asks GitHub.
 pub fn view(root: &Path) -> Option<crate::protocol::BoardDiscussionView> {
     let binding = binding_for(root)?;
-    let detail = match load_state(root, &binding) {
-        Ok(state) => state.last_error,
-        Err(error) => Some(error),
+    let detail = if is_allowed(root, &binding) {
+        match load_state(root, &binding) {
+            Ok(state) => state.last_error,
+            Err(error) => Some(error),
+        }
+    } else {
+        Some(NOT_ALLOWED.to_string())
     };
     Some(crate::protocol::BoardDiscussionView {
         repository: format!("{}/{}", binding.owner, binding.repo),
@@ -244,29 +283,31 @@ fn save_state(root: &Path, state: &SyncState) -> Result<(), String> {
 }
 
 /// The copy of a post that may leave this machine. The hidden payload repeats
-/// the text, so it is masked together with what a reader sees.
-fn shared_copy(root: &Path, entry: &BoardEntry) -> BoardEntry {
-    let mask = |text: &str| gwt_core::feedback::mask_shared_text(text, root);
+/// the text, so every value of it is masked, not only what a reader sees.
+fn shared_copy(root: &Path, entry: &BoardEntry) -> Result<BoardEntry, String> {
+    fn mask(value: &mut serde_json::Value, root: &Path) {
+        match value {
+            serde_json::Value::String(text) => {
+                *text = gwt_core::feedback::mask_shared_text(text, root);
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|item| mask(item, root));
+            }
+            serde_json::Value::Object(fields) => {
+                fields.values_mut().for_each(|field| mask(field, root));
+            }
+            _ => {}
+        }
+    }
     let mut entry = entry.clone();
     entry.body_html = None;
-    entry.body = mask(&entry.body);
-    entry.author = mask(&entry.author);
-    for text in [
-        &mut entry.title,
-        &mut entry.title_summary,
-        &mut entry.state,
-        &mut entry.origin_agent_name,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        *text = mask(text);
-    }
-    entry
+    let mut value = serde_json::to_value(entry).map_err(|e| e.to_string())?;
+    mask(&mut value, root);
+    serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
 fn encode_entry(root: &Path, entry: &BoardEntry) -> Result<String, String> {
-    let entry = shared_copy(root, entry);
+    let entry = shared_copy(root, entry)?;
     let json = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     let body = format!(
         "### {} — {}\n\n{}\n\n{MARKER}{json}\n-->",
@@ -298,8 +339,8 @@ fn decode_entry(body: &str) -> Option<BoardEntry> {
     Some(entry)
 }
 
-fn topic_title(root: &Path, entry: &BoardEntry) -> String {
-    let entry = shared_copy(root, entry);
+fn topic_title(root: &Path, entry: &BoardEntry) -> Result<String, String> {
+    let entry = shared_copy(root, entry)?;
     let owners = entry
         .related_owners
         .iter()
@@ -319,7 +360,7 @@ fn topic_title(root: &Path, entry: &BoardEntry) -> String {
     } else {
         format!("{owners}: {summary}")
     };
-    title.chars().take(100).collect()
+    Ok(title.chars().take(100).collect())
 }
 
 fn encode_root(
@@ -394,7 +435,7 @@ struct SharedReply {
 }
 
 fn encode_reply(root: &Path, entry: &BoardEntry, root_id: &str) -> Result<String, String> {
-    let entry = shared_copy(root, entry);
+    let entry = shared_copy(root, entry)?;
     let reply = SharedReply {
         root_id: root_id.into(),
         entry,
@@ -598,15 +639,17 @@ fn synchronize(
             caught_up = false;
             break;
         }
-        let body = match encode_root(root, entry, &state.binding) {
-            Ok(body) => body,
+        let encoded = topic_title(root, entry)
+            .and_then(|title| Ok((title, encode_root(root, entry, &state.binding)?)));
+        let (title, body) = match encoded {
+            Ok(encoded) => encoded,
             Err(error) => {
                 state.last_error = Some(error);
                 continue;
             }
         };
         let discussion = remote
-            .create(&state.binding.category, &topic_title(root, entry), &body)
+            .create(&state.binding.category, &title, &body)
             .map_err(|e| e.to_string())?;
         state.topics.insert(
             entry.id.clone(),
@@ -674,6 +717,11 @@ pub fn sync_now(root: &Path) -> Result<SyncReport, String> {
     {
         return Err("github_discussion requires owner, repo, and a nonempty category".into());
     }
+    if !is_allowed(root, &binding) {
+        let mut report = SyncReport::from_state("not_allowed", None);
+        report.last_error = Some(NOT_ALLOWED.into());
+        return Ok(report);
+    }
     let dir = coordination::coordination_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let lock = OpenOptions::new()
@@ -737,6 +785,7 @@ pub(crate) fn schedule(root: &Path) {
     if binding.owner.trim().is_empty()
         || binding.repo.trim().is_empty()
         || binding.category.trim().is_empty()
+        || !is_allowed(root, &binding)
     {
         return;
     }
@@ -949,9 +998,25 @@ mod tests {
             "provider = \"local\"\n[github_discussion]\nowner = \"example\"\nrepo = \"project\"\n",
         )
         .unwrap();
+        // The file alone, which anybody can change in the repository, starts
+        // nothing on this computer.
         let shown = view(root.path()).unwrap();
         assert_eq!(shown.repository, "example/project");
-        assert_eq!(shown.problem, None);
+        assert_eq!(shown.detail.as_deref(), Some(NOT_ALLOWED));
+        assert_eq!(sync_now(root.path()).unwrap().status, "not_allowed");
+        let entry = post(root.path(), BoardEntryKind::Decision, "waiting");
+        std::fs::remove_file(origin_path(root.path(), &entry.id)).unwrap();
+        local_post_committed(root.path(), &entry);
+        assert!(!origin_path(root.path(), &entry.id).exists());
+
+        // Allowing one repository is not allowing another.
+        let mut binding = state().binding;
+        binding.repo = "another".into();
+        allow(root.path(), &binding).unwrap();
+        assert_eq!(sync_now(root.path()).unwrap().status, "not_allowed");
+        allow(root.path(), &state().binding).unwrap();
+        let shown = view(root.path()).unwrap();
+        assert_eq!((shown.problem, shown.detail), (None, None));
 
         for (error, expected) in [
             (ApiError::Unauthorized, "signed_out"),
@@ -1066,6 +1131,42 @@ mod tests {
         synchronize(root.path(), &mut again, &remote).unwrap();
         assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
         assert_eq!(again.received, 0);
+    }
+
+    #[test]
+    fn no_field_of_a_post_takes_a_private_value_along() {
+        let root = tempfile::tempdir().unwrap();
+        let secret = format!("ghp_{}", "c3".repeat(18));
+        let private = || secret.clone();
+        let mut entry = post(root.path(), BoardEntryKind::Decision, "body");
+        entry.parent_id = Some(private());
+        entry.resolves_entry_ids = vec![private()];
+        entry.related_topics = vec![private()];
+        entry.related_owners = vec![private(), "4833".into()];
+        entry.target_owners = vec![private()];
+        entry.audience = vec![private()];
+        entry.origin_branch = Some(private());
+        entry.mentions = vec![coordination::BoardMention::new(
+            coordination::BoardMentionTargetKind::Agent,
+            private(),
+        )];
+        let mut before = entry.clone();
+        let reply = encode_reply(root.path(), &entry, "root").unwrap();
+        assert!(!reply.contains(&secret), "{reply}");
+        entry.parent_id = None;
+        let topic = encode_root(root.path(), &entry, &state().binding).unwrap();
+        assert!(!topic.contains(&secret), "{topic}");
+
+        // What is not private arrives as it was.
+        let sent = shared_copy(root.path(), &before).unwrap();
+        assert_eq!(sent.id, before.id);
+        assert_eq!(sent.created_at, before.created_at);
+        assert_eq!(sent.related_owners[1], "4833");
+        before.related_owners.remove(0);
+        assert_eq!(
+            topic_title(root.path(), &before).unwrap(),
+            "Issue #4833: body"
+        );
     }
 
     #[test]

@@ -489,7 +489,10 @@ pub(crate) mod test_clock {
     }
 }
 
-/// Return whether a Unix process group still contains any process.
+/// Return whether a Unix process group still contains a process that has not
+/// exited. One that has, and that its parent did not collect yet, keeps the
+/// group's number but writes nothing. An orphan waits for that on PID 1, which
+/// in a container may take its time or never do it.
 ///
 /// PTY children are session/process-group leaders. The direct leader can exit
 /// while a foreground descendant remains the execution writer, so PID
@@ -505,6 +508,9 @@ pub fn is_process_group_alive(process_group_id: u32) -> bool {
         // negative pid addresses the whole process group.
         let rc = unsafe { libc::kill(-(process_group_id as libc::pid_t), 0) };
         if rc == 0 {
+            #[cfg(target_os = "linux")]
+            return !process_group_has_exited(process_group_id);
+            #[cfg(not(target_os = "linux"))]
             return true;
         }
         matches!(
@@ -516,6 +522,62 @@ pub fn is_process_group_alive(process_group_id: u32) -> bool {
     {
         false
     }
+}
+
+/// The state and process group in a `/proc/<pid>/stat` line.
+#[cfg(target_os = "linux")]
+fn proc_stat_state_and_group(stat: &str) -> Option<(char, u32)> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    Some((state, fields.nth(1)?.parse().ok()?))
+}
+
+/// Whether every process of a group that still exists has exited. Anything
+/// that cannot be read counts as running.
+#[cfg(target_os = "linux")]
+fn process_group_has_exited(group: u32) -> bool {
+    let state_in_group = |pid: u32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => proc_stat_state_and_group(&stat).map_or(Some('?'), |(state, found)| {
+            (found == group).then_some(state)
+        }),
+        // It went away while the others were read.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            None
+        }
+        Err(_) => Some('?'),
+    };
+    let exited = |state: char| matches!(state, 'Z' | 'X');
+    // The leader of a running group answers without a look at the others.
+    if state_in_group(group).is_some_and(|state| !exited(state)) {
+        return false;
+    }
+    // A /proc that hides other users' processes cannot show the whole group.
+    if std::fs::metadata("/proc/1/stat").is_err() {
+        return false;
+    }
+    let exited_members = || -> Option<Vec<u32>> {
+        let mut members = Vec::new();
+        for entry in std::fs::read_dir("/proc").ok()? {
+            let name = entry.ok()?.file_name();
+            let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) else {
+                continue;
+            };
+            match state_in_group(pid) {
+                Some(state) if exited(state) => members.push(pid),
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        members.sort_unstable();
+        (!members.is_empty()).then_some(members)
+    };
+    // A process can start another one and exit between two reads, so the same
+    // answer is needed twice.
+    exited_members().is_some_and(|members| exited_members() == Some(members))
 }
 
 /// Check the exact PTY child or any surviving member of its process group.
@@ -624,6 +686,46 @@ mod tests {
         assert!(process_group > 0);
         assert!(is_process_group_alive(process_group as u32));
         assert!(!is_process_group_alive(0));
+    }
+
+    /// The child is this test's own and is collected only at the end, like an
+    /// orphan that waits for a slow PID 1.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_group_of_exited_processes_is_not_alive() {
+        use std::os::unix::process::CommandExt;
+        let start = |script: &str| {
+            gwt_core::process::hidden_command("sh")
+                .args(["-c", script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let exited = |child: &std::process::Child| {
+            // SAFETY: WNOWAIT leaves this test's own child waitable.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOWAIT;
+                assert_eq!(libc::waitid(libc::P_PID, child.id(), &mut info, options), 0);
+            }
+        };
+
+        let mut alone = start("read -r line");
+        assert!(is_process_group_alive(alone.id()));
+        drop(alone.stdin.take());
+        exited(&alone);
+        assert!(!is_process_group_alive(alone.id()));
+        alone.wait().unwrap();
+
+        // The leader exits and leaves one behind that still runs.
+        let mut leader = start("cat <&0 & exit 0");
+        exited(&leader);
+        assert!(is_process_group_alive(leader.id()));
+        drop(leader.stdin.take());
+        std::io::Read::read_to_end(&mut leader.stdout.take().unwrap(), &mut Vec::new()).unwrap();
+        leader.wait().unwrap();
     }
 
     #[test]

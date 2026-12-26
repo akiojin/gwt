@@ -28,7 +28,8 @@ const PYTHON_VERSION_SNIPPET: &str =
 /// yet, and a venv made with it can never become usable. Raise the upper bound
 /// only after every pinned requirement resolves on that Python version.
 const SUPPORTED_PYTHON_MINORS: std::ops::RangeInclusive<u32> = 10..=14;
-const SUPPORTED_PYTHON_VERSIONS: &str = "Python 3.10 to 3.14";
+/// What the search needs, as a person reads it.
+pub const SUPPORTED_PYTHON_VERSIONS: &str = "Python 3.10 to 3.14";
 const PROJECT_INDEX_RUNTIME_ERROR_PREFIX: &str = "[gwt-project-index-runtime]";
 const PROJECT_INDEX_PYTHON_INSTALL_REQUIRED_PREFIX: &str = "[gwt-project-index-python-install]";
 
@@ -664,7 +665,7 @@ fn python_version(
 /// How a person installs a Python the search can use, in a terminal. Linux
 /// distributions differ, so there is no one command there. The version is
 /// named: a package manager's newest one may be past the supported range.
-fn python_install_command(os: &str) -> Option<&'static str> {
+pub fn python_install_command(os: &str) -> Option<&'static str> {
     match os {
         "macos" => Some("brew install python@3.13"),
         "windows" => Some("winget install --id Python.Python.3.13"),
@@ -703,10 +704,59 @@ fn find_bootstrap_python() -> std::result::Result<BootstrapPython, String> {
     find_bootstrap_python_with(|name| which::which(name).ok(), python_version)
 }
 
+/// The versions of Python on PATH that the search cannot use, when it can use
+/// none and has no runtime of its own yet. `None` while nothing is missing, and
+/// when one of them could not be asked: that says nothing about what is
+/// installed.
+pub fn project_index_python_missing() -> Option<Vec<String>> {
+    if project_index_python_path().is_file() {
+        return None;
+    }
+    probe_bootstrap_python(|name| which::which(name).ok(), python_version)
+        .err()
+        .filter(|passed_over| passed_over.all_asked)
+        .map(|passed_over| passed_over.issues)
+}
+
+/// Every Python on PATH, when the search can use none of them.
+struct PassedOverPythons {
+    all_asked: bool,
+    issues: Vec<String>,
+}
+
 fn find_bootstrap_python_with<Resolve, Probe>(
     resolve: Resolve,
     probe: Probe,
 ) -> std::result::Result<BootstrapPython, String>
+where
+    Resolve: Fn(&str) -> Option<PathBuf>,
+    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), PythonProbeError>,
+{
+    let PassedOverPythons { all_asked, issues } = match probe_bootstrap_python(resolve, probe) {
+        Ok(python) => return Ok(python),
+        Err(passed_over) => passed_over,
+    };
+    if all_asked {
+        return Err(tag_project_index_runtime_error(
+            ProjectIndexRuntimeErrorKind::PythonInstallRequired,
+            project_index_python_install_guidance(std::env::consts::OS, &issues),
+        ));
+    }
+
+    let detail = format!(
+        "No supported Python bootstrap candidate was usable ({SUPPORTED_PYTHON_VERSIONS}). {}",
+        issues.join("; ")
+    );
+    Err(tag_project_index_runtime_error(
+        ProjectIndexRuntimeErrorKind::RuntimeUnavailable,
+        detail,
+    ))
+}
+
+fn probe_bootstrap_python<Resolve, Probe>(
+    resolve: Resolve,
+    probe: Probe,
+) -> std::result::Result<BootstrapPython, PassedOverPythons>
 where
     Resolve: Fn(&str) -> Option<PathBuf>,
     Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), PythonProbeError>,
@@ -753,21 +803,7 @@ where
         issues.push(format!("{} is Python {version}", path.display()));
     }
 
-    if all_asked {
-        return Err(tag_project_index_runtime_error(
-            ProjectIndexRuntimeErrorKind::PythonInstallRequired,
-            project_index_python_install_guidance(std::env::consts::OS, &issues),
-        ));
-    }
-
-    let detail = format!(
-        "No supported Python bootstrap candidate was usable ({SUPPORTED_PYTHON_VERSIONS}). {}",
-        issues.join("; ")
-    );
-    Err(tag_project_index_runtime_error(
-        ProjectIndexRuntimeErrorKind::RuntimeUnavailable,
-        detail,
-    ))
+    Err(PassedOverPythons { all_asked, issues })
 }
 
 pub fn project_index_runtime_error_kind(detail: &str) -> Option<ProjectIndexRuntimeErrorKind> {

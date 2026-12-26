@@ -81,10 +81,12 @@ function workOf(sessionId, works) {
   const row = works.find(work => owns(work) || work.works?.some(owns));
   return { row, child: row?.works?.find(owns) };
 }
-// How far the agent says it is, and what it does next.
+// How far the agent says it is, and what it does next. The words gwt fills in
+// before the agent has said anything are not among them.
+const FILLED_IN = /^(?:- )?(?:.+ is running|\d+ active agents|Check Board for latest updates)$/;
 function progressOf(sessionId, works) {
-  const { row } = workOf(sessionId, works);
-  return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
+  const { row } = workOf(sessionId, works), said = value => FILLED_IN.test(text(value)) ? "" : text(value);
+  return [["Now", said(row?.progress_summary)], ["Next", said(row?.next_action)]].filter(([, value]) => value);
 }
 // What it said it waits for. An agent that works again waits for nothing.
 const BUSY = new Set(["starting", "running"]);
@@ -129,7 +131,7 @@ function stopOf(status, number) {
   if (stop.state === "saving") return { state: "saving", line: "It saves its work first, then it stops.", detail };
   if (stop.state === "not_saved") return { state: "not_saved", line: "It did not save its work, so it still runs.", detail };
   const by = { person: "You stopped this task", project_manager: "The Project Manager stopped this task" }[stop.by] ?? "This task was stopped";
-  return { state: "stopped", line: `${by}${at ? ` at ${at}` : ""}.${reason ? ` “${reason}”` : ""}`,
+  return { state: "stopped", at: Date.parse(stop.at), line: `${by}${at ? ` at ${at}` : ""}.${reason ? ` “${reason}”` : ""}`,
     detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
 }
 
@@ -184,7 +186,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
-    return [{ launch, running, session: sessionId && {
+    return [{ launch, running, startedAt: Number(window.runtime_started_at_ms) || 0, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
@@ -212,15 +214,18 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     automatic: false, canRetry: failed, ...aroundOf(number, sessions, works, inbox, status),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
-  const stop = stopOf(status, number), unclosed = item?.issue?.state !== "closed";
-  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" 
+  // A task that was started again after a stop says no more of it.
+  const atWork = sessions.some(session => session.running), recorded = stopOf(status, number);
+  const again = recorded?.state === "stopped" && open.some(item => item.running && item.startedAt > recorded.at);
+  const stop = again ? null : recorded, unclosed = item?.issue?.state !== "closed";
+  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
     ? { ...heldOf(status, number, item, sessions.length > 0), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
-  const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
+  const waits = unclosed && !atWork ? startWaitsOf(item).map(startWaitLabel) : [];
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
   // A stop, a failure and a task that was given up say so themselves.
-  const stuck = busy || !unclosed || failure || held || stop ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
+  const stuck = busy || !unclosed || failure || held || stop ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
     theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };

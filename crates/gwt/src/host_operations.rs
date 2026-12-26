@@ -585,7 +585,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("StartGithubSignIn", SIGN_IN),
     (
         "StartMigration",
-        "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
+        "Open the project in gwt and choose Change the layout in the dialog that names the copy it saves first.",
     ),
     ("StartToolSignIn", SIGN_IN),
     (

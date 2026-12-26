@@ -65,7 +65,7 @@ test("the same accounts as this computer are named in its order, and choosing st
   const { document, chosen: saved, press, mode } = await mount(chosen(null));
   assert.equal(summary(document), "Same as this computer · 2 accounts", "one is not signed in");
   assert.deepEqual([...document.querySelectorAll(".account-choice__used li")].map(item => item.textContent),
-    ["OpenAI ChatGPT work@example.test", "Anthropic Claude work@example.test", "Anthropic Claude me@example.test"]);
+    ["OpenAI ChatGPT work@example.test · Sign-in needed", "Anthropic Claude work@example.test", "Anthropic Claude me@example.test"]);
   assert.equal(document.querySelectorAll('input[type="checkbox"]').length, 0);
   assert.equal(mode("Same as this computer").checked, true);
   await press(mode("Choose for this project"));

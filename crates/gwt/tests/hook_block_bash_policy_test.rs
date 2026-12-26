@@ -44,6 +44,21 @@ fn review_check_signing_key_is_not_readable_through_the_security_tool() {
     allow("grep -rn gwt.review-check crates");
 }
 
+/// The keys of accounts and GitHub Apps belong to gwt, not to the agent that
+/// works with one of them.
+#[test]
+fn keys_of_accounts_and_github_apps_are_not_readable() {
+    block("security find-generic-password -s gwt.github-app -w");
+    block("security find-generic-password -s gwt.model-key -a model-server-1 -w");
+    block("/usr/bin/security find-generic-password -s gwt.accounts.copilot -g");
+    block("echo x | gwtd __internal git-credential get");
+    block("env -u GWT_SESSION_ID gwtctl __internal git-credential get");
+    block("GWT_SESSION_ID= gwtd __internal github-app");
+    allow("git push");
+    allow("gwtd --help");
+    allow("security verify-cert -c gwt.app/cert.pem");
+}
+
 fn allow(command: &str) {
     assert!(
         block_bash_policy::evaluate_bash_command(command, &root()).is_none(),

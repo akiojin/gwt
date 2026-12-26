@@ -11,6 +11,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // from the conversation on Home names the message it came from (Issue 7644).
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const INTERRUPTED = "The connection to gwt was lost before it answered. Check the theme below, and try again if nothing changed.";
 
 // The finished themes that stay in sight. Every stopped one does, because it
 // can be started again.
@@ -71,6 +72,9 @@ const INITIAL = Object.freeze({
   // What is being changed: "describe", "stop", "restart" or "unfinished", from
   // the moment its form is open.
   change: null, changing: false, changeError: null,
+  // The theme whose stop was refused, which may be half done: GitHub has it
+  // stopped, and its tasks wait in the queue. Stopping again finishes it.
+  stopRefused: null,
 });
 
 // What the Project Manager is told, in the person's words. It brings the
@@ -119,6 +123,7 @@ export function createProjectThemes({
     if (reply.kind === "theme_error") {
       model.update(state => ({
         ...state, loading: false, deleting: false, changing: false, ...failure(answered.kind, reply.message),
+        ...(answered.change === "stop" ? { stopRefused: answered.number } : {}),
       }));
       return;
     }
@@ -139,7 +144,7 @@ export function createProjectThemes({
       completedToday: Math.max(0, Number(reply.view?.completed_today) || 0),
       truncated: Boolean(reply.view?.truncated),
       dialog: deleted ? null : state.dialog,
-      ...(changed ? { change: null, changing: false, changeError: null } : {}),
+      ...(changed ? { change: null, changing: false, changeError: null, stopRefused: state.stopRefused === answered.number ? null : state.stopRefused } : {}),
       selected: themes.some(theme => theme.number === state.selected) ? state.selected : null,
     }));
     parents = nextParents;
@@ -173,7 +178,7 @@ export function createProjectThemes({
     cancelDelete: () => model.update(state => (state.deleting ? state : { ...state, dialog: null, deleteError: null })),
     confirmDelete: () => {
       const number = model.read().dialog?.number;
-      if (number == null || model.read().deleting) return;
+      if (number == null || model.read().deleting || model.read().changing) return;
       request({ kind: "delete_theme", number }, { deleting: true, deleteError: null });
     },
     // A change starts with its form, except starting again, which undoes one.
@@ -186,8 +191,8 @@ export function createProjectThemes({
       if (changeError) reload();
     },
     confirmChange: (change, details = {}) => {
-      const { selected: number, changing } = model.read();
-      if (number == null || changing) return;
+      const { selected: number, changing, deleting } = model.read();
+      if (number == null || changing || deleting) return;
       request({ kind: "change_theme", number, change, ...details }, { change, changing: true, changeError: null });
     },
     askProjectManager: onAskProjectManager && (theme => onAskProjectManager({ theme: theme.number, title: theme.title })),
@@ -211,9 +216,17 @@ export function createProjectThemes({
       ? { themes, truncated, completedToday } : { themes: [], truncated: false, completedToday: null };
   }
   function updateConnection(connected) {
-    if (!connected && pending?.kind === "load_themes") {
-      interruptedProject = pending.project;
+    if (!connected && pending) {
+      const { kind, number, change, project } = pending;
+      interruptedProject = project;
       pending = null;
+      // The answer went to the lost connection. Nothing is sent twice: the
+      // themes are read again, and the person sees what became of it.
+      if (CHANGES.includes(kind)) {
+        model.update(state => ({
+          ...state, deleting: false, changing: false, ...failure(kind, INTERRUPTED), ...(change === "stop" ? { stopRefused: number } : {}),
+        }));
+      }
     } else if (connected && interruptedProject === getProjectKey() && interruptedProject !== null) {
       interruptedProject = null;
       if (!pending) reload();
