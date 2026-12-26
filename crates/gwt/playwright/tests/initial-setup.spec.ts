@@ -218,6 +218,13 @@ test.describe("Opening a project", () => {
     await accounts.getByRole("checkbox", { name: /Night work/ }).uncheck();
     await expect(accounts.getByRole("checkbox", { name: /Anthropic Claude dev@example\.com/ })).toBeChecked();
     await picture(page, info, "open-accounts");
+    // The reason beside a name never breaks the name inside a word.
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 800 });
+    for (const product of await accounts.locator("[data-account] b").all()) {
+      expect(await product.evaluate(node => node.getClientRects().length), "the name stays on one line").toBe(1);
+    }
+    await page.setViewportSize(size);
     await open.getByRole("button", { name: "Start" }).click();
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);

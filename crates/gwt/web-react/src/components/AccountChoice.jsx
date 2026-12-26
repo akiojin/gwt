@@ -33,8 +33,10 @@ export function AccountChoice({ choice, disabled = false, onChoose }) {
             <li key={row.id}>
               <label data-account={row.id} title={row.last ? "At least one stays checked" : undefined}>
                 <input type="checkbox" className="settings-checkbox" checked={row.on} disabled={disabled || row.last} onChange={() => onChoose(row.turned)} />
-                <span><b>{row.product}</b> <span>{row.name}</span></span>
-                {row.reason ? <span className="account-choice__reason">{row.reason}</span> : null}
+                <span className="account-choice__row">
+                  <span><b>{row.product}</b> <span>{row.name}</span></span>{" "}
+                  {row.reason ? <span className="account-choice__reason">{row.reason}</span> : null}
+                </span>
               </label>
             </li>
           ))}
