@@ -24,6 +24,16 @@ fn parse(agent: AgentId, records: &[Value]) -> PmConversationSnapshot {
     )
 }
 
+/// The PM took these words for the user's, asked itself for a Q&A report and
+/// showed them as the user's message.
+#[test]
+fn claude_going_on_after_a_limit_is_no_message_of_the_user() {
+    let words = "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
+    assert!(internal_prompt(words));
+    assert!(!internal_prompt(&format!("{words} And tell me the time.")));
+    assert!(!internal_prompt("Your claude.ai usage limit has reset."));
+}
+
 #[test]
 fn native_record_excerpts_project_only_visible_conversation_text() {
     for (agent, fixture, user_id, assistant_id, user_text) in [

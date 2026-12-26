@@ -26,6 +26,11 @@ const COPY = {
     detail: detail => `It says: ${detail}`,
     hint: "The PM waits in its terminal. What you send now goes to what it asks there.",
   },
+  signedOut: {
+    title: tool => `The PM is signed out of ${tool}`,
+    text: "Sign in again, then send a message here, and the PM goes on.",
+    hint: "The PM is signed out. Sign in again before you send.",
+  },
   noAccount: {
     title: "The PM has no account it can go on with",
     text: detail => `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`,
@@ -71,6 +76,9 @@ export function pmState(project, { inProject = false, start = null } = {}) {
   }
   if (hold?.why === "asking") {
     return view({ title: COPY.asking.title, text: hold.detail ? COPY.asking.detail(hold.detail) : COPY.asking.text }, "wait", [ACTIONS.terminal], { hint: COPY.asking.hint });
+  }
+  if (hold?.why === "signed_out") {
+    return view({ title: COPY.signedOut.title(hold.tool), text: COPY.signedOut.text, account: true }, "error", [ACTIONS.accounts, ACTIONS.terminal], { hint: COPY.signedOut.hint });
   }
   if (hold?.why === "no_account") {
     return view({ title: COPY.noAccount.title, text: COPY.noAccount.text(hold.detail), account: true }, "error", [ACTIONS.accounts, ACTIONS.settings],

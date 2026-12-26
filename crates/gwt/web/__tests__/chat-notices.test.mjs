@@ -254,6 +254,10 @@ test("the project's chat puts a PM right that does not answer, and says why a st
   await read({ pm_hold: { why: "no_account", detail: "other tools only." } });
   assert.deepEqual(actions(), ["pm-accounts", "pm-settings"]);
 
+  await read({ pm_hold: { why: "signed_out", tool: "Claude Code" } });
+  assert.deepEqual(actions(), ["pm-accounts", "pm-terminal"]);
+  assert.match(notice().textContent, /signed out of Claude Code/);
+
   await read({ pm_limit: { returns_at: null } });
   assert.match(notice().textContent, /It answers when the limit resets/);
   notices.setAccounts({ reason: "limit", until: null });

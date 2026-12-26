@@ -83,6 +83,41 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     assert_eq!(moved["projects"][0]["project_key"], b);
 }
 
+/// The Project Manager has its own place. The saved window does not carry
+/// `is_pm`, so the list used to show it as a task named "Claude Code".
+#[test]
+fn a_starting_or_running_project_manager_is_no_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let (tab_id, root) = (tab.id.clone(), tab.project_root.clone());
+    let mut persisted = tab.workspace.persisted().clone();
+    let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Running);
+    pm.session_id = Some("pm-session".into());
+    persisted.windows = vec![pm];
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let window = combined_window_id(&tab_id, "pm");
+    let listed = |runtime: &mut AppRuntime| {
+        runtime.sent_side_list = None;
+        let list = change(runtime).expect("the first list");
+        let tasks = list["tasks"].as_array().unwrap().clone();
+        tasks.iter().any(|task| task["window_id"] == window)
+    };
+    assert!(listed(&mut runtime), "an agent is a task");
+
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state
+        .pending_pm_launches
+        .insert(window.clone(), root.clone());
+    assert!(!listed(&mut runtime), "a starting PM is no task");
+
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state.pending_pm_launches.clear();
+    state.pm_sessions.insert(root, "pm-session".into());
+    assert!(!listed(&mut runtime), "a running PM is no task");
+}
+
 #[test]
 fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     let temp = tempdir().unwrap();
