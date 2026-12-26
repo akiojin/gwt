@@ -14,6 +14,7 @@ use axum::{
 };
 use gwt::{
     agent_capability::AgentCapabilityRegistry,
+    mobile_connection::MobileInputRequest,
     mobile_host::{
         github::{Endpoints, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
         link::LinkSetup,
@@ -28,7 +29,11 @@ use gwt::{
 use gwt_core::repo_hash::ProjectKey;
 use serde_json::{json, Value};
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    cell::RefCell,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::Duration,
 };
 use zeroize::Zeroizing;
@@ -61,6 +66,10 @@ pub struct GitHubState {
     pub too_broad: bool,
     pub expiring_tokens: bool,
     pub down: bool,
+    /// The person has not approved the phone at GitHub yet.
+    pub undecided: bool,
+    /// A mailbox GitHub refuses to change, as for a locked conversation.
+    pub frozen: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
     pub version: u64,
     /// `METHOD /path status` of every call.
@@ -245,6 +254,9 @@ async fn write_issue(
     Json(body): Json<Value>,
 ) -> Response {
     let mut state = github.lock();
+    if state.frozen == Some(number) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let mailbox = &mut state.mailboxes[number as usize - 1];
     if let Some(text) = body["body"].as_str() {
         text.clone_into(&mut mailbox.body);
@@ -340,6 +352,9 @@ async fn access_token(State(github): State<GitHub>, form: Bytes) -> Json<Value> 
     if state.declined {
         return Json(json!({"error": "access_denied"}));
     }
+    if state.undecided {
+        return Json(json!({"error": "authorization_pending"}));
+    }
     state.issued += 1;
     let token = format!("ghu_phone_{}", state.issued);
     state.tokens.push(token.clone());
@@ -379,6 +394,12 @@ pub struct Pc {
     now: fn() -> u64,
     /// Calls that spent the hourly allowance.
     pub spent: Arc<Mutex<u32>>,
+    /// The PC lost its own GitHub sign-in.
+    pub signed_out: Arc<AtomicBool>,
+    /// While set, key presses wait here as if the terminal did not take them.
+    pub held: Arc<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>,
+    /// The person's answer in the PC's own window; `None` leaves it open.
+    pub window: Arc<Mutex<Option<Result<bool, String>>>>,
     _stop: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -386,11 +407,21 @@ impl Pc {
     pub fn new(endpoint: String, now: fn() -> u64) -> Self {
         let hub = ClientHub::default();
         let events = hub.clone();
+        let held = Arc::<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>::default();
+        let holding = held.clone();
         let transport = TransportState::new(
             hub.clone(),
             AgentCapabilityRegistry::default(),
             "test".into(),
-            Arc::new(move |event| runtime_event(event, &events, now)),
+            Arc::new(move |event| {
+                if let (TransportEvent::MobileInput(request), Some(held)) =
+                    (&event, holding.lock().unwrap().as_mut())
+                {
+                    held.push(request.clone());
+                    return;
+                }
+                runtime_event(event, &events, now);
+            }),
         );
         // A browser on the PC already shows the terminal at this size.
         let project = ProjectKey::parse(PROJECT).unwrap();
@@ -410,6 +441,9 @@ impl Pc {
             endpoint,
             now,
             spent: Arc::default(),
+            signed_out: Arc::default(),
+            held,
+            window: Arc::new(Mutex::new(Some(Ok(true)))),
             _stop: Arc::new(stop),
         }
     }
@@ -429,11 +463,15 @@ impl Pc {
     pub fn panel(&self, action: Value) -> Result<Value, String> {
         let action: PanelAction = serde_json::from_value(action).expect("a panel action");
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
+        let signed_out = self.signed_out.clone();
         let setup = move |app: MobileApp| {
-            let spent = spent.clone();
+            let (spent, signed_out) = (spent.clone(), signed_out.clone());
             let mut setup = LinkSetup::new(
                 app,
-                Arc::new(|| Some(Zeroizing::new(PC_TOKEN.to_owned()))),
+                Arc::new(move || {
+                    (!signed_out.load(Ordering::Acquire))
+                        .then(|| Zeroizing::new(PC_TOKEN.to_owned()))
+                }),
                 Arc::new(move || *spent.lock().unwrap() += 1),
             );
             setup.endpoints = Endpoints {
@@ -444,6 +482,7 @@ impl Pc {
             setup.waits = [Duration::from_millis(200); 2];
             setup
         };
+        let asked = RefCell::new(Vec::new());
         let context = PanelContext {
             launcher: &self.launcher,
             home: self.home.path(),
@@ -453,13 +492,22 @@ impl Pc {
                 page_origin: PAGE_ORIGIN.into(),
             }),
             setup: &setup,
-            now: (self.now)(),
+            window: &|phone, _| asked.borrow_mut().push(phone.request_id),
         };
-        self.host
-            .lock()
-            .unwrap()
-            .panel(action, &context)
-            .map(|view| serde_json::to_value(view).unwrap())
+        let mut host = self.host.lock().unwrap();
+        let view = host.panel(action, &context);
+        for request_id in asked.take() {
+            if let Some(answer) = self.window.lock().unwrap().clone() {
+                host.answer_phone(&request_id, answer, (self.now)());
+            }
+        }
+        view.map(|view| serde_json::to_value(view).unwrap())
+    }
+
+    /// Answer the window that was left open.
+    pub fn answer(&self, request_id: &str, answer: Result<bool, String>) {
+        let host = self.host.lock().unwrap();
+        host.answer_phone(request_id, answer, (self.now)());
     }
 }
 
