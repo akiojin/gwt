@@ -39,7 +39,6 @@ fn ask(
 
 /// Only agents that work in a container of this project count, and the service
 /// is read from their record.
-#[cfg(unix)]
 #[test]
 fn a_stop_names_the_agent_that_works_in_the_container() {
     use std::os::unix::fs::PermissionsExt;

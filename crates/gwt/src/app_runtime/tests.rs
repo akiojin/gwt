@@ -13283,7 +13283,7 @@ mod pm_registration_work_tests;
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod project_containers_tests;
 #[cfg(test)]
 mod project_memory_tests;
