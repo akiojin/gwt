@@ -2007,6 +2007,23 @@ fn a_place_in_a_queue_is_seen_by_the_other_machine_and_renewed_in_one_comment() 
     assert_eq!(holder(&client, LAPTOP, KEPT_LONGER), None);
 }
 
+/// issue-auto-improve-monitor FR-162: GitHub lets everybody comment on a public
+/// repository, but only who can write there sets a label. The rest leave
+/// nothing behind, however often gwt tries.
+#[test]
+fn an_account_that_cannot_write_leaves_no_comments_for_its_queue() {
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    for now in [AT, LATER] {
+        client.fail_next_issue_patch(ApiError::PermissionDenied {
+            message: "Resource not accessible".into(),
+        });
+        assert!(keep_queue_place(&client, IssueNumber(42), DESK, now, now, KEPT_LONGER).is_err());
+    }
+    assert!(client.comments(IssueNumber(42)).is_empty());
+    assert!(labels(&client).is_empty());
+}
+
 #[test]
 fn of_two_machines_that_queue_at_once_the_later_one_gives_way() {
     let place = |owner: &str| ClaimComment {

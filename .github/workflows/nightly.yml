@@ -329,13 +329,15 @@ jobs:
           TITLE: 'fix(ci): nightly Windows verification failed'
           # The title carries `fix(ci):` for commitlint-shaped consistency, but
           # a colon and parentheses are search operators, so the lookup uses the
-          # punctuation-free part of the same title.
+          # punctuation-free part of the same title. Other Issues can hold the
+          # same words, so only the exact title counts as this one.
           SEARCH: 'nightly Windows verification in:title'
         run: |
           set -euo pipefail
           existing=$(
             gh issue list --repo "$REPO" --state open --search "$SEARCH" \
-              --json number --jq '.[0].number // empty'
+              --json number,title \
+              --jq '[.[] | select(.title == env.TITLE)][0].number // empty'
           )
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$REPO" \
