@@ -29,6 +29,10 @@ const COPY = {
   allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
+  replyMessage: "Reply to this message",
+  quoted: "Show the message this answers",
+  terminal: "Terminal",
+  noTerminal: "The PM is not running",
   later: "Decide later",
   own: "Answer in your own words",
   openTask: number => `Open task #${number}`,
@@ -43,10 +47,11 @@ const COPY = {
   removeConfirm: "Delete topic",
   cancel: "Cancel",
   replyingTo: "Replying to",
-  clearReply: "Stop replying to this topic",
+  clearReply: "Stop replying",
   draft: "Message to the Project Manager",
   draftNew: "Start a new topic… (name a project with @Project name)",
   draftReply: "Write your answer…",
+  draftReplyMessage: "Write your reply…",
   send: "Send",
   sendReply: "Reply",
   project: "Send to project",
@@ -112,6 +117,14 @@ function Notice({ notice, onAction }) {
 const TaskLink = ({ topic, actions }) => (topic.issue && topic.projectKey
   ? <button type="button" className="text-button" data-home-task={topic.issue} aria-label={COPY.openTask(topic.issue)}
     onClick={() => actions.openTask(topic.projectKey, topic.issue)}>{`#${topic.issue}`}</button> : null);
+
+// What a reply answers. It leads back there while that message is loaded.
+function Quote({ quote, onJump }) {
+  const words = <><span aria-hidden="true">↩</span><span>{quote.text}</span></>;
+  return quote.id
+    ? <button type="button" className="gwt-home__quote" data-home-quote={quote.id} title={COPY.quoted} onClick={() => onJump(quote.id)}>{words}</button>
+    : <p className="gwt-home__quote" data-home-quote="">{words}</p>;
+}
 
 // The overall PM could not tell where a message goes: one or more projects are
 // chosen here, those it thought of first.
@@ -223,10 +236,12 @@ export function HomeConversation({ store, actions, drafts }) {
   const initialMessage = useRef(null);
 
   const [windowEnd, setWindowEnd] = useState(null);
+  // A message to go to that is not drawn yet.
+  const [sought, setSought] = useState(null);
   const [wideHistory, setWideHistory] = useState(false);
   const scrollAnchor = useRef(null);
   const following = useRef(true);
-  const requestedMessage = initialMessage.current !== view.initialMessage ? view.initialMessage : null;
+  const requestedMessage = sought ?? (initialMessage.current !== view.initialMessage ? view.initialMessage : null);
   const targetIndex = requestedMessage ? view.topics.findIndex(topic => topic.id === requestedMessage) : -1;
   const rememberedEnd = windowEnd ? view.topics.findIndex(topic => topic.id === windowEnd) + 1 : 0;
   const end = targetIndex >= 0 ? Math.min(view.topics.length, targetIndex + 25)
@@ -241,7 +256,8 @@ export function HomeConversation({ store, actions, drafts }) {
     const anchorNode = anchor && messageRefs.current.get(anchor.id);
     if (!view.initialMessage) initialMessage.current = null;
     if (target) {
-      initialMessage.current = requestedMessage;
+      if (sought) setSought(null);
+      else initialMessage.current = requestedMessage;
       scrollIntoCenter(target);
       focusElement(target);
       setHighlight(requestedMessage);
@@ -253,7 +269,7 @@ export function HomeConversation({ store, actions, drafts }) {
     } else if (following.current) {
       scrollToEnd(logRef.current);
     }
-  }, [timelineKey, view.initialMessage]);
+  }, [timelineKey, view.initialMessage, sought]);
 
   function rememberScrollAnchor(log, loadingOlder = false) {
     const top = log.getBoundingClientRect().top;
@@ -321,7 +337,10 @@ export function HomeConversation({ store, actions, drafts }) {
 
   const jumpTo = id => {
     const node = messageRefs.current.get(id);
-    if (!node) return;
+    if (!node) {
+      if (view.topics.some(topic => topic.id === id)) setSought(id);
+      return;
+    }
     scrollIntoCenter(node);
     focusElement(node);
     setHighlight(id);
@@ -343,15 +362,17 @@ export function HomeConversation({ store, actions, drafts }) {
   // the only open project. Never a silent pick among several.
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
-  const target = composer.replyTo
-    ? { key: composer.replyTo.projectKey }
+  // An answer goes to a decision, a reply to the PM that wrote the message.
+  const answering = Boolean(composer.replyTo && !composer.replyTo.message);
+  const target = answering ? { key: composer.replyTo.projectKey }
+    : composer.replyTo ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = composer.replyTo || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
-  const reachable = Boolean(composer.replyTo) || Boolean(target?.pmAvailable && target.sendable);
+  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
-  const canAttach = !composer.replyTo && !view.busy && !uploading;
+  const canAttach = !answering && !view.busy && !uploading;
   const addAttachments = files => {
     if (!canAttach || !files.length) return;
     if (attachments.length + files.length > maxAttachments) {
@@ -378,7 +399,7 @@ export function HomeConversation({ store, actions, drafts }) {
     event?.preventDefault();
     if (!canSend || uploadsInFlight.current) return;
     attachmentSendCount.current = null;
-    if (composer.replyTo || !attachments.length) {
+    if (answering || !attachments.length) {
       actions.submit(draft, target.key);
       return;
     }
@@ -441,6 +462,8 @@ export function HomeConversation({ store, actions, drafts }) {
           </p>
         </div>
         {!view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
+        {view.terminal ? <button type="button" className="text-button gwt-home__terminal" data-home-terminal disabled={!view.terminal.windowId}
+          title={view.terminal.windowId ? undefined : COPY.noTerminal} onClick={actions.openTerminal}>{COPY.terminal}</button> : null}
       </header>
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
@@ -510,6 +533,10 @@ export function HomeConversation({ store, actions, drafts }) {
 
         {topics.map(topic => topic.kind === "notice" ? (
           <p className="chat-notice chat-notice--past" key={topic.id} data-chat-notice="past"><Time iso={topic.createdAt} /> {topic.text}</p>
+        ) : topic.kind === "new-conversation" ? (
+          <p className="chat-notice chat-notice--past" key={topic.id} data-chat-notice="new-conversation">
+            <Time iso={topic.createdAt} /> <b>{topic.text}</b>{topic.why ? <span className="chat-notice__why">{topic.why}</span> : null}
+          </p>
         ) : topic.kind === "reply-waiting" ? (
           <article className="gwt-home__msg gwt-home__msg--pm" key={topic.id} role="status" aria-label={COPY.replyWaiting}>
             …
@@ -557,7 +584,10 @@ export function HomeConversation({ store, actions, drafts }) {
               <span className="gwt-home__meta-name">{topic.author?.name ?? (topic.kind === "pm-message" ? view.pm.name : COPY.you)}</span>
               {topic.author ? <span>{topic.author.note}</span> : topic.kind === "pm-message" ? <><span>{topic.project}</span><TaskLink topic={topic} actions={actions} /></> : topic.project ? <span>{COPY.to(topic.project)}</span> : null}
               <Time iso={topic.createdAt} />
+              {topic.kind === "pm-message" ? <button type="button" className="gwt-home__reply" data-home-reply={topic.id} title={COPY.replyMessage}
+                aria-label={COPY.replyMessage} onClick={() => reply(topic.id)}>↩</button> : null}
             </p>
+            {topic.quote ? <Quote quote={topic.quote} onJump={jumpTo} /> : null}
             {topic.textTree?.length
               ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} />
               : <Lines lines={topic.lines} />}
@@ -582,9 +612,9 @@ export function HomeConversation({ store, actions, drafts }) {
             <button type="button" className="gwt-home__replychip-clear" aria-label={COPY.clearReply} title={COPY.clearReply} onClick={actions.clearReply}>×</button>
           </div>
         ) : null}
-        {!composer.replyTo ? <Attachments attachments={attachments} onRemove={removeAttachment} disabled={!canAttach} /> : null}
+        {!answering ? <Attachments attachments={attachments} onRemove={removeAttachment} disabled={!canAttach} /> : null}
         <div className="gwt-home__compose-row">
-          {!composer.replyTo ? <>
+          {!answering ? <>
             <input key={fileSelection} type="file" ref={fileInputRef} multiple hidden onChange={event => {
               addAttachments(Array.from(event.target.files));
               setFileSelection(selection => selection + 1);
@@ -597,7 +627,7 @@ export function HomeConversation({ store, actions, drafts }) {
             ref={draftRef}
             rows={2}
             aria-label={COPY.draft}
-            placeholder={composer.replyTo ? COPY.draftReply : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
+            placeholder={answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
             readOnly={uploading || (view.busy && Boolean(composer.status))}
             onDragOver={event => {

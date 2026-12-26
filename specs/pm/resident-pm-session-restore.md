@@ -3,7 +3,7 @@ id: resident-pm-session-restore
 title: 常駐 PM の Session 復元が agent_session_id を持たず、毎回新規会話として起動する
 area: pm
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on:
   - pm-agent
@@ -43,7 +43,7 @@ supersedes_issues:
 
 - **FR-001**: PM Session の復元時、エージェント CLI の resume ハンドル（`agent_session_id`）が存在する場合は `SessionMode::Resume` として `--resume` 付きで起動し、前回の会話を継続する。
 - **FR-002**: PM Session の起動後、エージェント CLI が発行した会話 ID が Session レコードに永続化される。永続化の契機が managed hook のみに依存する場合、その hook が PM ペインで確実に発火することを保証する。
-- **FR-003**: resume ハンドルを取得できなかった場合、それが観測可能である（ログまたは status に「resume 不可・新規会話として起動した」旨と理由が出る）。無言で新規会話にフォールバックしない。
+- **FR-003**: resume ハンドルを取得できなかった場合、それが観測可能である（ログまたは status に「resume 不可・新規会話として起動した」旨と理由が出る）。無言で新規会話にフォールバックしない。利用者には、PM との会話の中のその時刻の所に、始まったことと理由を残す（specs/gui/pm-conversation-home の FR-047）。
 - **FR-004**: 復元のたびに `agent_session_id` を持たない Session レコードが増殖しない。
 
 ## 受け入れ基準
@@ -67,3 +67,4 @@ supersedes_issues:
 
 - v1 r1（2026-12-04）：初版。Issue #3966 から転記（#8148 第10弾）。
 - v2 r1（2026-12-08、#8149）：原典（Issue #3966 の本文）と箇条単位で照合し、切り詰められていた受け入れ基準 1 件（AC-003）の文面を原典の全文へ差し替えた（末尾の括弧書き「`ensure_pm_agent_events` の復元分岐を対象とする」が落ちていた）。追加 0 件。
+- v2 r2（2026-12-26、#7007）：FR-003 に、PM との会話にも出すことを書き足した。形は specs/gui/pm-conversation-home の FR-047 が持つ。

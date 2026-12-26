@@ -7032,6 +7032,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   font-size: var(--type-xs);
 }
 
+.gwt-home__terminal { margin-inline-start: auto; }
+
 .gwt-home__waitjump {
   padding: 0;
   border: 0;
@@ -7157,6 +7159,32 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   color: var(--color-text);
   font: inherit;
   cursor: pointer;
+}
+
+/* What a written reply answers, above its words. */
+.gwt-home__msg .gwt-home__quote {
+  display: flex;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-inline-start: 2px solid var(--color-border-strong);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: start;
+  white-space: nowrap;
+}
+
+button.gwt-home__quote { cursor: pointer; }
+button.gwt-home__quote:hover { color: var(--color-text); }
+
+.gwt-home__quote > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gwt-home__options,
@@ -7368,6 +7396,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   text-align: start;
   cursor: pointer;
 }
+
+.gwt-home__replychip-target > span { flex-shrink: 0; }
 
 .gwt-home__replychip-target b {
   overflow: hidden;
