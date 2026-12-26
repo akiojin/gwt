@@ -2517,8 +2517,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                             .into(),
                     ));
                 }
-                CliCommand::Pane(PaneCommand::PmSendToIssue {
-                    issue,
+                CliCommand::Pane(PaneCommand::PmSend {
+                    project_root: None,
+                    to: super::pane::PmMessageTarget::AgentOfIssue(issue),
                     text: required_string(params, "text")?,
                     operation_id,
                     reply_timeout_secs: message_reply_timeout(params)?,
@@ -2527,7 +2528,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             } else {
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
-                id: required_string(params, "id")?,
+                to: super::pane::PmMessageTarget::Agent(required_string(params, "id")?),
                 text: required_string(params, "text")?,
                 operation_id,
                 reply_timeout_secs: message_reply_timeout(params)?,
@@ -8221,8 +8222,9 @@ mod tests {
                 "pm.message.send",
                 json!({"issue": 7, "text": "rebase", "reply_required": true})
             ),
-            CliCommand::Pane(PaneCommand::PmSendToIssue {
-                issue: 7,
+            CliCommand::Pane(PaneCommand::PmSend {
+                project_root: None,
+                to: crate::cli::pane::PmMessageTarget::AgentOfIssue(7),
                 text: "rebase".into(),
                 operation_id: None,
                 reply_timeout_secs: Some(900),
