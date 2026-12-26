@@ -54,6 +54,9 @@ pub struct MergedPrRecord {
     pub head_ref: String,
     pub base_ref: Option<String>,
     pub merge_sha: Option<String>,
+    /// Absent on rows saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     pub merged_at: Option<String>,
     pub updated_at: String,
 }
@@ -333,6 +336,7 @@ fn deliveries_from_store(store: &MergedPrStore, integration_base: &str) -> Merge
         delivery: Some(MergedPrDelivery {
             number: record.number,
             merge_sha: record.merge_sha.clone(),
+            head_sha: record.head_sha.clone(),
             base_ref: record.base_ref.clone(),
             merged_at: record.merged_at.clone(),
         }),
@@ -365,6 +369,7 @@ struct ClosedPullRow {
     head_ref: String,
     base_ref: Option<String>,
     merge_sha: Option<String>,
+    head_sha: Option<String>,
     merged_at: Option<String>,
     updated_at: String,
 }
@@ -378,6 +383,7 @@ impl ClosedPullRow {
             head_ref: self.head_ref,
             base_ref: self.base_ref,
             merge_sha: self.merge_sha,
+            head_sha: self.head_sha,
             merged_at: Some(merged_at),
             updated_at: self.updated_at,
         })
@@ -405,6 +411,7 @@ fn parse_closed_pull_rows(arr: &[serde_json::Value]) -> Vec<ClosedPullRow> {
                 head_ref: text(value, &["head", "ref"])?,
                 base_ref: text(value, &["base", "ref"]),
                 merge_sha: text(value, &["merge_commit_sha"]),
+                head_sha: text(value, &["head", "sha"]),
                 merged_at: text(value, &["merged_at"]),
                 updated_at: text(value, &["updated_at"])?,
             })
@@ -445,6 +452,7 @@ fn observation_from_page(
                     head_ref: row.head_ref.clone(),
                     base_ref: row.base_ref.clone(),
                     merge_sha: row.merge_sha.clone(),
+                    head_sha: row.head_sha.clone(),
                     merged_at: row.merged_at.clone(),
                     updated_at: row.updated_at.clone(),
                 });
@@ -484,7 +492,7 @@ mod tests {
         serde_json::json!({
             "number": number,
             "state": "closed",
-            "head": {"ref": format!("work/issue-{number}")},
+            "head": {"ref": format!("work/issue-{number}"), "sha": format!("head{number}")},
             "base": {"ref": base},
             "merged_at": stamp(number as i64),
             "merge_commit_sha": format!("sha{number}"),
@@ -899,6 +907,7 @@ mod tests {
             head_ref: "work/shared".into(),
             base_ref: Some("develop".into()),
             merge_sha: None,
+            head_sha: None,
             merged_at: Some(start.to_rfc3339()),
             updated_at: start.to_rfc3339(),
         };

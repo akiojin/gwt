@@ -1350,6 +1350,9 @@ You own the backlog for its whole life, not just at creation.
   reviewed_sha, evidence_revision}`, then settle again. If that review
   fails, assign a member to fix it. Tag a criterion that no source review
   can judge `(measurement)`.
+  A row of `autonomous_issues` with `awaiting_review` merged a correction that
+  nobody reviewed after an earlier commit failed: ask for that review with its
+  `pr_number` and `head_sha`.
   A specification Issue closes at the hand-over: give each criterion
   `handed_to:<number>` of the one Issue that carries it, whose body names
   the specification `#number` and the criterion id.

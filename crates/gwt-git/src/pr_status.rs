@@ -3294,6 +3294,8 @@ const DEFAULT_PR_BASE_BRANCH: &str = "develop";
 pub struct MergedPrDelivery {
     pub number: u64,
     pub merge_sha: Option<String>,
+    /// The commit the PR's branch had when it was merged.
+    pub head_sha: Option<String>,
     pub base_ref: Option<String>,
     pub merged_at: Option<String>,
 }
@@ -3399,6 +3401,7 @@ pub fn parse_merged_pr_deliveries(json: &str) -> Result<MergedPrDeliveries> {
                 merge_sha: value
                     .get("mergeCommit")
                     .and_then(|commit| text(commit, "oid")),
+                head_sha: text(value, "headRefOid"),
                 base_ref: text(value, "baseRefName"),
                 merged_at: text(value, "mergedAt"),
             });

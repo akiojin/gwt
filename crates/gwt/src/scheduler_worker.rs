@@ -3946,6 +3946,7 @@ pub fn reconcile_scheduler_merges(
                 crate::MergedIssueDelivery {
                     pr_number: delivery.number,
                     merge_sha: delivery.merge_sha,
+                    head_sha: delivery.head_sha,
                     merged_at: delivery.merged_at,
                 },
             )

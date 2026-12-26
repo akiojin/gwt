@@ -480,7 +480,21 @@ pub enum MergedIssueSettlementAction {
 pub struct MergedIssueDelivery {
     pub pr_number: u64,
     pub merge_sha: Option<String>,
+    /// The commit the PR's branch had when it was merged, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     pub merged_at: Option<String>,
+}
+
+/// A delivery that was corrected after its review failed and merged before
+/// anybody reviewed the correction (Issue #9047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectedDelivery {
+    pub pr_number: u64,
+    /// The merged commit that still waits for an independent review.
+    pub head_sha: String,
+    /// The earlier commit whose review failed.
+    pub failed_sha: String,
 }
 
 /// Durable record that one delivery was settled (Issue #3917 AC-4): the same
@@ -6082,6 +6096,10 @@ pub struct AutonomousIssueSummary {
     /// Independent review evidence for the currently reviewed SHA.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_failure: Option<AutonomousReviewFailure>,
+    /// Issue #9047: the merged correction that waits for a review. The PM asks
+    /// for it with `scheduler.review_merged_evidence`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_review: Option<CorrectedDelivery>,
     /// Issue #7810 AC-2: the inputs keeping the reviewed PR's gate closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
@@ -6968,6 +6986,9 @@ pub struct AutonomousIssueRecord {
     /// `None` while review is in flight; `Some(true/false)` once it returns.
     #[serde(default)]
     pub review_passed: Option<bool>,
+    /// Issue #9047: the merged correction of a failed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected_delivery: Option<CorrectedDelivery>,
     /// Issue #3844: the agent's own statement that its silence is a wait, not
     /// a stall. While in force (see [`AUTONOMOUS_WAIT_MAX_SECS`]) stuck/idle
     /// detection skips this record. Cleared when the launch ends.
@@ -7688,6 +7709,9 @@ pub const SCHEDULER_EVENT_HISTORY_CAP: usize = 100;
 /// Bound for [`SchedulerState::pending_autonomous_notices`]: unattended
 /// operation with no GUI connected must not grow the queue without limit.
 const AUTONOMOUS_NOTICE_CAP: usize = 100;
+/// Why an Issue whose merged delivery failed its review stays open.
+const FAILED_MERGED_REVIEW: &str =
+    "merged delivery has a failed independent acceptance review; resolve the review before closing";
 /// How long an Issue stopped for memory waits before it starts again.
 const MEMORY_SUSPEND_SECS: u64 = 300;
 /// Why such an Issue waits, on its autonomous record.
@@ -7727,7 +7751,42 @@ impl AutonomousIssueRecord {
     }
 
     pub(crate) fn failed_review_veto(&self) -> bool {
-        self.review_passed == Some(false) || self.unresolved_merged_review().is_some()
+        (self.review_passed == Some(false) && !self.failed_delivery_was_corrected())
+            || self.unresolved_merged_review().is_some()
+    }
+
+    /// Whether the commit whose review failed is not the one that merged. Its
+    /// verdict then says nothing about the merged source, which completes the
+    /// Issue only on a review of its own.
+    fn failed_delivery_was_corrected(&self) -> bool {
+        self.corrected_delivery
+            .as_ref()
+            .is_some_and(|corrected| self.reviewed_sha.as_ref() == Some(&corrected.failed_sha))
+    }
+
+    /// Notice that `delivery` merged another commit than the failed one.
+    fn note_corrected_delivery(&mut self, delivery: &MergedIssueDelivery) {
+        let (Some(head_sha), Some(failed_sha)) = (&delivery.head_sha, &self.reviewed_sha) else {
+            return;
+        };
+        if self.review_passed != Some(false)
+            || self.pr_number != Some(delivery.pr_number)
+            || head_sha == failed_sha
+        {
+            return;
+        }
+        self.corrected_delivery = Some(CorrectedDelivery {
+            pr_number: delivery.pr_number,
+            head_sha: head_sha.clone(),
+            failed_sha: failed_sha.clone(),
+        });
+        if self
+            .steering
+            .as_ref()
+            .is_some_and(|request| request.reason == FAILED_MERGED_REVIEW)
+        {
+            self.steering = None;
+        }
     }
 
     /// The latest review of merged source, while it has not passed and no
@@ -7892,6 +7951,7 @@ impl AutonomousIssueRecord {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -11473,11 +11533,19 @@ impl SchedulerState {
         if let Some(control) = &mut wait_control {
             control.ended = true;
         }
-        if wait_control.is_some() || !record.merged_evidence_reviews.is_empty() {
+        // The correction still waits for its review after the slot is free.
+        let corrected_delivery = record
+            .corrected_delivery
+            .filter(|_| !self.issue_is_closed(issue_number));
+        if wait_control.is_some()
+            || !record.merged_evidence_reviews.is_empty()
+            || corrected_delivery.is_some()
+        {
             self.autonomous_records.insert(
                 issue_number,
                 AutonomousIssueRecord {
                     wait_control,
+                    corrected_delivery,
                     merged_evidence_reviews: record.merged_evidence_reviews,
                     ..AutonomousIssueRecord::new(issue_number)
                 },
@@ -17889,6 +17957,7 @@ impl SchedulerState {
                                 criteria: attempts.failed_criteria.clone(),
                                 findings: attempts.findings.clone(),
                             }),
+                        awaiting_review: record.corrected_delivery.clone(),
                         gate_hold: record.gate_hold.clone(),
                         pending_question: handoff.map(|handoff| AutonomousPendingQuestion {
                             handoff_id: handoff.handoff_id.clone(),
@@ -18714,7 +18783,7 @@ impl SchedulerState {
         {
             return;
         }
-        let reason = "merged delivery has a failed independent acceptance review; resolve the review before closing";
+        let reason = FAILED_MERGED_REVIEW;
         if self.autonomous_mode {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             self.request_autonomous_steering(issue_number, reason, &now);
@@ -18974,6 +19043,9 @@ impl SchedulerState {
         for number in delivered {
             if let Some(record) = self.autonomous_records.get_mut(&number) {
                 record.last_failure_message = None;
+                if let Some(delivery) = self.merged_deliveries.get(&number) {
+                    record.note_corrected_delivery(delivery);
+                }
             }
         }
         self.reconcile_delivered_failures();
@@ -20525,6 +20597,7 @@ impl SchedulerState {
         record.pr_number = Some(pr_number);
         record.reviewed_sha = Some(reviewed_sha.into());
         record.review_passed = None;
+        record.corrected_delivery = None;
         record.gate_hold = None;
     }
 
@@ -59321,6 +59394,50 @@ mod tests {
         }
     }
 
+    /// Issue #9047: a verdict on an earlier commit does not hold what merged.
+    #[test]
+    fn a_failed_review_does_not_hold_the_corrected_delivery_that_merged() {
+        let candidate = checked_issue(42);
+        let mut monitor = launched_monitor_for_issue(candidate, "tab-1::agent-42");
+        monitor.set_autonomous_mode(true);
+        monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
+        monitor.begin_review(42, 7, "aaa");
+        monitor.record_review_verdict(42, false);
+        let plan = monitor.inbox_item(42).unwrap().launch_plan.clone();
+        let branch = plan.unwrap().branch_name;
+        let merged = |head: Option<&str>| {
+            let merged_at = (parse_rfc3339_utc(IDLE_NOW).unwrap() + time::Duration::hours(1))
+                .to_rfc3339_seconds();
+            let mut delivery = merged_delivery(7, "merge", &merged_at);
+            delivery.head_sha = head.map(str::to_string);
+            BTreeMap::from([(branch.clone(), delivery)])
+        };
+        for reviewed in [None, Some("aaa")] {
+            monitor.record_merged_deliveries(&merged(reviewed));
+            assert!(!monitor.merged_issue_close_allowed(42), "{reviewed:?}");
+        }
+        monitor.record_merged_deliveries(&merged(Some("bbb")));
+        assert!(monitor.merged_issue_close_allowed(42));
+        let waiting = |monitor: &SchedulerState| {
+            let status = monitor.agent_status().gui_status.unwrap();
+            let row = status.autonomous_issues.into_iter().next().unwrap();
+            row.awaiting_review.map(|corrected| corrected.head_sha)
+        };
+        assert_eq!(waiting(&monitor).as_deref(), Some("bbb"));
+
+        // The agent is done, so its slot is free while the review is awaited.
+        monitor.record_merged(42);
+        assert_eq!(monitor.active_count(), 0);
+        let mut restored = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(waiting(&restored).as_deref(), Some("bbb"));
+
+        // The correction gets its own verdict, and a failed one holds again.
+        restored.begin_review(42, 7, "bbb");
+        assert_eq!(waiting(&restored), None);
+        restored.record_review_verdict(42, false);
+        assert!(restored.autonomous_record(42).unwrap().failed_review_veto());
+    }
+
     #[test]
     fn autonomous_failed_review_merge_retains_live_partial_ownership() {
         let candidate = spec_issue(42, SchedulerReadiness::ReadyWithOpenTasks, IDLE_NOW);
@@ -59644,6 +59761,7 @@ mod tests {
         MergedIssueDelivery {
             pr_number,
             merge_sha: Some(sha.to_string()),
+            head_sha: None,
             merged_at: Some(merged_at.to_string()),
         }
     }
