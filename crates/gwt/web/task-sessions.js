@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -62,6 +62,16 @@ function workOf(sessionId, works) {
 function progressOf(sessionId, works) {
   const { row } = workOf(sessionId, works);
   return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
+}
+// What it said it waits for. An agent that works again waits for nothing.
+const BUSY = new Set(["starting", "running"]);
+function agentStuck(sessions, works) {
+  for (const { id } of sessions) {
+    const { row, child } = workOf(id, works);
+    const own = [child, row].flatMap(work => work?.agents || []).find(agent => agent.session_id === id && agent.stuck);
+    if (own) return stuckView(own.stuck);
+  }
+  return null;
 }
 // What can be done about it, in the order gwt offers it. An operation without
 // words here says nothing to a person.
@@ -165,8 +175,11 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
   // Nobody works on it yet, and this is what it waits for.
   const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits,
+  const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
+  // A stop, a failure and a task that was given up say so themselves.
+  const stuck = busy || !unclosed || failure || held || stop ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
     theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };
 }

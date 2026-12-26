@@ -16764,7 +16764,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
@@ -16787,11 +16787,16 @@ function Conversation({ view, actions }) {
         view.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: "Reading the conversation…" }) : null,
         view.errors.map((error) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: error }, error)),
         view.details.map((detail) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: detail }, detail)),
-        !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
+        !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it has not started", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "In the queue" }),
           view.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: wait }, wait))
+        ] }) : null,
+        view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it is stuck", "data-stuck": view.stuck.kind ?? "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Stuck" }),
+          view.stuck.label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: view.stuck.label }) }) : null,
+          view.stuck.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: view.stuck.reason }) : null
         ] }) : null,
         view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { failure: view.failure, actions }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,

@@ -3,7 +3,7 @@ import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
 import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -275,6 +275,12 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
   return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
     ? "stopped" : "backlog";
 }
+
+// What the agent of this work said it waits for, while its last post says so.
+const agentStuck = work => work?.status_category !== "blocked" ? null
+  : [work, ...(work.works || [])].flatMap(item => item.agents || []).find(agent => agent.stuck)?.stuck ?? null;
+// What a stuck task waits for: its own state says it, or its agent did.
+const stuckOn = (group, entry, work) => group === "stopped" ? stuckView(entry.stuck ?? agentStuck(work)) : null;
 
 function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, localLive = null }) {
   if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Held", tone: "idle" };
@@ -2547,7 +2553,7 @@ export function createKnowledgeKanbanSurface({
             entries.set(issue.number, { number: issue.number, title: issue.title,
               state: issue.state, labels, is_spec: issue.is_spec === true,
               monitor_state: live.state, exclusion_reason: live.exclusion_reason, start_waits: live.start_waits,
-              dependency: live.dependency,
+              dependency: live.dependency, stuck: live.stuck ?? null,
               meta: "", linked_branch_count: 0, related_work_count: 0, related_session_count: 0 });
           }
         }
@@ -2568,7 +2574,7 @@ export function createKnowledgeKanbanSurface({
           steering_attention: schedulerModel.read().steeringAttention.byIssue[entry.number] ?? null,
           waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&
@@ -2826,7 +2832,7 @@ export function createKnowledgeKanbanSurface({
         // FR-046: the list's name for the state comes first, then its cause.
         const group = issueListGroupForEntry(entry, windowId), groupName = TASK_GROUPS[group].label;
         const waitsForPerson = entry.human_attention || entry.review_attention || entry.steering_attention;
-        const prState = String(work?.pr_state || "").trim();
+        const prState = String(work?.pr_state || "").trim(), stuck = stuckOn(group, entry, work);
         const source = entry.queued_by === "auto-refill" ? "Earlier version"
           : entry.queued_by === "urgent" ? "Urgent label" : "Operator";
         return {
@@ -2836,7 +2842,8 @@ export function createKnowledgeKanbanSurface({
           status: {
             group: groupName === row.primary.label ? null : { key: group, label: groupName },
             badge: { ...row.primary, explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
-            reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label : "",
+            reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
+              : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
             pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
             labels: visibleKnowledgeLabels(detail.labels || []),
           },
@@ -3459,6 +3466,7 @@ export function createKnowledgeKanbanSurface({
         const facts = issueRowFacts({ ...context, primary });
         const fact = key => facts.find(item => item.key === key)?.label;
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
+        const stuck = stuckOn(group, entry, work);
         // The state the list has no word for says what holds the task.
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
         return {
@@ -3467,9 +3475,11 @@ export function createKnowledgeKanbanSurface({
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
-          reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || cause,
-          notes: ["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
-            .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))
+          reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || stuck?.reason || cause,
+          notes: [{ key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
+            // Who holds the task is already the reason it is stuck.
+            .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
+            .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]
             .filter(note => note.text),
           pills: [work?.pr_number ? `PR #${work.pr_number}` : "", entry.is_spec ? "Spec" : ""].filter(Boolean),
         };

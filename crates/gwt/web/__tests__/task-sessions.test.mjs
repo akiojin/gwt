@@ -96,6 +96,20 @@ test("a queued task names everything it waits for, until an agent is at work", (
   assert.deepEqual(waits([window("a")]), []);
 });
 
+test("a stuck task says what it waits for, unless an agent works or something else already says it", () => {
+  const item = { state: "blocked_by_dependency", issue: { state: "open" }, stuck: { kind: "dependency", reason: "Waits until #5 is done." } };
+  const said = [{ agents: [{ session_id: "s-a", stuck: { kind: "decision", reason: "Which format?" } }] }];
+  const stuck = ({ windows = [], works = [], inbox = { 7: item }, status } = {}) => taskOf(7, { ...sources({ windows, inbox }), works, status }).stuck;
+  assert.deepEqual(stuck(), { kind: "dependency", label: "Waits for another task", reason: "Waits until #5 is done." });
+  const agent = state => stuck({ windows: [window("a", { status: state })], works: said });
+  assert.deepEqual(["running", "idle"].map(state => agent(state)?.label ?? null), [null, "Waits for a decision"], "an agent that works again waits for nothing");
+  assert.equal(stuck({ windows: [window("a", { status: "stopped" })], works: said, inbox: {} }).reason, "Which format?");
+  assert.equal(stuck({ status: { task_stops: [{ issue_number: 7, state: "stopped", by: "person" }] } }), null, "the stop says so itself");
+  assert.equal(stuck({ inbox: { 7: { ...item, state: "needs_human", error_message: "x" } } }), null, "a task that was given up has its own way back");
+  assert.equal(stuck({ inbox: { 7: { ...item, issue: { state: "closed" } } } }), null);
+  assert.equal(stuck({ inbox: { 7: { state: "queued", issue: { state: "open" } } } }), null);
+});
+
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
