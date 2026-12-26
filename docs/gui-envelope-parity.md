@@ -47,6 +47,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
 | `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
+| `StandingInstructions` | 人だけ | — | ずっと続ける指示を人が設定で足す・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録する |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
 | `StartupTerminalReady` | GUI 内部 | — | ブラウザ上の端末が入力可能になったことを報告する。 |
@@ -101,6 +102,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `GithubApps` | 人だけ | — | gwt の GitHub App の状態を読み、用意、鍵の追加、片付け、プロジェクトごとの身元の切り替えを進める。GitHub での登録・インストール・鍵の作成・削除の確認は利用者が押す（github-identity-separation FR-028〜FR-050）。 |
+| `LoadPmOverview` | 読み取り | — | 設定の「PM」に出す、全部のPMの様子の読み取り。PMは `pm.projects` などの自分の読み取りを使う |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
