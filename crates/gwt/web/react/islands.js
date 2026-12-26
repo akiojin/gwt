@@ -7995,7 +7995,6 @@ var import_IssueNotice = require("src/components/IssueNotice.jsx");
 var import_explained = require("src/components/explained.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_focus = require("src/hosts/focus.js");
-var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
 var import_useDraft = require("src/hosts/useDraft.js");
 function CompactButton({ action, primary = false, children, ...rest }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button is-compact${primary ? " primary" : ""}`, "data-action": action, ...rest, children });
@@ -8041,57 +8040,13 @@ function Tiers({ tiers, actions }) {
   ] });
 }
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
-function Tabs({ tab, begun, actions }) {
+function Tabs({ begun, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head issue-detail-tabs", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "close-issue-preview", ...(0, import_explained.explainedProps)(CLOSE_PREVIEW), onClick: actions.closePreview, children: "‹ Tasks" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tabs", role: "group", "aria-label": "View", children: [
-      begun && [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": id, "aria-pressed": false, onClick: () => actions.openTask(id), children: label }, id)),
-      [["issue", "Issue"], ["output", "Output"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          "data-issue-detail-view": id,
-          "aria-pressed": tab === id,
-          onClick: () => actions.showTab(id),
-          children: label
-        },
-        id
-      ))
+    begun && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tabs", role: "group", "aria-label": "View", children: [
+      [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": id, "aria-pressed": false, onClick: () => actions.openTask(id), children: label }, id)),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": "issue", "aria-pressed": true, children: "Issue" })
     ] })
-  ] });
-}
-function AgentPreview({ preview, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-preview", "data-window-id": preview.windowId, "data-issue-number": preview.number, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-preview-header", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-preview-mode", children: "Read-only preview" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-preview-title-wrap", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-title", children: preview.title }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-meta", children: preview.meta })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: preview.badge, className: "knowledge-monitor-chip", "data-status": preview.status }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          className: "wizard-button",
-          "data-action": preview.action.id,
-          "aria-label": preview.action.aria,
-          onClick: (event) => {
-            event.stopPropagation();
-            actions.run(preview.action.id);
-          },
-          children: preview.action.label
-        }
-      )
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: preview.windowId, open: actions.openTerminal }, preview.terminal.key) })
-  ] });
-}
-function Output({ output, actions }) {
-  if (output.preview) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AgentPreview, { preview: output.preview, actions }, output.preview.windowId);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty issue-preview-empty", children: output.reason }),
-    output.focus && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueAction, { action: output.focus, onRun: actions.run })
   ] });
 }
 function EditError({ error }) {
@@ -8489,12 +8444,8 @@ function IssueDetail({ view, actions }) {
 function Pane({ view, actions }) {
   if (view.hidden) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    view.tab && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tabs, { tab: view.tab, begun: view.begun, actions }),
+    view.head && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tabs, { begun: view.begun, actions }),
     view.notice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.IssueNotice, { notice: view.notice, onOpen: actions.openNotice }),
-    view.output && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      view.output.tiers && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tiers, { tiers: view.output.tiers, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Output, { output: view.output, actions })
-    ] }),
     view.waiting && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-detail-empty", children: [
       view.waiting,
       view.waiting === "Select an Issue" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-hint", children: "Select a card to see its acceptance criteria and next action." })

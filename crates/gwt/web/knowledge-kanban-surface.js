@@ -1462,7 +1462,6 @@ export function createKnowledgeKanbanSurface({
             // terminal pairs. `expandedPairs` remembers which pairs the user
             // grew (T-005) so a data refresh does not shrink them back.
             viewMode: openingViewMode,
-            issueDetailView: "issue",
             previewHidden: true,
             expandedPairs: new Set(),
             // SPEC #3170 FR-101: independent monotonically increasing
@@ -2963,34 +2962,6 @@ export function createKnowledgeKanbanSurface({
           && !view.description && !others.length && !view.comments && !related.length };
       }
 
-      function issueDetailOutput(context) {
-        const { windowId, state, entry, inlineWindow: target, surfaceWindow } = context;
-        const tiers = issueTierView(state.selectedNumber);
-        if (state.selectedNumber == null) return { tiers, reason: "Select an Issue to view its output." };
-        const known = issueDetailEntry(state, state.selectedNumber);
-        if (known && target) {
-          const status = issuePreviewStatusView(target);
-          return { tiers, preview: {
-            windowId: target.id, number: state.selectedNumber,
-            terminal: issueTerminalView(target),
-            title: windowDisplayTitle?.(target) || target.title || target.id,
-            meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
-            status: status.status,
-            badge: { label: status.label, tone: status.tone, explained: { key: `preview-state-${target.id}`,
-              text: issueStateExplanation({ key: `agent:${status.status}`, label: status.label }, entry) } },
-            action: surfaceWindow
-              ? { id: "focus-surface-window", label: "Focus window", aria: "Focus existing Issue window" }
-              : { id: "windowize-issue-preview", label: "Windowize", aria: "Windowize agent preview" },
-          } };
-        }
-        if (known && surfaceWindow) return { tiers, reason: "Shown in its own window. Use Focus window to view the agent output.",
-          focus: issueRowActionView("focus-surface-window", context) };
-        const column = known ? issueQueueColumnForEntry(entry, windowId) : null;
-        return { tiers, reason: column === "queued" ? "Waiting in queue. No agent has started."
-          : column === "done" ? "This issue is completed. No agent is running."
-          : "No agent is running for this issue." };
-      }
-
       // Everything that holds a queued task, or what comes next when nothing
       // does (scheduler FR-072). Gates the row has no code for come first.
       function issuePlaceWaits(entry, next) {
@@ -3019,16 +2990,12 @@ export function createKnowledgeKanbanSurface({
         };
       }
 
-      function issueDetailView(windowId, state, { agentPreview, notice }) {
-        if (agentPreview && state.previewHidden === true) return { view: { hidden: true } };
+      function issueDetailView(windowId, state, { wholePage, notice }) {
+        if (wholePage && state.previewHidden === true) return { view: { hidden: true } };
         const { detail } = state;
-        const shell = { tab: agentPreview ? state.issueDetailView : null, notice, begun: agentPreview && openTask(state.selectedNumber, { probe: true }) };
-        const output = agentPreview && state.issueDetailView === "output";
-        if (!output && !detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select an Issue" } };
-        // The output follows the selection, which is ahead of a detail on its way.
-        const context = issueDetailContext(windowId, output ? { ...state, detail: null } : state);
-        context.state = state;
-        if (output) return { context, view: { ...shell, output: issueDetailOutput(context) } };
+        const shell = { head: wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
+        if (!detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select an Issue" } };
+        const context = issueDetailContext(windowId, state);
         const { entry } = context;
         const number = Number(detail.number ?? state.selectedNumber);
         const open = !entry.is_spec && !detail.provisional && detail.state?.toLowerCase() === "open";
@@ -3060,8 +3027,6 @@ export function createKnowledgeKanbanSurface({
           redraw();
         };
         return {
-          openTerminal: (id, root) => createTerminalRuntime?.(id, root, { readOnly: true }),
-          showTab(tab) { state().issueDetailView = tab; redraw(); },
           closePreview: () => closeIssuePreview(windowId, state()),
           openNotice: ({ key, message }) => showIssueNotice(key, message),
           renderFailed: message => issueRenderFailed(windowId, message),
@@ -3167,10 +3132,10 @@ export function createKnowledgeKanbanSurface({
       // out again. It hides the list, so a failed read is told here as well.
       function issueWindowDetail(windowId, state) {
         const notice = state.error ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null;
-        const agentPreview = state.viewMode !== "split";
-        const { view, context } = issueDetailView(windowId, state, { agentPreview, notice });
+        const wholePage = state.viewMode !== "split";
+        const { view, context } = issueDetailView(windowId, state, { wholePage, notice });
         state.drawing.context = context;
-        return { detail: view, detailHidden: state.previewHidden, selected: agentPreview && state.previewHidden ? null : state.selectedNumber };
+        return { detail: view, detailHidden: state.previewHidden, selected: wholePage && state.previewHidden ? null : state.selectedNumber };
       }
 
       function renderKnowledgeDetailOnly(windowId, state, { focusPreview = false } = {}) {

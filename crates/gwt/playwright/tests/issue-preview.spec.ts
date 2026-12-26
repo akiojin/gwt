@@ -1,8 +1,8 @@
 /* SPEC-3671 — Issue window as the primary surface, amended by Issue #3884.
  *
  * An Issues auto-launch must not change the selected surface. It becomes an
- * `issue_preview` placement that the Issue window mirrors read-only in its right
- * pane, and an explicit Windowize opens its live terminal in Agents. Since Issue
+ * `issue_preview` placement whose terminal is on the task's own screen, where Open
+ * window shows it. Since Issue
  * #3884 that placement is also visible without selection as a read-only status
  * row on the Issue row and is broken out of
  * the Status Strip RUNNING cell as "N inline".
@@ -51,7 +51,6 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
     await page.goto(liveUrl || APP_URL);
     await openTaskIssue(page.locator(".surface-knowledge"), 3671);
-    await page.locator("[data-issue-detail-view='issue']").click();
     await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Aster (Codex)");
     const screenshot = info.outputPath("issue-assigned-agent.png");
     await page.screenshot({ path: screenshot });
@@ -79,46 +78,32 @@ test.describe("Issue preview placement", () => {
     await expect(terminal.locator(".xterm-rows")).toContainText("OUTPUT ON THE TASK'S SCREEN");
   });
 
-  test("the Issue preview stays read-only while the agent's own terminal takes input", async ({ page }, info) => {
+  // SPEC issue-window-sole-work-surface FR-068.
+  test("a task's terminal is one press from its Issue, and in no other place", async ({ page }, info) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
-    await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    const preview = page.locator(".issue-preview .issue-preview-terminal .terminal-root");
-    const inputs = () => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
-    await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
+    await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssue(page);
+    const detail = page.locator(".knowledge-detail-pane");
+    await expect(detail.locator(".task-talk__tabs button")).toHaveText(["Conversation", "Terminal", "Issue"]);
+    await expect(detail.locator(".terminal-root")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("issue-one-terminal.png") });
     await page.evaluate(() => window.__emitAgentOutput("ISSUE LIVE OUTPUT"));
-    await expect(preview).toContainText("ISSUE LIVE OUTPUT");
-    await preview.click(); await page.keyboard.type("preview cannot send");
-    expect(await inputs()).toBe(0);
-    await page.screenshot({ path: info.outputPath("issue-preview-read-only.png") });
 
-    const terminal = await openAgent(page, "tab-issue::agent-preview");
+    await detail.getByRole("button", { name: "Terminal", exact: true }).click();
+    const terminal = agentTerminal(page, "tab-issue::agent-preview");
     await expect(terminal.locator(".xterm-rows")).toContainText("ISSUE LIVE OUTPUT");
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").isReady)).toBe(true);
-    await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").readOnly)).toBe(false);
     await terminal.locator('.xterm-helper-textarea').focus(); await page.keyboard.type("x");
-    await expect.poll(inputs).toBeGreaterThan(0);
-    await page.evaluate(() => window.__emitAgentOutput("WHILE THE TERMINAL IS OPEN"));
-
-    await openIssueOutput(page);
-    await expect(preview).toContainText("WHILE THE TERMINAL IS OPEN");
-    await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    const inputCount = await inputs();
-    await preview.click(); await page.keyboard.type("preview remains read only");
-    expect(await inputs()).toBe(inputCount);
-    await page.evaluate(() => window.__emitAgentOutput("RESTORED READ ONLY"));
-    await expect(page.locator(".issue-preview")).toContainText("RESTORED READ ONLY");
+    await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length)).toBeGreaterThan(0);
   });
 
-  test("a replacement agent updates the visible Issue preview, and opens on the task's screen", async ({ page }) => {
+  test("a replacement agent opens on the task's screen", async ({ page }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
-    await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
+    await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssue(page);
     await page.evaluate(() => {
       window.__patchWindow("tab-issue::agent-preview", { id: "tab-issue::new-agent", session_id: "new-session", title: "New preview agent", agent_name: "Dune", purpose_title: "New preview agent" });
       window.__patchLiveAgent("tab-issue::agent-preview", { window_id: "tab-issue::new-agent", session_id: "new-session", runtime_incarnation: 2 });
     });
     await page.evaluate(() => window.__emitAgentOutput("NEW AGENT LIVE PREVIEW", "tab-issue::new-agent"));
-    await expect(page.locator(".issue-preview")).toHaveAttribute("data-window-id", "tab-issue::new-agent");
-    await expect(page.locator(".issue-preview .issue-preview-terminal .terminal-root")).toContainText("NEW AGENT LIVE PREVIEW");
     const terminal = await openAgent(page, "tab-issue::new-agent");
     await expect(terminal.locator(".xterm-rows")).toContainText("NEW AGENT LIVE PREVIEW");
   });
@@ -136,7 +121,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     await expect(page.locator(".workspace-window[data-preset='issue'].surface-knowledge")).toBeVisible();
     await expect(page.locator(".workspace-window:visible")).toHaveCount(1);
@@ -146,68 +131,17 @@ test.describe("Issue preview placement", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  // 受け入れシナリオ 2 / FR-007 / FR-008.
-  test("the Issue window mirrors the agent output read-only", async ({ page }) => {
-    if (!liveUrl) await installEmbeddedRoutes(page);
-    await installIssuePreviewBackend(page);
-
-    await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
-
-    const preview = page.locator(".surface-knowledge .issue-preview");
-    await expect(preview).toHaveCount(1);
-    await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(preview.locator(".issue-preview-title")).toHaveText("Issue #3671 agent");
-
-    const terminal = preview.locator(".issue-preview-terminal .terminal-root");
-    await expect(terminal).toBeVisible();
-
-    await page.evaluate(() => window.__emitAgentOutput("SPEC-3671 preview line"));
-    await expect(terminal).toContainText("SPEC-3671 preview line");
-
-    await terminal.click();
-    await page.keyboard.type("rm -rf /");
-    const inputMessages = await page.evaluate(() =>
-      window.__knowledgeLoadMessages.filter((message) => message.kind === "terminal_input"),
-    );
-    expect(inputMessages).toEqual([]);
-  });
-
-  // 受け入れシナリオ 3 / FR-009.
-  test("only the selected Issue's agent is mirrored", async ({ page }) => {
-    if (!liveUrl) await installEmbeddedRoutes(page);
-    await installIssuePreviewBackend(page);
-
-    await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
-
-    await expect(page.locator(".surface-knowledge .issue-preview")).toHaveAttribute(
-      "data-window-id",
-      "tab-issue::agent-preview",
-    );
-
-    await openTaskIssue(page.locator(".surface-knowledge"), 3672);
-    await expect(page.getByRole("button", {name:"Output",exact:true})).toHaveAttribute("aria-pressed", "true");
-
-    await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(1);
-    await expect(page.locator(".surface-knowledge .issue-preview")).toHaveAttribute(
-      "data-window-id",
-      "tab-issue::agent-preview-2",
-    );
-  });
-
   // 受け入れシナリオ 4 / FR-010.
-  test("Windowize opens the mirrored agent on its task's screen", async ({ page }) => {
+  test("Open window shows the agent on its task's screen", async ({ page }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     await expect(page.locator(".workspace-window:visible")).toHaveCount(1);
-    await page
-      .locator(".surface-knowledge .issue-preview [data-action='windowize-issue-preview']")
-      .click();
+    const detail = page.locator(".knowledge-detail-pane");
+    await detail.locator('[data-action="open-window"]').click();
 
     const undocked = await page.evaluate(() =>
       window.__knowledgeLoadMessages.filter(
@@ -218,11 +152,8 @@ test.describe("Issue preview placement", () => {
     expect(undocked[0].id).toBe("tab-issue::agent-preview");
 
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
-    await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
-    await openIssueOutput(page);
-    const detail = page.locator(".knowledge-detail-pane");
-    await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in its own window. Use Focus window to view the agent output.");
-    await detail.locator('[data-action="focus-surface-window"]').click();
+    await openIssue(page);
+    await detail.locator('[data-action="open-window"]').click();
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "focus_window").at(-1)?.id))
@@ -233,7 +164,7 @@ test.describe("Issue preview placement", () => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page, { includeWorkProjection: false });
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
     await page.evaluate(() => {
       window.__patchWindow("tab-issue::agent-preview-2", {
         linked_issue_number: 3671, placement: { kind: "canvas" },
@@ -242,13 +173,13 @@ test.describe("Issue preview placement", () => {
     });
 
     const detail = page.locator(".knowledge-detail-pane");
-    await expect(detail.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
-    await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in its own window");
+    // The page looks the same with either window, so wait for the redraw itself.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
 
     for (let repeat = 0; repeat < 2; repeat += 1) {
-      if (repeat) await openIssueOutput(page);
-      await detail.locator('[data-action="focus-surface-window"]').click();
+      if (repeat) await openIssue(page);
+      await detail.locator('[data-action="open-window"]').click();
       await expect(agentTerminal(page, "tab-issue::agent-preview-2").locator(".xterm")).toBeVisible();
       await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     }
@@ -298,7 +229,7 @@ test.describe("Issue preview placement", () => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page, { includeWorkProjection: false });
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
     await page.evaluate(() => {
       window.__patchWindow("tab-issue::agent-preview-2", {
         linked_issue_number: 3671, placement: { kind: "canvas" }, status: "stopped",
@@ -308,18 +239,8 @@ test.describe("Issue preview placement", () => {
 
     const row = page.locator('.knowledge-row[data-issue-number="3671"]');
     const detail = page.locator(".knowledge-detail-pane");
-    const preview = detail.locator(".issue-preview");
-    await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(preview.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    await expect(preview.locator(".knowledge-monitor-chip")).toHaveText("Running");
     await expect(row.locator(".task-row__state")).toHaveText("Running");
-    await expect(preview.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
-    await expect(detail.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi
-      .metrics("tab-issue::agent-preview").readOnly)).toBe(true);
     await page.evaluate(() => window.__emitAgentOutput("LIVE INLINE WITH RETAINED CANVAS"));
-    await expect(preview.locator(".terminal-root")).toContainText("LIVE INLINE WITH RETAINED CANVAS");
-    await detail.locator('[data-issue-detail-view="issue"]').click();
     await expect(detail.locator('[data-action="open-window"]')).toBeVisible();
     await expect(detail.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
 
@@ -339,10 +260,8 @@ test.describe("Issue preview placement", () => {
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
     await page.locator('[data-issue-view="list"]').click();
-    await openIssueOutput(page);
-    await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(preview.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
-    await preview.locator('[data-action="windowize-issue-preview"]').click();
+    await openIssue(page);
+    await detail.locator('[data-action="open-window"]').click();
     const terminal = agentTerminal(page, "tab-issue::agent-preview").locator(".xterm");
     await expect(terminal).toBeVisible();
     await expect(terminal).toContainText("LIVE INLINE WITH RETAINED CANVAS");
@@ -363,10 +282,10 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page, { agentStatus: "error" });
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     await expect(
-      page.locator(".surface-knowledge .issue-preview .knowledge-monitor-chip"),
+      page.locator(".knowledge-detail-pane .issue-detail-status .knowledge-row-badge"),
     ).toHaveText("Error");
     await expect(page.locator('.knowledge-row[data-issue-number="3671"] .task-row__state')).toHaveText("Error");
     await expect(page.locator(".workspace-window:visible")).toHaveCount(1);
@@ -382,7 +301,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     await expect(page.locator(".workspace-window.surface-work")).toHaveCount(0);
 
@@ -394,7 +313,6 @@ test.describe("Issue preview placement", () => {
     await expect(row.locator(".task-pill")).toHaveText("PR #3699");
     await expect(page.locator(".knowledge-row button")).toHaveCount(4);
     const detail = page.locator(".knowledge-detail-pane");
-    await detail.locator('[data-issue-detail-view="issue"]').click();
     const menu = detail.locator(".knowledge-row-menu");
     await expect(menu).toHaveCount(1);
     await menu.locator("summary").click();
@@ -427,7 +345,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     await expect(page.locator(".workspace-window:visible")).toHaveCount(1);
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
@@ -442,21 +360,20 @@ test.describe("Issue preview placement", () => {
     );
 
     // Open one in Agents: its terminal remains live and the breakdown drops.
-    await page.locator(".issue-preview [data-action='windowize-issue-preview']").click();
+    await page.locator(".knowledge-detail-pane [data-action='open-window']").click();
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
-    await openIssueOutput(page);
+    await openIssue(page);
 
     // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no
     // second input face for the PTY.
     const face = page.locator(".surface-knowledge .knowledge-detail-pane");
-    await expect(face).toContainText("Shown in its own window");
     await expect(face.locator(".terminal-root")).toHaveCount(0);
     await expect(face.locator("[data-action='windowize-issue-preview']")).toHaveCount(0);
     await expect(page.locator('.knowledge-row[data-issue-number="3671"] .task-row__state')).toHaveText("Running");
-    await face.locator("[data-action='focus-surface-window']").click();
+    await face.locator("[data-action='open-window']").click();
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect
       .poll(() =>
@@ -487,14 +404,11 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
 
     const root = page.locator(".surface-knowledge .issue-bridge-root");
     await expect(root).toHaveAttribute("data-view-mode", "list");
     await page.evaluate(() => window.__emitAgentOutput("split-view keeps this line"));
-    await expect(page.locator(".surface-knowledge .issue-preview .terminal-root")).toContainText(
-      "split-view keeps this line",
-    );
 
     await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     await expect(root).toHaveAttribute("data-view-mode", "split");
@@ -503,7 +417,6 @@ test.describe("Issue preview placement", () => {
     await expect(pairs.nth(0)).toHaveAttribute("data-issue-number", "3671");
     await expect(pairs.nth(0)).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
     await expect(pairs.nth(0)).toHaveClass(/selected/);
-    await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
     for (let index = 0; index < 3; index += 1) {
       await expect(pairs.nth(index).locator(".issue-split-terminal .terminal-root")).toBeVisible();
       await expect(pairs.nth(index).locator(".knowledge-row-badge")).toHaveText("Running");
@@ -513,7 +426,6 @@ test.describe("Issue preview placement", () => {
     await expect(pairTerminal).toContainText("split-view keeps this line");
     await page.screenshot({ path: testInfo.outputPath("terminals-side-by-side.png") });
     // Refreshing Issue details must not steal the split view's interactive terminal.
-    await expect(page.getByRole("button", {name:"Output",exact:true})).toHaveCount(0);
     await pairs.nth(0).locator(".issue-split-title").click();
     await expect(page.locator(".knowledge-detail-pane")).toContainText("Issue preview fixture body");
     await expect(pairTerminal).toContainText("split-view keeps this line");
@@ -548,18 +460,17 @@ test.describe("Issue preview placement", () => {
     await pairs.nth(0).locator("[data-action='toggle-pair-size']").click();
     await expect(pairs.nth(0)).toHaveAttribute("data-size", "normal");
 
-    // Back to the list: the read-only mirror and the selection.
+    // Back to the list: the selection, and the same runtime.
     await page.locator(".surface-knowledge [data-issue-view='list']").click();
     await expect(root).toHaveAttribute("data-view-mode", "list");
-    await openIssueOutput(page);
+    await openIssue(page);
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .knowledge-row[data-selected]")).toHaveAttribute(
       "data-issue-number",
       "3671",
     );
-    const mirror = page.locator(".surface-knowledge .issue-preview");
-    await expect(mirror).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(mirror.locator(".terminal-root")).toContainText("split-view keeps this line");
+    await page.locator(".knowledge-detail-pane").getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(agentTerminal(page, "tab-issue::agent-preview")).toContainText("split-view keeps this line");
     const lifecycle = await page.evaluate(() =>
       window.__knowledgeLoadMessages
         .filter((message) => ["close_window", "stop_window", "restart_window"].includes(message.kind))
@@ -585,7 +496,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
     await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     const pair = page.locator(".surface-knowledge .issue-split-pair[data-issue-number='3671']");
     await expect(pair.locator(".issue-split-terminal .terminal-root")).toBeVisible();
@@ -616,7 +527,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
 
     await page.goto(liveUrl || APP_URL);
-    await openIssueOutput(page);
+    await openIssue(page);
     await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-issue-view="split"]');
     const elapsed = (number: number) => page.locator(`.issue-split-pair[data-issue-number="${number}"] .issue-split-elapsed`);
     await expect(elapsed(3671)).toHaveText("<1m");
@@ -631,13 +542,11 @@ test.describe("Issue preview placement", () => {
   });
 });
 
-async function openIssueOutput(page: Page) {
+async function openIssue(page: Page) {
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
-  // #5321: the read-only mirror opens only after an explicit card selection.
   if (!await page.locator(".surface-knowledge .knowledge-detail-pane").isVisible()) {
     await openTaskIssue(page.locator(".surface-knowledge"), 3671);
   }
-  await page.getByRole("button", { name: "Output", exact: true }).click();
 }
 
 async function installIssuePreviewBackend(page, { agentStatus = "running", issueHeight = 860, includeWorkProjection = true } = {}) {

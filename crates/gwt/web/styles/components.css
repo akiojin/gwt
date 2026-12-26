@@ -5974,7 +5974,6 @@ button.workspace-board-ref:focus-visible {
   font-weight: 600;
 }
 
-.issue-preview-mode { grid-column: 1 / -1; color: var(--color-text-muted); font-size: var(--type-xs); }
 
 /* Keep persistence diagnostics in the shell layout, above every workspace surface. */
 #app:has(> .react-island > .workspace-state-notice) {
