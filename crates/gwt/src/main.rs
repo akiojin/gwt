@@ -2673,6 +2673,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
     )
 }
 
+/// A task that was added while its page went away still goes into the line the
+/// person asked for. Only gwt itself sends such a request for a project, after
+/// it took the page's own; a page that left can ask for nothing more.
+fn accepted_request_scope(
+    event: &FrontendEvent,
+    project: Option<&app_runtime::ProjectContext>,
+) -> Option<app_runtime::ClientScope> {
+    matches!(event, FrontendEvent::SchedulerQueuePush { .. })
+        .then(|| project.map(|it| app_runtime::ClientScope::Project(it.project_key.clone())))
+        .flatten()
+}
+
 fn browser_project_input_allowed(
     scope: Option<&app_runtime::ClientScope>,
     owner: Option<&gwt_core::repo_hash::ProjectKey>,
@@ -3914,6 +3926,29 @@ mod tests {
             id: "pane".to_string(),
             data: "input".to_string(),
         }));
+    }
+
+    #[test]
+    fn only_a_task_that_gwt_queues_for_a_project_outlives_its_page() {
+        use crate::{accepted_request_scope, app_runtime::ClientScope};
+        let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+        let context = crate::app_runtime::ProjectContext {
+            tab_id: "a".into(),
+            project_key: project.clone(),
+            project_root: "project".into(),
+            generation: 1,
+        };
+        let queue = gwt::FrontendEvent::SchedulerQueuePush {
+            issue_numbers: vec![2],
+            force: false,
+        };
+        assert_eq!(
+            accepted_request_scope(&queue, Some(&context)),
+            Some(ClientScope::Project(project))
+        );
+        assert_eq!(accepted_request_scope(&queue, None), None, "from a page");
+        let other = gwt::FrontendEvent::ListScheduler;
+        assert_eq!(accepted_request_scope(&other, Some(&context)), None);
     }
 
     #[test]
@@ -12555,7 +12590,9 @@ fn main() -> std::io::Result<()> {
                 watchdog_guard.set_event(dispatch_kind.as_str());
                 // Resolve the immutable registration again after queueing: a disconnected
                 // client cannot retain input authority through the fallback queue.
-                let Some(scope) = clients.scope(&client_id) else {
+                let Some(scope) = clients.scope(&client_id).or_else(|| {
+                    accepted_request_scope(&event, completion_context.as_ref())
+                }) else {
                     return;
                 };
                 if let FrontendEvent::PaneSendInput { session_id, text, request_id } = &event {
