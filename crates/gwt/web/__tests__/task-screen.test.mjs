@@ -211,3 +211,20 @@ test("a link to one of a task's agents begins with that agent", () => {
   assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
   at.close();
 });
+
+test("an agent that was started by hand has the same screen without an issue", () => {
+  const at = page({ windows: [agentWindow("w1", { linked_issue_number: null }), agentWindow("w2")] });
+  assert.deepEqual([at.screen.has(null, "w1"), at.screen.has(null, "gone")], [true, false]);
+  at.screen.open(null, { title: "Try the new parser", windowId: "w1" });
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "Try the new parser");
+  assert.equal(at.host.querySelectorAll('[data-action="open-issue"]').length, 0);
+  assert.deepEqual([at.asked("load_session_history").length, at.asked("load_task_notes").length], [1, 0]);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  at.model.update(state => ({ ...state, windows: [agentWindow("w2")] }));
+  at.flush();
+  assert.match(at.host.querySelector("[data-message]").textContent, /Done\./, "what was said stays when the window is closed");
+  at.screen.open(7);
+  assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  at.close();
+});

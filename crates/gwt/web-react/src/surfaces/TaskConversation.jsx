@@ -314,10 +314,11 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
-        {view.tabs.length ? <div className="task-talk__tabs" role="group" aria-label="View">{view.tabs.map(tab => (
-          <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>))}</div> : null}
+        {view.tabs.length || (view.number && actions.openIssue) ? <div className="task-talk__tabs" role="group" aria-label="View">
+          {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
+          {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Issue</button> : null}
+        </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
-        {view.number && actions.openIssue ? <button type="button" className="text-button" data-action="open-issue" title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Open issue</button> : null}
         {selected?.running && selected.windowId ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
           onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>

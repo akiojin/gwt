@@ -332,7 +332,6 @@ test("PM steering shares counts and reasons across Issue views", async ({ page }
 
 test("Issue list snapshots refresh a queued query through shared views", async ({ page }, info) => {
   await boot(page);
-  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   await page.locator(".issue-other-summary").click();
   const other = page.locator("details.issue-other-group");
   await other.evaluate(node => { (window as any).__klistOther = node; });
@@ -355,7 +354,6 @@ test("Issue list snapshots refresh a queued query through shared views", async (
     await emitList(title);
     await expect(entry.locator(".knowledge-row-title")).toHaveText(title);
     await expect(search).toBeFocused();
-    await expect(entry.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(other).toHaveAttribute("open");
     expect(await other.evaluate(node => node === (window as any).__klistOther)).toBe(true);
   }

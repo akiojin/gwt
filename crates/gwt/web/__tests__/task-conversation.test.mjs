@@ -170,7 +170,7 @@ test("a tool whose conversation cannot be read shows its terminal alone", () => 
   const page = screen(task([agent("a", { tool: "Other tool" })]));
   page.history("a", [], { conversation: { availability: "unsupported" } });
   assert.equal(page.container.querySelector("[data-task]").dataset.tab, "terminal");
-  assert.equal(page.container.querySelector(".task-talk__tabs"), null);
+  assert.equal(page.container.querySelectorAll(".task-talk__tabs [data-view]").length, 0);
   assert.match(page.text("[data-unreadable]")[0], /cannot read Other tool's conversation/);
   assert.deepEqual(page.opened.map(({ id, output }) => [id, output]), [["w-a", null]]);
   page.close();

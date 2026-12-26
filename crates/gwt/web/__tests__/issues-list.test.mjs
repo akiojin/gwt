@@ -167,7 +167,7 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
   assert.equal(note(), "Tasks start in the PM's order as places open.");
   status({ enabled: true, state: "disabled" });
   assert.equal(note(), "Tasks start in the PM's order as places open.", "a started project is not called stopped before its next scan");
-  assert.equal(detail(), null);
+  assert.equal(detail(), "It starts as soon as a place is free.");
   for (const [change, text] of [
     [{ state: "auth_required" }, /sign in again/],
     [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
@@ -209,6 +209,32 @@ test("a press opens the task once someone worked on it, and its Issue before tha
   assert.match(page.body.querySelector('[data-issue-number="5"] [data-key="who"]').textContent, /Codex · sonnet-5/);
   press(6);
   assert.deepEqual([opened, asked()], [[5], [6]]);
+});
+
+test("a task that did not begin says where it stands, beside its neighbours in the queue", async t => {
+  const begun = new Set([4]), opened = [];
+  const page = await mount({ surface: { openTask: (number, { probe, terminal = false } = {}) => begun.has(number) && (probe || opened.push([number, terminal]) > 0) } });
+  t.after(page.close);
+  page.surface.applyIssueMonitorStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2, terminal_queue: [1, 2, 3, 4].map(number => ({ number })) });
+  const entries = [issue(1, "queued"), issue(2, "queued"), issue(3, "queued"), issue(4, "queued"), issue(5)];
+  page.show(entries);
+  const place = () => page.body.querySelector(".issue-place");
+  const near = () => [...place().querySelectorAll("li button")].map(button => [button.textContent, button.disabled]);
+  page.openDetail(entries[2]);
+  assert.equal(place().querySelector("h4").textContent, "3 in line to start");
+  assert.deepEqual(near(), [["2#2 Issue 2", false], ["3#3 Issue 3", true], ["4#4 Issue 4", false]]);
+  place().querySelector('[data-near-task="4"]').click();
+  assert.deepEqual(opened, [[4, false]], "a task that began opens its conversation");
+  place().querySelector('[data-near-task="2"]').click();
+  assert.equal(page.sent.findLast(message => message.kind === "select_knowledge_bridge_entry").number, 2);
+  page.openDetail(entries[4]);
+  assert.equal(place().querySelector("h4").textContent, "Not in the queue yet");
+  assert.equal(page.body.querySelectorAll("[data-task-view]").length, 0);
+  page.openDetail(entries[3]);
+  page.body.querySelector('[data-task-view="terminal"]').click();
+  assert.deepEqual(opened.at(-1), [4, true]);
+  page.surface.showTaskList();
+  assert.equal(page.body.querySelector(".issue-bridge-root").dataset.previewHidden, "true");
 });
 
 test("a project without issues says how work starts and leads to Home", async t => {

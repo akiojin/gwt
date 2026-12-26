@@ -642,7 +642,7 @@ test("Issue #5321: responsive preview reuses the shared nonmodal dialog primitiv
   const block = css.split("/* Issue #5321: selection preview. */")[1]?.split("/* /Issue #5321 */")[0];
   assert.ok(block);
   assert.match(block, /@container/);
-  assert.match(block, /@container[^}]+\.issue-bridge-root\[data-view-mode="list"\]/, "only the list uses the narrow overlay; Split keeps its two panes");
+  assert.match(block, /@container[^}]+\.issue-bridge-root\[data-view-mode="split"\]/, "two panes become one where they do not fit");
   assert.doesNotMatch(block, /#[\da-f]{3,8}\b|\brgba?\(|\bposition:\s*(?:fixed|absolute)/i);
 });
 

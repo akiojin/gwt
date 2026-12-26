@@ -3,7 +3,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chooseInNavigation } from "./_helpers/navigation";
-import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
+import { chooseInViewsMenu, openTaskIssue, showTaskList } from "./_helpers/tasks-screen";
 
 // #4499: real Chromium and checkout assets, deterministic protocol projections.
 // This suite proves the queue UI contract, not a real agent launch.
@@ -51,7 +51,10 @@ const group = (page: Page, state: string) => page.locator(`.knowledge-row[data-g
 const inGroup = (page: Page, state: string, number: number) => page.locator(`.knowledge-row[data-group="${state}"][data-issue-number="${number}"]`);
 const stateOf = (page: Page, number: number) => row(page, number).locator(".task-row__state");
 const reasonOf = (page: Page, number: number) => row(page, number).locator('[data-key="reason"]');
-const filterBy = (page: Page, key: "open" | "active" | "waiting" | "unqueued" | "finished") => page.locator(`[data-issue-list-filter="${key}"]`).click();
+const filterBy = async (page: Page, key: "open" | "active" | "waiting" | "unqueued" | "finished") => {
+  await showTaskList(page.locator(".surface-knowledge"));
+  await page.locator(`[data-issue-list-filter="${key}"]`).click();
+};
 // What the Project Manager reports: the switch on top reads it with the queue's own state.
 const pmStatus = (page: Page, paused: boolean) => ({ kind: "pm_status", project_key: new URL(page.url()).pathname.split("/").filter(Boolean).at(-1),
   available: true, paused, auto_start: true, configured_agent_id: "claude", loop_interval_secs: 60, is_running: true });
@@ -74,6 +77,7 @@ async function act(page: Page, number: number, action: string) {
   await button.click();
 }
 async function openView(page: Page, item: string) {
+  await showTaskList(page.locator(".surface-knowledge"));
   await page.locator('[data-action="task-views"]').click();
   await page.locator(`.task-menu ${item}`).click();
 }
@@ -387,6 +391,7 @@ test("Issue #5400 unchanged entry revisions retain the list and current detail",
 
   await page.evaluate(() => (window as any).__queueEntries("entries-v2", { number: 1, title: "Changed first issue" }));
   await expect(row(page, 1)).toContainText("Changed first issue");
+  await showTaskList(page.locator(".surface-knowledge"));
   const search = page.locator(".knowledge-search");
   await search.fill("Second backlog");
   await expect(row(page, 1)).toHaveCount(0);
@@ -396,7 +401,6 @@ test("Issue #5400 unchanged entry revisions retain the list and current detail",
   expect(await row(page, 2).evaluate(element => element === (window as any).__searchRevisionRow),
     "same revision preserves the current search result node").toBe(true);
   await expect(row(page, 1)).toHaveCount(0);
-  await expect(page.locator(".knowledge-detail-title")).toHaveText("Second backlog issue");
   await search.fill("");
   await expect(row(page, 1)).toContainText("Changed first issue");
   await expect(page.locator('[data-action="load-failure"]')).toHaveCount(0);
@@ -524,12 +528,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     const previewMetrics = await titleMetrics(previewTitle);
     expect(previewMetrics.fits, "preview shows the complete title without clipping").toBe(true);
     expect(previewMetrics.height, "preview title wraps naturally").toBeGreaterThan(previewMetrics.lineHeight * 2);
-    if (width === 900) {
-      const openPaneBox = (await pane.boundingBox())!;
-      expect(Math.abs(openPaneBox.width - paneBox.width), "narrow preview overlays the full width board").toBeLessThan(2);
-    } else {
-      expect((await pane.boundingBox())!.width, "wide preview shares the list shell").toBeLessThan(paneBox.width - 100);
-    }
+    expect(Math.abs((await detail.boundingBox())!.width - paneBox.width), "the Issue takes the place of the list").toBeLessThan(2);
     await capture(`${width}-preview`);
     await detail.locator('[data-action="close-issue-preview"]').click();
     await expect(root).toHaveAttribute("data-preview-hidden", "true");
@@ -726,7 +725,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(executionSettings).toBeFocused();
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
-  await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
+  await expect(root.locator(".knowledge-detail-pane"), "the Tasks tab starts with its list").toBeHidden();
   await expect(search).toHaveValue("First");
   await expect(settings).toBeHidden();
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
@@ -754,6 +753,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   expect(settingsWidth.content, "400px settings controls fit without horizontal scrolling").toBeLessThanOrEqual(settingsWidth.visible + 1);
   await capture("settings-400");
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+  await openTaskIssue(page.locator(".surface-knowledge"), 1);
   await root.locator('[data-action="close-issue-preview"]').click();
   await expect(root).toHaveAttribute("data-preview-hidden", "true");
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();
@@ -891,7 +891,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   });
   await expect(page.locator('.task-run [data-count="running"]')).toHaveText("1");
   await expect(group(page, "active")).toHaveCount(1);
-  await expect(inGroup(page, "active", 44)).toBeVisible();
+  await expect(inGroup(page, "active", 44)).toHaveCount(1);
   await expect(group(page, "needs")).toHaveCount(1);
   await expect(group(page, "stopped")).toHaveCount(1);
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
@@ -1016,16 +1016,18 @@ test("Issue #4862 PM stop stays Stuck outside the queue while a stale pane linge
 });
 
 
-test("a task the scheduler skipped says why, and the open detail shares the width", async ({ page }) => {
+test("a task the scheduler skipped says why, and its Issue takes the place of the list", async ({ page }) => {
   await expect(reasonOf(page, 1)).toContainText("not selected in this terminal queue");
   await expect(row(page, 6), "a closed issue is not in the list").toHaveCount(0);
   const pane = page.locator(".issue-bridge-root .knowledge-list-pane");
-  const fullWidth = (await pane.boundingBox())!.width;
-  await openTask(page, 3);
-  expect(fullWidth).toBeGreaterThan((await pane.boundingBox())!.width + 100);
-  await page.locator('.knowledge-detail-pane [data-action="close-issue-preview"]').click();
+  const listBox = (await pane.boundingBox())!;
+  const detail = await openTask(page, 3);
+  await expect(pane).toBeHidden();
+  const detailBox = (await detail.boundingBox())!;
+  expect([detailBox.x, detailBox.width].map(Math.round)).toEqual([listBox.x, listBox.width].map(Math.round));
+  await detail.locator('[data-action="close-issue-preview"]').click();
   await expect(page.locator(".issue-bridge-root")).toHaveAttribute("data-preview-hidden", "true");
-  expect(Math.abs((await pane.boundingBox())!.width - fullWidth), "the closed detail gives the width back").toBeLessThan(2);
+  await expect(pane).toBeVisible();
   await confirm(page, []);
   await expect(group(page, "queued")).toHaveCount(0);
   await expect(page.locator('.task-run [data-count="queued"]')).toHaveText("0");
@@ -1049,7 +1051,7 @@ test("T-7a: the states of a task explain themselves with keyboard focus and hove
   await expect(popup).toHaveText(await badge.getAttribute("aria-description") as string);
   await expect(badge).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await page.screenshot({ path: test.info().outputPath("task-state-explanation.png") });
-  await page.locator(".knowledge-search").focus();
+  await page.locator("#op-notifications-button").focus();
   await expect(popup).not.toBeVisible();
   await badge.hover();
   await expect(popup).toBeVisible();
@@ -1429,7 +1431,7 @@ test("opening a task keeps issue body, acceptance and provenance beside switchab
   }
   await page.getByRole("button",{name:"Output",exact:true}).click();
   await expect(detail.locator(".issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
-  await expect(page.locator(".tasks-screen")).toBeVisible();
+  await expect(page.locator(".tasks-screen"), "the list waits behind it").toBeHidden();
 });
 
 test("Issue #7645 shows delayed theme progress and edits issue subtasks", async ({ page }) => {
@@ -1441,7 +1443,7 @@ test("Issue #7645 shows delayed theme progress and edits issue subtasks", async 
   await title.fill("Verify the change");
   await expect.poll(() => page.evaluate(() => typeof (window as any).__queueShowTheme)).toBe("function");
   await page.evaluate(() => (window as any).__queueShowTheme());
-  await expect(page.locator('[data-task-section="70"]').locator('.knowledge-row[data-issue-number="3"]')).toBeVisible();
+  await expect(page.locator('[data-task-section="70"]').locator('.knowledge-row[data-issue-number="3"]')).toHaveCount(1);
   await expect(parent).toHaveAttribute("href", "https://github.com/example/repo/issues/70");
   const theme = detail.getByRole("progressbar", { name: "Theme progress done" });
   await expect(theme).toHaveAttribute("aria-valuenow", "1");

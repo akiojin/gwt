@@ -257,7 +257,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           environments: () => openExecutionEnvironments(),
           bug: () => bugReport.open(),
           ...Object.fromEntries(["chat", "needs", "issues", "branches", "settings", "updates"]
-            .map(surface => [surface, () => openSurface(surface)])),
+            .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
           ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
@@ -2618,11 +2618,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // A task opens on its own screen while an agent works or worked on it, or
       // none could start; else its agent's window or its Issue does.
+      // The Tasks tab starts with its list, whatever task was open on it.
+      function openTasks() {
+        showTaskList();
+        openSurface("issues");
+      }
+
       function openTask({ windowId, issue, name, terminal }) {
         // The agent shortcut lands in the terminal, ready to type.
         terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
           taskScreen.open(issue, { title: name, windowId, terminal });
+          openSurface("task");
+        } else if (!issue && windowId && taskScreen?.has(null, windowId)) {
+          // An agent that was started by hand is a task without an issue.
+          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal });
           openSurface("task");
         } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId);
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
@@ -2645,7 +2655,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
-        onOpenThemes: () => openSurface("issues"),
+        onOpenThemes: () => openTasks(),
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
         onDecisionsChange: () => requestDecisionCounts(),
@@ -3591,6 +3601,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         resumeKnowledgeEventRefresh,
         scheduleKnowledgeSearch,
         requestKnowledgeDetail,
+        showTaskList,
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
@@ -3616,9 +3627,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
+        openLoneAgent: id => openTask({ windowId: id }),
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         // One press opens the task itself once someone worked on it.
-        openTask: issue => { if (!taskScreen?.has(issue)) return false; openTask({ issue }); return true; },
+        openTask: (issue, { probe = false, terminal = false } = {}) => {
+          if (!taskScreen?.has(issue)) return false;
+          if (!probe) openTask({ issue, terminal });
+          return true;
+        },
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
@@ -5558,7 +5574,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onSwitch: requestAgentSwitch,
-        onOpenSavedWork: () => openSurface("issues"),
+        onOpenSavedWork: () => openTasks(),
         onContinueSavedWork: (workId) => continueWorkDispatcher.dispatch(workId),
         isContinuePending: (workId) => launchPending.isPending(`continue:${workId}`),
         onReassign: requestAgentSchedule,
@@ -5672,7 +5688,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
-        onBack: () => openSurface("issues"),
+        onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
       decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
@@ -6128,7 +6144,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // the host itself, including native and managed browsers that cannot
       // install the test bridge before load, open it through the same
       // openSurface.
-      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => openSurface(surface), openWindow: id => frameWindow(id) });
+      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => surface === "issues" ? openTasks() : openSurface(surface), openWindow: id => frameWindow(id) });
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();
       frontendUnits.socketTransport.connect();

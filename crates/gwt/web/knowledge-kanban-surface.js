@@ -823,7 +823,11 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
+  // Opens the task of an issue; false when nobody worked on it yet, which is
+  // all that `probe` asks.
   openTask = () => false,
+  // The conversation of an agent that works on no issue.
+  openLoneAgent = () => {},
   // The model that an agent's window was measured to run on.
   agentModel = () => null,
   openSpec = () => {},
@@ -2773,6 +2777,11 @@ export function createKnowledgeKanbanSurface({
           || element?.querySelector(".knowledge-search"));
       }
 
+      // The list again, as the person left it.
+      function showTaskList() {
+        for (const [windowId, state] of knowledgeBridgeStateMap) if (state.drawing && !state.previewHidden && state.viewMode !== "split") closeIssuePreview(windowId, state);
+      }
+
       function issueDetailAgent(target) {
         return {
           windowId: target.id, name: windowDisplayTitle?.(target) || target.id,
@@ -2991,10 +3000,28 @@ export function createKnowledgeKanbanSurface({
           : "No agent is running for this issue." };
       }
 
+      // Where a task that did not begin stands: its turn, why it waits, and the
+      // tasks next to it in the queue.
+      function issuePlaceView(windowId, { entry, queue, state }) {
+        if (!queue) {
+          return issueListGroupForEntry(entry, windowId) === "backlog"
+            ? { title: "Not in the queue yet", text: "The PM decides when it joins the queue. If it is urgent, add it here.", near: [] } : null;
+        }
+        const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
+        const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
+        return {
+          title: first ? "Next to start" : `${queue.index + 1} in line to start`,
+          text: queuedIssueWaitReason(entry)?.text
+            || (first ? "It starts as soon as a place is free." : "It starts once the tasks before it have started and a place is free."),
+          near: queued.length < 2 ? [] : queued.slice(from, from + 3).map((item, index) =>
+            ({ number: item.number, title: issueDetailEntry(state, item.number)?.title || "", position: from + index + 1, current: item.number === entry.number })),
+        };
+      }
+
       function issueDetailView(windowId, state, { agentPreview, notice }) {
         if (agentPreview && state.previewHidden === true) return { view: { hidden: true } };
         const { detail } = state;
-        const shell = { tab: agentPreview ? state.issueDetailView : null, notice };
+        const shell = { tab: agentPreview ? state.issueDetailView : null, notice, begun: agentPreview && openTask(state.selectedNumber, { probe: true }) };
         const output = agentPreview && state.issueDetailView === "output";
         if (!output && !detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select an Issue" } };
         // The output follows the selection, which is ahead of a detail on its way.
@@ -3010,7 +3037,7 @@ export function createKnowledgeKanbanSurface({
         return { context, view: { ...shell, issue: {
           number,
           ...issueDetailHeaderView(context, detail, at),
-          wait: context.queue ? queuedIssueWaitReason(entry)?.text : "",
+          place: open ? issuePlaceView(windowId, context) : null,
           failure: issueDetailFailure(entry, context.work, context.localLive),
           acceptance: { items: criteria, done: criteria.filter(item => item.done).length, total: criteria.length },
           ...issueDetailBodyView(context, detail, at),
@@ -3050,7 +3077,8 @@ export function createKnowledgeKanbanSurface({
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
           openTheme: theme => openTheme(theme),
-          openIssue: issue => requestKnowledgeDetail(windowId, "issue", issue),
+          openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
+          openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
           openSpec: id => openSpec(id, number()),
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
@@ -3504,7 +3532,7 @@ export function createKnowledgeKanbanSurface({
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
           open: number => openTask(number) || requestKnowledgeDetail(windowId, state.kind, number),
-          openTheme, openShell, openReports, openWindow,
+          openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
@@ -4026,6 +4054,7 @@ export function createKnowledgeKanbanSurface({
         resumeKnowledgeEventRefresh,
         scheduleKnowledgeSearch,
         requestKnowledgeDetail,
+        showTaskList,
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
