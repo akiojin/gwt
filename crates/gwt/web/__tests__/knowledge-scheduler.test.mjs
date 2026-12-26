@@ -1208,6 +1208,29 @@ test("Issue queue moves include hold-labeled cards and retain server projection"
     "rows are moved by their buttons, never by dragging");
 });
 
+// issue-auto-improve-monitor FR-167: a renamed computer finds its queue again.
+test("tasks queued under an earlier computer name are named, and moved here on request", async (t) => {
+  const { body, surface, load, sent } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  surface.applyKnowledgeReceiveEvent({ kind:"knowledge_entries", id:"win-1", knowledge_kind:"issue",
+    request_id:load.request_id, entries:[knowledgeEntry(1,null),knowledgeEntry(2,null)], refresh_enabled:true });
+  const notes = () => [...body.querySelectorAll("[data-other-name]")].map(note => note.textContent);
+  surface.applySchedulerStatus({ terminal_queue:[] });
+  assert.deepEqual(notes(), []);
+  surface.applySchedulerStatus({ terminal_queue:[], queued_under_other_names:[
+    { name:"old-mac", issue_numbers:[1,2] }, { name:"studio", issue_numbers:[3] }, { name:"empty", issue_numbers:[] }] });
+  assert.equal(notes().length, 2);
+  assert.match(notes()[0], /^2 tasks are queued under another computer name, “old-mac”, and do not start here\./);
+  assert.match(notes()[0], /this computer's earlier name, or that computer is gone/);
+  assert.match(notes()[1], /^Task #3 is queued .* and does not start here\./);
+  body.querySelector('[data-other-name="old-mac"] [data-action="queue-adopt"]').click();
+  assert.deepEqual(sent.at(-1), { kind:"issue_monitor_queue_adopt", terminal:"old-mac" });
+  surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"adopt", issue_numbers:[], error:null });
+  assert.equal(body.querySelector(".issue-queue-feedback").textContent, "The tasks are in this computer's queue now.");
+  surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"adopt", issue_numbers:[], error:"The queue is unavailable" });
+  assert.equal(body.querySelector(".issue-queue-feedback").textContent, "The queue is unavailable");
+});
+
 test("Issue #4499 queue receipts show accepted changes and exact server refusal reasons", async (t) => {
   const { body, surface, load, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));

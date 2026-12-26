@@ -35,6 +35,7 @@ impl AppRuntime {
         only: Option<&str>,
         history: std::collections::BTreeMap<String, String>,
         all_before: Option<String>,
+        answers: gwt_core::decision_queue::AnswerSearch,
     ) -> Vec<OutboundEvent> {
         let tabs = || {
             self.listed_tabs().filter(|tab| {
@@ -97,13 +98,18 @@ impl AppRuntime {
                             project_key,
                             title,
                             pm_available,
-                            gwt::pm_current::load_decisions(&root)
+                            gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
                         // Home reads every open project and draws neither list.
                         if !in_project {
                             project.withdrawn = Vec::new();
                             project.answered = Vec::new();
+                        } else {
+                            project.pm_present = gwt::pm_current::PmPresent::read(
+                                &root,
+                                gwt_core::timestamp::UtcTimestamp::now(),
+                            );
                         }
                         project.checks = checks;
                         project.pm_window_id = pm_window;

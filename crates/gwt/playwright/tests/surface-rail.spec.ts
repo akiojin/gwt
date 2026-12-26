@@ -339,6 +339,41 @@ test.describe("Surface rail", () => {
     });
   }
 
+  // SPEC decision-queue FR-032 (AC-021), pm-conversation-home FR-051 (AC-051).
+  for (const width of [1440, 390, 320]) {
+    test(`earlier answers say where they are written and can be found at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const row = (id: string, minutes: number, question: string, text: string, extra: object) => ({ id, issue: 42, question, can_take_back: true,
+        answer: { text, by: "user", answered_at: at(minutes) }, ...extra });
+      const queue = { decisions: [], answered_count: 26, unrecorded_count: 1, answered: [
+        row("list", 4, "Where should the task list stand?", "1. Keep it", { waits_for_record: true }),
+        row("store", 90, "Which storage should the queue use?", "1. Keep JSON", { record: { place: "#42 and the decision-queue spec", recorded_at: at(60) } }),
+        row("name", 300, "What should the tab be called?", "Call it Tasks", { record: { unneeded: "The spec says so already", recorded_at: at(280) } }),
+      ] };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      const answers = page.locator('[data-needs="answered"]');
+      await expect(answers.locator("h2")).toContainText("1 not written down yet");
+      await expect(answers.locator('[data-need-answered="list"] [data-need-record]')).toHaveText("Not written down yet");
+      await expect(answers.locator('[data-need-answered="store"] [data-need-record]')).toHaveText("Written in #42 and the decision-queue spec");
+      expect(await answers.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-answers-${width}.png`) });
+      await answers.getByRole("button", { name: "Show older answers" }).click();
+      await answers.getByRole("searchbox", { name: "Find an earlier answer" }).fill("storage");
+      const asked = async () => (await sentMessages(page)).filter(message => message.kind === "load_home_conversation").map(message => message.answers).filter(Boolean);
+      await expect.poll(asked).toContainEqual({ words: "", limit: 40 });
+      await expect.poll(asked).toContainEqual({ words: "storage", limit: 20 });
+      expect(errors).toEqual([]);
+    });
+  }
+
   // SPEC team-work-on-github FR-035 (AC-024).
   for (const width of [1440, 390]) {
     test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
@@ -400,6 +435,39 @@ test.describe("Surface rail", () => {
       await page.screenshot({ path: testInfo.outputPath(`pm-chat-terminal-${width}.png`) });
       await terminal.click();
       await expect(main).toHaveAttribute("data-surface", "pm");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-050 (AC-050).
+  for (const width of [1440, 390, 320]) {
+    test(`the PM tab says what the PM is on and how old that is at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const present = {
+        items: [{ kind: "working", text: "Splitting the export work into three tasks, so that two agents can start today", started_at: ago(52) },
+          { kind: "waiting", text: "The checks of #42", started_at: ago(47) }],
+        next_trigger: "The checks of #42 end", user_action: "Look at the two pictures in #42", updated_at: ago(41), stale_minutes: 41,
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, { decisions: [], pm_present: present });
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const line = chat.locator("[data-pm-present]");
+      await expect(line).toContainText("Splitting the export work");
+      await expect(line.locator("[data-pm-present-stale]")).toHaveText("No update for 41 min");
+      await expect(line.locator("[data-pm-present-ask]")).toContainText("Look at the two pictures in #42");
+      await expect(line.locator("dl")).toBeHidden();
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-${width}.png`) });
+      await line.locator("summary").click();
+      await expect(line.locator("dl")).toContainText("Waiting for");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-open-${width}.png`) });
       expect(errors).toEqual([]);
     });
   }

@@ -507,6 +507,12 @@ Hard limits, no exceptions:
   Bundle decisions that differ only in
   wording with `decision.merge` (`into`, `ids`). gwtd delivers each
   answer to the waiting sessions itself; do not relay it.
+- An answer that only stands in the queue is lost to later work. `decision.list`
+  names the ones nobody has written down in `not_recorded`. For each, write what
+  was decided and why into its Issue, and into the spec when it changes one, or
+  have the agent on that Issue do it. Then say where with `decision.record`
+  (`id`, `place`). When nothing has to be written, say why in `unneeded`
+  instead of `place`. Read the Issue or spec back before you record it.
 - Take a decision back with `decision.withdraw` (`id`, `gone`, `subject`,
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
@@ -1525,6 +1531,11 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+- `scheduler.status` names in `queued_under_other_names` the Issues that wait
+  under another computer name; they never start here. A renamed computer leaves
+  its queue under the old name. Ask the user whether that name was this
+  computer's, or is a computer that is gone. Only on their yes, call
+  `scheduler.queue.adopt` with `terminal` set to that name.
 - The `urgent` label is a request to you, not an order: it neither queues an
   Issue nor moves it. `scheduler.queue.list` and `scheduler.status` give
   the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
@@ -5576,6 +5587,33 @@ mod tests {
             "Check it at the source first",
             "stays open however long it has waited",
             "neither an answer nor a deferral",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// issue-auto-improve-monitor FR-167.
+    #[test]
+    fn contract_moves_the_queue_of_a_renamed_computer_only_on_a_yes() {
+        let body = body();
+        for phrase in [
+            "in `queued_under_other_names`",
+            "Only on their yes, call",
+            "`scheduler.queue.adopt` with `terminal`",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// multi-agent-discussion-mode FR-055.
+    #[test]
+    fn contract_writes_an_answer_down_and_says_where() {
+        let body = body();
+        for phrase in [
+            "in `not_recorded`",
+            "`decision.record` (`id`, `place`)",
+            "say why in `unneeded`",
+            "Read the Issue or spec back before you record it",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }
