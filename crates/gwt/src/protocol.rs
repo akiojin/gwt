@@ -3492,6 +3492,25 @@ pub struct ExecutionEnvironmentsView {
     pub project_accounts: Vec<ProjectAccountsView>,
 }
 
+/// A listed project that a browser asked for and gwt could not open. The
+/// address stays path-free, so the folder is named by its title only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnopenedProject {
+    pub title: String,
+    pub reason: UnopenedProjectReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnopenedProjectReason {
+    /// Nothing is at the folder's place: it moved, or its disk is out of reach.
+    FolderMissing,
+    /// gwt was asked for another project before this one was ready.
+    Superseded,
+    /// Everything else. The cause is in the log.
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackendEvent {
@@ -3568,6 +3587,10 @@ pub enum BackendEvent {
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
     ProjectNotFound {
         project_key: String,
+        /// The project is on the list, but gwt could not open it. Absent when
+        /// no project matches the address.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unopened: Option<UnopenedProject>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no

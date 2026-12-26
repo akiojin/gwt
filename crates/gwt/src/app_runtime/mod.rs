@@ -2160,6 +2160,10 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
+    /// A `/p/<hash>` page that is waiting for a listed project to open.
+    Route {
+        project_key: gwt_core::repo_hash::ProjectKey,
+    },
     /// gwt opens the overall PM's own place. Nobody navigates to it.
     OverallPm,
     Clone {
@@ -2229,6 +2233,8 @@ pub(crate) enum ProjectNavigationPayload {
 pub(crate) struct ProjectNavigationPrepared {
     pub(crate) request: ProjectNavigationRequest,
     pub(crate) result: Result<ProjectNavigationPayload, String>,
+    /// The open failed and nothing is at the folder's place.
+    pub(crate) folder_missing: bool,
 }
 
 /// SPEC-3075 FR-006: at most this many Workspaces get an AI-polished summary per

@@ -72,10 +72,14 @@ export function routeWebSocketUrl(locationHref, projectKey) {
 
 // Replace the page with the path-free not-found view shared with the
 // server's `/p/<invalid>` response.
-export function renderRouteNotFound(doc) {
-  doc.title = "gwt — Project not found";
+export function renderRouteNotFound(doc, unopened = null) {
+  doc.title = unopened ? "gwt — Project not opened" : "gwt — Project not found";
   const content = createDetachedIslandContainer(doc);
-  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH });
+  mountIsland("route-not-found", content, {
+    homeHref: HUB_URL_PATH, projectsHref: HUB_PROJECTS_URL_PATH, unopened,
+    // The same address asks gwt to open the project once more.
+    retryHref: doc.defaultView.location?.pathname,
+  });
   // Issue #7740: every page carries the shared header and footer.
   const view = doc.defaultView;
   const page = createAppChrome({ document: doc, handlers: {

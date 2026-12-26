@@ -1201,11 +1201,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // Issue #4538 AC-1: the route's hash resolved to no open or Recent
       // Project. Show the path-free not-found view and stop reconnecting.
-      const projectRouteNotFoundModel = createUiStateStore(false);
+      const projectRouteNotFoundModel = createUiStateStore(null);
       projectRouteNotFoundModel.subscribe(missing => missing, missing => {
-        if (missing) showProjectRouteNotFound();
+        if (missing) showProjectRouteNotFound(missing.unopened);
       });
-      function showProjectRouteNotFound() {
+      function showProjectRouteNotFound(unopened) {
         routeProjectMissing = true;
         connectionOverlay.dispose();
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -1216,7 +1216,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           try { connection?.close(); } catch { /* already closed */ }
         }
         socketInputHandoff = null;
-        renderRouteNotFound(document);
+        renderRouteNotFound(document, unopened);
       }
 
       function resyncSocketSurfaces() {
@@ -4928,7 +4928,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             sideListEvents.update(() => ({ ...event }));
             break;
           case "project_not_found": {
-            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
+            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => ({ unopened: event.unopened }));
             break;
           }
           case "project_owner_health": {

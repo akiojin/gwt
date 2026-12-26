@@ -137,7 +137,7 @@ impl AppRuntime {
         key: &gwt_core::repo_hash::ProjectKey,
     ) -> Vec<OutboundEvent> {
         if let Some(path) = self.recent_path_for_key(key) {
-            return self.open_project_path_events(path);
+            return self.open_project_route_events(path, key.clone());
         }
         let route = ProjectRouteRequest {
             client_id: client_id.to_string(),
@@ -164,7 +164,9 @@ impl AppRuntime {
                 return events;
             }
             match self.recent_path_for_key(&route.project_key) {
-                Some(path) => events.extend(self.open_project_path_events(path)),
+                Some(path) => {
+                    events.extend(self.open_project_route_events(path, route.project_key));
+                }
                 None => events.push(project_not_found_reply(
                     &route.client_id,
                     &route.project_key,
@@ -172,6 +174,51 @@ impl AppRuntime {
             }
         }
         events
+    }
+
+    /// What every page waiting at a listed project's address is told when it
+    /// could not be opened: why, and the name it has on the list. The failure
+    /// itself is in the log; it may hold a path.
+    pub(super) fn unopened_project_route_event(
+        &self,
+        key: &gwt_core::repo_hash::ProjectKey,
+        reason: gwt::UnopenedProjectReason,
+    ) -> OutboundEvent {
+        let title = self
+            .recent_projects
+            .iter()
+            .find(|entry| self.project_route.recent_keys.get(&entry.path) == Some(key))
+            .map(|entry| entry.title.clone())
+            .unwrap_or_default();
+        OutboundEvent::project(
+            key.clone(),
+            BackendEvent::ProjectNotFound {
+                project_key: key.to_string(),
+                unopened: Some(gwt::UnopenedProject { title, reason }),
+            },
+        )
+    }
+
+    /// Another open took this one's turn. A page keeps waiting only while that
+    /// other open is for the same project.
+    pub(super) fn superseded_project_route_events(
+        &self,
+        key: &gwt_core::repo_hash::ProjectKey,
+    ) -> Vec<OutboundEvent> {
+        let still_coming = self
+            .project_contexts()
+            .iter()
+            .any(|context| context.project_key == *key)
+            || self
+                .pending_project_navigation
+                .as_ref()
+                .is_some_and(|request| {
+                    matches!(&request.source, ProjectNavigationSource::Route { project_key } if project_key == key)
+                });
+        if still_coming {
+            return Vec::new();
+        }
+        vec![self.unopened_project_route_event(key, gwt::UnopenedProjectReason::Superseded)]
     }
 
     /// `POST /internal/projects/open`: open `path` through the async
@@ -218,6 +265,7 @@ fn project_not_found_reply(
         client_id,
         BackendEvent::ProjectNotFound {
             project_key: key.to_string(),
+            unopened: None,
         },
     )
 }

@@ -61,6 +61,19 @@ test("the WebSocket scope comes from the route, never from query or fragment", (
   assert.equal(routeWebSocketUrl("https://host/", null), "wss://host/ws");
 });
 
+test("a listed project that would not open says why and can be tried again", () => {
+  for (const [reason, heading] of [["folder_missing", "Project folder not found"], ["superseded", "This project did not open"], ["failed", "This project did not open"]]) {
+    const { document } = parseHTML(indexHtml);
+    renderRouteNotFound(document, { title: "Sample", reason });
+    assert.equal(document.title, "gwt — Project not opened");
+    const view = document.querySelector("[data-route-not-found]");
+    assert.equal(view.querySelector("h1").textContent, heading);
+    assert.match(view.textContent, /Sample /);
+    assert.deepEqual([...view.querySelectorAll("a")].map(link => link.textContent), ["Try again", "Go to Projects"]);
+    assert.equal(view.querySelectorAll("a")[1].getAttribute("href"), "/?view=projects");
+  }
+});
+
 test("not-found view is path-free and links to the Hub", () => {
   const { document } = parseHTML(indexHtml);
   renderRouteNotFound(document);

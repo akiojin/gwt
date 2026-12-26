@@ -34,6 +34,7 @@ use super::{
     ProjectNavigationPayload, ProjectNavigationPrepared, ProjectNavigationRequest,
     ProjectNavigationSource, ProjectOpenTarget, ProjectTabRuntime, UserEvent, Uuid, WindowRegistry,
 };
+use gwt::UnopenedProjectReason;
 
 #[derive(Clone, Copy)]
 enum PickerPurpose {
@@ -611,6 +612,15 @@ impl AppRuntime {
         )
     }
 
+    /// Open a listed project for the page that is waiting at its address.
+    pub(super) fn open_project_route_events(
+        &mut self,
+        path: PathBuf,
+        project_key: gwt_core::repo_hash::ProjectKey,
+    ) -> Vec<OutboundEvent> {
+        self.request_project_open(path, ProjectNavigationSource::Route { project_key }, None)
+    }
+
     pub(crate) fn open_project_path_with_request_events(
         &mut self,
         path: PathBuf,
@@ -676,20 +686,23 @@ impl AppRuntime {
         let sessions_dir = self.sessions_dir.clone();
         let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = if prepares_overall_pm {
+                gwt::overall_pm::prepare_home()
+                    .map_err(|error| error.to_string())
+                    .and_then(|home| prepare_project_open(home, sessions_dir))
+            } else {
+                accounts
+                    .map_or(Ok(()), |chosen| {
+                        super::execution_environments::save_opening_accounts(&path, chosen)
+                    })
+                    .and_then(|()| prepare_project_open(path.clone(), sessions_dir))
+            };
+            let folder_missing = result.is_err() && matches!(path.try_exists(), Ok(false));
             proxy.send(UserEvent::ProjectNavigationPrepared(Box::new(
                 ProjectNavigationPrepared {
                     request: request_for_worker,
-                    result: if prepares_overall_pm {
-                        gwt::overall_pm::prepare_home()
-                            .map_err(|error| error.to_string())
-                            .and_then(|home| prepare_project_open(home, sessions_dir))
-                    } else {
-                        accounts
-                            .map_or(Ok(()), |chosen| {
-                                super::execution_environments::save_opening_accounts(&path, chosen)
-                            })
-                            .and_then(|()| prepare_project_open(path, sessions_dir))
-                    },
+                    result,
+                    folder_missing,
                 },
             )));
         }) {
@@ -716,6 +729,10 @@ impl AppRuntime {
             ProjectNavigationSource::OverallPm => {
                 tracing::warn!(%message, "the overall PM's place could not be opened");
                 return Vec::new();
+            }
+            ProjectNavigationSource::Route { project_key } => {
+                let reason = UnopenedProjectReason::Failed;
+                return vec![self.unopened_project_route_event(project_key, reason)];
             }
             ProjectNavigationSource::Clone { .. } => BackendEvent::CloneProjectError {
                 message,
@@ -791,6 +808,9 @@ impl AppRuntime {
                     "superseded by a newer project navigation".to_string(),
                 );
             }
+            if let ProjectNavigationSource::Route { project_key } = &prepared.request.source {
+                return self.superseded_project_route_events(project_key);
+            }
             return Vec::new();
         }
         match prepared.result {
@@ -801,6 +821,14 @@ impl AppRuntime {
                     prepared.request.id,
                     Err(ProjectOpenControlFailure::Rejected(error.clone())),
                 );
+                if let ProjectNavigationSource::Route { project_key } = &prepared.request.source {
+                    let reason = if prepared.folder_missing {
+                        UnopenedProjectReason::FolderMissing
+                    } else {
+                        UnopenedProjectReason::Failed
+                    };
+                    return vec![self.unopened_project_route_event(project_key, reason)];
+                }
                 self.project_open_error_events(&prepared.request.source, error)
             }
             Ok(ProjectNavigationPayload::Open(open)) => {
@@ -1207,6 +1235,7 @@ impl AppRuntime {
                     ProjectNavigationPrepared {
                         request: request_for_worker,
                         result: prepare_project_switch(tab_id_for_worker, project_root),
+                        folder_missing: false,
                     },
                 )));
             })

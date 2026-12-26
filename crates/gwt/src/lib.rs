@@ -352,7 +352,7 @@ pub use protocol::{
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
     ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
     ProfileSnapshotView, ProjectAutonomyView, ProjectTabView, RecentProjectView,
-    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UnopenedProject, UnopenedProjectReason,
     UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
     WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
     WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,

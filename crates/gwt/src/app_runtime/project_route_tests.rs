@@ -139,6 +139,82 @@ fn project_route_for_an_unknown_hash_replies_not_found_to_that_client_only() {
         && event.target == DispatchTarget::Client("client-b".to_string())));
 }
 
+/// FR-028 (project-tab-management): the page that asked is told, not the Hub.
+#[test]
+fn a_listed_project_whose_folder_is_gone_says_so_on_its_own_page() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let recent = temp.path().join("moved-project");
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[recent.as_path()]);
+    let key = gwt_core::paths::resolve_project_scope(&recent).hash;
+    runtime.remember_recent_project_key(recent.clone(), key.clone());
+
+    runtime.handle_frontend_event_in_scope(
+        "client-a".into(),
+        FrontendEvent::FrontendReady,
+        &crate::app_runtime::ClientScope::Project(key.clone()),
+    );
+    let events = commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].target, DispatchTarget::Project(key.clone()));
+    let payload = serde_json::to_value(&events[0].event).expect("serialize");
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "kind": "project_not_found",
+            "project_key": key.to_string(),
+            "unopened": { "title": gwt::project_title_from_path(&recent), "reason": "folder_missing" },
+        }),
+        "the address stays path-free"
+    );
+    assert_eq!(runtime.recent_projects.len(), 1, "the project stays on the list");
+}
+
+#[test]
+fn a_page_whose_turn_another_project_took_is_not_left_waiting() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    fs::create_dir_all(&first).expect("first project");
+    fs::create_dir_all(&second).expect("second project");
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[first.as_path(), second.as_path()]);
+    let first_key = gwt_core::paths::resolve_project_scope(&first).hash;
+    let second_key = gwt_core::paths::resolve_project_scope(&second).hash;
+    runtime.remember_recent_project_key(first, first_key.clone());
+    runtime.remember_recent_project_key(second, second_key.clone());
+
+    let ready = |runtime: &mut AppRuntime, client: &str, key: &gwt_core::repo_hash::ProjectKey| {
+        runtime.handle_frontend_event_in_scope(
+            client.into(),
+            FrontendEvent::FrontendReady,
+            &crate::app_runtime::ClientScope::Project(key.clone()),
+        )
+    };
+    ready(&mut runtime, "client-a", &first_key);
+    ready(&mut runtime, "client-b", &second_key);
+    ready(&mut runtime, "client-c", &second_key);
+    let told: Vec<_> = (0..3)
+        .map(|_| commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events))
+        .collect();
+
+    assert!(
+        matches!(&told[0][..], [OutboundEvent { target: DispatchTarget::Project(key),
+            event: BackendEvent::ProjectNotFound { unopened: Some(unopened), .. }, .. }]
+            if *key == first_key && unopened.reason == gwt::UnopenedProjectReason::Superseded),
+        "{:?}",
+        told[0]
+    );
+    assert!(told[1].is_empty(), "the same project is still coming: {:?}", told[1]);
+    assert!(told[2]
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })
+            && event.target == DispatchTarget::Project(second_key.clone())));
+}
+
 #[test]
 fn hub_catalog_carries_recent_project_keys_once_they_are_resolved() {
     let temp = tempdir().expect("tempdir");
