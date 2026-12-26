@@ -729,6 +729,30 @@ mod tests {
         });
     }
 
+    /// Someone who was added meanwhile waits for the retry time, not for the
+    /// next full read hours later.
+    #[test]
+    fn a_new_writer_is_known_after_the_retry_time() {
+        with_project(true, |root| {
+            let all = [issue(41, Some("owner")), issue(42, Some("newcomer"))];
+            refresh_start_gate(root, &mut monitor(root, &all), || writers(&["owner"])).unwrap();
+            let path = scheduler_prefs_path_for_repo_path(root);
+            let seconds = time::Duration::seconds(WRITERS_RETRY_SECS + 1);
+            let read = (UtcTimestamp::now() - seconds).to_rfc3339();
+            try_mutate_scheduler_prefs(&path, |prefs| {
+                let known = prefs.start_gate.writers.as_mut().unwrap();
+                known.tried_at = Some(read.clone());
+                known.confirmed_at = Some(read);
+                Ok(())
+            })
+            .unwrap();
+            let mut later = monitor(root, &all);
+            assert!(later.launch_source_exclusion(42).is_some());
+            refresh_start_gate(root, &mut later, || writers(&["owner", "newcomer"])).unwrap();
+            assert_eq!(monitor(root, &all).launch_source_exclusion(42), None);
+        });
+    }
+
     #[test]
     fn a_list_that_cannot_be_read_confirms_nobody_new_and_expires() {
         let mut list = RepositoryWriters {
