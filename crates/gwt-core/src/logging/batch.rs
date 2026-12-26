@@ -1,7 +1,7 @@
 //! Fewer, larger writes for the canonical log (Issue #8624).
 //!
-//! Each write takes the lock of the log directory, looks at every daily file
-//! and opens the current one, whether it carries one record or a thousand.
+//! Each write takes the lock of the log directory, opens the file of today and
+//! looks at its size and its end, whether it carries one record or a thousand.
 //! The worker thread behind the log therefore collects what arrives within a
 //! short time. Only records whose loss in a crash matters go out at once.
 

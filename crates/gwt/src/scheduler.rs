@@ -5202,6 +5202,10 @@ pub struct SchedulerAgentStatus {
     /// field means a publisher that predates it and reads as `unknown`.
     #[serde(default = "unknown_stall_reason")]
     pub stall_reason: Option<SchedulerStallReason>,
+    /// Issue #9043: how many open Issues are not ready to start, present only
+    /// under `stall_reason: queue_empty`. Each inbox row names what it lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready_count: Option<usize>,
     /// Issue #4249 FR-004: the GUI action that lifts `stall_reason`, present
     /// only when no JSON operation can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -18307,6 +18311,19 @@ impl SchedulerState {
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
     }
 
+    /// Open Issues that wait for something they lack. A theme only groups
+    /// Issues, so it is never one that gets ready.
+    fn not_ready_count(&self) -> usize {
+        self.inbox
+            .iter()
+            .filter(|item| {
+                item.state == MonitorInboxState::NotReady
+                    && item.issue.state == SchedulerIssueState::Open
+                    && grouping_issue_refusal(&item.issue, &[]).is_none()
+            })
+            .count()
+    }
+
     fn agent_status_projection_at(&self, now: &str) -> SchedulerAgentStatus {
         let prefs = SharedPrefs::new();
         let failure_surge = self.failure_surge();
@@ -18590,6 +18607,8 @@ impl SchedulerState {
             launch_failures,
             candidate_pool_degradation: self.candidate_pool_degradation.clone(),
             stall_reason,
+            not_ready_count: (stall_reason == Some(SchedulerStallReason::QueueEmpty))
+                .then(|| self.not_ready_count()),
             gui_action: match stall_reason {
                 Some(SchedulerStallReason::GuiDisconnected) if self.gui_window_open => {
                     Some(GUI_MATERIALIZER_RECONNECT_ACTION.to_string())
@@ -33829,6 +33848,7 @@ mod tests {
                 launch_failures: None,
                 candidate_pool_degradation: None,
                 stall_reason: Some(SchedulerStallReason::GuiDisconnected),
+                not_ready_count: None,
                 gui_action: Some("Open the gwt window for this project".to_string()),
                 slot_occupancy: None,
             }
@@ -37955,6 +37975,43 @@ mod tests {
             unauthenticated.agent_status_at(now).stall_reason,
             Some(SchedulerStallReason::GithubAuthRequired)
         );
+    }
+
+    /// Issue #9043: an empty queue says how many open Issues lack something,
+    /// also with autonomous mode off, and nothing else says it.
+    #[test]
+    fn issue_9043_an_empty_queue_counts_the_issues_that_are_not_ready() {
+        let now = "2026-09-28T03:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            },
+            SchedulerPrefs {
+                enabled: true,
+                launch_profile: Some(test_launch_profile("codex")),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        let empty = monitor.agent_status_at(now);
+        assert_eq!(empty.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(empty.not_ready_count, Some(0));
+
+        let lacking = |number| spec_issue(number, SchedulerReadiness::NotReady, now);
+        let theme = SchedulerIssue {
+            labels: vec![gwt_github::client::THEME_LABEL.into()],
+            ..lacking(3)
+        };
+        scan_queued_candidates(&mut monitor, &[lacking(1), lacking(2), theme], now);
+        let status = monitor.agent_status_at(now);
+        assert_eq!(status.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(status.not_ready_count, Some(2));
+
+        scan_queued_candidates(&mut monitor, &[lacking(1), issue(4)], now);
+        let status = monitor.agent_status_at(now);
+        assert_ne!(status.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(status.not_ready_count, None);
     }
 
     /// Issue #7266 AC-1 / AC-2 / AC-3: a released update drain hands its held
