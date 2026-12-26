@@ -63,7 +63,7 @@ const pmStatus = (page: Page, paused: boolean) => ({ kind: "pm_status", project_
 const reportPm = (page: Page, paused: boolean) => page.evaluate(event => (window as any).__queueEvent(event), pmStatus(page, paused));
 const row = (page: Page, number: number) => page.locator(`.knowledge-row[data-issue-number="${number}"]`);
 const messages = (page: Page) => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
-  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move"].includes(message.kind)));
+  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "issue_monitor_queue_adopt"].includes(message.kind)));
 
 async function openTask(page: Page, number: number) {
   const detail = page.locator(".knowledge-detail-pane");
@@ -1607,6 +1607,24 @@ test("a task in the queue of another computer is added here only when asked agai
   await anyway.click();
   await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_push",issue_numbers:[1],force:true});
   await expect(anyway).toHaveCount(0);
+});
+
+// issue-auto-improve-monitor FR-167.
+test("tasks queued under an earlier computer name are moved here on request", async ({ page }) => {
+  await page.evaluate(() => (window as any).__queueStatus({ terminal_queue: [], queue_len: 0,
+    queued_under_other_names: [{ name: "old-mac-with-a-long-name", issue_numbers: [1, 2, 3] }] }));
+  const note = page.locator('[data-other-name="old-mac-with-a-long-name"]');
+  await expect(note).toContainText("3 tasks are queued under another computer name");
+  for (const [width,height] of [[1440,900],[390,844]] as const) {
+    await page.setViewportSize({width,height});
+    await expect(note).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const path = test.info().outputPath(`queue-other-name-${width}.png`);
+    await page.screenshot({path});
+    await test.info().attach(`queue-other-name-${width}`,{path,contentType:"image/png"});
+  }
+  await note.getByRole("button",{name:"Move them to this computer",exact:true}).click();
+  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_adopt",terminal:"old-mac-with-a-long-name"});
 });
 
 test("Issue #4499 hold labels preserve queue controls while source exclusions explain triage", async ({ page }) => {

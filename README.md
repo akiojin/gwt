@@ -1203,6 +1203,8 @@ To recover a retired host's queued work, call `scheduler.queue.adopt` with
 `{"terminal":"old-host"}`. It moves pending entries to this host and releases
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
+Tasks names the tasks that wait under another computer name, and **Move them to this
+computer** does the same.
 
 Issues under **Running** have an agent process observed on this terminal;
 two agents on one Issue produce one row. The bottom strip counts the running agents. Historical activity is marked **Recorded work**, and a foreign

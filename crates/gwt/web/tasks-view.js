@@ -136,6 +136,15 @@ export function selectionView({ tasks, picked, queue }) {
   ] };
 }
 
+// Tasks that wait under another computer name (issue-auto-improve-monitor
+// FR-167). A renamed computer leaves its queue there, and nothing starts it.
+export function otherNameNotes(held = []) {
+  return held.filter(({ issue_numbers: numbers }) => numbers?.length).map(({ name, issue_numbers: numbers }) => ({
+    name, change: { kind: "issue_monitor_queue_adopt", terminal: name },
+    text: `${numbers.length === 1 ? `Task #${numbers[0]} is` : `${numbers.length} tasks are`} queued under another computer name, “${name}”, and ${numbers.length === 1 ? "does" : "do"} not start here.`,
+  }));
+}
+
 // The one line under "Run automatically".
 export function runNote({ state, agents = 0, queued = 0, held = "" }) {
   if (state === "unknown") return "Waiting for the state of this project.";

@@ -1747,6 +1747,12 @@ pub enum FrontendEvent {
     SchedulerQueueRemove {
         issue_numbers: Vec<u64>,
     },
+    /// The person says that `terminal` was this computer's earlier name, or is
+    /// gone: its queued Issues move into this computer's queue.
+    #[serde(rename = "issue_monitor_queue_adopt")]
+    SchedulerQueueAdopt {
+        terminal: String,
+    },
     #[serde(rename = "issue_monitor_queue_move")]
     SchedulerQueueMove {
         issue_number: u64,

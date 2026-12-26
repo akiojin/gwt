@@ -32,6 +32,8 @@ const COPY = {
   fewer: "Show fewer",
   queueAnyway: "Add here anyway",
   queueAnywayHelp: "and take the place in the queue from the other computer.",
+  adopt: "Move them to this computer",
+  adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
 };
 
@@ -268,6 +270,8 @@ function List({ view, selected, actions }) {
       </div>
       <p className="issue-queue-feedback" role="status">{view.feedback}</p>
       {view.held ? <p className="task-note"><button type="button" className="task-link" data-action="queue-anyway" onClick={() => act.change(view.held)}>{COPY.queueAnyway}</button>{" "}{COPY.queueAnywayHelp}</p> : null}
+      {view.otherNames.map(note => <p key={note.name} className="task-note" data-other-name={note.name}>{note.text}{" "}
+        <button type="button" className="task-link" data-action="queue-adopt" onClick={() => act.change(note.change)}>{COPY.adopt}</button>{" "}{COPY.adoptHelp}</p>)}
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}
       {view.failure ? <button type="button" className="task-link" data-action="load-failure" data-tone="blocked" aria-haspopup="dialog" onClick={actions.openFailure}>{view.failure}</button> : null}
       {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}

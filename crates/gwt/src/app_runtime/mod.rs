@@ -1890,6 +1890,11 @@ pub(crate) enum SchedulerLaneControl {
         issue_numbers: Vec<u64>,
         now: String,
     },
+    /// Take over the queue saved under another name of a computer.
+    QueueAdopt {
+        terminal: String,
+        now: String,
+    },
     QueueMove {
         issue_number: u64,
         position: usize,
@@ -1904,6 +1909,7 @@ impl SchedulerLaneControl {
             Self::DeliveryLimits(_) => "delivery-limits",
             Self::QueuePush { .. } => "queue-push",
             Self::QueueRemove { .. } => "queue-remove",
+            Self::QueueAdopt { .. } => "queue-adopt",
             Self::QueueMove { .. } => "queue-move",
         }
     }
@@ -1942,6 +1948,7 @@ impl SchedulerLaneControl {
             Self::MaxActive { .. } | Self::DeliveryLimits(_) => None,
             Self::QueuePush { issue_numbers, .. } => Some(("push", issue_numbers.clone())),
             Self::QueueRemove { issue_numbers, .. } => Some(("remove", issue_numbers.clone())),
+            Self::QueueAdopt { .. } => Some(("adopt", Vec::new())),
             Self::QueueMove { issue_number, .. } => Some(("move", vec![*issue_number])),
         }
     }
@@ -8577,6 +8584,10 @@ impl AppRuntime {
                 serde_json::json!({ "terminal_queue_remove": { "issue_numbers": issue_numbers } }),
                 &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
             ),
+            Control::QueueAdopt { terminal, .. } => (
+                serde_json::json!({ "terminal_queue_adopt": { "terminal": terminal } }),
+                &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
+            ),
             Control::QueueMove {
                 issue_number,
                 position,
@@ -8648,6 +8659,15 @@ impl AppRuntime {
                     project_root,
                     fallback_timeout,
                     |monitor| monitor.terminal_queue_remove(issue_numbers, now),
+                )
+            }
+            Control::QueueAdopt { terminal, now } => {
+                Self::commit_local_scheduler_control_with_timeout(
+                    project_root,
+                    fallback_timeout,
+                    |monitor| {
+                        monitor.adopt_terminal_queue(terminal, now);
+                    },
                 )
             }
             Control::QueueMove {
@@ -12410,6 +12430,7 @@ impl AppRuntime {
             | FrontendEvent::SchedulerLaunchNow { .. }
             | FrontendEvent::SchedulerQueuePush { .. }
             | FrontendEvent::SchedulerQueueRemove { .. }
+            | FrontendEvent::SchedulerQueueAdopt { .. }
             | FrontendEvent::SchedulerQueueMove { .. }
             | FrontendEvent::GetRepositoryLabels { .. }
             | FrontendEvent::SchedulerRequeue { .. }
@@ -12995,6 +13016,7 @@ impl AppRuntime {
                 | FrontendEvent::ReorderSchedulerIssues { .. }
                 | FrontendEvent::SchedulerQueuePush { .. }
                 | FrontendEvent::SchedulerQueueRemove { .. }
+                | FrontendEvent::SchedulerQueueAdopt { .. }
                 | FrontendEvent::SchedulerQueueMove { .. }
                 | FrontendEvent::SchedulerLaunchNow { .. }
                 | FrontendEvent::SchedulerRequeue { .. }
@@ -14200,6 +14222,14 @@ impl AppRuntime {
                         now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                     },
                 ),
+            FrontendEvent::SchedulerQueueAdopt { terminal } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueueAdopt {
+                    terminal,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueMove {
                 issue_number,
                 position,

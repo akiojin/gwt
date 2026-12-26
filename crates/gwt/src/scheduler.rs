@@ -4691,6 +4691,13 @@ pub struct VerificationCapacity {
     pub available: usize,
 }
 
+/// See [`SchedulerState::queued_under_other_names`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedUnderOtherName {
+    pub name: String,
+    pub issue_numbers: Vec<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerStatusView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4713,6 +4720,10 @@ pub struct SchedulerStatusView {
     /// FR-166: the Issues other machines have in their queues.
     #[serde(default)]
     pub other_terminal_queue_count: usize,
+    /// The Issues this project keeps queued under another computer name. They
+    /// start only once a person moves them here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_under_other_names: Vec<QueuedUnderOtherName>,
     /// How long a merge may take and how often gwt corrects a pull request.
     /// Missing on older publishers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17722,6 +17733,7 @@ impl SchedulerState {
             terminal_queue: self.urgent_queue_projection(&host).entries,
             unqueued_open_count,
             other_terminal_queue_count,
+            queued_under_other_names: self.queued_under_other_names(),
             delivery_limits: Some(self.delivery_limits()),
             queued_elsewhere: self.queued_elsewhere.clone(),
             active_count: self.active_count(),
@@ -22992,6 +23004,53 @@ impl SchedulerState {
             .keys()
             .filter(|terminal| *terminal != &host)
             .cloned()
+            .collect()
+    }
+
+    /// The name of a computer that `number` is queued under, when it is not
+    /// queued under this one. A computer that was renamed left its queue there.
+    pub(super) fn other_queue_name(&self, number: u64) -> Option<&str> {
+        let host = crate::process::current_hostname();
+        let holds = |queue: &SchedulerTerminalQueue| {
+            queue.entries.iter().any(|entry| entry.number == number)
+        };
+        if self.terminal_queues.get(&host).is_some_and(holds) {
+            return self.agent_issue_schedule.scheduled_elsewhere(
+                &self.terminal_queues,
+                &host,
+                number,
+            );
+        }
+        self.terminal_queues
+            .iter()
+            .find(|(name, queue)| **name != host && holds(queue))
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The open Issues that wait under another computer name, which nothing
+    /// here starts. gwt does not guess whether that name was this computer's.
+    pub fn queued_under_other_names(&self) -> Vec<QueuedUnderOtherName> {
+        if self.terminal_queue_orphans().is_empty() {
+            return Vec::new();
+        }
+        let mut names = BTreeMap::<&str, Vec<u64>>::new();
+        for item in &self.inbox {
+            let number = item.issue.number;
+            if item.issue.state != SchedulerIssueState::Open
+                || self.active_launches.contains(&number)
+            {
+                continue;
+            }
+            if let Some(name) = self.other_queue_name(number) {
+                names.entry(name).or_default().push(number);
+            }
+        }
+        names
+            .into_iter()
+            .map(|(name, issue_numbers)| QueuedUnderOtherName {
+                name: name.to_string(),
+                issue_numbers,
+            })
             .collect()
     }
 

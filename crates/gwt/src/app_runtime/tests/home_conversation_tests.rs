@@ -311,7 +311,10 @@ fn a_read_that_names_a_project_returns_that_project_alone() {
     };
     // Home reads every project and draws neither answers nor what a PM is on.
     assert_eq!(
-        read(None).iter().map(|(_, answers, _)| answers).sum::<usize>(),
+        read(None)
+            .iter()
+            .map(|(_, answers, _)| answers)
+            .sum::<usize>(),
         0
     );
     assert_eq!(read(None).len(), 2);
