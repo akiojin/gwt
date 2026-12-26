@@ -2401,6 +2401,13 @@ button.op-status-strip__cell {
   white-space: nowrap;
 }
 
+/* The whole sentence is in the card's title. */
+#op-strip-decision-waits {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .op-status-strip__cell--issue-monitor .op-status-strip__value {
   min-width: 0;
   text-align: left;

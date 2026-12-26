@@ -4088,7 +4088,7 @@ summary.profile-group-title:focus-visible {
 @container (max-width: 700px) {
   .logs-filter-bar { padding: var(--space-2) var(--space-3); }
   .logs-scope { flex: 1 0 100%; }
-  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .logs-level button { flex: none; }
   /* The search has a row of its own, so neither it nor the process cuts its text. */
   .logs-process-kind-select { flex: 1 1 auto; }

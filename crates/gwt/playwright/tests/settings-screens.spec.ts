@@ -523,7 +523,9 @@ test.describe("Machine settings", () => {
   });
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
-    expect(await sent(page, "team")).toEqual([]);
+    // The mark beside the project's name reads what is shared from this computer.
+    const read = async () => (await sent(page, "team")).filter((message: any) => message.action !== "sharing");
+    expect(await read()).toEqual([]);
     await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
@@ -534,7 +536,7 @@ test.describe("Machine settings", () => {
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
-    expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
@@ -547,7 +549,7 @@ test.describe("Machine settings", () => {
     await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
     await panel.getByRole("button", { name: "Take back", exact: true }).click();
     await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
-    expect((await sent(page, "team")).slice(1).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
+    expect((await sent(page, "team")).filter((message: any) => message.change).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
   });
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
