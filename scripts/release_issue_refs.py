@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
@@ -56,6 +57,9 @@ class CommitRef:
     delivered_issues: list[int] = field(default_factory=list)
     reference_only_issues: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # What the list of pull requests said about this one; None when it was
+    # read by itself.
+    pull: dict | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -66,6 +70,7 @@ class ReleaseIssueRefs:
     delivered_issues: list[int] = field(default_factory=list)
     reference_only_issues: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    unread: list[int] = field(default_factory=list)
 
 
 def run_command(args: Sequence[str]) -> str:
@@ -188,18 +193,91 @@ def is_spec_issue(issue: dict) -> bool:
     ))
 
 
-def classify_release_ref(
-    number: int,
-    source: str,
-    repo_slug: str,
-    runner: CommandRunner,
-) -> CommitRef:
-    issue_payload = json.loads(runner(["gh", "api", f"repos/{repo_slug}/issues/{number}"]) or "{}")
-    if issue_payload.get("pull_request"):
-        pr_payload = json.loads(
-            runner(["gh", "pr", "view", str(number), "--repo", repo_slug, "--json", "body"]) or "{}"
-        )
-        pr_refs = parse_pr_body_refs(pr_payload.get("body") or "", pr_number=number)
+class Unread(Exception):
+    """GitHub did not answer for one Issue or pull request."""
+
+
+class GitHubReads:
+    """Reads Issues and pull requests with few requests.
+
+    Between two formal releases lie about a thousand pull requests, and the
+    token of a workflow may ask a thousand times in an hour. A long range is
+    therefore read from the lists, a hundred at a time, and only what they do
+    not show is asked for by itself.
+    """
+
+    # Below this many, asking one by one costs less than the lists.
+    LIST_FROM = 20
+    ATTEMPTS = 3
+    RETRY_SECONDS = 5
+    # After this many in a row GitHub is away or the limit is reached.
+    GIVE_UP_AFTER = 3
+
+    def __init__(self, repo_slug: str, runner: CommandRunner) -> None:
+        self.repo = repo_slug
+        self.runner = runner
+        self.pulls: dict[int, dict] = {}
+        self.issues: dict[int, dict] = {}
+        self.failures = 0
+
+    def _ask(self, command: Sequence[str]) -> dict | list:
+        if self.failures >= self.GIVE_UP_AFTER:
+            raise Unread
+        for attempt in range(self.ATTEMPTS):
+            if attempt:
+                time.sleep(self.RETRY_SECONDS)
+            try:
+                payload = json.loads(self.runner(command) or "{}")
+            except (subprocess.CalledProcessError, ValueError) as error:
+                cause = error
+                # A number that does not exist is an answer.
+                if "HTTP 404" in str(getattr(error, "stderr", "")):
+                    self.failures = 0
+                    raise Unread from error
+                continue
+            self.failures = 0
+            return payload
+        self.failures += 1
+        raise Unread from cause
+
+    def _list(self, path: str, wanted: set[int], found: dict[int, dict]) -> None:
+        """Newest first, until all are found or two pages show none of them."""
+        empty = page = 0
+        while empty < 2 and wanted - found.keys():
+            page += 1
+            try:
+                batch = self._ask(["gh", "api", f"repos/{self.repo}/{path}&per_page=100&page={page}"])
+            except Unread:
+                return
+            hits = {item["number"]: item for item in batch if item["number"] in wanted}
+            found.update(hits)
+            empty = 0 if hits else empty + 1
+            if len(batch) < 100:
+                return
+
+    def list_pulls(self, numbers: Sequence[int]) -> None:
+        if len(numbers) >= self.LIST_FROM:
+            self._list("pulls?state=closed&sort=created&direction=desc", set(numbers), self.pulls)
+
+    def list_issues(self, numbers: Sequence[int]) -> None:
+        if len(numbers) >= self.LIST_FROM:
+            self._list("issues?state=all&sort=created&direction=desc", set(numbers), self.issues)
+
+    def issue(self, number: int) -> dict:
+        if number not in self.issues:
+            self.issues[number] = self._ask(["gh", "api", f"repos/{self.repo}/issues/{number}"])
+        return self.issues[number]
+
+    def pull_body(self, number: int) -> str:
+        if number in self.pulls:
+            return self.pulls[number].get("body") or ""
+        command = ["gh", "pr", "view", str(number), "--repo", self.repo, "--json", "body"]
+        return self._ask(command).get("body") or ""
+
+
+def classify_release_ref(number: int, source: str, reads: GitHubReads) -> CommitRef:
+    if number in reads.pulls or reads.issue(number).get("pull_request"):
+        pr_refs = parse_pr_body_refs(reads.pull_body(number), pr_number=number)
         return CommitRef(
             number=number,
             kind="pr",
@@ -207,6 +285,7 @@ def classify_release_ref(
             delivered_issues=pr_refs.delivered_issues,
             reference_only_issues=pr_refs.reference_only_issues,
             warnings=pr_refs.warnings,
+            pull=reads.pulls.get(number),
         )
 
     return CommitRef(
@@ -221,7 +300,10 @@ def collect_release_issue_refs(
     range_expr: str,
     repo_slug: str | None = None,
     runner: CommandRunner = run_command,
+    skip_unread: bool = False,
 ) -> ReleaseIssueRefs:
+    """`skip_unread` names what GitHub does not answer for and goes on, for a
+    text that people read. Without it nothing is decided on half the facts."""
     repo = repo_slug or resolve_repo_slug(runner)
     no_merge_subjects = runner(["git", "log", "--pretty=%s", "--no-merges", range_expr])
     merge_subjects = runner(["git", "log", "--merges", "--pretty=%s", range_expr])
@@ -231,8 +313,22 @@ def collect_release_issue_refs(
     reference_only: set[int] = set()
     warnings: list[str] = []
 
-    for number, source in extract_release_commit_refs(no_merge_subjects, merge_subjects):
-        ref = classify_release_ref(number, source, repo, runner)
+    reads = GitHubReads(repo, runner)
+    unread: list[int] = []
+
+    def unanswered(number: int, error: Unread) -> None:
+        if not skip_unread:
+            raise RuntimeError(f"GitHub did not answer for #{number}") from error
+        unread.append(number)
+
+    commit_refs = extract_release_commit_refs(no_merge_subjects, merge_subjects)
+    reads.list_pulls([number for number, _ in commit_refs])
+    for number, source in commit_refs:
+        try:
+            ref = classify_release_ref(number, source, reads)
+        except Unread as error:
+            unanswered(number, error)
+            continue
         refs.append(ref)
         delivered.update(ref.delivered_issues)
         reference_only.update(ref.reference_only_issues)
@@ -245,13 +341,17 @@ def collect_release_issue_refs(
         migrated_spec_issues(Path(__file__).resolve().parents[1] / "specs")
         if repo.casefold() == FEEDBACK_REPO and delivered else set()
     )
+    reads.list_issues([number for number in delivered - migrated if number not in reads.issues])
     for issue_number in sorted(delivered):
         if issue_number in migrated:
             spec_protected.append(issue_number)
             continue
-        issue = json.loads(runner(["gh", "api", f"repos/{repo}/issues/{issue_number}"]) or "{}")
-        if is_spec_issue(issue):
-            spec_protected.append(issue_number)
+        try:
+            if is_spec_issue(reads.issue(issue_number)):
+                spec_protected.append(issue_number)
+        except Unread as error:
+            unanswered(issue_number, error)
+            delivered.discard(issue_number)
 
     if spec_protected:
         delivered.difference_update(spec_protected)
@@ -270,6 +370,8 @@ def collect_release_issue_refs(
             f"{format_issue_refs(sorted(reference_only))}. "
             "They are listed under `Related Issues / Links`.",
         )
+    if unread:
+        warnings.insert(0, f"GitHub did not answer for {format_issue_refs(unread)}; left out.")
 
     return ReleaseIssueRefs(
         repo=repo,
@@ -278,6 +380,7 @@ def collect_release_issue_refs(
         delivered_issues=sorted(delivered),
         reference_only_issues=sorted(reference_only),
         warnings=dedupe_preserve_order(warnings),
+        unread=unique_sorted(unread),
     )
 
 
@@ -413,7 +516,7 @@ def notify_feedback_results(
         candidates = unique_sorted([*ref.delivered_issues, *ref.reference_only_issues])
         if ref.kind != "pr" or not candidates:
             continue
-        pr = _feedback_api(f"pulls/{ref.number}", runner)
+        pr = ref.pull or _feedback_api(f"pulls/{ref.number}", runner)
         if not pr.get("merged_at") or pr.get("merge_commit_sha") not in commits:
             raise ValueError(f"PR #{ref.number} is not merged in the published release range")
         author = (pr.get("user") or {}).get("login")
@@ -576,6 +679,15 @@ def render_release_pr_body(
             "",
         ]
     )
+    if report.unread:
+        sections.extend([
+            "## Not read",
+            "",
+            "GitHub did not answer for these, so what they delivered is missing above:",
+            "",
+            _issue_list_section(report.unread),
+            "",
+        ])
     body = neutralize_closing_keywords("\n".join(sections))
     if contains_closing_reference(body):
         raise ValueError("release PR body still contains a closing keyword reference")
@@ -681,7 +793,7 @@ def main() -> int:
             return 1
 
     try:
-        report = collect_release_issue_refs(args.range_expr, repo_slug=args.repo_slug)
+        report = collect_release_issue_refs(args.range_expr, repo_slug=args.repo_slug, skip_unread=True)
     except subprocess.CalledProcessError as error:
         stderr = (error.stderr or "").strip()
         if stderr:
@@ -690,8 +802,14 @@ def main() -> int:
             print(str(error), file=sys.stderr)
         return error.returncode or 1
 
+    if report.unread:
+        print(report.warnings[0], file=sys.stderr)
+
     if args.format == "json":
-        print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
+        payload = asdict(report)
+        for ref in payload["refs"]:
+            del ref["pull"]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif args.format == "pr-body":
         notes = None
         if args.notes_file:
