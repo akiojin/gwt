@@ -634,7 +634,7 @@ pub(super) fn run<E: CliEnv>(
             // Optional observation must not hide the canonical planning data.
             // Read the atomic publication directly: the combined status loader
             // also refreshes capacity and can emit diagnostics.
-            let monitor = crate::daemon_publisher::read_issue_monitor_status(env.repo_path())
+            let monitor = crate::daemon_publisher::read_scheduler_status(env.repo_path())
                 .ok()
                 .flatten()
                 .and_then(|value| serde_json::from_value(value).ok());
@@ -1156,7 +1156,7 @@ pub(super) fn run<E: CliEnv>(
                         cache,
                         env.repo_path(),
                         number,
-                        crate::issue_monitor::AgentAssignmentDecider::Pm,
+                        crate::scheduler::AgentAssignmentDecider::Pm,
                         now,
                     )?,
                 };

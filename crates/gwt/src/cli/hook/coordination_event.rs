@@ -134,7 +134,7 @@ fn sync_coordination_for_session_with_paths(
 }
 
 fn suppress_ready_for_saved_switch(session: &Session, entry: &BoardEntry) -> bool {
-    use crate::issue_monitor::AgentSwitchStage;
+    use crate::scheduler::AgentSwitchStage;
     if entry.kind != BoardEntryKind::Status || entry.state.as_deref() != Some("ready") {
         return false;
     }
@@ -145,9 +145,8 @@ fn suppress_ready_for_saved_switch(session: &Session, entry: &BoardEntry) -> boo
         .project_state_root
         .as_deref()
         .unwrap_or(&session.worktree_path);
-    let prefs = match crate::load_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(root),
-    ) {
+    let prefs = match crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+    {
         Ok(prefs) => prefs,
         Err(error) => {
             tracing::warn!(%error, "saved switch observation unavailable; retaining normal Stop notice");
@@ -598,7 +597,7 @@ mod tests {
 
     #[test]
     fn saved_switch_stop_preserves_pause_and_foreign_or_cancelled_sessions_still_report() {
-        use crate::issue_monitor::{AgentSwitchDisposition, AgentSwitchStage};
+        use crate::scheduler::{AgentSwitchDisposition, AgentSwitchStage};
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -634,10 +633,10 @@ mod tests {
             "runtime_stop":{"issue_number":43,"window_id":"window","session_id":session.id,"execution_identity":identity,
                 "host_pid":1,"host_started_at":2,"runtime_incarnation":3,"child_pid":4,"child_started_at":5,"requested_at":"2026-10-26T00:00:00Z"}
         })).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.agent_switch_intents.insert(operation.into(), intent);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
 
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert!(
@@ -648,7 +647,7 @@ mod tests {
         saved.request.disposition = AgentSwitchDisposition::SaveAndReturn;
         saved.request.target_issue_number = None;
         saved.stage = AgentSwitchStage::Returned;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert!(
             load_snapshot(dir.path()).unwrap().board.entries.is_empty(),
@@ -666,7 +665,7 @@ mod tests {
         sync_coordination_for_session_with_paths(&foreign, "Stop", &cache_root, None).unwrap();
         assert_eq!(load_snapshot(dir.path()).unwrap().board.entries.len(), 2);
         prefs.agent_switch_intents.get_mut(operation).unwrap().stage = AgentSwitchStage::Cancelled;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert_eq!(load_snapshot(dir.path()).unwrap().board.entries.len(), 3);
     }

@@ -1346,7 +1346,7 @@ fn load_remote_pairs(repo_path: &std::path::Path) -> Vec<(String, String)> {
 }
 
 fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
-    gwt::issue_monitor_worker::parse_github_remote_url(url)
+    gwt::scheduler_worker::parse_github_remote_url(url)
 }
 
 fn parse_owner_repo(value: &str) -> Option<(String, String)> {

@@ -59,8 +59,7 @@ pub fn evaluate_and_record(event: &HookEvent, inputs: &QuestionGuardInputs<'_>) 
     );
 
     let recorded =
-        match crate::issue_monitor::record_autonomous_question_handoff(inputs.prefs_path, &handoff)
-        {
+        match crate::scheduler::record_autonomous_question_handoff(inputs.prefs_path, &handoff) {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(
@@ -154,7 +153,7 @@ fn prefs_path_for_session(context: &AutonomousExecutionContext, worktree_root: &
         .map(|session| session.worktree_path)
         .filter(|path| path.exists())
         .unwrap_or_else(|| worktree_root.to_path_buf());
-    crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&root)
+    crate::scheduler::scheduler_prefs_path_for_repo_path(&root)
 }
 
 fn provider_for_session(context: &AutonomousExecutionContext) -> String {

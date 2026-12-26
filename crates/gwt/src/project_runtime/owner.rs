@@ -63,7 +63,7 @@ fn spawn_owner_worker<T: Send + 'static>(
     #[cfg(any(test, feature = "test-gh-guard"))]
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
     #[cfg(any(test, feature = "test-gh-guard"))]
-    let control_budget = crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve();
+    let control_budget = crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET.resolve();
     #[cfg(any(test, feature = "test-gh-guard"))]
     let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
     #[cfg(any(test, feature = "test-gh-guard"))]
@@ -79,7 +79,7 @@ fn spawn_owner_worker<T: Send + 'static>(
         let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
         #[cfg(any(test, feature = "test-gh-guard"))]
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
             control_budget,
         );
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -102,7 +102,7 @@ pub(crate) struct WindowRuntime {
     pub(crate) current: Arc<AtomicBool>,
     pub(crate) registry_cleanup: Option<super::agent_dispatch::OwnedWindowRecordCleanup>,
     close_handoff: Option<crate::session_finalizer::CloseHandoffReservation>,
-    close_monitor_snapshot: Option<crate::IssueMonitorWindowSnapshot>,
+    close_monitor_snapshot: Option<crate::SchedulerWindowSnapshot>,
     pm_lifecycle: Option<super::pm_delivery::PmLifecycleCommit>,
     rollback_monitor_failure: Option<(super::monitor::MonitorLaunch, String)>,
     member_cleanup: Option<(gwt_agent::Session, String)>,
@@ -179,10 +179,10 @@ impl Drop for WindowRuntime {
 pub(crate) struct AgentRuntimeRecord {
     pub(crate) feedback: Option<super::launch_payload::LaunchFeedbackContext>,
     monitor_owner: Option<(PathBuf, String)>,
-    monitor_terminal_failure: Option<(String, Option<crate::IssueMonitorFailure>)>,
+    monitor_terminal_failure: Option<(String, Option<crate::SchedulerFailure>)>,
     monitor_answer_inflight: bool,
     binding_repair_inflight: bool,
-    monitor_source: Option<crate::runtime_daemon_events::IssueMonitorAgentFailureSource>,
+    monitor_source: Option<crate::runtime_daemon_events::SchedulerAgentFailureSource>,
     monitor_commit_inflight: bool,
     monitor_ready: bool,
     monitor_retry_at: Option<std::time::Instant>,
@@ -234,7 +234,7 @@ impl StaleMonitorLaunchCleanup {
             &self.row.root,
             Some(&self.feedback),
             current,
-            super::installation::ISSUE_MONITOR_SPAWN_ADMISSION_STALE,
+            super::installation::SCHEDULER_SPAWN_ADMISSION_STALE,
         )
     }
 }
@@ -526,7 +526,7 @@ fn runtime_uses_pm_worktree(runtime: &WindowRuntime) -> bool {
 pub(crate) enum Retirement {
     StoppedWindow(Box<super::agent_dispatch::StoppedWindowRetirement>),
     SwitchStoppedWindow {
-        proof: Box<crate::issue_monitor::IssueMonitorRuntimeStopRequest>,
+        proof: Box<crate::scheduler::SchedulerRuntimeStopRequest>,
         exit: StoppedOwnerWindowExit,
         cleanup: Box<super::agent_dispatch::OwnedWindowRecordCleanup>,
     },
@@ -797,8 +797,7 @@ pub(crate) enum OwnerMessage {
         ready: bool,
         stale_runtime: Option<(String, u64, u64)>,
         expired: bool,
-        result:
-            Result<Option<crate::runtime_daemon_events::IssueMonitorAgentFailureSource>, String>,
+        result: Result<Option<crate::runtime_daemon_events::SchedulerAgentFailureSource>, String>,
     },
     #[cfg(any(test, feature = "test-gh-guard"))]
     DisconnectPreparingMailbox {
@@ -992,7 +991,7 @@ pub(crate) enum OwnerMessage {
     /// Counted until the owner has handled it, so that its reader can wait.
     PaneOutput(PaneRuntimeEvent, pane_runtime::WaitingOutput),
     Transport(TransportEvent),
-    MonitorWindowSnapshot(mpsc::Sender<Option<crate::IssueMonitorWindowSnapshot>>),
+    MonitorWindowSnapshot(mpsc::Sender<Option<crate::SchedulerWindowSnapshot>>),
     DriveAgentSwitch,
     GuiAttached {
         instance: uuid::Uuid,
@@ -1019,7 +1018,7 @@ impl OwnerHandle {
         let _ = self.sender.send(OwnerMessage::DriveAgentSwitch);
     }
 
-    pub(crate) fn monitor_window_snapshot(&self) -> Option<crate::IssueMonitorWindowSnapshot> {
+    pub(crate) fn monitor_window_snapshot(&self) -> Option<crate::SchedulerWindowSnapshot> {
         let now = gwt_core::operation_deadline::now();
         let timeout = std::time::Duration::from_secs(1);
         let timeout = gwt_core::operation_deadline::current().map_or(timeout, |deadline| {
@@ -1302,7 +1301,7 @@ impl OwnerHandle {
     #[cfg(any(test, feature = "test-gh-guard"))]
     pub(crate) fn test_agent_switch_source_exited(
         &self,
-        proof: crate::issue_monitor::IssueMonitorRuntimeStopRequest,
+        proof: crate::scheduler::SchedulerRuntimeStopRequest,
         pty: Arc<PtyHandle>,
     ) -> Result<(), String> {
         self.sender
@@ -3501,7 +3500,7 @@ impl OwnerState {
 
     fn begin_agent_switch(
         &mut self,
-        action: Option<crate::issue_monitor::AgentSwitchAction>,
+        action: Option<crate::scheduler::AgentSwitchAction>,
         reply: oneshot::Sender<OwnerReply>,
     ) {
         if self.stopping {
@@ -3559,9 +3558,7 @@ impl OwnerState {
                 && super::agent_switch::has_pending_local_switch(&root).unwrap_or(false);
             let recheck_after = pending_local.then(|| {
                 std::time::Duration::from_secs(if target_waited {
-                    crate::IssueMonitorConfig::default()
-                        .poll_interval_secs
-                        .max(60)
+                    crate::SchedulerConfig::default().poll_interval_secs.max(60)
                 } else {
                     1
                 })
@@ -3846,12 +3843,10 @@ impl OwnerState {
                 }
             }
         }
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
-        )
-        .map_err(|error| error.to_string())?;
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&self.root))
+                .map_err(|error| error.to_string())?;
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         lineage.extend(
             monitor
                 .local_terminal_queue_numbers()
@@ -4261,7 +4256,7 @@ impl OwnerState {
                     metadata
                         .launch_feedback_context
                         .as_ref()
-                        .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
+                        .and_then(|feedback| feedback.scheduler_launch_binding_issue_number()),
                 ],
                 OwnerCommand::RestoreSavedSession {
                     expected_source, ..
@@ -5329,7 +5324,7 @@ impl OwnerState {
                     let cleanup = cleanup.finish(&AtomicBool::new(true)).map(|_| json!({}));
                     let _ = sender.send(OwnerMessage::ProcessLaunchFailed {
                         operation_id,
-                        detail: super::installation::ISSUE_MONITOR_SPAWN_ADMISSION_STALE.into(),
+                        detail: super::installation::SCHEDULER_SPAWN_ADMISSION_STALE.into(),
                         cleanup,
                     });
                 });
@@ -6520,7 +6515,7 @@ impl OwnerState {
         if metadata
             .launch_feedback_context
             .as_ref()
-            .and_then(|feedback| feedback.issue_monitor_project_root.as_deref())
+            .and_then(|feedback| feedback.scheduler_project_root.as_deref())
             .is_some_and(|project_root| {
                 gwt_core::paths::project_scope_hash(project_root).as_str() != self.project_key
             })
@@ -6540,7 +6535,7 @@ impl OwnerState {
                         operation
                             .stale_monitor_cleanup
                             .as_ref()
-                            .and_then(|cleanup| cleanup.feedback.issue_monitor_issue_number)
+                            .and_then(|cleanup| cleanup.feedback.scheduler_issue_number)
                     })
                     .is_some_and(|issue| {
                         config.linked_issue_number == Some(issue)
@@ -6548,7 +6543,7 @@ impl OwnerState {
                                 .launch_feedback_context
                                 .as_ref()
                                 .and_then(|feedback| {
-                                    feedback.issue_monitor_launch_binding_issue_number()
+                                    feedback.scheduler_launch_binding_issue_number()
                                 })
                                 == Some(issue)
                     })
@@ -6617,7 +6612,7 @@ impl OwnerState {
         let is_monitor = metadata
             .launch_feedback_context
             .as_ref()
-            .is_some_and(|feedback| feedback.issue_monitor_issue_number.is_some());
+            .is_some_and(|feedback| feedback.scheduler_issue_number.is_some());
         let is_review = config
             .env_vars
             .get("GWT_REVIEW_DISPATCH")
@@ -6912,7 +6907,7 @@ impl OwnerState {
             let launch_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_owner_launch",
                 issue_number = linked_issue_number,
                 delivery_id = metadata.launch_feedback_context.as_ref()
-                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref()).unwrap_or("none"),
+                    .and_then(|feedback| feedback.scheduler_delivery_id.as_deref()).unwrap_or("none"),
                 window_id = %id, operation_id = %operation_id);
             let _launch_span = launch_span.enter();
             tracing::info!(target: "gwt.launch.timing", phase = "owner_dispatch", state = "finished",
@@ -7238,7 +7233,7 @@ impl OwnerState {
                     .inspect_err(|error| {
                         // The PM reads this refusal back with its instruction.
                         let recorded = reservation.as_deref().map_or(Ok(()), |id| {
-                            crate::issue_monitor::fail_launch_reservation(&root, id, error)
+                            crate::scheduler::fail_launch_reservation(&root, id, error)
                         });
                         if let Err(cause) = recorded {
                             tracing::warn!(%cause, "launch refusal was not recorded");
@@ -7289,8 +7284,8 @@ impl OwnerState {
                             profile_config_path: gwt_core::paths::gwt_config_path(),
                             agent_capability_issuer: Some(issuer.clone()),
                             prepared_manual_launch_claim: admitted.prepared_manual_launch_claim,
-                            issue_monitor_trust_candidate: admitted.issue_monitor_trust_candidate,
-                            issue_monitor_launch: admitted.issue_monitor_launch,
+                            scheduler_trust_candidate: admitted.scheduler_trust_candidate,
+                            scheduler_launch: admitted.scheduler_launch,
                             pm_restore_prior: restore.as_ref().filter(|restore| crate::pm_registry::is_canonical_pm_worktree(&restore.source.worktree_path))
                                 .map(|restore| (restore.source.clone(), restore.pm_prior_assignment.clone())),
                         },
@@ -7775,13 +7770,13 @@ impl OwnerState {
                         .is_ok_and(|row| row.as_ref().is_none_or(|row| row.session_id.is_none()))
                 {
                     let stale =
-                        error.detail == super::installation::ISSUE_MONITOR_SPAWN_ADMISSION_STALE;
+                        error.detail == super::installation::SCHEDULER_SPAWN_ADMISSION_STALE;
                     if let (true, Some(feedback), Ok(registry)) = (
                         stale,
                         admission_feedback.as_ref().filter(|feedback| {
-                            feedback.issue_monitor_delivery_id.is_some()
-                                && !feedback.issue_monitor_review_dispatch
-                                && feedback.issue_monitor_autonomous_handoff.is_none()
+                            feedback.scheduler_delivery_id.is_some()
+                                && !feedback.scheduler_review_dispatch
+                                && feedback.scheduler_autonomous_handoff.is_none()
                         }),
                         &owner_registry,
                     ) {
@@ -7848,7 +7843,7 @@ impl OwnerState {
                 let deferred_review = input.origin == gwt_agent::SessionLaunchOrigin::Launch
                     && admission_feedback
                         .as_ref()
-                        .is_some_and(|feedback| feedback.issue_monitor_review_dispatch)
+                        .is_some_and(|feedback| feedback.scheduler_review_dispatch)
                     && crate::machine_agent_admission::is_capacity_hold(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
@@ -7934,8 +7929,8 @@ impl OwnerState {
             if let Err(error) = &result {
                 let launch = restored_monitor_launch.or_else(|| {
                     let feedback = input.launch_feedback_context.as_ref().filter(|feedback| {
-                        feedback.issue_monitor_delivery_id.is_some()
-                            || feedback.issue_monitor_autonomous_handoff.is_some()
+                        feedback.scheduler_delivery_id.is_some()
+                            || feedback.scheduler_autonomous_handoff.is_some()
                     })?;
                     Some(super::monitor::MonitorLaunch {
                         root: root.clone(),
@@ -7969,10 +7964,10 @@ impl OwnerState {
                             || durable_candidate_removed)
                 }) {
                     let no_delivery_target = input.failure_session.as_ref()
-                        .filter(|_| launch.feedback.issue_monitor_delivery_id.is_none()
-                            && launch.feedback.issue_monitor_autonomous_handoff.is_some())
+                        .filter(|_| launch.feedback.scheduler_delivery_id.is_none()
+                            && launch.feedback.scheduler_autonomous_handoff.is_some())
                         .and_then(|(_, snapshot)| {
-                            let issue = launch.feedback.issue_monitor_launch_binding_issue_number()?;
+                            let issue = launch.feedback.scheduler_launch_binding_issue_number()?;
                             super::installation::autonomous_handoff_delivery_target_for_session(
                                 snapshot, issue, &launch.id, None, &launch.materializer_id,
                             ).inspect_err(|error| {
@@ -8351,7 +8346,7 @@ impl OwnerState {
                             && input
                                 .launch_feedback_context
                                 .as_ref()
-                                .is_some_and(|feedback| feedback.issue_monitor_review_dispatch);
+                                .is_some_and(|feedback| feedback.scheduler_review_dispatch);
                     // A pending review only exists in the requesting GUI.
                     // Its exact RPC receipt identifies the launch operation.
                     if !review_capacity_deferred {
@@ -8609,13 +8604,11 @@ impl OwnerState {
                 .launch_feedback_context
                 .as_ref()
                 .filter(|feedback| {
-                    !feedback.issue_monitor_review_dispatch
-                        && feedback.issue_monitor_autonomous_handoff.is_none()
+                    !feedback.scheduler_review_dispatch
+                        && feedback.scheduler_autonomous_handoff.is_none()
+                        && feedback.scheduler_launch_binding_issue_number().is_some()
                         && feedback
-                            .issue_monitor_launch_binding_issue_number()
-                            .is_some()
-                        && feedback
-                            .issue_monitor_session_mode
+                            .scheduler_session_mode
                             .unwrap_or(gwt_agent::SessionMode::Normal)
                             == gwt_agent::SessionMode::Normal
                 })
@@ -8742,17 +8735,14 @@ impl OwnerState {
         let _ = self.events.send(OwnerEvent::Invalidated);
     }
 
-    fn owner_monitor_window_snapshot(
-        &self,
-        excluded_id: &str,
-    ) -> crate::IssueMonitorWindowSnapshot {
+    fn owner_monitor_window_snapshot(&self, excluded_id: &str) -> crate::SchedulerWindowSnapshot {
         let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let windows = self
             .runtimes
             .iter()
             .filter_map(|(id, runtime)| {
                 let agent = runtime.agent.as_ref()?;
-                Some(crate::IssueMonitorWindowObservation {
+                Some(crate::SchedulerWindowObservation {
                     monitor_owned: crate::cli::execution_state::session_launch_route_from_session(
                         &agent.snapshot,
                     ) == gwt_agent::LaunchRoute::Autonomous,
@@ -8801,7 +8791,7 @@ impl OwnerState {
                             .request
                             .get("metadata")
                             .and_then(|value| value.get("launch_feedback_context"));
-                        crate::IssueMonitorWindowObservation {
+                        crate::SchedulerWindowObservation {
                             monitor_owned: metadata
                                 .and_then(|feedback| feedback.get("issue_monitor_issue_number"))
                                 .is_some_and(|number| number.is_u64()),
@@ -8823,7 +8813,7 @@ impl OwnerState {
                     }),
             )
             .collect();
-        crate::IssueMonitorWindowSnapshot {
+        crate::SchedulerWindowSnapshot {
             project_tab_id: self.project_key.clone(),
             observed_at,
             windows,
@@ -8836,7 +8826,7 @@ impl OwnerState {
                 .agent
                 .as_ref()
                 .and_then(|agent| agent.feedback.as_ref())
-                .is_some_and(|feedback| feedback.issue_monitor_issue_number.is_some());
+                .is_some_and(|feedback| feedback.scheduler_issue_number.is_some());
         runtime.close_monitor_snapshot =
             monitor_owned.then(|| self.owner_monitor_window_snapshot(id));
     }
@@ -9121,7 +9111,7 @@ impl OwnerState {
                             gwt_agent::SessionExecutionIdentity::from_session(&agent.snapshot)
                                 .ok()
                                 .flatten()?;
-                        Some(crate::issue_monitor::IssueMonitorRuntimeStopRequest {
+                        Some(crate::scheduler::SchedulerRuntimeStopRequest {
                             issue_number: agent.snapshot.linked_issue_number?,
                             window_id: id.clone(),
                             session_id: agent.snapshot.id.clone(),
@@ -10956,10 +10946,11 @@ impl OwnerState {
                 {
                     return None;
                 }
-                let proof = serde_json::from_value::<
-                    crate::issue_monitor::IssueMonitorRuntimeStopRequest,
-                >(receipt.get("diagnostic_close_runtime")?.clone())
-                .ok()?;
+                let proof =
+                    serde_json::from_value::<crate::scheduler::SchedulerRuntimeStopRequest>(
+                        receipt.get("diagnostic_close_runtime")?.clone(),
+                    )
+                    .ok()?;
                 (proof.window_id == id
                     && proof.session_id == session_id
                     && proof.runtime_incarnation == operation.incarnation
@@ -11041,7 +11032,7 @@ impl OwnerState {
                 && !snapshot
                     .launch_args
                     .iter()
-                    .any(|arg| crate::issue_monitor::has_issue_monitor_launch_provenance(arg))
+                    .any(|arg| crate::scheduler::has_scheduler_launch_provenance(arg))
             {
                 return None;
             }
@@ -11794,7 +11785,7 @@ impl OwnerState {
                                 }
                                 let authorize = || {
                                 gwt_core::operation_deadline::ensure_remaining("capacity retry input").map_err(|error| fail(&error.to_string()))?;
-                                let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&registration.project_root)).map_err(|error| fail(&error.to_string()))?;
+                                let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&registration.project_root)).map_err(|error| fail(&error.to_string()))?;
                                 if !prefs.enabled || !prefs.autonomous_mode || !issuer.active_token_is_current(&token, &binding) {
                                     return Err(fail("autonomous Monitor authority changed"));
                                 }
@@ -12031,7 +12022,7 @@ impl OwnerState {
         }
         if let Some(failure) = outcome.failure {
             let message = detail.clone().unwrap_or_else(|| match &failure {
-                crate::IssueMonitorFailure::CodexDirectoryTrustPrompt => {
+                crate::SchedulerFailure::CodexDirectoryTrustPrompt => {
                     gwt_core::pane_health::CODEX_DIRECTORY_TRUST_PROMPT_REASON.into()
                 }
                 _ => "Agent requires provider recovery".into(),
@@ -12233,8 +12224,8 @@ impl OwnerState {
         &self,
         id: &str,
         exit_confirmed: bool,
-    ) -> crate::IssueMonitorFailureClass {
-        use crate::IssueMonitorFailureClass::{Agent, Infrastructure, Unknown};
+    ) -> crate::SchedulerFailureClass {
+        use crate::SchedulerFailureClass::{Agent, Infrastructure, Unknown};
         if !exit_confirmed {
             return Unknown;
         }
@@ -12631,13 +12622,13 @@ impl OwnerState {
                 .quota_hold
                 .clone()
                 .or_else(|| {
-                    super::runtime_events::classify_issue_monitor_failure(
+                    super::runtime_events::classify_scheduler_failure(
                         outcome.detail.as_deref().unwrap_or_default(),
                         runtime.agent.as_ref().expect("agent").snapshot.session_mode,
                     )
                 })
                 .or_else(|| {
-                    Some(crate::IssueMonitorFailure::Termination {
+                    Some(crate::SchedulerFailure::Termination {
                         classification: self.classify_owner_termination(&id, true),
                     })
                 });
@@ -12663,7 +12654,7 @@ impl OwnerState {
                         .detail
                         .clone()
                         .unwrap_or_else(|| "Agent exited without completing the work".into()),
-                    issue_number: launch.feedback.issue_monitor_launch_binding_issue_number(),
+                    issue_number: launch.feedback.scheduler_launch_binding_issue_number(),
                 });
             }
         }
@@ -12912,7 +12903,7 @@ impl OwnerState {
                 && agent.snapshot.linked_issue_number == Some(issue_number)
                 && !agent.snapshot.review_dispatch
                 && agent.feedback.as_ref().is_some_and(|feedback| {
-                    feedback.issue_monitor_launch_binding_issue_number() == Some(issue_number)
+                    feedback.scheduler_launch_binding_issue_number() == Some(issue_number)
                 })
                 && matches!(
                     Self::runtime_status(runtime),
@@ -12961,25 +12952,25 @@ impl OwnerState {
                     .unwrap_or(super::launch_payload::LaunchFeedbackContext {
                         client_id: "__issue_monitor__".into(),
                         title: "Issues".into(),
-                        issue_monitor_issue_number: Some(issue_number),
-                        issue_monitor_delivery_id: delivery_id.clone(),
-                        issue_monitor_project_root: Some(self.root.clone()),
-                        issue_monitor_session_mode: Some(agent.snapshot.session_mode),
-                        issue_monitor_autonomous_handoff: None,
-                        issue_monitor_autonomous_submit_started: false,
-                        issue_monitor_review_dispatch: false,
+                        scheduler_issue_number: Some(issue_number),
+                        scheduler_delivery_id: delivery_id.clone(),
+                        scheduler_project_root: Some(self.root.clone()),
+                        scheduler_session_mode: Some(agent.snapshot.session_mode),
+                        scheduler_autonomous_handoff: None,
+                        scheduler_autonomous_submit_started: false,
+                        scheduler_review_dispatch: false,
                         pending_review_dispatch: None,
                     });
-            if feedback.issue_monitor_review_dispatch
-                || feedback.issue_monitor_launch_binding_issue_number() != Some(issue_number)
+            if feedback.scheduler_review_dispatch
+                || feedback.scheduler_launch_binding_issue_number() != Some(issue_number)
             {
                 return Err("autonomous answer cannot target a review or another Issue".into());
             }
-            feedback.issue_monitor_delivery_id = delivery_id;
+            feedback.scheduler_delivery_id = delivery_id;
             let source = agent.monitor_source.clone().filter(|source| {
                     matches!(source,
-                        crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound { identity, .. }
-                        if identity.delivery_id == feedback.issue_monitor_delivery_id)
+                        crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound { identity, .. }
+                        if identity.delivery_id == feedback.scheduler_delivery_id)
                 });
             Ok((
                 super::monitor::MonitorLaunch {
@@ -13060,8 +13051,8 @@ impl OwnerState {
                 return Err("Monitor ACK Session/Issue ownership changed".into());
             }
             if let Some(feedback) = &agent.feedback {
-                if feedback.issue_monitor_launch_binding_issue_number() != Some(issue_number)
-                    || feedback.issue_monitor_delivery_id != delivery_id
+                if feedback.scheduler_launch_binding_issue_number() != Some(issue_number)
+                    || feedback.scheduler_delivery_id != delivery_id
                 {
                     return Err("Monitor ACK delivery identity changed".into());
                 }
@@ -13080,13 +13071,13 @@ impl OwnerState {
             agent.feedback = Some(super::launch_payload::LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
                 title: "Issues".into(),
-                issue_monitor_issue_number: Some(issue_number),
-                issue_monitor_delivery_id: delivery_id,
-                issue_monitor_project_root: Some(self.root.clone()),
-                issue_monitor_session_mode: Some(agent.snapshot.session_mode),
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: true,
-                issue_monitor_review_dispatch: false,
+                scheduler_issue_number: Some(issue_number),
+                scheduler_delivery_id: delivery_id,
+                scheduler_project_root: Some(self.root.clone()),
+                scheduler_session_mode: Some(agent.snapshot.session_mode),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: true,
+                scheduler_review_dispatch: false,
                 pending_review_dispatch: None,
             });
             agent.monitor_adopt_claim = true;
@@ -13105,7 +13096,7 @@ impl OwnerState {
         let Some(launch) = self.monitor_launch(id) else {
             return;
         };
-        if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+        if let Some(delivery) = launch.feedback.scheduler_delivery_id.as_deref() {
             crate::launch_trace::mark(delivery, &launch.session_id, stage, outcome);
         }
     }
@@ -13125,49 +13116,45 @@ impl OwnerState {
         let adopt_claim = agent.monitor_adopt_claim;
         agent.monitor_commit_inflight = true;
         agent.monitor_retry_at = None;
-        let stale_runtime = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
-        )
-        .ok()
-        .and_then(|prefs| {
-            prefs
-                .failed_issues
-                .into_iter()
-                .find(|failed| {
-                    Some(failed.issue_number)
-                        == launch.feedback.issue_monitor_launch_binding_issue_number()
+        let stale_runtime =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&self.root))
+                .ok()
+                .and_then(|prefs| {
+                    prefs
+                        .failed_issues
+                        .into_iter()
+                        .find(|failed| {
+                            Some(failed.issue_number)
+                                == launch.feedback.scheduler_launch_binding_issue_number()
+                        })
+                        .and_then(|failed| failed.window_id)
                 })
-                .and_then(|failed| failed.window_id)
-        })
-        .filter(|stale| stale != id)
-        .and_then(|stale| {
-            let issue_number = launch
-                .feedback
-                .issue_monitor_launch_binding_issue_number()?;
-            self.runtimes
-                .get(&stale)
-                .filter(|runtime| Self::is_failed_monitor_runtime(runtime, issue_number))
-                .map(|runtime| (stale, runtime.incarnation, issue_number))
-        });
+                .filter(|stale| stale != id)
+                .and_then(|stale| {
+                    let issue_number = launch.feedback.scheduler_launch_binding_issue_number()?;
+                    self.runtimes
+                        .get(&stale)
+                        .filter(|runtime| Self::is_failed_monitor_runtime(runtime, issue_number))
+                        .map(|runtime| (stale, runtime.incarnation, issue_number))
+                });
         self.input_jobs += 1;
         let sender = self.sender.clone();
         spawn_owner_worker(move || {
             let result = (|| {
                 if adopt_claim {
-                    if let Some(delivery_id) = &launch.feedback.issue_monitor_delivery_id {
-                        let claim = super::installation::IssueMonitorLaunchClaimInput {
+                    if let Some(delivery_id) = &launch.feedback.scheduler_delivery_id {
+                        let claim = super::installation::SchedulerLaunchClaimInput {
                             project_root: launch.root.clone(),
                             issue_number: launch
                                 .feedback
-                                .issue_monitor_launch_binding_issue_number()
+                                .scheduler_launch_binding_issue_number()
                                 .expect("owner issue"),
                             delivery_id: delivery_id.clone(),
                             materializer_window_id: launch.id.clone(),
                             materializer_id: launch.materializer_id.clone(),
                             materializer_pid: std::process::id(),
                             fallback_timeout:
-                                super::installation::local_issue_monitor_fallback_projection_timeout(
-                                ),
+                                super::installation::local_scheduler_fallback_projection_timeout(),
                             snapshot: None,
                             snapshot_tabs: Default::default(),
                         };
@@ -13225,7 +13212,7 @@ impl OwnerState {
         &mut self,
         id: &str,
         detail: &str,
-        failure: Option<crate::IssueMonitorFailure>,
+        failure: Option<crate::SchedulerFailure>,
         terminal: bool,
     ) {
         let Some(launch) = self.monitor_launch(id) else {
@@ -13342,14 +13329,14 @@ impl OwnerState {
                 };
                 let issue = launch
                     .feedback
-                    .issue_monitor_launch_binding_issue_number()
+                    .scheduler_launch_binding_issue_number()
                     .unwrap();
                 let screen = self.runtimes[&id]
                     .pane
                     .lock()
                     .ok()
                     .map(|pane| pane.screen().contents());
-                if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+                if let Some(delivery) = launch.feedback.scheduler_delivery_id.as_deref() {
                     crate::launch_trace::mark(
                         delivery,
                         &launch.session_id,
@@ -13741,10 +13728,8 @@ fn publish_closed_monitor_census(
 ) -> Result<(), String> {
     let monitor_backed = runtime.agent.as_ref().is_some_and(|agent| {
         agent.feedback.as_ref().is_some_and(|feedback| {
-            !feedback.issue_monitor_review_dispatch
-                && feedback
-                    .issue_monitor_launch_binding_issue_number()
-                    .is_some()
+            !feedback.scheduler_review_dispatch
+                && feedback.scheduler_launch_binding_issue_number().is_some()
         })
     });
     if !monitor_backed {
@@ -13780,7 +13765,7 @@ impl AgentRuntimeRecord {
             issue: self
                 .feedback
                 .as_ref()
-                .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
+                .and_then(|feedback| feedback.scheduler_launch_binding_issue_number()),
         };
         let sanitized = super::launch::sanitize_launch_log_error(detail);
         tracing::error!(target: "gwt::agent_launch", stage = "monitor_startup_timeout",
@@ -13805,8 +13790,8 @@ fn monitor_launch_for_agent(
     agent: &AgentRuntimeRecord,
 ) -> Option<super::monitor::MonitorLaunch> {
     let feedback = agent.feedback.as_ref()?;
-    feedback.issue_monitor_launch_binding_issue_number()?;
-    if feedback.issue_monitor_review_dispatch {
+    feedback.scheduler_launch_binding_issue_number()?;
+    if feedback.scheduler_review_dispatch {
         return None;
     }
     let (root, materializer) = agent.monitor_owner.as_ref()?;
@@ -14330,18 +14315,17 @@ fn close_runtime_inner(
         }
     }
     if let Some(snapshot) = runtime.close_monitor_snapshot.as_ref() {
-        let publication =
-            crate::daemon_publisher::publish_issue_monitor_window_snapshot_with_timeout(
-                &runtime.project_root,
-                snapshot,
-                &std::collections::BTreeSet::from([snapshot.project_tab_id.clone()]),
-                crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
-            );
+        let publication = crate::daemon_publisher::publish_scheduler_window_snapshot_with_timeout(
+            &runtime.project_root,
+            snapshot,
+            &std::collections::BTreeSet::from([snapshot.project_tab_id.clone()]),
+            crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET.resolve(),
+        );
         match publication {
             Err(error) if error.allows_local_fallback() => {
-                super::installation::try_commit_local_issue_monitor_control_with_timeout(
+                super::installation::try_commit_local_scheduler_control_with_timeout(
                     &runtime.project_root,
-                    super::installation::local_issue_monitor_fallback_projection_timeout(),
+                    super::installation::local_scheduler_fallback_projection_timeout(),
                     |monitor| {
                         if !runtime.pty.tree_exit_confirmed()
                             || monitor.launched_window_issue(id).is_some()
@@ -14361,7 +14345,7 @@ fn close_runtime_inner(
                             &crate::persistence::workspace_state_path(&runtime.project_root),
                         )?;
                         let same_row =
-                            |window: &crate::IssueMonitorWindowObservation,
+                            |window: &crate::SchedulerWindowObservation,
                              row: &crate::PersistedWindowState| {
                                 window
                                     .window_id
@@ -14485,8 +14469,8 @@ fn close_runtime_inner(
 }
 
 fn is_transient_monitor_capacity_refusal(detail: &str) -> bool {
-    crate::issue_monitor::is_monitor_spawn_hold_refusal(detail)
-        || detail == super::installation::ISSUE_MONITOR_SPAWN_ADMISSION_STALE
+    crate::scheduler::is_monitor_spawn_hold_refusal(detail)
+        || detail == super::installation::SCHEDULER_SPAWN_ADMISSION_STALE
         || detail.starts_with("Machine Agent capacity is occupied;")
         || detail.starts_with("Machine Agent capacity observation is unavailable;")
         || detail.starts_with("Machine Agent census is uncertain;")
@@ -14563,23 +14547,23 @@ fn settle_exact_unclaimed_monitor_delivery(
     root: &Path,
     feedback: Option<&super::launch_payload::LaunchFeedbackContext>,
     current: &AtomicBool,
-    settle: impl FnOnce(&mut crate::IssueMonitorState, u64, &str, &str) -> bool,
+    settle: impl FnOnce(&mut crate::SchedulerState, u64, &str, &str) -> bool,
 ) -> Result<bool, String> {
     let Some(feedback) = feedback.filter(|feedback| {
-        !feedback.issue_monitor_review_dispatch
-            && feedback.issue_monitor_autonomous_handoff.is_none()
+        !feedback.scheduler_review_dispatch
+            && feedback.scheduler_autonomous_handoff.is_none()
             && current.load(Ordering::Acquire)
     }) else {
         return Ok(false);
     };
     let (Some(issue), Some(delivery_id)) = (
-        feedback.issue_monitor_issue_number,
-        feedback.issue_monitor_delivery_id.as_deref(),
+        feedback.scheduler_issue_number,
+        feedback.scheduler_delivery_id.as_deref(),
     ) else {
         return Ok(false);
     };
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let expected = crate::load_issue_monitor_prefs(&path)
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let expected = crate::load_scheduler_prefs(&path)
         .map_err(|error| error.to_string())?
         .pending_launch_deliveries
         .into_iter()
@@ -14594,7 +14578,7 @@ fn settle_exact_unclaimed_monitor_delivery(
         return Ok(false);
     };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (_, settled) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (_, settled) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         if !current.load(Ordering::Acquire)
             || !prefs
                 .pending_launch_deliveries
@@ -14604,10 +14588,8 @@ fn settle_exact_unclaimed_monitor_delivery(
         {
             return Ok(false);
         }
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         if monitor.has_monitor_pane_for_issue(issue)
             || monitor.launch_identity(issue).window_id.is_some()
             || !settle(&mut monitor, issue, delivery_id, &now)
@@ -14832,18 +14814,16 @@ mod worker_tests {
                 result: None,
             },
         );
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 8,
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 launching_issues: (1..=8)
-                    .map(
-                        |issue_number| crate::issue_monitor::IssueMonitorLaunchingIssue {
-                            issue_number,
-                            claimed_at: None,
-                        },
-                    )
+                    .map(|issue_number| crate::scheduler::SchedulerLaunchingIssue {
+                        issue_number,
+                        claimed_at: None,
+                    })
                     .collect(),
                 provider_quota_holds: std::collections::BTreeMap::from([(
                     "codex".into(),
@@ -14886,8 +14866,8 @@ mod worker_tests {
         let root = temp.path();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.join("home"));
         let (owner, _, _) = owner_fixture(root);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(root);
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.pending_launch_deliveries.push(
             serde_json::from_value(json!({
                 "delivery_id": "delivery-42", "issue_number": 42,
@@ -14896,7 +14876,7 @@ mod worker_tests {
             }))
             .unwrap(),
         );
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let blocker = root.join("blocked");
         std::fs::write(&blocker, b"cannot create a registry below a file").unwrap();
         let cleanup = StaleMonitorLaunchCleanup {
@@ -14917,12 +14897,12 @@ mod worker_tests {
         };
         let current = AtomicBool::new(true);
         assert!(cleanup.finish(&current).is_err());
-        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), prefs);
 
         std::fs::remove_file(&blocker).unwrap();
         std::fs::create_dir(&blocker).unwrap();
         assert_eq!(cleanup.finish(&current), Ok(true));
-        let after = crate::load_issue_monitor_prefs(&path).unwrap();
+        let after = crate::load_scheduler_prefs(&path).unwrap();
         assert!(after.pending_launch_deliveries.is_empty());
         assert!(after.autonomous_records[0].retry_not_before.is_some());
     }
@@ -14943,7 +14923,7 @@ mod worker_tests {
     #[test]
     fn capacity_refusal_requeues_only_the_unclaimed_delivery() {
         for message in [
-            crate::issue_monitor::MONITOR_DELIVERY_CLAIM_REFUSAL,
+            crate::scheduler::MONITOR_DELIVERY_CLAIM_REFUSAL,
             "Issues max_active reached (8/8) before launching Issue #42",
             "Machine Agent capacity is occupied; wait for an exact slot to be released",
             "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
@@ -14955,11 +14935,11 @@ mod worker_tests {
         ] {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
-        let path = crate::issue_monitor_prefs_path_for_repo_path(temp.path());
-        let mut record = crate::issue_monitor::AutonomousIssueRecord::new(42);
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let mut record = crate::scheduler::AutonomousIssueRecord::new(42);
         record.attempts = 3;
-        record.phase = crate::issue_monitor::AutonomousPhase::Implementing;
-        let mut prefs = crate::IssueMonitorPrefs {
+        record.phase = crate::scheduler::AutonomousPhase::Implementing;
+        let mut prefs = crate::SchedulerPrefs {
             autonomous_records: vec![record],
             pending_launch_deliveries: vec![serde_json::from_value(json!({
                 "delivery_id": "delivery-42", "issue_number": 42,
@@ -14970,7 +14950,7 @@ mod worker_tests {
             ..Default::default()
         };
         let mut monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "test", "2026-11-10T00:47:09Z");
         prefs = monitor.prefs();
         let feedback = serde_json::from_value(json!({
@@ -14980,7 +14960,7 @@ mod worker_tests {
         }))
         .unwrap();
         let current = AtomicBool::new(false);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             !retry_unclaimed_monitor_capacity(temp.path(), Some(&feedback), &current, message)
                 .unwrap()
@@ -14988,30 +14968,30 @@ mod worker_tests {
 
         current.store(true, Ordering::Release);
         prefs.pending_launch_deliveries[0].materializer_id = Some("successor".into());
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             !retry_unclaimed_monitor_capacity(temp.path(), Some(&feedback), &current, message)
                 .unwrap()
         );
-        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), prefs);
 
         let mut successor = prefs.pending_launch_deliveries[0].clone();
         successor.delivery_id = "successor-delivery".into();
         prefs.pending_launch_deliveries[0].materializer_id = None;
         prefs.pending_launch_deliveries.push(successor);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             !retry_unclaimed_monitor_capacity(temp.path(), Some(&feedback), &current, message)
                 .unwrap()
         );
-        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), prefs);
 
         prefs.pending_launch_deliveries.pop();
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         // The resident daemon can still hold this in-flight reservation when
         // the physical owner's capacity refusal commits through another writer.
-        let mut driver = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
+        let mut driver = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
             prefs.clone(),
         );
         driver.set_source_repository(Some(("example", "project")));
@@ -15026,7 +15006,7 @@ mod worker_tests {
             retry_unclaimed_monitor_capacity(temp.path(), Some(&feedback), &current, message)
                 .unwrap()
         );
-        driver.rebase_daemon_driver_prefs(&crate::load_issue_monitor_prefs(&path).unwrap());
+        driver.rebase_daemon_driver_prefs(&crate::load_scheduler_prefs(&path).unwrap());
         assert!(
             !driver.launch_identity(42).active,
             "a committed capacity retry must revoke the stale daemon's reservation"
@@ -15036,11 +15016,11 @@ mod worker_tests {
         assert_eq!(driver.attempt_count(42), 3);
         assert_eq!(
             driver.autonomous_record(42).unwrap().phase,
-            crate::issue_monitor::AutonomousPhase::Idle
+            crate::scheduler::AutonomousPhase::Idle
         );
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&path).unwrap(),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&path).unwrap(),
         );
         monitor.set_source_repository(Some(("example", "project")));
         monitor.record_candidate(
@@ -15054,7 +15034,7 @@ mod worker_tests {
         assert_eq!(monitor.attempt_count(42), 3);
         assert_eq!(
             monitor.autonomous_record(42).unwrap().phase,
-            crate::issue_monitor::AutonomousPhase::Idle
+            crate::scheduler::AutonomousPhase::Idle
         );
         }
     }
@@ -15066,10 +15046,10 @@ mod worker_tests {
     fn non_transient_admission_failure_settles_only_the_unclaimed_delivery() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
-        let path = crate::issue_monitor_prefs_path_for_repo_path(temp.path());
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 pending_launch_deliveries: vec![serde_json::from_value(json!({
                     "delivery_id": "delivery-42", "issue_number": 42,
                     "branch_name": "work/issue-42", "linked_issue_kind": "issue",
@@ -15089,13 +15069,13 @@ mod worker_tests {
         .unwrap();
         let detail = "worktree materialization failed: branch is checked out elsewhere";
         let current = AtomicBool::new(false);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             !fail_unclaimed_monitor_admission(temp.path(), Some(&feedback), &current, detail, true)
                 .unwrap(),
             "a superseded owner has no disposition authority"
         );
-        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), prefs);
 
         current.store(true, Ordering::Release);
         assert!(!fail_unclaimed_monitor_admission(
@@ -15107,23 +15087,20 @@ mod worker_tests {
         )
         .unwrap());
         prefs.pending_launch_deliveries[0].materializer_id = Some("successor".into());
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             !fail_unclaimed_monitor_admission(temp.path(), Some(&feedback), &current, detail, true)
                 .unwrap(),
             "a claimed delivery keeps its owner-tuple authority"
         );
-        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), prefs);
 
         prefs.pending_launch_deliveries[0].materializer_id = None;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
-            crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone()
-            )
-            .launch_identity(42)
-            .active
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone())
+                .launch_identity(42)
+                .active
         );
         assert!(fail_unclaimed_monitor_admission(
             temp.path(),
@@ -15133,9 +15110,9 @@ mod worker_tests {
             true
         )
         .unwrap());
-        let after = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&path).unwrap(),
+        let after = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&path).unwrap(),
         );
         assert!(after.prefs().pending_launch_deliveries.is_empty());
         assert!(
@@ -15156,11 +15133,11 @@ mod worker_tests {
 
         for expected in [std::time::Duration::ZERO, HANG_GUARD] {
             let _budget = ScopedDeadlineBudget::pin(
-                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
                 expected,
             );
             let actual = spawn_owner_worker(|| {
-                crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve()
+                crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET.resolve()
             })
             .join()
             .unwrap();
@@ -15734,10 +15711,10 @@ mod tests {
             .to_string();
         let request = issue6682_request(Choice::Continue);
         issue6682_accept_choice(&root, &request);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[100], "operator", "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         state
             .choose_project_execution(request, None, Some(3))
             .unwrap();
@@ -15746,7 +15723,7 @@ mod tests {
             "queue intent survives a quiet gap without a PTY"
         );
         monitor.terminal_queue_remove(&[100], "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         assert!(
             !state.has_unfinished_project_continue(),
             "Continue must not permanently promote an idle daemon"
@@ -15766,10 +15743,10 @@ mod tests {
             .to_string();
         let request = issue6682_request(Choice::Continue);
         issue6682_accept_choice(&root, &request);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[100], "operator", "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         state
             .choose_project_execution(request, None, Some(3))
             .unwrap();
@@ -15790,7 +15767,7 @@ mod tests {
         });
         gwt_core::test_support::recv_event(&waiting, "owner before-receive checkpoint");
         monitor.terminal_queue_remove(&[100], "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         resume.send(()).unwrap();
         // test-hygiene: allow-wall-clock-deadline Observe actual actor completion after a durable queue change without sending another owner message.
         let exited = completed.recv_timeout(std::time::Duration::from_secs(5));
@@ -17995,13 +17972,13 @@ mod tests {
             feedback: Some(super::super::launch_payload::LaunchFeedbackContext {
                 client_id: "fixture".into(),
                 title: "Issues".into(),
-                issue_monitor_issue_number: Some(4131),
-                issue_monitor_delivery_id: None,
-                issue_monitor_project_root: Some(root.path().into()),
-                issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: false,
+                scheduler_issue_number: Some(4131),
+                scheduler_delivery_id: None,
+                scheduler_project_root: Some(root.path().into()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: false,
                 pending_review_dispatch: None,
             }),
             monitor_owner: None,
@@ -18222,7 +18199,7 @@ mod tests {
                 .settings,
             prefs.settings
         );
-        assert!(!crate::issue_monitor_prefs_path_for_repo_path(&root).exists());
+        assert!(!crate::scheduler_prefs_path_for_repo_path(&root).exists());
     }
 
     #[test]

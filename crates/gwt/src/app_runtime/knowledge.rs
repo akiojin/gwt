@@ -217,14 +217,14 @@ impl KnowledgeMonitorSnapshotCache {
             .collect()
     }
 
-    fn replace(&mut self, project_root: &Path, items: &[gwt::IssueMonitorInboxItem]) {
+    fn replace(&mut self, project_root: &Path, items: &[gwt::SchedulerInboxItem]) {
         self.replace_normalized(&normalized_snapshot_project_root(project_root), items);
     }
 
     pub(super) fn replace_normalized(
         &mut self,
         project_root: &Path,
-        items: &[gwt::IssueMonitorInboxItem],
+        items: &[gwt::SchedulerInboxItem],
     ) {
         let previous = self
             .normalized_entry_index(project_root)
@@ -277,7 +277,7 @@ impl KnowledgeMonitorSnapshotCache {
     fn replace_queue(
         &mut self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         self.replace_queue_normalized(&normalized_snapshot_project_root(project_root), queue);
     }
@@ -285,7 +285,7 @@ impl KnowledgeMonitorSnapshotCache {
     pub(super) fn replace_queue_normalized(
         &mut self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         if self.normalized_entry_index(project_root).is_none() {
             self.replace_normalized(project_root, &[]);
@@ -576,20 +576,20 @@ mod monitor_snapshot_cache_tests {
         number: u64,
         state: gwt::MonitorInboxState,
         exclusion_reason: Option<&str>,
-    ) -> gwt::IssueMonitorInboxItem {
-        gwt::IssueMonitorInboxItem {
+    ) -> gwt::SchedulerInboxItem {
+        gwt::SchedulerInboxItem {
             stuck: None,
             start_waits: Vec::new(),
             dependency: None,
-            issue: gwt::IssueMonitorIssue {
+            issue: gwt::SchedulerIssue {
                 author_login: None,
                 number,
                 title: format!("Issue {number}"),
                 labels: Vec::new(),
-                state: gwt::IssueMonitorIssueState::Open,
+                state: gwt::SchedulerIssueState::Open,
                 body: None,
                 url: None,
-                readiness: gwt::IssueMonitorReadiness::NotApplicable,
+                readiness: gwt::SchedulerReadiness::NotApplicable,
                 updated_at: None,
             },
             state,
@@ -605,17 +605,15 @@ mod monitor_snapshot_cache_tests {
         }
     }
 
-    fn queue_entries(numbers: &[u64]) -> Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> {
+    fn queue_entries(numbers: &[u64]) -> Vec<gwt::scheduler::SchedulerTerminalQueueEntry> {
         numbers
             .iter()
-            .map(
-                |number| gwt::issue_monitor::IssueMonitorTerminalQueueEntry {
-                    number: *number,
-                    queued_at: String::new(),
-                    queued_by: "operator".to_string(),
-                    ..Default::default()
-                },
-            )
+            .map(|number| gwt::scheduler::SchedulerTerminalQueueEntry {
+                number: *number,
+                queued_at: String::new(),
+                queued_by: "operator".to_string(),
+                ..Default::default()
+            })
             .collect()
     }
 
@@ -1638,7 +1636,7 @@ impl AppRuntime {
     pub(crate) fn replace_knowledge_terminal_queue(
         &self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         self.knowledge_monitor_snapshot
             .lock()
@@ -1649,9 +1647,9 @@ impl AppRuntime {
     pub(crate) fn replace_knowledge_monitor_snapshot(
         &self,
         project_root: &Path,
-        items: &[gwt::IssueMonitorInboxItem],
+        items: &[gwt::SchedulerInboxItem],
     ) {
-        self.remember_issue_monitor_inbox(project_root, items);
+        self.remember_scheduler_inbox(project_root, items);
         self.knowledge_monitor_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2069,7 +2067,7 @@ impl AppRuntime {
             let detail = (|| {
                 let connect = || {
                     let (owner, repo) =
-                        gwt::issue_monitor_worker::github_remote_owner_and_repo(&project_root)
+                        gwt::scheduler_worker::github_remote_owner_and_repo(&project_root)
                             .map_err(|error| error.to_string())?;
                     client_factory(&owner, &repo).map_err(|error| error.to_string())
                 };

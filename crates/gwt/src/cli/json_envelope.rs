@@ -1182,7 +1182,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
-                position: issue_monitor_priority_position(params)?,
+                position: scheduler_priority_position(params)?,
             })
         }
         "scheduler.launch_now" | "scheduler.launch-now" => {
@@ -1338,10 +1338,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "scheduler.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
             project_root: optional_path(params, "project_root")?,
-            action: crate::issue_monitor::AgentSwitchAction::Read { request_id: None },
+            action: crate::scheduler::AgentSwitchAction::Read { request_id: None },
         }),
         "scheduler.switch.request" => {
-            use crate::issue_monitor::AgentSwitchDisposition;
+            use crate::scheduler::AgentSwitchDisposition;
             let disposition = lookup(params, "disposition")
                 .map(|value| serde_json::from_value(value.clone()))
                 .transpose()
@@ -1367,7 +1367,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             }
             CliCommand::Issue(IssueCommand::MonitorSwitch {
                 project_root: optional_path(params, "project_root")?,
-                action: crate::issue_monitor::AgentSwitchAction::Request {
+                action: crate::scheduler::AgentSwitchAction::Request {
                     operation_id: required_string(params, "operation_id")?,
                     member_id: required_string(params, "member_id")?,
                     expected_roster_revision: required_u64(params, "expected_roster_revision")?,
@@ -1378,7 +1378,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "scheduler.switch.cancel" => CliCommand::Issue(IssueCommand::MonitorSwitch {
             project_root: optional_path(params, "project_root")?,
-            action: crate::issue_monitor::AgentSwitchAction::Cancel {
+            action: crate::scheduler::AgentSwitchAction::Cancel {
                 operation_id: required_string(params, "operation_id")?,
             },
         }),
@@ -1430,11 +1430,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "scheduler.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
-            action: crate::issue_monitor::AgentScheduleAction::Read,
+            action: crate::scheduler::AgentScheduleAction::Read,
         }),
         "scheduler.schedule.assign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
-            action: crate::issue_monitor::AgentScheduleAction::Assign {
+            action: crate::scheduler::AgentScheduleAction::Assign {
                 issue_number: required_u64(params, "issue_number")?,
                 member_id: required_string(params, "agent_member_id")?,
                 settings: work_settings_change(params)?,
@@ -1445,7 +1445,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }),
         "scheduler.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
-            action: crate::issue_monitor::AgentScheduleAction::Reassign {
+            action: crate::scheduler::AgentScheduleAction::Reassign {
                 issue_number: required_u64(params, "issue_number")?,
                 source_member_id: required_string(params, "source_member_id")?,
                 target_member_id: required_string(params, "target_member_id")?,
@@ -1634,7 +1634,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             // Issue #4079 AC-3: keep the caller's element shape. Parsing
             // straight into a full profile cannot tell an omitted field from
             // one explicitly cleared, so a reorder reset the pool's settings.
-            let profiles = serde_json::from_value::<Vec<crate::IssueMonitorLaunchProfilePatch>>(
+            let profiles = serde_json::from_value::<Vec<crate::SchedulerLaunchProfilePatch>>(
                 profiles.clone(),
             )
             .map_err(|error| {
@@ -3953,7 +3953,7 @@ fn optional_u64(
 /// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
 fn work_settings_change(
     params: &Map<String, Value>,
-) -> Result<crate::issue_monitor::IssueWorkSettingsChange, CliParseError> {
+) -> Result<crate::scheduler::IssueWorkSettingsChange, CliParseError> {
     let change = ["kind", "level", "reasoning", "tool"]
         .into_iter()
         .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
@@ -4020,18 +4020,18 @@ fn required_u64_vec(
     optional_u64_vec(params, key)
 }
 
-fn issue_monitor_priority_position(
+fn scheduler_priority_position(
     params: &Map<String, Value>,
-) -> Result<super::IssueMonitorPriorityPosition, CliParseError> {
+) -> Result<super::SchedulerPriorityPosition, CliParseError> {
     let Some(value) = lookup(params, "position") else {
-        return Ok(super::IssueMonitorPriorityPosition::Head);
+        return Ok(super::SchedulerPriorityPosition::Head);
     };
     match value {
-        Value::String(value) if value == "head" => Ok(super::IssueMonitorPriorityPosition::Head),
+        Value::String(value) if value == "head" => Ok(super::SchedulerPriorityPosition::Head),
         Value::Number(value) => value
             .as_u64()
             .and_then(|value| usize::try_from(value).ok())
-            .map(super::IssueMonitorPriorityPosition::Index)
+            .map(super::SchedulerPriorityPosition::Index)
             .ok_or_else(|| {
                 CliParseError::InvalidJson(
                     "position must be \"head\" or a non-negative numeric index".to_string(),
@@ -4087,7 +4087,7 @@ fn issue_close_reason(
 /// auto-drain object `{reason, version}`.
 fn optional_update_drain_control(
     params: &Map<String, Value>,
-) -> Result<Option<crate::IssueMonitorUpdateDrainControl>, CliParseError> {
+) -> Result<Option<crate::SchedulerUpdateDrainControl>, CliParseError> {
     match lookup(params, "update_drain") {
         None | Some(Value::Null) => Ok(None),
         Some(value) => serde_json::from_value(value.clone()).map(Some).map_err(|_| {
@@ -4272,9 +4272,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(repo.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -4345,7 +4345,7 @@ mod tests {
     };
     use crate::cli::verification_lease::VerificationLeaseCommand;
     use crate::cli::{dispatch_json_input, TestEnv};
-    use crate::cli::{BoardCommand, IssueMonitorPriorityPosition};
+    use crate::cli::{BoardCommand, SchedulerPriorityPosition};
     use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
     use serde_json::{json, Value};
 
@@ -4440,7 +4440,7 @@ mod tests {
 
         {
             let _review =
-                ScopedEnvOverride::set(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV, "1");
+                ScopedEnvOverride::set(crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV, "1");
             let (code, reply) = call("pr.comment", json!({"number":1,"body":"b"}));
             assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
             assert!(reply["error"].as_str().unwrap().contains("`pr.comment`"));
@@ -4716,8 +4716,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &Default::default()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &Default::default()).unwrap();
         let before = std::fs::read(&path).unwrap();
         let mut env = TestEnv::new(repo);
         env.stdin = envelope(
@@ -4984,9 +4984,9 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -6126,7 +6126,7 @@ mod tests {
     /// a session the registry does not know, which is the shape #3814 was
     /// written against.
     #[test]
-    fn issue_monitor_on_refusal_answers_ok_false_and_preserves_prefs() {
+    fn scheduler_on_refusal_answers_ok_false_and_preserves_prefs() {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6135,14 +6135,14 @@ mod tests {
         let project_root = temp.path().join("repo");
         std::fs::create_dir_all(&project_root).expect("repo dir");
 
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: false,
                 autonomous_mode: false,
                 max_active_agents: 3,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -6207,7 +6207,7 @@ mod tests {
     /// Paired with the refusal above so the only difference under test is who
     /// the caller is, not how the request is shaped.
     #[test]
-    fn issue_monitor_on_from_the_resident_pm_is_accepted_over_the_json_surface() {
+    fn scheduler_on_from_the_resident_pm_is_accepted_over_the_json_surface() {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6216,14 +6216,14 @@ mod tests {
         let project_root = temp.path().join("repo");
         std::fs::create_dir_all(&project_root).expect("repo dir");
 
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: false,
                 autonomous_mode: false,
                 max_active_agents: 3,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -6261,7 +6261,7 @@ mod tests {
         let code = super::dispatch(&mut env, "gwtd");
 
         assert_eq!(code, 0, "the resident PM may turn Issues on");
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs after the PM's ON");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs after the PM's ON");
         assert!(prefs.enabled, "the PM's ON must persist");
         assert!(prefs.autonomous_mode, "the PM's autonomous ON must persist");
         assert_eq!(prefs.max_active_agents, 7);
@@ -6952,7 +6952,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_review_verdict_parses() {
+    fn scheduler_review_verdict_parses() {
         // SPEC #3200 Option A: the review agent's verdict-report op.
         let cmd = ok(
             "scheduler.review_verdict",
@@ -6983,7 +6983,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_profiles_set_accepts_only_nonblank_supplied_observation_guards() {
+    fn scheduler_profiles_set_accepts_only_nonblank_supplied_observation_guards() {
         for operation in ["scheduler.profiles.set", "scheduler.profiles-set"] {
             ok(
                 operation,
@@ -6999,18 +6999,18 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_profiles_set_refuses_unobserved_pool_and_recovers_from_fresh_read() {
+    fn scheduler_profiles_set_refuses_unobserved_pool_and_recovers_from_fresh_read() {
         let tmp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.set_launch_profile_pool(vec![serde_json::from_value(json!({
             "agent_id":"codex", "model":"observed-model"
         }))
         .unwrap()]);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let mut env = TestEnv::new(repo);
         let mut invoke = |operation, params| {
             let CliCommand::Issue(command) = ok(operation, params) else {
@@ -7026,7 +7026,7 @@ mod tests {
             .is_some_and(|token| !token.is_empty()));
         prefs.allowed_labels.push("unrelated-config".into());
         prefs.last_scan_at = Some("2026-10-23T00:00:00Z".into());
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let unrelated: Value =
             serde_json::from_str(&invoke("scheduler.profiles", json!({})).unwrap()).unwrap();
         assert_eq!(unrelated["profiles_token"], observed["profiles_token"]);
@@ -7050,12 +7050,12 @@ mod tests {
         );
         assert!(error.to_string().contains("reconsider"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
+        let changed = crate::load_scheduler_prefs(&path).unwrap();
         let reply: Value = serde_json::from_str(&invoke(
             "scheduler.profiles-set",
             json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":fresh["profiles_token"]}),
         ).unwrap()).unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         assert_eq!(
             saved.effect_authority_epoch,
             changed.effect_authority_epoch + 1
@@ -7068,7 +7068,7 @@ mod tests {
         // The raw head is part of sparse inheritance even with an explicit pool.
         let mut head_changed = saved;
         head_changed.launch_profile.as_mut().unwrap().model = Some("changed-head".into());
-        crate::save_issue_monitor_prefs(&path, &head_changed).unwrap();
+        crate::save_scheduler_prefs(&path, &head_changed).unwrap();
         let head: Value =
             serde_json::from_str(&invoke("scheduler.profiles", json!({})).unwrap()).unwrap();
         assert_eq!(head["launch_profiles"], reply["launch_profiles"]);
@@ -7076,7 +7076,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_profiles_operations_parse_shorthand_profiles() {
+    fn scheduler_profiles_operations_parse_shorthand_profiles() {
         assert_eq!(
             ok("scheduler.profiles", json!({})),
             CliCommand::Issue(IssueCommand::MonitorProfiles { project_root: None })
@@ -7148,7 +7148,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_refuses_the_removed_label_setting() {
+    fn scheduler_config_set_refuses_the_removed_label_setting() {
         let error = err(
             "scheduler.config.set",
             json!({"allowed_labels": ["Server"], "max_active": 2}),
@@ -7162,7 +7162,7 @@ mod tests {
     // Issue #3814 AC-2: semantic policy belongs to the handler so dispatch can
     // report a structured operation refusal instead of a parse-only stderr.
     #[test]
-    fn issue_monitor_config_set_on_direction_reaches_handler_validation() {
+    fn scheduler_config_set_on_direction_reaches_handler_validation() {
         assert_eq!(
             ok(
                 "scheduler.config.set",
@@ -7215,7 +7215,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_guard_is_presence_aware() {
+    fn scheduler_config_set_guard_is_presence_aware() {
         for operation in ["scheduler.config.set", "scheduler.config-set"] {
             ok(operation, json!({"max_active": 3}));
             let CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -7239,7 +7239,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_rejects_auto_apply_updates() {
+    fn scheduler_config_set_rejects_auto_apply_updates() {
         for operation in ["scheduler.config.set", "scheduler.config-set"] {
             for enabled in [true, false] {
                 for params in [
@@ -7439,7 +7439,7 @@ mod tests {
     /// Issue #3923 AC-5: `launch_agent` alone is a complete config.set.
     /// Issue #4037 AC-5: the drain is settable on its own, as a plain bool.
     #[test]
-    fn issue_monitor_config_set_accepts_update_drain_alone() {
+    fn scheduler_config_set_accepts_update_drain_alone() {
         assert_eq!(
             ok("scheduler.config.set", json!({"update_drain": true})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -7451,7 +7451,7 @@ mod tests {
                 max_active_auto: false,
                 auto_close_merged_issues: None,
                 launch_agent: None,
-                update_drain: Some(crate::IssueMonitorUpdateDrainControl::Toggle(true)),
+                update_drain: Some(crate::SchedulerUpdateDrainControl::Toggle(true)),
             })
         );
         assert_eq!(
@@ -7465,7 +7465,7 @@ mod tests {
                 max_active_auto: false,
                 auto_close_merged_issues: None,
                 launch_agent: None,
-                update_drain: Some(crate::IssueMonitorUpdateDrainControl::Toggle(false)),
+                update_drain: Some(crate::SchedulerUpdateDrainControl::Toggle(false)),
             })
         );
         assert!(matches!(
@@ -7475,7 +7475,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_accepts_launch_agent_alone() {
+    fn scheduler_config_set_accepts_launch_agent_alone() {
         assert_eq!(
             ok("scheduler.config.set", json!({"launch_agent": "claude"})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
@@ -7516,7 +7516,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_demote_guard_parses() {
+    fn scheduler_queue_demote_guard_parses() {
         let CliCommand::Issue(IssueCommand::MonitorQueueDemote { .. }) = ok(
             "scheduler.queue.demote",
             json!({"number": 2, "expected_urgent_queue_token": "observed-urgent"}),
@@ -7542,7 +7542,7 @@ mod tests {
     // priority head-move plus an immediate scan. It never spawns anything
     // itself; the Monitor's claim/slot path stays the only launcher.
     #[test]
-    fn issue_monitor_launch_now_parses() {
+    fn scheduler_launch_now_parses() {
         assert_eq!(
             ok("scheduler.launch_now", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
@@ -7600,7 +7600,7 @@ mod tests {
     /// the parser — the parser cannot know, and guessing here would either
     /// reject valid stops or let an under-specified one through.
     #[test]
-    fn issue_monitor_stop_can_wait_for_the_save() {
+    fn scheduler_stop_can_wait_for_the_save() {
         assert!(matches!(
             ok(
                 "scheduler.stop",
@@ -7629,7 +7629,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_stop_parses() {
+    fn scheduler_stop_parses() {
         assert_eq!(
             ok(
                 "scheduler.stop",
@@ -7691,7 +7691,7 @@ mod tests {
     /// as the stop, because it enforces the same identity — only the outcome
     /// differs.
     #[test]
-    fn issue_monitor_failover_parses() {
+    fn scheduler_failover_parses() {
         assert_eq!(
             ok(
                 "scheduler.failover",
@@ -7731,7 +7731,7 @@ mod tests {
     /// declaration is being cleared, because an unexplained wait is exactly
     /// the state the PM cannot act on.
     #[test]
-    fn issue_monitor_wait_parses() {
+    fn scheduler_wait_parses() {
         assert_eq!(
             ok(
                 "scheduler.wait",
@@ -7798,7 +7798,7 @@ mod tests {
     /// target and the reason are mandatory because an unexplained
     /// invalidation is exactly the record AC-2 says must exist.
     #[test]
-    fn issue_monitor_wait_invalidate_parses() {
+    fn scheduler_wait_invalidate_parses() {
         assert_eq!(
             ok(
                 "scheduler.wait.invalidate",
@@ -7842,7 +7842,7 @@ mod tests {
     /// but no longer tracked. It takes no target and no reason because it
     /// revokes nothing — it only re-adopts what the canvas already shows.
     #[test]
-    fn issue_monitor_reconcile_parses_with_an_optional_project_scope() {
+    fn scheduler_reconcile_parses_with_an_optional_project_scope() {
         assert_eq!(
             ok("scheduler.reconcile", json!({})),
             CliCommand::Issue(IssueCommand::MonitorReconcile { project_root: None })
@@ -7861,7 +7861,7 @@ mod tests {
     /// Issue #3923 AC-1: provider quota holds are listed and cleared through
     /// JSON operations, and a clear must name its provider and reason.
     #[test]
-    fn issue_monitor_quota_hold_operations_parse() {
+    fn scheduler_quota_hold_operations_parse() {
         assert_eq!(
             ok("scheduler.quota_hold.list", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuotaHoldList { project_root: None })
@@ -7888,7 +7888,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_requeue_parses() {
+    fn scheduler_requeue_parses() {
         assert_eq!(
             ok(
                 "scheduler.requeue",
@@ -8092,7 +8092,7 @@ mod tests {
     /// Issue #3478 (AC-5/AC-9): the canonical operations a human uses to see
     /// and answer what an autonomous agent is waiting on.
     #[test]
-    fn issue_monitor_question_operations_parse() {
+    fn scheduler_question_operations_parse() {
         assert_eq!(
             ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
@@ -8153,7 +8153,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_switch_operations_require_typed_self_acknowledgements() {
+    fn scheduler_switch_operations_require_typed_self_acknowledgements() {
         // Issue #8951: both lists replace the saved ones, so neither is optional.
         let scope = json!({"reservation_id":"r","areas":["GUI"],"shared":[{"kind":"generated","path":"dist/app.js"}]});
         let _ = ok("scheduler.assignment.set_scope", scope.clone());
@@ -8198,7 +8198,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_switch_save_and_return_accepts_no_target_and_typed_resume_condition() {
+    fn scheduler_switch_save_and_return_accepts_no_target_and_typed_resume_condition() {
         let mut request = json!({
             "operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "member_id": "member",
@@ -8259,12 +8259,12 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_schedule_operations_require_complete_reassignment_observation() {
+    fn scheduler_schedule_operations_require_complete_reassignment_observation() {
         assert_eq!(
             ok("scheduler.schedule.read", json!({})),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 project_root: None,
-                action: crate::issue_monitor::AgentScheduleAction::Read,
+                action: crate::scheduler::AgentScheduleAction::Read,
             })
         );
         let assignment = json!({
@@ -8278,7 +8278,7 @@ mod tests {
             ok("scheduler.schedule.assign", assignment.clone()),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 project_root: None,
-                action: crate::issue_monitor::AgentScheduleAction::Assign {
+                action: crate::scheduler::AgentScheduleAction::Assign {
                     issue_number: 42,
                     member_id: "member-b".into(),
                     settings: Default::default(),
@@ -8301,7 +8301,7 @@ mod tests {
         assert!(matches!(
             ok("scheduler.schedule.assign", decided.clone()),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
-                action: crate::issue_monitor::AgentScheduleAction::Assign { settings, .. },
+                action: crate::scheduler::AgentScheduleAction::Assign { settings, .. },
                 ..
             }) if serde_json::to_value(settings.clone()).unwrap()
                 == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max", "tool": "codex"})
@@ -8321,7 +8321,7 @@ mod tests {
             ok("scheduler.schedule.reassign", reassignment.clone()),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
-                action: crate::issue_monitor::AgentScheduleAction::Reassign {
+                action: crate::scheduler::AgentScheduleAction::Reassign {
                     issue_number: 42,
                     source_member_id: "member-a".into(),
                     target_member_id: "member-b".into(),
@@ -8349,7 +8349,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_operations_parse() {
+    fn scheduler_queue_operations_parse() {
         assert_eq!(
             ok("scheduler.status", json!({})),
             CliCommand::Issue(IssueCommand::MonitorStatus { project_root: None })
@@ -8367,7 +8367,7 @@ mod tests {
                 expected_priority_order: None,
                 project_root: None,
                 number: 42,
-                position: IssueMonitorPriorityPosition::Head,
+                position: SchedulerPriorityPosition::Head,
             })
         );
         assert_eq!(
@@ -8380,7 +8380,7 @@ mod tests {
                 expected_priority_order: None,
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
                 number: 42,
-                position: IssueMonitorPriorityPosition::Index(3),
+                position: SchedulerPriorityPosition::Index(3),
             })
         );
         assert_eq!(
@@ -8415,7 +8415,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_guard_parsing_preserves_presence() {
+    fn scheduler_priority_guard_parsing_preserves_presence() {
         for (operation, mut params) in [
             ("scheduler.priority-move", json!({"number":42})),
             ("scheduler.priority-set", json!({"issue_numbers":[42]})),
@@ -8436,7 +8436,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_guard_parsing_preserves_presence() {
+    fn scheduler_queue_guard_parsing_preserves_presence() {
         for (operation, mut params) in [
             ("scheduler.queue.move", json!({"number":42,"position":0})),
             ("scheduler.queue.remove", json!({"numbers":[42]})),
@@ -8468,7 +8468,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_operations_reject_unsafe_or_incomplete_params() {
+    fn scheduler_queue_operations_reject_unsafe_or_incomplete_params() {
         for params in [json!({}), json!({"max_active": 0})] {
             assert!(matches!(
                 err("scheduler.config.set", params),
@@ -10417,7 +10417,7 @@ mod tests {
             "the published catalog must offer member registration"
         );
 
-        let monitor_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let monitor_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let before = agent_names::read_project_roster(&repo, &sessions).unwrap();
         let monitor_before = std::fs::read(&monitor_path).unwrap();
@@ -10854,9 +10854,9 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
         for autonomous_mode in [false, true] {
-            crate::save_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
-                &crate::IssueMonitorPrefs {
+            crate::save_scheduler_prefs(
+                &crate::scheduler_prefs_path_for_repo_path(repo.path()),
+                &crate::SchedulerPrefs {
                     autonomous_mode,
                     ..Default::default()
                 },
@@ -12413,7 +12413,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_reason_parsing_preserves_presence() {
+    fn scheduler_priority_reason_parsing_preserves_presence() {
         for (operation, mut params) in [
             ("scheduler.priority.set", json!({"issue_numbers":[1]})),
             ("scheduler.priority-set", json!({"issue_numbers":[1]})),

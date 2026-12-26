@@ -176,9 +176,9 @@ fn a_text_that_differs_from_the_reviewed_one_is_shown_instead_of_sent() {
 #[test]
 fn autonomous_mode_does_not_turn_a_written_report_into_an_automatic_one() {
     let project = Project::new("https://github.com/akiojin/gwt.git");
-    crate::save_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(project.root.path()),
-        &crate::IssueMonitorPrefs {
+    crate::save_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(project.root.path()),
+        &crate::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         },

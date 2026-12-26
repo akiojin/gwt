@@ -42,7 +42,7 @@ impl ProjectSource {
                 if !repository.contains(':') {
                     return Ok(Self::Github(repository.to_owned()));
                 }
-                crate::issue_monitor_worker::parse_github_remote_url(repository)
+                crate::scheduler_worker::parse_github_remote_url(repository)
                     .map(|(owner, name)| Self::Github(format!("{owner}/{name}")))
                     .ok_or_else(|| {
                         "Enter the address of a GitHub repository, such as https://github.com/owner/name."
@@ -192,7 +192,7 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
     let root = gwt_git::worktree::main_worktree_root(path).unwrap_or_else(|_| path.to_path_buf());
     report.base_branch = gwt_git::known_integration_base_branch(&root);
     let repository = git(&["remote", "get-url", "origin"])
-        .and_then(|url| crate::issue_monitor_worker::parse_github_remote_url(url.trim()));
+        .and_then(|url| crate::scheduler_worker::parse_github_remote_url(url.trim()));
     let Some((owner, name)) = repository else {
         return Ok(report);
     };

@@ -4633,7 +4633,7 @@ fn merge_workspace_projection_membership_cache_only(
     cached.active_work_count = cached.active_works.len();
 }
 
-fn saved_manual_profile_revision(profile: &gwt::IssueMonitorLaunchProfile) -> String {
+fn saved_manual_profile_revision(profile: &gwt::SchedulerLaunchProfile) -> String {
     use sha2::{Digest, Sha256};
     let mut tuning = serde_json::to_value(profile).expect("saved profile serializes");
     // Routing belongs to pool policy, independent of this person's tuning.
@@ -4992,7 +4992,7 @@ fn roster_project_sessions<'a>(
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
-    prefs: &gwt::IssueMonitorPrefs,
+    prefs: &gwt::SchedulerPrefs,
     sessions: &[Arc<gwt_agent::Session>],
     entries: &[gwt_core::coordination::BoardEntry],
     past_complete: bool,
@@ -5378,10 +5378,8 @@ fn agent_roster_view_from_snapshot(
         tuning_choices: None,
         project_key: context.project_key.to_string(),
         project_name: roster_project_name(Some(&context.project_root)),
-        repository: gwt::issue_monitor_worker::configured_github_owner_and_repo(
-            &context.project_root,
-        )
-        .map(|(owner, repo)| format!("{owner}/{repo}")),
+        repository: gwt::scheduler_worker::configured_github_owner_and_repo(&context.project_root)
+            .map(|(owner, repo)| format!("{owner}/{repo}")),
         revision: roster.revision,
         revision_decimal: roster.revision.to_string(),
         members,
@@ -5577,14 +5575,14 @@ impl AppRuntime {
         &mut self,
         context: &ProjectContext,
         client_id: &ClientId,
-        action: gwt::issue_monitor::AgentScheduleAction,
+        action: gwt::scheduler::AgentScheduleAction,
     ) -> Vec<OutboundEvent> {
         let context_owned = context.clone();
         let reply_to = client_id.clone();
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let event = match gwt::issue_monitor::mutate_project_agent_schedule(
+            let event = match gwt::scheduler::mutate_project_agent_schedule(
                 &context_owned.project_root,
                 &sessions_dir,
                 action,
@@ -8150,7 +8148,7 @@ mod bounded_cache_merge_tests {
     // History-only fixtures supply synthetic profiles directly to the projector.
     fn fixture_roster_view(
         context: &ProjectContext,
-        prefs: &gwt::IssueMonitorPrefs,
+        prefs: &gwt::SchedulerPrefs,
         sessions: &[Arc<gwt_agent::Session>],
         entries: &[gwt_core::coordination::BoardEntry],
         past_complete: bool,
@@ -8193,7 +8191,7 @@ mod bounded_cache_merge_tests {
         let roster: gwt::agent_names::AgentRoster = serde_json::from_value(serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":"member-1","agent_id":"codex","name":"One","enabled":true,"created_at":"2026-10-25T00:00:00Z"
         }]})).unwrap();
-        let prefs = gwt::IssueMonitorPrefs {
+        let prefs = gwt::SchedulerPrefs {
             agent_roster: Some(roster),
             ..Default::default()
         };
@@ -8269,7 +8267,7 @@ mod bounded_cache_merge_tests {
         let roster: gwt::agent_names::AgentRoster = serde_json::from_value(serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":"member-1","agent_id":"codex","name":"One","enabled":true,"created_at":"2026-10-25T00:00:00Z"
         }]})).unwrap();
-        let prefs = gwt::IssueMonitorPrefs {
+        let prefs = gwt::SchedulerPrefs {
             agent_roster: Some(roster),
             ..Default::default()
         };
@@ -8360,13 +8358,13 @@ mod bounded_cache_merge_tests {
         legacy.linked_issue_number = Some(4777);
         legacy.update_status(gwt_agent::AgentStatus::Stopped);
         legacy.save(&sessions).unwrap();
-        let mut prefs = serde_json::to_value(gwt::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(gwt::SchedulerPrefs::default()).unwrap();
         prefs["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":legacy.id,"origin_session_id":legacy.id,"agent_id":"codex","name":"Maple",
             "created_at":legacy.created_at.to_rfc3339()
         }]});
-        gwt::save_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&root),
             &serde_json::from_value(prefs).unwrap(),
         )
         .unwrap();
@@ -8449,11 +8447,11 @@ mod bounded_cache_merge_tests {
             .into_iter()
             .map(Arc::new)
             .collect::<Vec<_>>();
-        let mut prefs = gwt::IssueMonitorPrefs {
+        let mut prefs = gwt::SchedulerPrefs {
             agent_roster: Some(roster.clone()),
             ..Default::default()
         };
-        let saved: gwt::IssueMonitorLaunchProfile = serde_json::from_value(serde_json::json!({
+        let saved: gwt::SchedulerLaunchProfile = serde_json::from_value(serde_json::json!({
             "agent_id":"claude", "agent_member_id":"member-1", "model":"saved-model",
             "reasoning":"high", "runtime_target":"Docker", "docker_service":"worker",
             "skip_permissions":false
@@ -8507,7 +8505,7 @@ mod bounded_cache_merge_tests {
         member.name = "Renamed".into();
         changed.agent_roster.as_mut().unwrap().revision += 1;
         changed.launch_profiles[0].prefer_for = vec!["bug".into()];
-        let projected_revision = |prefs: &gwt::IssueMonitorPrefs| {
+        let projected_revision = |prefs: &gwt::SchedulerPrefs| {
             serde_json::to_value(
                 fixture_roster_view(
                     &context,
@@ -9167,7 +9165,7 @@ mod bounded_cache_merge_tests {
             .unwrap();
             let view = fixture_roster_view(
                 &context,
-                &gwt::IssueMonitorPrefs {
+                &gwt::SchedulerPrefs {
                     agent_roster: Some(roster),
                     ..Default::default()
                 },

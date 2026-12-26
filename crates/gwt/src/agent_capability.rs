@@ -130,7 +130,7 @@ pub enum AgentFrontendRequest {
         text: String,
         responder: Option<AgentPmSendResponder>,
     },
-    IssueMonitorScanNow {
+    SchedulerScanNow {
         expected_project_scope: String,
         launch_now: Option<u64>,
     },
@@ -164,8 +164,8 @@ impl std::fmt::Debug for AgentFrontendRequest {
             Self::PmSendInput { .. } => {
                 formatter.write_str("AgentFrontendRequest::PmSendInput(<redacted>)")
             }
-            Self::IssueMonitorScanNow { .. } => {
-                formatter.write_str("AgentFrontendRequest::IssueMonitorScanNow")
+            Self::SchedulerScanNow { .. } => {
+                formatter.write_str("AgentFrontendRequest::SchedulerScanNow")
             }
         }
     }
@@ -182,7 +182,7 @@ impl AgentFrontendRequest {
                 | Self::RecoverRestoredWindow { .. }
                 | Self::SendInput { .. }
                 | Self::PmSendInput { .. }
-                | Self::IssueMonitorScanNow { .. }
+                | Self::SchedulerScanNow { .. }
         )
     }
 
