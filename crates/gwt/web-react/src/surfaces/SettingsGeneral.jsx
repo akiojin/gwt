@@ -4,6 +4,7 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { pythonText } from "../../../web/setup-python.js";
 import { lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -32,6 +33,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
   return <>
     <Help>{`Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}`}</Help>
     <Help data-update-last-apply-result="true" role={result?.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help>
+    {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
       {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
     {error || result?.outcome === "failure" ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
@@ -127,7 +129,8 @@ function SetupChecks({ store, actions }) {
   const read = check => pending && !checks ? { text: "Checking…" } : setupCheckText(check);
   const find = id => checks?.find(check => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter(check => check.id !== "github" && check.id !== "git") || [];
+  const tools = checks?.filter(check => !["github", "git", "python"].includes(check.id)) || [];
+  const python = find("python") && pythonText(find("python"));
   return <div className="settings-card" data-setup-checks>
     <SettingsRow title="GitHub" details={<>
       <Help data-setup-part="github" className={`settings-help${github.attention ? " settings-row-attention" : ""}`}>{github.text}</Help>
@@ -142,6 +145,12 @@ function SetupChecks({ store, actions }) {
       {tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : read(null).text}</Help>}>
       <SettingsButton data-action="manage-agent-tools" onClick={actions.manageTools}>Manage tools</SettingsButton>
     </SettingsRow>
+    {python ? <SettingsRow title="Python" details={<>
+      <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
+      <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
+    </>}>
+      <SettingsButton data-setup-part="python-terminal" hidden={!python.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+    </SettingsRow> : null}
     <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
   </div>;
 }
@@ -157,7 +166,7 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       {project.root ? <Help className="settings-help settings-card-link">Where {project.name} is now stands in its <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
       <Machine store={stores.machine} save={actions.saveMachine} />
       <SettingsRow title="Auto-apply updates"
-        help="Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish."
+        help="Applies across all projects when at least one open project works without asking. Updates wait until agents finish."
         details={<>
           <div data-update-settings-status role="status"><UpdateState store={stores.update} projectRoot={project.root} onOpenLog={actions.openUpdateLog} /></div>
           <UpdateCheck store={stores.updateCheck} />

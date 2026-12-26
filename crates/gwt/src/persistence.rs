@@ -220,6 +220,10 @@ pub struct RecentProjectEntry {
     pub path: PathBuf,
     pub title: String,
     pub kind: ProjectKind,
+    /// The address (`/p/<key>`) this project had when its folder was last
+    /// read. It names the project while the folder is not there to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,8 +438,7 @@ fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
     for window in &mut state.windows {
         let canonical = window.preset.canonical_surface_preset();
         if window.preset != canonical {
-            // Keep the window identity: IssuePreview placements reference it,
-            // and distinct Issues views remain valid for split panes.
+            // Keep the window identity: IssuePreview placements reference it.
             window.preset = canonical;
             window.title = canonical.title().to_string();
         }
@@ -476,6 +479,66 @@ fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
                 if settings_ids.contains(issue_window_id) {
                     *issue_window_id = issue_host.clone();
                 }
+            }
+        }
+    }
+    drop_repeated_surfaces(state);
+}
+
+/// The project shows one surface at a time, so a second window of the same
+/// screen is never seen, yet every page load reads it again. The one looked at
+/// last stays, and what the others held moves to it.
+fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) {
+    let mut kept: Vec<(WindowPreset, Option<WindowSurfaceOwner>, String, u32)> = Vec::new();
+    for window in &state.windows {
+        if !window.preset.is_singleton_surface() {
+            continue;
+        }
+        match kept
+            .iter_mut()
+            .find(|(preset, owner, ..)| *preset == window.preset && *owner == window.surface_owner)
+        {
+            Some((.., id, z_index)) if window.z_index > *z_index => {
+                (*id, *z_index) = (window.id.clone(), window.z_index);
+            }
+            Some(_) => {}
+            None => kept.push((
+                window.preset,
+                window.surface_owner,
+                window.id.clone(),
+                window.z_index,
+            )),
+        }
+    }
+    let moved: std::collections::HashMap<String, String> = state
+        .windows
+        .iter()
+        .filter_map(|window| {
+            let (.., id, _) = kept.iter().find(|(preset, owner, ..)| {
+                *preset == window.preset && *owner == window.surface_owner
+            })?;
+            (*id != window.id).then(|| (window.id.clone(), id.clone()))
+        })
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    tracing::info!(
+        count = moved.len(),
+        "Dropping repeated screens during workspace restore"
+    );
+    state
+        .windows
+        .retain(|window| !moved.contains_key(&window.id));
+    for window in &mut state.windows {
+        if let WindowPlacement::IssuePreview {
+            issue_window_id: host,
+            ..
+        }
+        | WindowPlacement::AgentKanban { board_id: host, .. } = &mut window.placement
+        {
+            if let Some(id) = moved.get(host) {
+                *host = id.clone();
             }
         }
     }
@@ -762,6 +825,7 @@ pub fn migrate_legacy_workspace_state(
                     path: fallback_project_root.to_path_buf(),
                     title,
                     kind: fallback_kind,
+                    project_key: None,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -977,11 +1041,13 @@ mod tests {
                     path: project_root.clone(),
                     title: "demo".to_string(),
                     kind: ProjectKind::Git,
+                    project_key: None,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
                     title: "notes".to_string(),
                     kind: ProjectKind::NonRepo,
+                    project_key: None,
                 },
             ],
             tabs: vec![
@@ -1503,41 +1569,82 @@ mod tests {
         save_workspace_state(&path, &state).expect("save legacy workspace");
 
         let loaded = load_workspace_state(&path).expect("restore legacy workspace");
-        assert_eq!(
-            loaded.windows.len(),
-            8,
-            "distinct Issue and Settings views are preserved"
-        );
-        for (index, id) in [
-            "settings",
-            "issue",
-            "issue-monitor",
-            "spec",
-            "work",
-            "branches",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(loaded.windows[index].id, id);
-            let preset = if id == "settings" {
-                WindowPreset::Settings
-            } else {
-                WindowPreset::Issue
-            };
-            assert_eq!(loaded.windows[index].preset, preset);
-            assert_eq!(loaded.windows[index].title, preset.title());
+        // The project shows one Issues screen: the legacy hosts become one.
+        let ids: Vec<_> = loaded.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["settings", "issue", "agent-1", "agent-2"]);
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Settings);
+        assert_eq!(loaded.windows[1].preset, WindowPreset::Issue);
+        assert_eq!(loaded.windows[1].title, WindowPreset::Issue.title());
+        for (index, issue_number) in [(2, 5321), (3, 4777)] {
+            assert_eq!(
+                loaded.windows[index].placement,
+                WindowPlacement::IssuePreview {
+                    issue_window_id: "issue".to_string(),
+                    issue_number,
+                }
+            );
         }
-        assert_eq!(loaded.windows[6].placement, state.windows[6].placement);
-        assert_eq!(
-            loaded.windows[7].placement,
-            WindowPlacement::IssuePreview {
-                issue_window_id: "issue".to_string(),
-                issue_number: 4777,
-            }
-        );
         save_workspace_state(&path, &loaded).expect("save migrated workspace");
         assert_eq!(load_workspace_state(&path).expect("reload"), loaded);
+    }
+
+    /// Opening a link used to add one more hidden window each time.
+    #[test]
+    fn load_workspace_state_keeps_one_window_of_each_screen() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("workspace.json");
+        let template = default_workspace_state().windows.remove(0);
+        let mut state = empty_workspace_state();
+        let mut add = |id: &str, preset, z_index, surface_owner| {
+            let mut window = template.clone();
+            (window.id, window.preset, window.z_index) = (id.to_string(), preset, z_index);
+            window.surface_owner = surface_owner;
+            state.windows.push(window);
+        };
+        add("issue-1", WindowPreset::Issue, 1, None);
+        add("issue-2", WindowPreset::Issue, 5, None);
+        add("logs-1", WindowPreset::Logs, 4, None);
+        add("logs-2", WindowPreset::Logs, 2, None);
+        add("settings-1", WindowPreset::Settings, 3, None);
+        add(
+            "settings-2",
+            WindowPreset::Settings,
+            6,
+            Some(WindowSurfaceOwner::Pm),
+        );
+        add("shell-1", WindowPreset::Shell, 7, None);
+        add("shell-2", WindowPreset::Shell, 8, None);
+        add("agent-1", WindowPreset::Agent, 9, None);
+        add("agent-2", WindowPreset::Agent, 10, None);
+        state.windows[8].placement = WindowPlacement::IssuePreview {
+            issue_window_id: "issue-1".to_string(),
+            issue_number: 12,
+        };
+        save_workspace_state(&path, &state).expect("save");
+
+        let loaded = load_workspace_state(&path).expect("load");
+        let ids: Vec<_> = loaded.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "issue-2",
+                "logs-1",
+                "settings-1",
+                "settings-2",
+                "shell-1",
+                "shell-2",
+                "agent-1",
+                "agent-2"
+            ]
+        );
+        assert_eq!(
+            loaded.windows[6].placement,
+            WindowPlacement::IssuePreview {
+                issue_window_id: "issue-2".to_string(),
+                issue_number: 12,
+            },
+            "a preview goes with the screen that stays"
+        );
     }
 
     #[test]

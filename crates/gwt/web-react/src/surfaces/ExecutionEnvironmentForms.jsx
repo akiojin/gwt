@@ -105,7 +105,7 @@ export function WhereItRuns({ runtime, shellSupported, onSave }) {
     <section aria-label="Where it runs">
       <h3>Where it runs</h3>
       <p className="exec-env__hint">
-        These apply only when Issues starts an agent here. Launch Agent keeps its own choices.
+        These apply only when the scheduler starts an agent here. Launch Agent keeps its own choices.
       </p>
       {select("Runs on", "runtime_target", RUNS_ON, false)}
       <p className="exec-env__hint">
@@ -130,13 +130,13 @@ export function EnvironmentRuntime({ environment, model, onSave }) {
     <section aria-label="Runtime options">
       <h3>Saved options</h3>
       <p className="exec-env__hint">
-        Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+        Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.
       </p>
       <p className="exec-env__hint">
         {[
           `Saved here earlier: ${savedEarlier.join(", ")}.`,
           runtime.model && "The saved model is used instead of an agent's own Model.",
-          runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
+          runtime.skip_permissions && "Skip permissions counts only when the scheduler starts an agent here.",
           runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
         ].filter(Boolean).join(" ")}
       </p>

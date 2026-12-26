@@ -3,12 +3,13 @@
 
 use std::path::Path;
 
-use gwt_core::{sharing::git_mailbox, timestamp::UtcTimestamp};
+use gwt_core::{pm_request_tasks::TaskStatus, sharing::git_mailbox, timestamp::UtcTimestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    configured_remote, confirm_private, is_private_on_github, root, sync_now, view, GitMailbox,
-    State,
+    configured_remote, confirm_private, is_private_on_github,
+    issue_work::{WorkState, WorkView},
+    root, sync_now, view, GitMailbox, MachineView, State, TaskView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +41,88 @@ impl Request {
 pub struct Computer {
     pub name: String,
     pub changed_at: UtcTimestamp,
-    pub requests: usize,
-    pub work: usize,
+    /// What goes on first, what ended last.
+    pub requests: Vec<SharedRequest>,
+    pub work: Vec<Work>,
+}
+
+/// One request of another computer, as much as it sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SharedRequest {
+    pub title: String,
+    pub goal: String,
+    pub status: TaskStatus,
+    /// What it waits for, or else what comes next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// A change asked from here has no answer yet.
+    pub change_waiting: bool,
+}
+
+impl From<&TaskView> for SharedRequest {
+    fn from(view: &TaskView) -> Self {
+        let task = &view.task;
+        let ended = matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled);
+        Self {
+            title: task.draft.title.clone(),
+            goal: task.draft.purpose.clone(),
+            status: task.status,
+            next: task
+                .wait_reason
+                .clone()
+                .or_else(|| task.next_action.clone())
+                .filter(|_| !ended),
+            change_waiting: view.change_waiting,
+        }
+    }
+}
+
+/// The work of another computer on one Issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Work {
+    pub issue: u64,
+    pub title: String,
+    pub state: WorkState,
+    /// The line the agent itself gave as what it is doing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+}
+
+impl From<&WorkView> for Work {
+    fn from(view: &WorkView) -> Self {
+        Self {
+            issue: view.issue,
+            title: view.work.title.clone(),
+            state: view.work.state,
+            doing: view.work.doing.clone(),
+        }
+    }
+}
+
+/// How far down the list a request stands.
+fn place(status: TaskStatus) -> u8 {
+    match status {
+        TaskStatus::InProgress => 0,
+        TaskStatus::Waiting => 1,
+        TaskStatus::Pending => 2,
+        TaskStatus::Completed => 3,
+        TaskStatus::Cancelled => 4,
+    }
+}
+
+fn computer(machine: &MachineView, work: &[WorkView]) -> Computer {
+    let mut requests: Vec<SharedRequest> = machine.tasks.iter().map(SharedRequest::from).collect();
+    requests.sort_by_key(|request| place(request.status));
+    Computer {
+        name: machine.name.clone(),
+        changed_at: machine.changed_at,
+        requests,
+        work: work
+            .iter()
+            .filter(|work| work.machine == machine.machine)
+            .map(Work::from)
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -194,16 +275,7 @@ fn describe(project_root: &Path) -> Reply {
     reply.computers = view
         .machines
         .iter()
-        .map(|machine| Computer {
-            name: machine.name.clone(),
-            changed_at: machine.changed_at,
-            requests: machine.tasks.len(),
-            work: view
-                .work
-                .iter()
-                .filter(|work| work.machine == machine.machine)
-                .count(),
-        })
+        .map(|machine| computer(machine, &view.work))
         .collect();
     reply.unreadable = view
         .unreadable

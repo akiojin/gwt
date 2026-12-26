@@ -22,7 +22,7 @@ export async function setRunAutomatically(page: Page, on: boolean): Promise<void
   await expect(run).toHaveAttribute("aria-checked", String(!on));
   await run.click();
   const answer = page.getByRole("dialog").getByRole("button", { name: on ? "Start" : "Stop project", exact: true });
-  // The first start of a project explains automatic work once.
+  // The first start of a project explains it once.
   if (!on) await answer.click();
   await expect.poll(async () => {
     if (await answer.isVisible()) await answer.click();

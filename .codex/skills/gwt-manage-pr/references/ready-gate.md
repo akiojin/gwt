@@ -78,9 +78,9 @@ executed, and provides a 4-step 導線 + Check Items when the owner explicitly
 requests a human handoff. Project-local AGENTS.md / README testing
 instructions always take precedence over the generic matrix.
 
-Create a Ready PR by default. For `akiojin` PRs, enable auto-merge at creation
-and keep it enabled. Use Draft only to pause merging. Wait for an
-explicit instruction to resume before applying `pr.ready` to a paused PR.
+Create a Ready PR. Whether auto-merge is enabled is the repository's decision:
+do not enable or disable it yourself. A Draft that a person made to hold a merge
+needs an explicit instruction to resume before you apply `pr.ready` to it.
 A Draft PR is never a delivery outcome. Repair incomplete work before
 creation or cut a smaller releaseable slice with a clear follow-up boundary.
 

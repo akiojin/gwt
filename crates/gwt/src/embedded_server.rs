@@ -103,6 +103,9 @@ impl ServerState {
                 TransportEvent::MobileResync(request) => {
                     state.proxy.send(UserEvent::MobileResync(request))
                 }
+                TransportEvent::MobileProject(request) => {
+                    state.proxy.send(UserEvent::MobileProject(request))
+                }
                 TransportEvent::FreshExecutionReadyResend {
                     grant,
                     request,
@@ -349,6 +352,7 @@ impl EmbeddedServer {
         // SPEC-3016: every embedded frontend asset route (entrypoints, root
         // JS modules, vendor JS/CSS, stylesheets, fonts) is registered from
         // the embedded_web manifest tables.
+        let pictures = gwt::project_pictures::directory();
         let app = route_root_js_modules(route_static_assets(Router::new()))
             .route("/healthz", get(health_handler))
             // SPEC-2963 Phase 5: OAuth redirect target for remote Board provider
@@ -390,6 +394,12 @@ impl EmbeddedServer {
                 post(mobile_control_handler).layer(DefaultBodyLimit::max(1024)),
             )
             .route("/ws", get(websocket_handler))
+            // project-per-browser-tab FR-046: the pictures that stand for
+            // projects, from gwt's own folder.
+            .route(
+                gwt::project_pictures::ROUTE,
+                get(move |name| project_picture_handler(pictures, name)),
+            )
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
                 "/p/{repo_hash}",
@@ -598,6 +608,30 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
         );
     }
     router
+}
+
+/// The name is made from the content, so a page asks for a picture once.
+async fn project_picture_handler(
+    directory: std::path::PathBuf,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let picture = match gwt::project_pictures::file(&directory, &name) {
+        Some(file) => tokio::fs::read(file).await.ok(),
+        None => None,
+    };
+    match picture {
+        Some(picture) => (
+            [
+                ("content-type", "image/png"),
+                ("cache-control", "private, max-age=31536000, immutable"),
+                ("x-content-type-options", "nosniff"),
+                ("cross-origin-resource-policy", "same-origin"),
+            ],
+            picture,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, [("cache-control", "no-store")]).into_response(),
+    }
 }
 
 pub async fn health_handler() -> &'static str {
@@ -4873,7 +4907,9 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        assert_eq!(usage.matches(".dispatch(").count(), 1);
+        // The usage itself, and the notice that today's tokens passed the mark.
+        assert_eq!(usage.matches(".dispatch(").count(), 2);
+        assert!(usage.contains("gwt::daily_tokens::due("));
         // Account rows are global, but past sessions go only to their project.
         assert!(!usage.contains("OutboundEvent::broadcast("));
         assert!(usage.contains("BackendEvent::ProviderUsage {"));
@@ -6869,6 +6905,46 @@ mod tests {
         );
         assert_eq!(status, HttpStatusCode::UNAUTHORIZED);
         assert!(events.lock().expect("events").is_empty());
+        server.shutdown();
+    }
+
+    /// project-per-browser-tab FR-046: only gwt's own pictures are served.
+    #[test]
+    fn the_picture_of_a_project_is_served_from_gwt_own_folder() {
+        let home = tempfile::tempdir().expect("home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let directory = gwt::project_pictures::directory();
+        let name = format!("{}.png", "0a".repeat(16));
+        std::fs::create_dir_all(&directory).expect("folder");
+        std::fs::write(directory.join(&name), b"a picture").expect("picture");
+        std::fs::write(directory.join("other.png"), b"something else").expect("other file");
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let get = |name: &str| {
+            let address = format!(
+                "{}/project-pictures/{name}",
+                server.url().trim_end_matches('/')
+            );
+            runtime.block_on(reqwest::get(address)).expect("answer")
+        };
+        let picture = get(&name);
+        assert_eq!(picture.status(), HttpStatusCode::OK);
+        assert_eq!(picture.headers()["content-type"], "image/png");
+        assert_eq!(picture.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            runtime.block_on(picture.bytes()).expect("body").as_ref(),
+            b"a picture"
+        );
+        for absent in ["other.png", "..%2Fconfig.toml", &"0b".repeat(16)] {
+            assert_eq!(get(absent).status(), HttpStatusCode::NOT_FOUND);
+        }
         server.shutdown();
     }
 

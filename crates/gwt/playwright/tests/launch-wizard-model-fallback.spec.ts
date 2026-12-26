@@ -107,6 +107,30 @@ test.describe("Launch Wizard — retired model fallback notice", () => {
 
   }
 
+  test("tools-and-accounts FR-035: an account that gwt never picks is chosen here", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+    const modal = page.locator("#wizard-modal");
+    const wizard = { ...CODEX_WIZARD, model_fallback_notice: null, model_is_chosen: true, selected_reasoning: "medium",
+      account_options: [{ value: "", label: "gwt picks the account" }, { value: "model-server-1", label: "Z.ai …9c1d" }] };
+    await injectWizard(page, wizard);
+    const account = modal.getByRole("combobox", { name: "Account", exact: true });
+    await expect(account).toHaveValue("");
+    await expect(modal.getByText("gwt picks the model and reasoning for new work.")).toBeVisible();
+    await account.selectOption("model-server-1");
+    await expect.poll(() => page.evaluate(() => sentWizardActions())).toContainEqual({ kind: "set_account", account_id: "model-server-1" });
+    await injectWizard(page, { ...wizard, selected_account: "model-server-1", account_model: "glm-5.4" });
+    await expect(account).toHaveValue("model-server-1");
+    await expect(modal.getByText("The model you chose for this account.")).toBeVisible();
+    await account.scrollIntoViewIfNeeded();
+    await testInfo.attach(`account-choice-${testInfo.project.name}`, { body: await modal.screenshot(), contentType: "image/png" });
+    expect(browserErrors).toEqual([]);
+  });
+
   test("Issue #4777 offers Ultrafast only when Codex reports it for the model", async ({ page }, testInfo) => {
     const browserErrors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
