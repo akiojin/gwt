@@ -74,6 +74,35 @@ impl AgentCapacity {
             _ => false,
         }
     }
+
+    /// The workers this computer's load leaves room for (work-slots FR-005).
+    /// While a part cannot be measured, the parts that are decide: one record
+    /// nobody can read is no reason to work as if the computer were idle.
+    /// `None` without any current measurement.
+    pub(crate) fn measured_worker_limit(&self) -> Option<usize> {
+        if !self.is_fresh() {
+            return None;
+        }
+        if self.measurement_complete {
+            return Some(self.recommended_worker_limit);
+        }
+        let budget = self
+            .constraints
+            .iter()
+            .filter_map(|row| row.capacity)
+            .min()?;
+        Some(workers_within(
+            budget.saturating_sub(self.other_live_agents),
+            self.own_pm_agents,
+            self.own_untracked_workers,
+        ))
+    }
+}
+
+/// What is left for the scheduler of a project's share of the machine, with a
+/// place kept for its Project Manager.
+fn workers_within(total: usize, pm: usize, untracked: usize) -> usize {
+    total.saturating_sub(pm.max(1)).saturating_sub(untracked)
 }
 
 /// Worker-prepared capacity overlay. The GUI applies only these three fields;
@@ -484,9 +513,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
         .join(",");
     let total = budget.unwrap_or(0).saturating_sub(input.other);
     let pm_reserve = input.pm.max(1);
-    let workers = total
-        .saturating_sub(pm_reserve)
-        .saturating_sub(input.untracked);
+    let workers = workers_within(total, input.pm, input.untracked);
     let missing = constraints
         .iter()
         .filter(|row| row.capacity.is_none())
@@ -1487,6 +1514,35 @@ mod tests {
             assert_eq!(view.recommended_worker_limit, 0);
             assert!(!view.reason.is_empty());
         }
+    }
+
+    /// work-slots FR-005: what is measured still limits when a part is not.
+    #[test]
+    fn a_missing_measurement_leaves_the_others_as_the_limit() {
+        let limit = |input: Inputs| {
+            let now = epoch_seconds();
+            AgentCapacity {
+                observed_at: Some(now),
+                expires_at: Some(now + 30),
+                ..calculate(&input)
+            }
+            .measured_worker_limit()
+        };
+        let complete = limit(Inputs {
+            cores: Some(5),
+            ..measured()
+        });
+        assert_eq!(
+            limit(Inputs {
+                cores: Some(5),
+                inventory_complete: false,
+                ..measured()
+            }),
+            complete
+        );
+        assert!(complete.is_some_and(|workers| workers < 5));
+        assert_eq!(limit(Inputs::default()), None);
+        assert_eq!(calculate(&Inputs::default()).measured_worker_limit(), None);
     }
 
     #[test]

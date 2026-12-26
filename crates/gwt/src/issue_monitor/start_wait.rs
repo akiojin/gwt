@@ -419,13 +419,11 @@ impl IssueMonitorState {
         }
         // Nothing else holds the queue: it waits for a free slot.
         if waits.is_empty()
-            && (self
-                .claim_probe_plan_in(prefs, self.effective_max_active_agents())
-                .0
-                == 0
-                || self
-                    .agent_schedule_launch_exclusion_in(prefs, number)
-                    .is_some())
+            && (*prefs.no_room_for_claims.get_or_init(|| {
+                self.slots_left_for_claims(self.effective_max_active_agents()) == 0
+            }) || self
+                .agent_schedule_launch_exclusion_in(prefs, number)
+                .is_some())
         {
             waits.push(IssueStartWait::new(
                 Code::SlotsFull,

@@ -592,19 +592,15 @@ fn live_session_holding_worktree(sessions_dir: &Path, worktree: &Path) -> Option
 }
 
 fn session_runtime_host_is_alive(sessions_dir: &Path, session_id: &str) -> bool {
-    let Ok(namespaces) = std::fs::read_dir(sessions_dir.join("runtime")) else {
+    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)
+    else {
         return false;
     };
-    for namespace in namespaces.flatten() {
-        let Some(host_pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+    for sidecar in sidecars {
+        let Some(host_pid) = sidecar.host_pid else {
             continue;
         };
-        let sidecar = namespace.path().join(format!("{session_id}.json"));
-        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar) else {
+        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar.path) else {
             continue;
         };
         let alive = match runtime.child_pid.zip(runtime.child_started_at) {

@@ -1422,24 +1422,19 @@ fn dead_holder_hosts(
     {
         return dead;
     }
-    let Ok(namespaces) = std::fs::read_dir(sessions_dir.join("runtime")) else {
+    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)
+    else {
         return dead;
     };
-    for namespace in namespaces.flatten() {
+    for sidecar in sidecars {
         if gwt_core::operation_deadline::ensure_remaining("dead holder host observations").is_err()
         {
             return std::collections::BTreeSet::new();
         }
-        let Some(pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
-        else {
+        let Some(pid) = sidecar.host_pid.filter(|pid| *pid > 0) else {
             continue;
         };
-        let path = gwt_agent::runtime_state_path_for_pid(sessions_dir, pid, session_id);
-        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&path) else {
+        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar.path) else {
             continue;
         };
         if runtime.execution_identity.as_ref() != Some(&identity) {
@@ -1492,6 +1487,8 @@ fn project_execution_observations(
             .unwrap_or_default()
     });
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Every Issue asks which Hosts ran its holder; one reading answers all.
+    let _sidecars = gwt_agent::runtime_sidecars::RuntimeSidecarPass::enter();
     issue_numbers
         .iter()
         .map(|issue_number| {
@@ -1540,18 +1537,22 @@ fn project_execution_observations(
             if diagnosis.ecr_status == Some(ExecutionControlStatus::Active)
                 && diagnosis.holder_session_state.as_deref() == Some("missing")
                 && worktree.zip(panes).is_some_and(|(worktree, panes)| {
-                    matches!(
-                        crate::cli::execution_state::recover_missing_monitor_holder(
-                            worktree,
-                            &sessions_dir,
-                            *issue_number,
-                            panes,
-                        ),
-                        Ok(true)
-                    )
+                    // It releases the holder, so it looks for itself.
+                    gwt_agent::runtime_sidecars::fresh(|| {
+                        matches!(
+                            crate::cli::execution_state::recover_missing_monitor_holder(
+                                worktree,
+                                &sessions_dir,
+                                *issue_number,
+                                panes,
+                            ),
+                            Ok(true)
+                        )
+                    })
                 })
             {
-                let recovered = diagnose_owner(project_root, owner);
+                let recovered =
+                    gwt_agent::runtime_sidecars::fresh(|| diagnose_owner(project_root, owner));
                 if recovered.ecr_status == Some(ExecutionControlStatus::Blocked)
                     && recovered.generation_id == diagnosis.generation_id
                 {

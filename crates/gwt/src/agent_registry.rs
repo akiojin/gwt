@@ -2413,6 +2413,101 @@ fn removal_guard(registry: &Registry, member: &AgentMember) -> io::Result<()> {
     Ok(())
 }
 
+/// Take back the places gwt made beyond `count` (work-slots FR-007): an
+/// earlier version made one for every project an agent was shared by. Only a
+/// place that never held any work goes; what a person registered, and every
+/// place with an assignment or a history, stays. Returns how many went.
+pub(crate) fn remove_unused_places(count: usize) -> io::Result<usize> {
+    let _guard = lock()?;
+    let Some(mut registry) = load()?.filter(|registry| registry.phase == RegistryPhase::Active)
+    else {
+        return Ok(0);
+    };
+    let Some(roster) = &registry.roster else {
+        return Ok(0);
+    };
+    let mut spare = roster.workforce().saturating_sub(count);
+    if spare == 0 || !roster.members.iter().any(|member| member.place) {
+        return Ok(0);
+    }
+    let mut used = BTreeSet::new();
+    for project in registry.pm_projects.values() {
+        used.extend(project.member_id.clone());
+    }
+    for assignments in registry.project_assignments.values() {
+        used.extend(assignments.keys().cloned());
+    }
+    for histories in registry.store.histories.values() {
+        used.extend(histories.keys().cloned());
+    }
+    // A project this read did not load may use any of them.
+    if !registry.store.unloaded.is_empty() || !registry.store.unloaded_standalone.is_empty() {
+        return Ok(0);
+    }
+    for (key, source) in &registry.sources {
+        let prefs = project(&registry, key, Some(&source.after_json))?;
+        used.extend(
+            prefs
+                .pending_launch_deliveries
+                .iter()
+                .filter_map(|delivery| delivery.agent_member_id.clone()),
+        );
+        used.extend(
+            prefs
+                .agent_issue_schedule
+                .reservations
+                .iter()
+                .map(|entry| entry.agent_member_id.clone()),
+        );
+        used.extend(
+            prefs
+                .agent_switch_intents
+                .values()
+                .map(|intent| intent.request.member_id.clone()),
+        );
+        used.extend(
+            decode(Some(&source.after_json))?
+                .launch_profile_pool()
+                .into_iter()
+                .filter_map(|profile| profile.agent_member_id)
+                .filter_map(|id| resolve(&registry, key, &id).ok()),
+        );
+    }
+    let mut removed = BTreeSet::new();
+    let roster = registry.roster.as_mut().expect("checked roster");
+    for member in roster.members.iter().rev() {
+        if spare == 0 {
+            break;
+        }
+        if member.is_blank_place() && !used.contains(&member.agent_member_id) {
+            removed.insert(member.agent_member_id.clone());
+            spare -= 1;
+        }
+    }
+    if removed.is_empty() {
+        return Ok(0);
+    }
+    roster
+        .members
+        .retain(|member| !removed.contains(&member.agent_member_id));
+    roster.validate().map_err(invalid)?;
+    roster.revision = roster
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| invalid("Agent roster revision exhausted"))?;
+    registry.profiles.retain(|id, _| !removed.contains(id));
+    registry.revision = registry
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| invalid("Agent registry revision exhausted"))?;
+    save(&registry)?;
+    tracing::info!(
+        removed = removed.len(),
+        "places that never held work were taken back"
+    );
+    Ok(removed.len())
+}
+
 fn normalized_pm_path(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -2732,20 +2827,19 @@ fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
     if gwt_agent::validate_session_id_path_component(session_id).is_err() {
         return false;
     }
-    let Ok(hosts) = std::fs::read_dir(sessions.join("runtime")) else {
+    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions, session_id) else {
         return false;
     };
-    hosts.flatten().any(|host| {
-        gwt_agent::SessionRuntimeState::load(&host.path().join(format!("{session_id}.json")))
-            .is_ok_and(|runtime| {
-                runtime
-                    .child_pid
-                    .filter(|pid| *pid > 0)
-                    .zip(runtime.child_started_at.filter(|started| *started > 0))
-                    .is_some_and(|(pid, started)| {
-                        crate::process::exact_pty_process_tree_is_alive(pid, started)
-                    })
-            })
+    sidecars.iter().any(|sidecar| {
+        gwt_agent::SessionRuntimeState::load(&sidecar.path).is_ok_and(|runtime| {
+            runtime
+                .child_pid
+                .filter(|pid| *pid > 0)
+                .zip(runtime.child_started_at.filter(|started| *started > 0))
+                .is_some_and(|(pid, started)| {
+                    crate::process::exact_pty_process_tree_is_alive(pid, started)
+                })
+        })
     })
 }
 

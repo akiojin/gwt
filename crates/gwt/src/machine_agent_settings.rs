@@ -1,7 +1,7 @@
 //! Machine-wide agent admission preference and one-time project migration.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -49,6 +49,10 @@ struct StoredPolicy {
     // rare operator writes cannot be identified by wall-clock timestamps.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     applied_controls: BTreeMap<String, AppliedControl>,
+    /// Whether `worker_count` counts an agent that several projects share
+    /// once. The first versions that kept a number counted it per project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_counted_once: bool,
 }
 
 pub fn path() -> PathBuf {
@@ -114,6 +118,7 @@ pub fn ensure_migrated() -> io::Result<Policy> {
     let policy = legacy_policy()?;
     save(&StoredPolicy {
         applied_controls: BTreeMap::new(),
+        shared_counted_once: true,
         policy: policy.clone(),
     })?;
     Ok(policy)
@@ -163,6 +168,7 @@ pub fn set_with_control_id(
             worker_count: None,
         },
         applied_controls: BTreeMap::new(),
+        shared_counted_once: true,
     });
     apply_unlocked(stored, &change, control_id)
 }
@@ -443,7 +449,11 @@ fn legacy_policy() -> io::Result<Policy> {
 /// policy, still without a number while a project cannot be read.
 pub fn settle_worker_count() -> io::Result<Policy> {
     let policy = ensure_migrated()?;
-    if policy.worker_count.is_some() {
+    let settled = |stored: &StoredPolicy| {
+        stored.policy.worker_count.is_some()
+            && (stored.shared_counted_once || !stored.count_may_be_repeated())
+    };
+    if load_stored()?.is_some_and(|stored| settled(&stored)) {
         return Ok(policy);
     }
     // Read before the settings lock is taken: a project's writer holds its own
@@ -458,49 +468,122 @@ pub fn settle_worker_count() -> io::Result<Policy> {
             "machine agent settings disappeared",
         )
     })?;
-    if stored.policy.worker_count.is_none() {
+    if settled(&stored) {
+        return Ok(stored.policy);
+    }
+    if let Some(count) = stored.policy.worker_count {
+        if before.shared && before.workers < count {
+            tracing::info!(
+                from = count,
+                to = before.workers,
+                "agents that several projects share are counted once"
+            );
+            stored.policy.worker_count = Some(before.workers);
+        }
+    } else {
         // A fixed number stays the most there may be, and stays fixed.
         let count = stored
             .policy
             .manual_limit
-            .map_or(before, |limit| limit.min(before));
+            .map_or(before.workers, |limit| limit.min(before.workers));
         stored.policy.worker_count = Some(count);
         if stored.policy.manual_limit.is_some() {
             stored.policy.manual_limit = Some(count);
         }
-        save(&stored)?;
     }
+    stored.shared_counted_once = true;
+    save(&stored)?;
     Ok(stored.policy)
 }
 
-/// How many agents could work at once: those of every project whose Issues
-/// start, or everybody registered here when no project does. `None` while a
-/// project cannot be read.
-fn workers_before() -> io::Result<Option<usize>> {
+impl StoredPolicy {
+    /// Whether the number may be the one an earlier version counted, and not
+    /// one that a person chose. A fixed number is always a person's.
+    fn count_may_be_repeated(&self) -> bool {
+        let Some(count) = self.policy.worker_count else {
+            return false;
+        };
+        // Choosing a number on the screen is always the last change, and going
+        // back to Auto by the older control keeps the fixed number before it.
+        let chosen_on_screen = count <= crate::machine_settings::MAX_WORKERS
+            && self
+                .policy
+                .last_change
+                .as_ref()
+                .is_some_and(|change| change.source == IssueMonitorMaxActiveChangeSource::Gui);
+        self.policy.lowers_when_busy()
+            && !chosen_on_screen
+            && !self
+                .applied_controls
+                .values()
+                .any(|applied| applied.change.max_active_agents_override == Some(count))
+    }
+}
+
+/// How many agents could work at once before the number was one for all
+/// projects.
+struct WorkersBefore {
+    workers: usize,
+    /// Whether an agent is on the list of more than one project.
+    shared: bool,
+}
+
+/// Those of every project whose Issues start, or everybody registered here
+/// when no project does. An agent that several projects share is one, and the
+/// places gwt adds by itself ([`crate::agent_names::ensure_places`]) are none.
+/// `None` while a project cannot be read.
+fn workers_before() -> io::Result<Option<WorkersBefore>> {
     let Some(projects) = projects()? else {
         return Ok(None);
     };
-    let running: usize = projects
-        .into_iter()
-        .filter(|prefs| prefs.enabled)
-        .map(|prefs| {
-            prefs
-                .agent_roster
-                .map_or(1, |roster| roster.implementation_enabled_count())
-        })
-        .sum();
+    let workers_of = |prefs: &IssueMonitorPrefs| -> BTreeSet<String> {
+        prefs
+            .agent_roster
+            .iter()
+            .flat_map(|roster| roster.workers())
+            .filter(|member| !member.place)
+            .map(|member| member.agent_member_id.clone())
+            .collect()
+    };
+    // Also in a project that starts nothing now: it may have when an earlier
+    // version counted.
+    let mut everybody = BTreeSet::new();
+    let mut shared = false;
+    let mut distinct = BTreeSet::new();
+    // A project without a list could do one Issue at a time.
+    let mut without_list = 0;
+    for prefs in &projects {
+        let workers = workers_of(prefs);
+        shared |= !everybody.is_disjoint(&workers);
+        if prefs.enabled {
+            if prefs.agent_roster.is_none() {
+                without_list += 1;
+            }
+            distinct.extend(workers.iter().cloned());
+        }
+        everybody.extend(workers);
+    }
+    let running = distinct.len() + without_list;
     if running > 0 {
-        return Ok(Some(running));
+        return Ok(Some(WorkersBefore {
+            workers: running,
+            shared,
+        }));
     }
     let registered = crate::agent_registry::SessionMemberSnapshot::load()?
         .members()
         .iter()
-        .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
+        .filter(|member| {
+            !member.holds_pm_role() && member.only_projects.is_empty() && !member.place
+        })
         .count();
-    Ok(Some(if registered == 0 {
-        NEW_COMPUTER_WORKERS
-    } else {
-        registered
+    Ok(Some(WorkersBefore {
+        workers: match registered {
+            0 if shared => everybody.len(),
+            0 => NEW_COMPUTER_WORKERS,
+            registered => registered,
+        },
+        shared,
     }))
 }
 
@@ -893,6 +976,106 @@ mod tests {
             (Some(8), true)
         );
         assert_eq!(settled(&[], None), (Some(NEW_COMPUTER_WORKERS), true));
+    }
+
+    /// Several projects that use the same agents, with the ids `0..agents`;
+    /// the last `places` of them were added by gwt.
+    fn shared_projects(enabled: &[bool], agents: usize, places: usize) {
+        for (index, enabled) in enabled.iter().enumerate() {
+            let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+            prefs["enabled"] = json!(enabled);
+            let members: Vec<_> = (0..agents)
+                .map(|agent| {
+                    json!({
+                        "agent_member_id": format!("agent-{agent}"),
+                        "name": format!("Agent {agent}"), "created_at": "2026-10-01T00:00:00Z",
+                        "place": agent + places >= agents,
+                    })
+                })
+                .collect();
+            prefs["agent_roster"] = json!({"schema_version": 1, "revision": 1, "members": members});
+            legacy(&format!("shared-{index}"), prefs);
+        }
+    }
+
+    /// work-slots AC-005: an agent that every project uses is one agent.
+    #[test]
+    fn agents_that_projects_share_count_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for enabled in [vec![true; 8], vec![true, false, false], vec![true]] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            shared_projects(&enabled, 9, 4);
+            assert_eq!(settle_worker_count().unwrap().worker_count, Some(5));
+        }
+    }
+
+    /// work-slots FR-007: a number that an earlier version counted once per
+    /// project is put right once; a person's own number and separate lists
+    /// are left alone.
+    #[test]
+    fn a_number_counted_per_project_is_put_right_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let earlier = |count: usize| {
+            let mut stored: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            let stored_fields = stored.as_object_mut().unwrap();
+            stored_fields.insert("worker_count".into(), json!(count));
+            stored_fields.remove("shared_counted_once");
+            fs::write(path(), stored.to_string()).unwrap();
+        };
+        let settled = || settle_worker_count().unwrap().worker_count;
+        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        let fresh_home = || {
+            let home = tempfile::tempdir().unwrap();
+            let guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            ensure_migrated().unwrap();
+            (guard, home)
+        };
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, false, false], 9, 4);
+            set(None, source, "1").unwrap();
+            earlier(40);
+            assert_eq!(settled(), Some(5));
+            // Once: what the person sets later stays.
+            set_workers(Some(12), None, "2").unwrap();
+            assert_eq!(settled(), Some(12));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[false, false], 9, 4);
+            earlier(3);
+            assert_eq!(settled(), Some(3));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, true], 9, 4);
+            set_workers(Some(12), None, "1").unwrap();
+            earlier(12);
+            assert_eq!(settled(), Some(12));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, true], 9, 4);
+            set(Some(20), source, "1").unwrap();
+            earlier(20);
+            assert_eq!(settled(), Some(20));
+            set(None, source, "2").unwrap();
+            earlier(20);
+            assert_eq!(settled(), Some(20));
+        }
+        {
+            let _home = fresh_home();
+            project("a", true, 4);
+            project("b", false, 4);
+            earlier(8);
+            assert_eq!(settled(), Some(8));
+        }
     }
 
     #[test]

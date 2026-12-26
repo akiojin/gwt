@@ -108,6 +108,7 @@ pub use work_settings::{
 mod environments;
 mod project_crew;
 mod quota;
+pub(crate) use environments::EnvironmentLookups;
 pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
@@ -1737,13 +1738,22 @@ fn dedupe_launch_profile_pool(
         .collect()
 }
 
-/// What the rows of one read-only pass share, each read at most once.
+/// What the rows of one read-only pass share, each read at most once. The
+/// state must not change while one of these lives.
 #[derive(Default)]
 pub(crate) struct SharedPrefs {
     /// [`IssueMonitorState::prefs`].
     prefs: std::cell::OnceCell<IssueMonitorPrefs>,
     /// When GitHub answers this machine again, while it refuses.
     github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+    /// Why each Issue cannot start by the schedule. The planner asks for every
+    /// queued Issue, and so does each row that explains itself (Issue #8121).
+    exclusions: std::cell::RefCell<BTreeMap<u64, Option<String>>>,
+    /// The launch candidates of each Issue.
+    launch_profiles: std::cell::RefCell<BTreeMap<u64, std::rc::Rc<Vec<IssueMonitorLaunchProfile>>>>,
+    environments: EnvironmentLookups,
+    /// Whether the slots leave no room for another claim.
+    no_room_for_claims: std::cell::OnceCell<bool>,
 }
 
 impl SharedPrefs {
@@ -1756,6 +1766,8 @@ impl SharedPrefs {
 thread_local! {
     /// How many times this thread built [`IssueMonitorState::prefs`].
     static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread worked out why the schedule holds an Issue.
+    static SCHEDULE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread cleared what is current about one closed or
     /// completed Issue. Each one reads the whole queue and inbox.
     static HISTORY_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1839,7 +1851,16 @@ impl IssueMonitorPrefs {
         &self,
         issue_number: u64,
     ) -> Vec<IssueMonitorLaunchProfile> {
-        self.registered_launch_profiles_with_tool_filter(issue_number, |_| true)
+        self.registered_launch_profiles_in(&EnvironmentLookups::default(), issue_number)
+    }
+
+    /// The same inside a pass that asks for many Issues.
+    fn registered_launch_profiles_in(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+    ) -> Vec<IssueMonitorLaunchProfile> {
+        self.registered_launch_profiles(lookups, issue_number, None::<fn(&str) -> bool>)
     }
 
     pub fn registered_launch_profiles_with_tool_filter(
@@ -1847,16 +1868,25 @@ impl IssueMonitorPrefs {
         issue_number: u64,
         usable: impl Fn(&str) -> bool,
     ) -> Vec<IssueMonitorLaunchProfile> {
+        self.registered_launch_profiles(&EnvironmentLookups::default(), issue_number, Some(usable))
+    }
+
+    fn registered_launch_profiles(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+        usable: Option<impl Fn(&str) -> bool>,
+    ) -> Vec<IssueMonitorLaunchProfile> {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
         // Saved work resumes its own conversation on the tool it ran on.
-        let store = crate::execution_environments::load();
+        let store = lookups.store();
         let work = saved
             .is_none()
-            .then(|| self.work_to_start(store.as_ref().ok(), issue_number, None));
+            .then(|| lookups.work_to_start(self, issue_number));
         let allowed = |tool: &str| {
-            usable(tool)
+            usable.as_ref().is_none_or(|usable| usable(tool))
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
         };
         let delivery_member = self
@@ -1874,36 +1904,35 @@ impl IssueMonitorPrefs {
             .or(delivery_member)
             .or_else(|| reservation.map(|entry| entry.agent_member_id.as_str()));
         if let Some(roster) = &self.agent_roster {
-            let Ok(store) = store else {
+            let Some(store) = store else {
                 return Vec::new();
             };
-            let project_order = self.environment_tools().is_some();
+            let project_order = self.environment_tools_in(Some(store)).is_some();
             if project_order {
-                return roster
-                    .members
-                    .iter()
-                    .filter(|member| {
-                        self.registered_member_can_take(member, scheduled, issue_number)
-                    })
-                    .filter_map(|member| {
-                        self.member_candidate_with_store(
-                            &store,
-                            &pool,
-                            member,
-                            work.clone(),
-                            &allowed,
-                        )
-                    })
-                    .collect();
+                let members = roster.members.iter().filter(|member| {
+                    self.registered_member_can_take(member, scheduled, issue_number)
+                });
+                let environment_tool = |fast| match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
+                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                };
+                return self.member_candidates_with_store(
+                    store,
+                    &pool,
+                    members,
+                    work.clone(),
+                    environment_tool,
+                );
             }
         }
+        let level_is_missing = environments::levels_missing(work);
         if let Some(intent) = saved {
             return self
                 .agent_roster
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1924,7 +1953,7 @@ impl IssueMonitorPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
             .filter(|profile| {
                 scheduled.is_some()
                     || queued
@@ -10309,6 +10338,27 @@ impl IssueMonitorState {
         shared.prefs.get_or_init(|| self.prefs())
     }
 
+    /// [`IssueMonitorPrefs::registered_launch_profiles_for_issue`], once per
+    /// Issue and pass.
+    fn shared_launch_profiles(
+        &self,
+        shared: &SharedPrefs,
+        issue_number: u64,
+    ) -> std::rc::Rc<Vec<IssueMonitorLaunchProfile>> {
+        if let Some(profiles) = shared.launch_profiles.borrow().get(&issue_number) {
+            return std::rc::Rc::clone(profiles);
+        }
+        let profiles = std::rc::Rc::new(
+            self.shared_prefs(shared)
+                .registered_launch_profiles_in(&shared.environments, issue_number),
+        );
+        shared
+            .launch_profiles
+            .borrow_mut()
+            .insert(issue_number, std::rc::Rc::clone(&profiles));
+        profiles
+    }
+
     /// Finalize a numerical cap change inside its existing prefs transaction.
     pub fn synchronize_agent_roster_capacity(&mut self, prefs_path: &Path) -> io::Result<()> {
         let mut prefs = self.prefs();
@@ -11664,9 +11714,7 @@ impl IssueMonitorState {
             }
         }
         if !self.launch_profiles.is_empty() {
-            let pool = self
-                .shared_prefs(prefs)
-                .registered_launch_profiles_for_issue(issue_number);
+            let pool = self.shared_launch_profiles(prefs, issue_number);
             if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
                 .selected
                 .is_none()
@@ -13235,8 +13283,8 @@ impl IssueMonitorState {
             .and_then(|policy| Some((policy, policy.worker_count?)))
         {
             let mut left = count.saturating_sub(working_elsewhere);
-            if policy.lowers_when_busy() && capacity.measurement_complete && capacity.is_fresh() {
-                left = left.min(capacity.recommended_worker_limit);
+            if policy.lowers_when_busy() {
+                left = left.min(capacity.measured_worker_limit().unwrap_or(left));
             }
             if self.places_for_others > 0 {
                 // What works already keeps its place.
@@ -18379,12 +18427,15 @@ impl IssueMonitorState {
     /// `NeedsHuman` is on a human's desk rather than the fleet's. Counting
     /// either would raise a blackout for a fleet that is behaving correctly.
     fn runnable_backlog_len(&self, now: &str) -> usize {
+        let prefs = SharedPrefs::new();
         let queued = self
             .queue
             .iter()
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
-            .filter(|issue_number| self.retry_ready_for_saved_profile(**issue_number, now))
+            .filter(|issue_number| {
+                self.retry_ready_for_saved_profile_in(&prefs, **issue_number, now)
+            })
             .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
             .count();
         let held = self
@@ -23444,18 +23495,22 @@ impl IssueMonitorState {
         self.claim_candidate_refresh_plan_in(&SharedPrefs::new(), active_cap)
     }
 
+    fn slots_left_for_claims(&self, active_cap: usize) -> usize {
+        let max_active = self.effective_max_active_agents().min(active_cap);
+        if !self.config.enabled || max_active == 0 {
+            return 0;
+        }
+        max_active
+            .saturating_sub(self.occupied_slot_count())
+            .saturating_sub(self.slot_reserving_claim_count())
+    }
+
     fn claim_candidate_refresh_plan_in(
         &self,
         prefs: &SharedPrefs,
         active_cap: usize,
     ) -> (usize, Vec<u64>) {
-        let max_active = self.effective_max_active_agents().min(active_cap);
-        if !self.config.enabled || max_active == 0 {
-            return (0, Vec::new());
-        }
-        let available = max_active
-            .saturating_sub(self.occupied_slot_count())
-            .saturating_sub(self.slot_reserving_claim_count());
+        let available = self.slots_left_for_claims(active_cap);
         if available == 0 {
             return (0, Vec::new());
         }
@@ -39331,6 +39386,54 @@ mod tests {
         assert_eq!(
             six_rows, two_rows,
             "the snapshot is built per projection, not per queued row"
+        );
+    }
+
+    /// Issue #8121: with nothing else in the way, each queued row asked the
+    /// planner about the whole queue just to learn that a slot is free, so
+    /// every publication cost the square of the queue.
+    #[test]
+    fn a_publication_asks_the_schedule_once_for_each_queued_row() {
+        let now = "2026-11-14T04:00:00Z";
+        let numbers: Vec<u64> = (41..61).collect();
+        let mut monitor = test_monitor_with_prefs(
+            IssueMonitorConfig {
+                enabled: true,
+                max_active: 8,
+                ..IssueMonitorConfig::default()
+            },
+            IssueMonitorPrefs {
+                enabled: true,
+                max_active_agents: 8,
+                max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+                launch_profile: Some(test_launch_profile("codex")),
+                ..IssueMonitorPrefs::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        let issues = numbers.iter().copied().map(issue).collect::<Vec<_>>();
+        scan_queued_candidates(&mut monitor, &issues, now);
+        monitor.terminal_queue_push(&numbers, "pm", now);
+        let reads = |publish: &dyn Fn() -> Vec<Vec<IssueStartWait>>| {
+            let before = SCHEDULE_READS.get();
+            let waits = publish();
+            assert_eq!(waits.len(), numbers.len());
+            assert!(waits.iter().all(Vec::is_empty), "nothing holds them");
+            SCHEDULE_READS.get() - before
+        };
+        let inbox = reads(&|| {
+            let rows = monitor.inbox_view_at(now).into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        let status = reads(&|| {
+            let rows = monitor.agent_status_projection_at(now).inbox.into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        assert_eq!(inbox, numbers.len());
+        assert!(
+            status <= 4 * numbers.len(),
+            "{status} for {}",
+            numbers.len()
         );
     }
 
