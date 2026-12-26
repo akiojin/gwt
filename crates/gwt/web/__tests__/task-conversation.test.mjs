@@ -82,7 +82,7 @@ test("an agent that never reported its start says so, with what to do (session-s
   const unheard = { cause: "unknown", reason: "It may wait for you in its terminal." };
   const page = screen(task([agent("a", { unheard })]));
   page.history("a", []);
-  assert.match(page.text("[data-unheard]")[0], /No word from Agent a yet.*has not told gwt that it started.*may wait for you in its terminal/);
+  assert.match(page.text("[data-unheard]")[0], /Agent a has not reported yet.*has not told gwt that it started.*may wait for you in its terminal/);
   page.click('[data-action="unheard-stop"]');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(page.container.querySelector(".task-talk__stop"), "stopping asks as always");

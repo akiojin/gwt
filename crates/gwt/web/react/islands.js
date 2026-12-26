@@ -17036,9 +17036,8 @@ function Launch({ session }) {
 function Unheard({ session, actions, askToStop }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": `${session.name} has not reported its start`, "data-unheard": session.unheard.cause, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
-      "No word from ",
       session.name,
-      " yet"
+      " has not reported yet"
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
       session.tool,

@@ -98,7 +98,7 @@ for (const [name, viewport] of Object.entries(widths)) {
       await expect(screen.locator("[data-typing]")).toBeVisible();
       const unheard = screen.locator("[data-unheard]");
       await expect(unheard).toBeInViewport();
-      await expect(unheard).toContainText("No word from Grok Build yet");
+      await expect(unheard).toContainText("Grok Build has not reported yet");
       const list = screen.locator(".task-talk__list");
       expect(await list.evaluate((node: HTMLElement) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
       const path = info.outputPath(`task-unheard-${name}.png`);

@@ -196,7 +196,7 @@ function Launch({ session }) {
 function Unheard({ session, actions, askToStop }) {
   return (
     <section className="task-talk__waits" role="status" aria-label={`${session.name} has not reported its start`} data-unheard={session.unheard.cause}>
-      <h2>No word from {session.name} yet</h2>
+      <h2>{session.name} has not reported yet</h2>
       <p>{session.tool} runs, but it has not told gwt that it started, so gwt cannot follow its work.</p>
       <p>{session.unheard.reason}</p>
       <div>
