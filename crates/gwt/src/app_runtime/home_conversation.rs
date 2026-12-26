@@ -295,9 +295,10 @@ impl AppRuntime {
     ) -> Option<gwt::pm_hold::PmHold> {
         use gwt::pm_hold::{self, PmHold};
         let Some(window) = window else {
-            let starting = self
-                .project_state_for_root(root)
-                .is_some_and(|state| self.starts_a_pm(state));
+            let starting = self.project_state_for_root(root).is_some_and(|state| {
+                self.starts_a_pm(state)
+                    || self.pending_startup_pm_tabs.contains(&state.context.tab_id)
+            });
             return Some(if starting {
                 PmHold::Starting
             } else {
@@ -443,6 +444,7 @@ impl AppRuntime {
         text: &str,
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
+        from: Option<gwt::overall_pm::delivery::FromPhone>,
     ) -> Vec<OutboundEvent> {
         if project_key.is_empty() {
             return self.home_overall_send_events(client_id, text, request_id, attachments);
@@ -462,12 +464,12 @@ impl AppRuntime {
             });
             if let Some(root) = root {
                 return self.hold_channel_message(
-                    client_id,
+                    (client_id, request_id),
                     key.to_string(),
                     pm_registry::pm_worktree_path_for_repo_path(root),
                     text.to_owned(),
-                    request_id,
                     attachments,
+                    from,
                 );
             }
         }

@@ -33,7 +33,7 @@ function stateOf(task) {
 // `onGo` opens one of the screens a waiting reason names (`startWaitHelp`).
 // `onReport` opens the report about gwt with the reason of a task's failure.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onAskPm, onGo, onReport, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onReport, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -52,7 +52,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       onReport({ message: `${number ? `Task #${number}` : "An agent"} ${held ? "was given up" : stopped ? "stopped part-way" : "could not start"}: ${reason}` });
     }),
     askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
-    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme,
+    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
     moveInQueue, goTo: onGo, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;
@@ -102,12 +102,15 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       return true;
     }
     if (reading?.id !== event.request_id) return false;
-    const { number } = reading;
+    const { id: readId, number } = reading;
     reading = null;
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), answers: event.answers || (event.error ? before.answers : []), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
+    // Only a read from before the answer can still bring that question; a later
+    // one brings it because the answer was taken back, here or elsewhere.
+    const old = question && question.id === answered?.id && readId <= answered.reads;
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), answers: event.answers || (event.error ? before.answers : []), question: old ? null : question, said: question && !old ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
@@ -144,7 +147,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (mine && event.ok && event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
     else if (mine && event.ok) {
       const { id, question, kind, reply } = notes.question;
-      answered = event.decision_id;
+      answered = { id: event.decision_id, reads };
       // An approval has let its one step go ahead.
       notes = { ...notes, question: null, said: kind === "Approval" ? null : { id, question, answer: reply, busy: false, error: "" } };
       draw();

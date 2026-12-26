@@ -1,3 +1,4 @@
+import { knownToolName } from "../agent-avatar.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -16,6 +17,7 @@ const { document } = shownPage();
 const operatorShellSource = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
 const statusStripSource = readFileSync(resolve(here, "../../web-react/src/surfaces/StatusStrip.jsx"), "utf8");
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
+const toastHostSource = readFileSync(resolve(here, "../toast-host.js"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
 // Issue #3365 — the renderWorkspace key/skip lifecycle lives in this module.
@@ -497,7 +499,7 @@ test("Update CTA and alerts share one fixed bottom-right layout host", () => {
   );
   assert.match(updateCtaSource, /getElementById\(["']operator-notice-stack["']\)/);
   assert.match(appSource, /getElementById\(["']operator-notice-stack["']\)/);
-  assert.match(appSource, /createNoticeStack\(document, /);
+  assert.match(toastHostSource, /stack\.mount\(parent\)/);
 
   const hostBlock = inlineStyle.match(/\.operator-notice-stack\s*\{[^}]*\}/)?.[0];
   assert.ok(hostBlock, "expected operator notice stack CSS");
@@ -610,15 +612,11 @@ test("old lane identity vocabulary is absent from production presentation wiring
 });
 
 test("Agent title role badges resolve runtime identity instead of generic presets", () => {
-  assert.doesNotMatch(appSource.match(/const AGENT_ROLE_LABELS = Object.freeze\(\{[\s\S]*?\}\)/)?.[0] || "", /gemini/i);
+  assert.deepEqual(["claude", "claude-code", "codex", "grok", "gh", "gemini", "", null].map(knownToolName),
+    ["Claude Code", "Claude Code", "Codex", "Grok Build", "GitHub Copilot", "", "", ""]);
   assert.match(
     appSource,
-    /const\s+AGENT_ROLE_LABELS\s*=\s*Object\.freeze\(\{[\s\S]*claude:\s*"Claude Code"[\s\S]*codex:\s*"Codex"[\s\S]*grok:\s*"Grok Build"/,
-    "expected Agent role badges to map runtime ids to display names",
-  );
-  assert.match(
-    appSource,
-    /function\s+agentRoleLabel\(windowData\)[\s\S]+windowData\?\.agent_id[\s\S]+AGENT_ROLE_LABELS/,
+    /function\s+agentRoleLabel\(windowData\)[\s\S]+knownToolName\(windowData\?\.agent_id\)/,
     "expected Agent role badge labels to resolve from window.agent_id",
   );
   assert.match(
@@ -1927,9 +1925,8 @@ test("FR-040 (安心): the corner cards drop their motion when the person asks f
 
 test("FR-040 refinement: toasts stack newest-on-top, share a fixed width", () => {
   // Newest toast on top + collapse-on-close are owned by the shared region.
-  const stackSource = readFileSync(resolve(here, "../toast-host.js"), "utf8");
-  assert.match(stackSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
-  assert.match(stackSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
+  assert.match(toastHostSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
+  assert.match(toastHostSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
   // Fixed width (not content-sized) so toasts line up.
   assert.match(
     inlineStyle,

@@ -201,6 +201,13 @@ impl IssueClient for LazyIssueClient {
         self.resolve()?.add_sub_issue(parent, issue, replace_parent)
     }
 
+    fn list_open_sub_issues(
+        &self,
+        parent: IssueNumber,
+    ) -> Result<Vec<IssueNumber>, gwt_github::client::ApiError> {
+        self.resolve()?.list_open_sub_issues(parent)
+    }
+
     fn remove_sub_issue(
         &self,
         parent: IssueNumber,
@@ -297,6 +304,49 @@ impl DefaultCliEnv {
             }),
         )
     }
+
+    /// Aim GitHub and its Issue cache at the project the caller named, when
+    /// that is another repository than the one it runs in (Issue #5909). The
+    /// caller stays where it is: `repo_path` does not change.
+    pub fn for_named_project(self, project_root: &Path) -> Self {
+        self.for_named_project_with_factory(
+            project_root,
+            Arc::new(HttpIssueClient::from_runtime_environment),
+        )
+    }
+
+    pub(super) fn for_named_project_with_factory(
+        mut self,
+        project_root: &Path,
+        factory: Arc<IssueClientFactory>,
+    ) -> Self {
+        let project_root = self.repo_path.join(project_root);
+        if gwt_core::repo_hash::same_repository(&self.repo_path, &project_root) {
+            return self;
+        }
+        // Without a GitHub repository of its own there is nothing to talk to.
+        // The caller's repository must not answer in its place.
+        let (coordinates, factory): (_, Arc<IssueClientFactory>) =
+            match crate::scheduler_worker::github_remote_owner_and_repo(&project_root) {
+                Ok(coordinates) => (coordinates, factory),
+                Err(error) => {
+                    let message =
+                        format!("the named project has no usable GitHub repository: {error}");
+                    (
+                        Default::default(),
+                        Arc::new(move |_: &str, _: &str| {
+                            Err(gwt_github::client::ApiError::Network(message.clone()))
+                        }),
+                    )
+                }
+            };
+        (self.owner, self.repo) = coordinates;
+        self.cache_root =
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&project_root);
+        self.client = LazyIssueClient::new_with_factory(&self.owner, &self.repo, factory.clone());
+        self.client_factory = factory;
+        self
+    }
 }
 
 impl CliEnv for DefaultCliEnv {
@@ -310,6 +360,9 @@ impl CliEnv for DefaultCliEnv {
     }
     fn repo_path(&self) -> &std::path::Path {
         &self.repo_path
+    }
+    fn client_repository(&self) -> Option<(String, String)> {
+        (!self.owner.is_empty()).then(|| (self.owner.clone(), self.repo.clone()))
     }
     fn github_writer(&self) -> Option<crate::session_launch::GithubWriter> {
         crate::session_launch::current_github_writer(self.repo_path())
@@ -370,11 +423,13 @@ impl CliEnv for DefaultCliEnv {
             labels: labels.to_vec(),
             draft,
         };
-        crate::cli::pr::create_pr_via_gh(
+        let created = crate::cli::pr::create_pr_via_gh(
             &format!("{}/{}", self.owner, self.repo),
             &self.repo_path,
             &request,
-        )
+        )?;
+        gwt_git::pr_status::forget_open_pr_list(&self.repo_path);
+        Ok(created)
     }
     fn fetch_ci_delivery_snapshot(
         &mut self,

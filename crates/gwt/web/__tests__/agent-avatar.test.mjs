@@ -15,6 +15,7 @@ test("a preset draws its glyph and anything else draws the initial", () => {
     assert.deepEqual(agentAvatar(member), { kind: "default", presetId: null, glyph: "B", label: "Initial" });
   }
   assert.equal(agentAvatar({ name: "" }).glyph, "?");
+  assert.equal(agentAvatar({ name: "notes" }).glyph, "N", "as the project's own mark");
   assert.equal(agentAvatar(null).glyph, "?");
   assert.equal(agentAvatar({ name: "小田 洋平" }).glyph, "小");
 });

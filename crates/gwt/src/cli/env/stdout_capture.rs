@@ -88,6 +88,10 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     fn repo_path(&self) -> &std::path::Path {
         self.inner.repo_path()
     }
+
+    fn client_repository(&self) -> Option<(String, String)> {
+        self.inner.client_repository()
+    }
     fn deliver_feedback(
         &mut self,
         record: &gwt_core::feedback::PublicFeedback,

@@ -146,6 +146,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         IssueCommand::View { number, refresh } => {
             let entry = load_or_refresh_issue(env, IssueNumber(number), refresh)?;
             render_issue(out, &entry.snapshot);
+            crate::criteria_notice::shown(env.repo_path(), &entry);
             let snapshot = &entry.snapshot;
             *data = Some(serde_json::json!({
                 "number": snapshot.number.0,
@@ -181,6 +182,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
+            crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
                 env.repo_path(),
                 "issue.create",
@@ -212,7 +214,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             let reused = registered.is_some();
             let snapshot = match registered {
                 Some(snapshot) => snapshot,
-                None => env.client().create_issue(&title, &body, &labels)?,
+                None => {
+                    let snapshot = env.client().create_issue(&title, &body, &labels)?;
+                    crate::work_results::record_created(env.repo_path(), snapshot.number.0);
+                    snapshot
+                }
             };
             let lineage_error = if caller_is_pm {
                 owner_check
@@ -619,6 +625,14 @@ pub(super) fn run_with_data<E: CliEnv>(
         )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
+        }
+        IssueCommand::MonitorTiming { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let timing =
+                crate::work_results::timing::task_timing(&project_root).map_err(io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&timing).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
         }
         IssueCommand::MonitorProfilesSet {
             project_root,
@@ -1051,6 +1065,7 @@ fn run_monitor_status<E: CliEnv>(
     attach_verification_capacity(&mut status);
     attach_disk_space(&project_root, &mut status);
     attach_build_artifact_gc(&project_root, &mut status);
+    crate::criteria_notice::attach(&project_root, &mut status);
     attach_pm_wake_stall(&project_root, &mut status);
     attach_memory_pressure(&mut status);
     attach_spotlight(&mut status);
@@ -2396,6 +2411,16 @@ fn run_monitor_queue_push<E: CliEnv>(
         let snapshot = if source_repository.is_some() {
             match env.client().fetch(IssueNumber(*number), None) {
                 Ok(gwt_github::client::FetchResult::Updated(snapshot)) => Some(snapshot),
+                // No agent starts on one, and it would hold up what is behind it.
+                Err(error @ ApiError::PullRequestInsteadOfIssue(_)) => {
+                    outcomes.push(QueuePushOutcome {
+                        number: *number,
+                        accepted: false,
+                        refusal_code: Some(QUEUE_PUSH_REFUSAL_PULL_REQUEST),
+                        refusal_detail: Some(error.to_string()),
+                    });
+                    continue;
+                }
                 _ => None,
             }
         } else {
@@ -2417,10 +2442,23 @@ fn run_monitor_queue_push<E: CliEnv>(
             continue;
         }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
-            crate::scheduler::grouping_issue_refusal(
-                &monitor_issue_from_snapshot(*number, Some(snapshot)),
-                &[],
-            )
+            use crate::scheduler::grouping_issue_refusal;
+            let issue = monitor_issue_from_snapshot(*number, Some(snapshot));
+            grouping_issue_refusal(&issue, &[]).or_else(|| {
+                // Only one without work of its own is asked about, so an
+                // ordinary Issue costs no request more. The scan of the daemon
+                // reads no sub-issues, so this is where they are seen.
+                grouping_issue_refusal(&issue, &[*number])?;
+                let children = env
+                    .client()
+                    .list_open_sub_issues(IssueNumber(*number))
+                    .inspect_err(|error| {
+                        tracing::warn!(issue = *number, %error, "the sub-issues of a queued Issue are not known");
+                    })
+                    .ok()?;
+                let children: Vec<_> = children.iter().map(|child| child.0).collect();
+                grouping_issue_refusal(&issue, &children)
+            })
         }) {
             outcomes.push(QueuePushOutcome {
                 number: *number,
@@ -2763,10 +2801,11 @@ const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner"
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
 const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
+const QUEUE_PUSH_REFUSAL_PULL_REQUEST: &str = "pull_request";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
-/// A client fixed to another cwd cannot supply upstream author evidence for
+/// A client fixed to another repository cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
 fn monitor_client_source_repository<E: CliEnv>(
     env: &E,
@@ -2777,7 +2816,7 @@ fn monitor_client_source_repository<E: CliEnv>(
         && target.1.eq_ignore_ascii_case("gwt")
         && env.repo_path() != project_root
     {
-        let client = crate::scheduler_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
+        let client = env.client_repository()?;
         if !target.0.eq_ignore_ascii_case(&client.0) || !target.1.eq_ignore_ascii_case(&client.1) {
             tracing::warn!("Issues target/client repository mismatch; refusing source evidence");
             return None;
@@ -2919,20 +2958,40 @@ fn run_monitor_queue_remove<E: CliEnv>(
     )?;
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    use std::collections::BTreeSet;
+    let (prefs, results) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+        let mut hosts = BTreeSet::from([crate::process::current_hostname()]);
         if all_terminals {
+            hosts.extend(prefs.terminal_queues.keys().cloned());
             monitor.terminal_queue_remove_all_terminals(numbers, &now);
         } else {
             monitor.terminal_queue_remove(numbers, &now);
         }
+        // Issue #9042: said per host from the queue as it was, so a number
+        // that waits on another host is not taken for a removed one.
+        let results = hosts
+            .into_iter()
+            .map(|host| {
+                let queued = |number: &u64| {
+                    prefs.terminal_queues.get(&host).is_some_and(|queue| {
+                        queue.entries.iter().any(|entry| entry.number == *number)
+                    })
+                };
+                let (removed, not_queued): (BTreeSet<_>, BTreeSet<_>) =
+                    numbers.iter().copied().partition(queued);
+                serde_json::json!({"host": host, "removed": removed, "not_queued": not_queued})
+            })
+            .collect::<Vec<_>>();
         *prefs = monitor.prefs();
-        Ok(())
+        Ok(results)
     })
     .map_err(io_as_api_error)?;
-    out.push_str(&serde_json::to_string(&prefs.terminal_queues).expect("queue serializes"));
+    let mut response = serde_json::json!(prefs.terminal_queues);
+    response["results"] = results.into();
+    out.push_str(&serde_json::to_string(&response).expect("queue serializes"));
     out.push('\n');
     Ok(0)
 }
@@ -8096,7 +8155,7 @@ fn run_issue_settle<E: CliEnv>(
         .map(|(_, criterion)| criterion.clone())
         .collect::<Vec<_>>();
     let comment = settlement::render_certification_comment(&recorded);
-    settlement::save_certification(
+    settlement::save_judgments(
         &project_root,
         &settlement::IssueCertification {
             issue_number: number,
@@ -8106,6 +8165,10 @@ fn run_issue_settle<E: CliEnv>(
             settled: false,
             completed: None,
         },
+        judged,
+        &lapsed_hand_overs,
+        &acceptance,
+        already_closed,
     )
     .map_err(io_as_api_error)?;
     if !current
@@ -8170,14 +8233,20 @@ fn run_issue_settle<E: CliEnv>(
         None
     };
     if outstanding.is_empty() && undelivered.is_none() {
-        return run_issue_set_state(
+        let code = run_issue_set_state(
             env,
             number,
             IssueState::Closed,
             Some(gwt_github::client::IssueCloseReason::Completed),
             None,
             out,
-        );
+        )?;
+        // Another request or a merge can have closed it since it was read.
+        // This certification is behind that close too (FR-019).
+        if code == 0 {
+            settlement::retire_certification(&project_root, number, true);
+        }
+        return Ok(code);
     }
     out.push_str(
         &serde_json::json!({
@@ -14679,6 +14748,67 @@ mod tests {
         assert!(queued_numbers(&repo).is_empty());
     }
 
+    /// Issue #9042: the answer tells what was taken out of which host's queue
+    /// from what never waited there, and keeps the queues where they were.
+    #[test]
+    fn issue_9042_queue_remove_says_which_numbers_were_not_queued() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let _person =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let env = crate::cli::TestEnv::new(repo.clone());
+        let host = crate::process::current_hostname();
+        let queue = |numbers: &[u64]| crate::scheduler::SchedulerTerminalQueue {
+            entries: numbers
+                .iter()
+                .map(|number| crate::scheduler::SchedulerTerminalQueueEntry {
+                    number: *number,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let prefs = crate::SchedulerPrefs {
+            terminal_queues: [
+                (host.clone(), queue(&[1, 2])),
+                ("other-host".to_string(), queue(&[2, 3])),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        let remove = |numbers: &[u64], all: bool| -> serde_json::Value {
+            let mut out = String::new();
+            run_monitor_queue_remove(&env, None, None, numbers, all, &mut out).unwrap();
+            serde_json::from_str(&out).unwrap()
+        };
+
+        let answer = remove(&[3, 1, 3], false);
+        assert_eq!(
+            answer["results"],
+            serde_json::json!([{"host": host, "removed": [1], "not_queued": [3]}])
+        );
+        assert_eq!(answer[&host]["entries"][0]["number"], 2);
+        assert_eq!(answer["other-host"]["entries"][1]["number"], 3);
+
+        let answer = remove(&[9], false);
+        assert_eq!(answer["results"][0]["removed"], serde_json::json!([]));
+        assert_eq!(answer["results"][0]["not_queued"], serde_json::json!([9]));
+
+        let mut hosts = vec![
+            serde_json::json!({"host": host, "removed": [2], "not_queued": [3]}),
+            serde_json::json!({"host": "other-host", "removed": [2, 3], "not_queued": []}),
+        ];
+        hosts.sort_by_key(|row| row["host"].as_str().unwrap().to_string());
+        assert_eq!(remove(&[2, 3], true)["results"], serde_json::json!(hosts));
+    }
+
     /// Issue #9149: one rule for every operation that decides what runs. An
     /// agent that is not this project's PM changes neither settings nor GitHub.
     #[test]
@@ -15101,6 +15231,61 @@ mod tests {
         }
     }
 
+    /// The same for a parent without the theme's label: its open sub-issues say
+    /// it, and only an Issue without work of its own is asked about.
+    #[test]
+    fn queue_push_refuses_a_parent_without_work_of_its_own() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let seed = |number, body: &str, state| {
+            env.client.seed(gwt_github::IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(number),
+                title: format!("Issue {number}"),
+                body: body.into(),
+                labels: Vec::new(),
+                state,
+                updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+                comments: Vec::new(),
+            })
+        };
+        let criteria = "## Acceptance Criteria\n- [ ] AC-1: it works\n";
+        seed(4900, "Collects the work on the login.", IssueState::Open);
+        seed(4901, criteria, IssueState::Open);
+        seed(4902, criteria, IssueState::Closed);
+        seed(
+            4903,
+            "A parent whose sub-issues are done.",
+            IssueState::Open,
+        );
+        seed(4904, criteria, IssueState::Closed);
+        for (parent, child) in [(4900, 4901), (4900, 4902), (4903, 4904)] {
+            env.client
+                .add_sub_issue(IssueNumber(parent), IssueNumber(child), false)
+                .unwrap();
+        }
+
+        let (_, payload) = run_queue_push(&mut env, vec![4900, 4901, 4903], false);
+
+        assert_eq!(payload["accepted"], serde_json::json!([4901, 4903]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("groups_issues"), "{refusal}");
+        assert!(refusal.contains("queue #4901 instead"), "{refusal}");
+        let asked = env.client.call_log();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|call| call.contains("list_open_sub_issues"))
+                .count(),
+            2,
+            "{asked:?}"
+        );
+    }
+
     /// A closed Issue is refused before a claim is written on it.
     #[test]
     fn queue_push_refuses_a_closed_issue() {
@@ -15134,6 +15319,25 @@ mod tests {
             panic!("snapshot")
         };
         assert!(closed.comments.is_empty() && closed.labels.is_empty());
+    }
+
+    #[test]
+    fn queue_push_refuses_a_pull_request() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client
+            .fail_next_fetch(ApiError::PullRequestInsteadOfIssue(IssueNumber(4901)));
+
+        let (code, payload) = run_queue_push(&mut env, vec![4901, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("pull request, not an issue"), "{refusal}");
     }
 
     /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused
@@ -16522,6 +16726,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -16630,6 +16835,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -16790,6 +16996,7 @@ mod tests {
                 launch_failures: None,
                 candidate_pool_degradation: None,
                 stall_reason: None,
+                not_ready_count: None,
                 gui_action: None,
                 slot_occupancy: None,
                 idle_windows: Vec::new(),
@@ -16884,6 +17091,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -21793,6 +22001,7 @@ command = "my-agent-cli"
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             issue_cache: None,

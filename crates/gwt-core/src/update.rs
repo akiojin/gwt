@@ -2459,7 +2459,16 @@ impl UpdateManager {
         let res = self
             .release_request(url, release_token)
             .send()
-            .map_err(|e| format!("Failed to fetch {label}: {e}"))?;
+            .map_err(|error| {
+                log_update_event("release_request_failed", &[("reason", &error.to_string())]);
+                // Nobody who reads this has asked for an address of the API.
+                if error.is_connect() || error.is_timeout() {
+                    "gwt could not reach GitHub. Check the internet connection, then try again."
+                        .to_string()
+                } else {
+                    format!("Failed to fetch {label}: {error}")
+                }
+            })?;
         if !res.status().is_success() {
             let status = res.status();
             let headers = res.headers().clone();

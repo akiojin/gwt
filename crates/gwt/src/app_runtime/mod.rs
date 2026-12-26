@@ -238,6 +238,20 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
     }
 }
 
+/// Whether `event` only carries what a process wrote: terminal output or a
+/// line of gwt's own log. Neither starts, stops or renames anything.
+pub(crate) fn only_writes_to_a_terminal(event: &UserEvent) -> bool {
+    match event {
+        UserEvent::DrainAppEvents
+        | UserEvent::LogEntry { .. }
+        | UserEvent::DaemonRuntimeOutput { .. } => true,
+        #[cfg(test)]
+        UserEvent::RuntimeOutput { .. } => true,
+        UserEvent::ProjectCompletion { event, .. } => only_writes_to_a_terminal(event),
+        event => is_owner_output_event(event),
+    }
+}
+
 /// Whether two owner Output events belong to the same pane output stream.
 fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
     use gwt::project_runtime::events::OwnerEvent;
@@ -2447,6 +2461,8 @@ pub struct AppRuntime {
     pub(crate) sent_side_list: Option<side_list::SideList>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
+    /// Projects that were asked whether their older Board copy ended.
+    pub(crate) board_copies_looked_at: HashSet<String>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -2648,6 +2664,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -2660,6 +2679,8 @@ pub struct AppRuntime {
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
     /// What the pages were last told of the person's GitHub sign-in.
     pub(crate) github_sign_in: std::cell::RefCell<Option<gwt_core::github_sign_in::SignInProblem>>,
+    /// The GitHub App that gets no token now, as the pages know it.
+    pub(crate) github_app_stop: std::cell::RefCell<gwt::github_apps::StopWatch>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -4926,23 +4947,26 @@ fn reap_scan_defunct_active_generations(
             hook();
         }
     }
-    let worktrees = match gwt::worktree_inventory::enumerate_worktrees(project_root, None) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>(),
+    let list = || match gwt::worktree_inventory::worktree_paths(project_root) {
+        Ok(paths) => Some(paths),
         Err(error) => {
             tracing::warn!(
                 project_root = %project_root.display(),
                 %error,
                 "scan generation reaper worktree inventory failed; falling back to the project root"
             );
-            vec![project_root.to_path_buf()]
+            None
         }
     };
-    let summary = startup::reap_defunct_active_generations(
+    let summary = startup::reap_inspected_generations(
         &gwt_core::paths::gwt_sessions_dir(),
-        &worktrees,
+        || {
+            gwt::cli::execution_state::inspect_project_active_generation_ledgers(
+                project_root,
+                Instant::now(),
+                list,
+            )
+        },
         &[],
         restoring_session_ids,
         startup::GenerationReaperFailureLog::Debug,
@@ -5715,6 +5739,7 @@ impl AppRuntime {
             project_aggregates: HashMap::new(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -5798,6 +5823,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -5806,6 +5832,7 @@ impl AppRuntime {
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -10364,12 +10391,14 @@ impl AppRuntime {
         self.github_limit.replace(refusal.clone()) != refusal
     }
 
-    /// Tell the pages when the person's GitHub sign-in ended or works again.
-    /// It reads one small record that gwt's own calls leave; GitHub is not asked.
+    /// Tell the pages when the person's GitHub sign-in ended or works again, or
+    /// when gwt's App stopped writing or writes again. It reads two small
+    /// records that gwt's own calls leave; GitHub is not asked.
     fn github_sign_in_events(&self) -> Vec<OutboundEvent> {
         let now =
             gwt_core::github_sign_in::problem(&gwt_core::github_budget::BudgetLedger::global());
-        if *self.github_sign_in.borrow() == now {
+        let app_changed = self.github_app_stop.borrow_mut().refresh();
+        if *self.github_sign_in.borrow() == now && !app_changed {
             return Vec::new();
         }
         vec![self.hub_state_broadcast()]
@@ -12513,7 +12542,14 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
-            } => self.home_pm_send_events(client_id, &project_key, &text, request_id, attachments),
+            } => self.home_pm_send_events(
+                client_id,
+                &project_key,
+                &text,
+                request_id,
+                attachments,
+                None,
+            ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
                 decision_id,
@@ -12569,6 +12605,7 @@ impl AppRuntime {
             FrontendEvent::SaveGitIdentity { name, email } => {
                 self.setup_check_events(client_id, Some((name, email)))
             }
+            FrontendEvent::FindProjectFolders => self.project_folders_events(client_id),
             FrontendEvent::InspectProject {
                 request_id,
                 repository,
@@ -13107,6 +13144,7 @@ impl AppRuntime {
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. } => Vec::new(),
@@ -14021,6 +14059,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
+                    None,
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },
@@ -14367,7 +14406,7 @@ impl AppRuntime {
                         "requeue": { "issue_number": issue_number, "reason": reason }
                     }),
                 );
-                self.scheduler_control_result_events(
+                let mut events = self.scheduler_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14379,7 +14418,9 @@ impl AppRuntime {
                         // daemon and the CLI.
                         monitor.requeue_failed_issue(issue_number, reason, &now);
                     },
-                )
+                );
+                events.extend(self.go_on_after_sign_in_events(context, issue_number));
+                events
             }
             FrontendEvent::SchedulerConfigureIssue {
                 issue_number,
@@ -14947,12 +14988,18 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| {
-                    (
-                        id,
-                        gwt::idle_seats::status_for_attention(status, window.released),
-                    )
-                })
+                let status =
+                    gwt::idle_seats::status_for_attention(status_for(&id)?, window.released);
+                // The PM has its own mark, and works on no task: while nothing
+                // is wrong with it, "1 running" would name work that is not there.
+                let quiet = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Idle
+                );
+                (!quiet || !self.window_is_pm(&context.project_root, &id, window))
+                    .then_some((id, status))
             })
             .collect()
     }
@@ -15559,6 +15606,8 @@ impl AppRuntime {
             github_sign_in: gwt_core::github_sign_in::problem(
                 &gwt_core::github_budget::BudgetLedger::global(),
             ),
+            // Read again on the next tick, which tells every page.
+            github_app_stop: self.github_app_stop.borrow().stopped.clone(),
         }
     }
 
@@ -18591,7 +18640,9 @@ impl AppRuntime {
                             && refusal.message == error
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
-                    let mut notification = if genuine_restore_failure {
+                    // A PM that starts over says so itself, with this reason.
+                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    {
                         let detail = Self::restore_failure_detail(
                             &error,
                             restore_refusal

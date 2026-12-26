@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { agentAvatar } from "./agent-avatar.js";
+import { agentAvatar, knownToolName } from "./agent-avatar.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
 const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
@@ -76,7 +76,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     return assignment.current_task || data?.dynamic_title || data?.title || (assignment.issue_number ? `Issue #${assignment.issue_number}` : "—");
   }
   function recordedConfig(item) {
-    return `Recorded name: ${item?.name || "—"} · Tool: ${item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
+    return `Recorded name: ${item?.name || "—"} · Tool: ${knownToolName(item?.provider) || item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
   }
   const recordedRole = item => `Role: ${{ pm: "Project Manager", review: "Review", implementation: "Implementation" }[item?.role] || "—"}`;
   function workTarget(current) {

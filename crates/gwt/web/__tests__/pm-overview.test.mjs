@@ -149,3 +149,43 @@ test("a project shows its own, names the others, and changes nothing it cannot r
   assert.ok(named("New standing instruction").disabled);
   assert.equal(sent.length, 2);
 });
+
+test("the words of an instruction stay when its section closes and opens again", async () => {
+  const { host, sent, section, named, button, answer } = page(createStandingInstructions);
+  const went = [];
+  let release = section.mount(host, { project: true, openOther: () => went.push("first") });
+  await answer(lists());
+  typeInto(named("New standing instruction"), "Report in Japanese");
+  await settle();
+  release();
+  assert.equal(host.textContent, "");
+  const everywhere = section.mount(host);
+  await answer(lists());
+  assert.equal(shownIn(named("New standing instruction")), "", "those for every project are written elsewhere");
+  everywhere();
+  release = section.mount(host, { project: true, openOther: () => went.push("second") });
+  await answer(lists());
+  assert.equal(shownIn(named("New standing instruction")), "Report in Japanese");
+  button("gwt settings").click();
+  assert.deepEqual(went, ["second"]);
+
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  const { request_id } = sent.at(-1), asked = sent.length;
+  release();
+  section.mount(host, { project: true });
+  assert.equal(sent.length, asked, "the answer to the change brings the list");
+  await answer({ ...lists(), error: "Not saved: the disk is full" });
+  assert.equal(sent.at(-1).request_id, request_id);
+  assert.match(host.textContent, /the disk is full/);
+  assert.equal(shownIn(named("New standing instruction")), "Report in Japanese");
+});
+
+test("a request that waits for the connection is not asked twice", async () => {
+  const sent = [], replies = createUiStateStore(null);
+  page(createStandingInstructions);
+  const section = createStandingInstructions({ replies, send: message => { sent.push(message); return "queued"; } });
+  section.mount(document.querySelector("main"));
+  section.connected();
+  assert.equal(sent.length, 1);
+});

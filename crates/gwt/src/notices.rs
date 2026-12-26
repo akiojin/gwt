@@ -160,6 +160,17 @@ impl NoticeSignal {
     /// What `event` tells a project or every page. How something ended that a
     /// page of a project asked for belongs to the project as well;
     /// `project_of_page` finds it. The rest of a reply is that page's own.
+    /// Something a person should know about a project, without an issue.
+    pub fn project_info(project_key: String, message: String) -> Self {
+        Self::Issues {
+            project_key: Some(project_key),
+            level: "info".into(),
+            transition: None,
+            message,
+            issue_number: None,
+        }
+    }
+
     pub(crate) fn of(
         target: &DispatchTarget,
         event: &BackendEvent,
@@ -353,6 +364,70 @@ fn scan_went_on(text: &str) -> bool {
         })
 }
 
+/// Why an agent waits when it asks nothing. Both come from the detail that gwt
+/// writes for its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitReason {
+    Limit,
+    SignIn,
+}
+
+impl WaitReason {
+    fn of(detail: &str) -> Option<Self> {
+        if sign_in_reason(detail).is_some() {
+            return Some(Self::SignIn);
+        }
+        detail
+            .contains(" usage limit reached")
+            .then_some(Self::Limit)
+    }
+
+    /// Nobody can answer a limit, so it is no decision.
+    fn category(self) -> NotificationCategory {
+        match self {
+            Self::Limit => NotificationCategory::Info,
+            Self::SignIn => NotificationCategory::Decision,
+        }
+    }
+
+    fn level(self) -> &'static str {
+        match self {
+            Self::Limit => "warn",
+            Self::SignIn => "error",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Limit => "At its usage limit",
+            Self::SignIn => "Sign in again",
+        }
+    }
+
+    /// `name` is the agent's, and `task` says whether it works on one.
+    fn message(self, name: Option<&str>, task: bool) -> String {
+        let name = name.unwrap_or("The task");
+        let next = if task {
+            "open the task and put it back in the queue"
+        } else {
+            "tell it to go on"
+        };
+        match self {
+            Self::Limit => format!("{name} waits until the usage limit ends."),
+            Self::SignIn => format!(
+                "{name} stopped because its tool is signed out. Sign in again, then {next}."
+            ),
+        }
+    }
+}
+
+/// The part of `text` that says a tool has to be signed in to again.
+fn sign_in_reason(text: &str) -> Option<&str> {
+    let at = text.find(" reauthentication required")?;
+    let start = text[..at].rfind(": ").map_or(0, |colon| colon + 2);
+    Some(text[start..].trim())
+}
+
 fn failure_message(text: &str) -> String {
     let words = if text.starts_with("Issues scan stalled") {
         "gwt has not checked the tasks for a while. The task list may be out of date."
@@ -521,6 +596,24 @@ impl NoticeList {
             return;
         }
         let waits = transition == Some(MonitorNotificationTransition::NeedsHuman);
+        // The agent's own row tells it, with what to do.
+        if let (true, Some(reason), Some(project_key), Some(_)) =
+            (waits, sign_in_reason(text), &project_key, issue_number)
+        {
+            let mut row = Notice::new(
+                agent_row_id(project_key, "", issue_number, "waiting"),
+                Some(project_key.clone()),
+                NotificationCategory::Decision,
+                "error",
+                WaitReason::SignIn.message(None, true),
+                now,
+            );
+            row.title = Some(WaitReason::SignIn.title().to_owned());
+            row.set_details(Some(reason));
+            row.issue_number = issue_number;
+            self.record_wait(row);
+            return;
+        }
         let message = match (failed, waits) {
             (true, true) => {
                 "A decision is needed. Work is waiting for your input. Open the issue to review it."
@@ -597,6 +690,23 @@ impl NoticeList {
         }
     }
 
+    /// An agent has one row for what it waits for. A better word on the same
+    /// wait takes the row's place, and is not one more wait.
+    fn record_wait(&mut self, row: Notice) {
+        if let Some(kept) = self
+            .rows
+            .iter()
+            .find(|kept| kept.id == row.id && !kept.resolved)
+        {
+            if kept.title == row.title {
+                return;
+            }
+            let id = row.id.clone();
+            self.remove(|kept| kept.id == id);
+        }
+        self.record(row);
+    }
+
     /// A state that lasts: it makes one row when it begins, and reads it when
     /// it ends. Status arrives often and mostly says the same.
     fn observe_standing(
@@ -652,7 +762,10 @@ impl NoticeList {
             if let Some(row) = standing.error_row.take() {
                 self.resolve(&row);
             }
-            if let Some(text) = last_error.as_deref().filter(|text| !scan_went_on(text)) {
+            if let Some(text) = last_error
+                .as_deref()
+                .filter(|text| !scan_went_on(text) && sign_in_reason(text).is_none())
+            {
                 let id = row_id(Some(&project_key), &["issues", "error", "", &cause(text)]);
                 // The same failure usually arrived as a notice of its own.
                 let told = self.rows.iter().find(|row| {
@@ -708,15 +821,28 @@ impl NoticeList {
         }
         let waiting_id = agent_row_id(project_key, window_id, agent.issue_number, "waiting");
         let failed_id = agent_row_id(project_key, window_id, agent.issue_number, "failed");
+        // The state alone comes with no reason, and takes none back.
+        let waits_on = ended.is_none()
+            && status == WindowProcessStatus::Waiting
+            && self
+                .windows
+                .get(window_id)
+                .is_some_and(|(before, _)| *before == status);
+        if waits_on {
+            return;
+        }
         let end = ended.unwrap_or(WindowEnd {
             detail: None,
             retryable: false,
         });
         let failed = failed && !end.retryable;
+        let reason = (status == WindowProcessStatus::Waiting)
+            .then(|| end.detail.as_deref().and_then(WaitReason::of))
+            .flatten();
         let detail = end
             .detail
             .map(|detail| detail.trim().to_owned())
-            .filter(|detail| failed && !detail.is_empty());
+            .filter(|detail| (failed || reason.is_some()) && !detail.is_empty());
         let now_is = (status, detail.clone());
         // gwt tries again by itself, so the next failure is news.
         let before = if end.retryable {
@@ -767,17 +893,23 @@ impl NoticeList {
                 format!("{} hit an error.", agent.name),
             )
         } else if status == WindowProcessStatus::Waiting {
-            // After a restart of gwt the same wait is reported again.
-            if before.is_none() && self.is_open(&waiting_id) {
-                return;
-            }
-            (
-                waiting_id,
-                NotificationCategory::Decision,
-                "warn",
-                "Waiting for input",
-                format!("{} is waiting for your input.", agent.name),
-            )
+            let (category, level, title, message) = match reason {
+                Some(reason) => (
+                    reason.category(),
+                    reason.level(),
+                    reason.title(),
+                    reason.message(Some(agent.name), agent.issue_number.is_some()),
+                ),
+                // After a restart of gwt the same wait is reported again.
+                None if before.is_none() && self.is_open(&waiting_id) => return,
+                None => (
+                    NotificationCategory::Decision,
+                    "warn",
+                    "Waiting for input",
+                    format!("{} is waiting for your input.", agent.name),
+                ),
+            };
+            (waiting_id, category, level, title, message)
         } else {
             return;
         };
@@ -793,7 +925,11 @@ impl NoticeList {
         row.set_details(detail.as_deref());
         row.issue_number = agent.issue_number;
         row.window_id = Some(window_id.to_owned());
-        self.record(row);
+        if reason.is_some() {
+            self.record_wait(row);
+        } else {
+            self.record(row);
+        }
     }
 
     /// The window is gone, and its failure with it.

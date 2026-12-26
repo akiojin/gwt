@@ -221,6 +221,40 @@ test("a tool whose conversation cannot be read shows its terminal alone", () => 
   page.close();
 });
 
+// agent-interruption-lifecycle FR-073.
+test("a text for an ended agent whose conversation cannot be read has a box until it was sent", () => {
+  const ended = task([agent("a", { tool: "Other tool", running: false, state: "stopped" })]);
+  const page = screen(ended);
+  const read = running => page.history("a", [], { running, conversation: { availability: "unsupported" }, continuation: { available: !running, keeps_conversation: false } });
+  const tab = () => page.container.querySelector("[data-task]").dataset.tab;
+  const box = () => page.container.querySelector(".task-talk__composer textarea");
+  read(false);
+  read(false);
+  assert.deepEqual([tab(), box()], ["terminal", null]);
+  page.model.actions.select("a", "conversation");
+  page.model.actions.continueDraft("P");
+  assert.equal(tab(), "conversation");
+  assert.ok(box());
+  assert.equal(page.model.store.read().composer.draft, "P");
+  page.model.actions.edit("");
+  assert.ok(box(), "it does not go away under the person's hands");
+  page.click('[data-view="terminal"]');
+  assert.equal(tab(), "terminal");
+  page.click('[data-view="conversation"]');
+  page.model.actions.edit("Please go on");
+  page.model.show(task([agent("b")], { key: "p:8" }));
+  page.model.show(ended);
+  read(false);
+  assert.equal(tab(), "conversation", "a text that was kept can be reached");
+  page.model.actions.submit();
+  assert.equal(page.last("continue_session").text, "Please go on");
+  page.model.receive({ kind: "session_continue_result", operation_id: page.last("continue_session").operation_id, outcome: "started" });
+  page.model.show(task([agent("a", { tool: "Other tool" })]));
+  read(true);
+  assert.deepEqual([tab(), box()], ["terminal", null], "the agent that started again shows its terminal");
+  page.close();
+});
+
 test("a terminal can be copied from, given files and sent the keys a phone lacks", () => {
   const done = [], terminalActions = Object.fromEntries(["copyOutput", "attachFiles", "sendKey"].map(name => [name, (...args) => done.push([name, ...args])]));
   const page = screen(task([agent("a")]), { terminalActions });
@@ -532,6 +566,54 @@ test("what was under way when the connection went is kept, and read again", () =
   assert.equal(reads(), 3, "a read that got no reply does not stand in the way");
   assert.equal(page.model.store.read().composer.draft, "Go on");
   assert.match(page.text(".task-talk__composer p")[0], /connection was lost/);
+  page.close();
+});
+
+test("what a person wrote for a task goes out and stays while they look at another one", async () => {
+  const other = task([agent("b")], { key: "p:8", number: 8, title: "Another" });
+  const page = screen(task([agent("a")]), { upload: async file => ({ upload_id: file.name }) });
+  const composer = () => page.model.store.read().composer;
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  page.model.actions.edit("Why does it fail?");
+  page.model.actions.addFiles([chosen("build.log")]);
+  await settle();
+  page.model.actions.submit();
+  page.model.show(other);
+  const place = 'File: ".gwt/drop-files/0123456789abcdef0123456789abcdef-build.log"';
+  assert.equal(page.model.receive({ kind: "session_files", request_id: page.last("stage_session_files").request_id, session_id: "a", prompt: place }), true);
+  assert.deepEqual(page.sent.filter(message => message.kind === "pane_send_input").map(({ session_id, text }) => [session_id, text]), [["a", `Why does it fail?\n\n${place}\r`]]);
+  assert.equal(composer().draft, "", "nothing of it stands at the other task");
+  page.model.actions.edit("Half a thought");
+  page.model.receive({ kind: "pane_send_result", request_id: page.last("pane_send_input").request_id, ok: false, error: "The agent is busy." });
+  page.model.show(task([agent("a")]));
+  assert.deepEqual([composer().draft, composer().error, chips(page)], ["Why does it fail?", "The agent is busy.", [["build.log", "ready"]]]);
+  assert.equal(page.sent.filter(message => message.kind === "load_session_history" && message.session_id === "a").length, 2, "its conversation is read again");
+  page.model.actions.submit();
+  page.model.show(other);
+  assert.equal(composer().draft, "Half a thought");
+  page.model.receive({ kind: "pane_send_result", request_id: page.last("pane_send_input").request_id, ok: true });
+  page.model.show(task([agent("a")]));
+  assert.deepEqual([composer().draft, chips(page)], ["", []], "what arrived is not offered again");
+  page.close();
+});
+
+test("the next task written in a finished one is kept, and its result waits there", () => {
+  const made = [];
+  const finished = task([agent("a", { running: false, state: "stopped" })], { finished: true });
+  const other = task([agent("b", { running: false, state: "stopped" })], { key: "p:8", number: 8, finished: true });
+  const page = screen(finished, { onFollowUp: number => made.push(number) });
+  const box = () => page.model.store.read().followUp;
+  page.model.actions.editFollowUp("Then the footer.");
+  page.model.show(other);
+  assert.equal(box().draft, "");
+  page.model.show(finished);
+  assert.equal(box().draft, "Then the footer.");
+  page.model.actions.addFollowUp();
+  page.model.show(other);
+  page.model.receive({ kind: "follow_up_task_result", request_id: page.last("add_follow_up_task").request_id, created: 12, title: "Then the footer." });
+  assert.deepEqual([box().made, made], [null, [12]]);
+  page.model.show(finished);
+  assert.deepEqual([box().draft, box().made.number], ["", 12]);
   page.close();
 });
 

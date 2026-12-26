@@ -455,11 +455,14 @@ impl Pc {
     }
 
     /// Make the PC's private storage refuse every write, or accept it again.
+    /// It never keeps phones inside a repository, on any system.
     pub fn refuse_writes(&self, refuse: bool) {
-        use std::os::unix::fs::PermissionsExt as _;
-        let lock = self.home.path().join(".gwt/mobile/host/registry.lock");
-        let mode = if refuse { 0o644 } else { 0o600 };
-        std::fs::set_permissions(lock, std::fs::Permissions::from_mode(mode)).unwrap();
+        let marker = self.home.path().join(".gwt/mobile/host/.git");
+        if refuse {
+            std::fs::write(marker, "").unwrap();
+        } else {
+            std::fs::remove_file(marker).unwrap();
+        }
     }
 
     /// Stand a folder where the list of phones is written, or take it away.

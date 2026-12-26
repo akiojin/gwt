@@ -129,11 +129,9 @@ test.describe("Issue #4249 PM update settings", () => {
         const settings = page.locator('.workspace-window[data-preset="settings"]');
         const general = settings.locator('[data-settings-panel="general"]');
         const toggle = general.getByLabel("Auto-apply updates", { exact: true });
-        const status = general.locator("[data-update-settings-status]");
         await expect(general).toBeVisible();
         await expect(toggle).toBeEnabled();
         await expect(toggle).toBeChecked();
-        await expect(status).toContainText("Saved: On · Effective: On");
         await info.attach(`pm-update-settings-${theme}`, {
           body: await settings.screenshot(), contentType: "image/png",
         });
@@ -141,7 +139,6 @@ test.describe("Issue #4249 PM update settings", () => {
         await setPreference(false, disable.id);
         await sendLiveGwtEvent(page, { kind: "get_update_settings" });
         await expect(toggle).not.toBeChecked();
-        await expect(status).toContainText("Saved: Off · Effective: Off");
       } finally {
         try {
           await setPreference(false, cleanup.id);

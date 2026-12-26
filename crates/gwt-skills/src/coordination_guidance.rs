@@ -561,6 +561,9 @@ it a Draft" is no longer a valid state.
 **Never enable auto-merge yourself**, at PR creation or afterwards, and never
 disable it. Merging belongs to the repository: its CI, its protection rules and
 its own merge automation decide. Not being able to enable it is not a blocker.
+Where it has no merge automation, the Project Manager merges a PR of an
+autonomous launch once the independent review of its head passed: keep watching
+it, and do not report that a human must merge.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -1367,6 +1370,9 @@ mod tests {
         assert!(contract.contains("**Never enable auto-merge yourself**"));
         assert!(contract.contains("Merging belongs to the repository"));
         assert!(!contract.contains("armed by gwt Issues"));
+        assert!(contract.contains(
+            "the Project Manager merges a PR of an\nautonomous launch once the independent review of its head passed"
+        ));
         assert!(!contract.contains("enable `auto-merge` on it"));
     }
 

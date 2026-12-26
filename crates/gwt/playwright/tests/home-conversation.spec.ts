@@ -598,7 +598,8 @@ test.describe("Home conversation with the Project Manager", () => {
       await event({ kind: "hub_state", hub: { app_version: "9.9.9", projects: twoProjects.projects, recent_projects: [], github_sign_in: { problem: "signed_out" } } });
       const notice = log.locator('[data-chat-notice="github-sign-in"]');
       await expect(notice).toContainText("gwt is signed out of GitHub");
-      await expect(page.locator('.app-head__item[title^="Home:"]').first()).toBeVisible();
+      // The list stands behind the menu on a phone.
+      if (width === 1280) await expect(page.locator('.app-head__item[title^="Home:"]').first()).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath(`github-signed-out-${width}.png`) });
       await sent();
       await notice.getByRole("button", { name: "Sign in to GitHub", exact: true }).click();

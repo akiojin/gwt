@@ -77,6 +77,24 @@ pub(super) enum SourceStamp {
     SessionRoot(u64, u64),
 }
 
+/// Agents at work write their Session records all the time, also those of other
+/// projects. What only that moves (a last activity, a seat that has just
+/// started) is read again at most this often: one reading looks at every
+/// Session sidecar and every process of the machine (Issue #8121).
+const SESSION_ACTIVITY_INTERVAL: time::Duration = time::Duration::seconds(15);
+
+/// Whether nothing but the Session and Issue trees changed.
+fn only_trees_moved(before: &[SourceStamp], after: &[SourceStamp]) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(before, after)| {
+            before == after
+                || matches!(
+                    (before, after),
+                    (SourceStamp::Trees(_), SourceStamp::Trees(_))
+                )
+        })
+}
+
 /// Shared by viewers of one Project and serialized on the blocking pool.
 pub struct PmReportsReader {
     paths: Option<(Vec<PathBuf>, PathBuf)>,
@@ -84,6 +102,7 @@ pub struct PmReportsReader {
     preferences: Option<(SourceStamp, SourceStamp)>,
     inputs: Option<Vec<SourceStamp>>,
     data: Option<PmReportsData>,
+    loaded_at: Option<UtcTimestamp>,
     reports: Option<ReportsPart>,
     version: PmReportsVersion,
 }
@@ -96,6 +115,7 @@ impl Default for PmReportsReader {
             preferences: None,
             inputs: None,
             data: None,
+            loaded_at: None,
             reports: None,
             version: PmReportsVersion {
                 epoch: uuid::Uuid::new_v4().to_string(),
@@ -147,10 +167,9 @@ impl PmReportsReader {
             if let Some(payload) = &data.payload {
                 readable &= stamp(payload, &mut inputs).is_ok();
             }
-            readable &= !data.uncertain
-                && data.processes.iter().all(|(pid, started)| {
-                    crate::process::host_process_start_time(*pid) == Some(*started)
-                });
+            readable &= data.processes.iter().all(|(pid, started)| {
+                crate::process::host_process_start_time(*pid) == Some(*started)
+            });
         }
         // The daemon can publish without changing prefs. Observe only the small
         // fields this view uses; scan/heartbeat clocks do not invalidate it.
@@ -192,8 +211,21 @@ impl PmReportsReader {
             .as_ref()
             .and_then(|data| data.refresh_at)
             .is_some_and(|at| now >= at);
+        let recent = self.loaded_at.is_some_and(|at| {
+            let age = now - at;
+            !age.is_negative() && age < SESSION_ACTIVITY_INTERVAL
+        });
+        let moved = match (&self.inputs, &inputs) {
+            (Some(before), Some(after)) => {
+                before != after && !(recent && only_trees_moved(before, after))
+            }
+            _ => true,
+        };
+        // Evidence that could not be read may be readable by now.
+        let uncertain = !recent && self.data.as_ref().is_some_and(|data| data.uncertain);
         let mut changed = false;
-        if self.data.is_none() || inputs.is_none() || self.inputs != inputs || due {
+        if self.data.is_none() || moved || uncertain || due {
+            self.loaded_at = Some(now);
             let mut next = load();
             next.refresh_stale(now);
             changed = self
@@ -1059,6 +1091,46 @@ mod tests {
                 "an acknowledged poll reuses the cached snapshot"
             ))
             .is_none());
+    }
+
+    /// Issue #8121: agents at work move the Session tree at every step.
+    #[test]
+    fn session_activity_alone_is_read_again_every_fifteen_seconds() {
+        let now = UtcTimestamp::now();
+        let loads = std::cell::Cell::new(0);
+        let mut reader = PmReportsReader::default();
+        let mut poll = |second: i64, tree: u64, queue: &str, uncertain: bool| {
+            let inputs = vec![
+                SourceStamp::Preferences(queue.to_owned()),
+                SourceStamp::Trees(tree),
+            ];
+            reader.poll_with(
+                Some(inputs),
+                None,
+                now + time::Duration::seconds(second),
+                || {
+                    loads.set(loads.get() + 1);
+                    PmReportsData {
+                        uncertain,
+                        ..PmReportsData::default()
+                    }
+                },
+            );
+            loads.get()
+        };
+        assert_eq!(poll(0, 1, "a", false), 1);
+        assert_eq!(poll(5, 2, "a", false), 1);
+        assert_eq!(poll(10, 3, "a", false), 1);
+        assert_eq!(poll(15, 3, "a", false), 2, "what moved is not forgotten");
+        assert_eq!(poll(30, 3, "a", false), 2, "nothing moved since");
+        assert_eq!(
+            poll(31, 4, "a", false),
+            3,
+            "a change after a rest is read at once"
+        );
+        assert_eq!(poll(32, 4, "b", true), 4, "any other input is read at once");
+        assert_eq!(poll(37, 4, "b", true), 4);
+        assert_eq!(poll(47, 4, "b", true), 5, "unclear evidence is tried again");
     }
 
     #[test]

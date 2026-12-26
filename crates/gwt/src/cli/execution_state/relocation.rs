@@ -40,6 +40,11 @@ pub(super) fn has_unbound_mirror(worktree: &Path) -> bool {
     }) && matching_mirror(worktree, &ledger)
 }
 
+/// The file [`read_moves`] reads.
+pub(super) fn moves_path(root: &Path) -> std::path::PathBuf {
+    root.join(MOVES)
+}
+
 // Original binding -> current physical path hash. No chained lookups.
 pub(super) fn read_moves(root: &Path) -> io::Result<BTreeMap<String, String>> {
     let Some(body) = trusted_store::read_from_resolved_dir(root, MOVES)? else {

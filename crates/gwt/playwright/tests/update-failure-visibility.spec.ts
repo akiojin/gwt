@@ -95,7 +95,7 @@ test.describe("Update failure visibility", () => {
 
     // AC-2: the settled failure names expected and observed versions.
     await expect(status.locator("[data-update-last-apply-result]")).toHaveText(
-      "Last update: Failed · v9.1.0 → v9.2.0 · expected v9.2.0, observed v9.1.0 · 2026-11-11T00:00:00Z · version mismatch",
+      /^Could not update to 9\.2\.0, .+\. gwt is still 9\.1\.0\. version mismatch$/,
     );
 
     // AC-1: no update flow is on screen, so no modal opens for this failure.
@@ -104,7 +104,7 @@ test.describe("Update failure visibility", () => {
       reason: "Could not remove the staged payload", log_path: "/fixture/.gwt/logs/update.log",
     }));
     await expect(status.locator("[data-update-last-apply-error]")).toContainText(
-      "Last apply error: Replace staged update — Could not remove the staged payload",
+      "The update stopped: Replace staged update — Could not remove the staged payload",
     );
     await expect(page.locator("#update-modal")).toHaveCount(0);
     await status.getByRole("button", { name: "Open update log" }).click();

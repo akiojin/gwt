@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, keptWords, pmNote, timeLabel } from "../project.js";
+import { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -144,6 +144,36 @@ test("what was typed and where the person was outlive a lost connection", () => 
   assert.equal(screen.panes.questions.hidden, false);
 });
 
+test("words typed for one project never turn up in another", () => {
+  const first = wordsFor(null, { hostId: "pc", project: "a" });
+  first.words.message = "For project A";
+  assert.equal(wordsFor(first, { hostId: "pc", project: "a" }), first, "the same project after a lost connection");
+  assert.equal(wordsFor(first, { hostId: "pc", project: "b" }).words.message, "");
+  assert.equal(wordsFor(first, { hostId: "other", project: "a" }).words.message, "");
+});
+
+test("an answer outlives a list that could not be read", () => {
+  const { screen, press } = open();
+  press("Answer in your own words");
+  const field = screen.questions.querySelector("textarea");
+  field.value = "Neither";
+  field.oninput();
+  screen.receive(view({ questions: [], problem: "unreadable" }));
+  screen.receive(view());
+  assert.equal(screen.questions.querySelector("textarea").value, "Neither");
+  screen.receive(view({ questions: [] }));
+  assert.equal(screen.kept.answers.size, 0, "a whole list without the question ends it");
+});
+
+test("a message that waits for the PM stays in the talk and says so", () => {
+  const messages = [...view().messages, { id: "h1", pm: false, text: "Look at the footer", at: at(11), waits: true }];
+  const { screen } = open({ view: view({ messages }) });
+  const said = [...screen.log.children].at(-1);
+  assert.match(said.textContent, /Look at the footer/);
+  assert.match(said.querySelector("time").textContent, / · The PM reads this when it is back$/);
+  assert.doesNotMatch(screen.log.children[0].textContent, /when it is back/);
+});
+
 test("the PM's state is said in plain words", () => {
   assert.equal(pmNote({ state: "ready" }, NOW), "");
   assert.match(pmNote({ state: "stopped" }, NOW), /not running/);
@@ -189,4 +219,42 @@ test("an ask ends by the computer's word, or unsure", async () => {
   await assert.rejects(again, error => !error.refused);
   await assert.rejects(asks.ask({ ask: "tell", text: "あ".repeat(6000) }), { refused: true });
   assert.equal(frames.length, 5, "what is too long is not sent");
+});
+
+test("an answer being converted is not touched, and what came meanwhile is drawn after it", async () => {
+  const { screen, asked, press } = open();
+  const drawn = () => new Promise(resolve => setTimeout(resolve, 5));
+  const happens = (field, type) => field.dispatchEvent(new document.defaultView.Event(type, { bubbles: true }));
+  const same = field => screen.questions.querySelector("textarea") === field;
+  press("Answer in your own words");
+  const field = screen.questions.querySelector("textarea");
+  happens(field, "compositionstart");
+  field.value = "へんか";
+  field.oninput();
+  screen.receive(view({ questions: [question(), question({ id: "q2", question: "Which color?" })] }));
+  assert.ok(same(field), "the field stays while words are converted");
+  assert.equal(screen.tabs[1].count.textContent, "2");
+
+  // The next word begins right after the last one.
+  happens(field, "compositionend");
+  happens(field, "compositionstart");
+  await drawn();
+  assert.ok(same(field));
+  field.value = "変換";
+  happens(field, "compositionend");
+  field.oninput();
+  await drawn();
+  assert.match(screen.questions.textContent, /Which color/);
+  assert.equal(screen.questions.querySelector("textarea").value, "変換");
+
+  // Without news the field stays, and the person's own press shows at once.
+  const next = screen.questions.querySelector("textarea");
+  happens(next, "compositionstart");
+  happens(next, "compositionend");
+  await drawn();
+  assert.ok(same(next));
+  happens(next, "compositionstart");
+  screen.questions.querySelector("form").onsubmit({ preventDefault() {} });
+  assert.equal(asked.at(-1).ask.text, "変換");
+  assert.equal(screen.questions.querySelector("textarea").readOnly, true);
 });

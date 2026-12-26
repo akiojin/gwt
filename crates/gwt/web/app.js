@@ -172,6 +172,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { surfaceForWindow } from "/surface-rail.js";
       import { createSplitSurfaces } from "/split-surfaces.js";
+      import { knownToolName } from "/agent-avatar.js";
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
       import { createTerminalLinkProvider, opensLink } from "/terminal-links.js";
@@ -1012,7 +1013,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1216,6 +1217,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (connected) projectsFolder.connected();
         if (connected) projectHooks.connected();
         if (connected) projectMemory.connected();
+        if (connected) messageStorageConnected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -1767,52 +1769,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return labels[preset] || presetLabel(preset);
       }
 
-      const AGENT_ROLE_LABELS = Object.freeze({
-        claude: "Claude Code",
-        "claude-code": "Claude Code",
-        claudecode: "Claude Code",
-        "claude code": "Claude Code",
-        claude_code: "Claude Code",
-        codex: "Codex",
-        grok: "Grok Build",
-        "grok-build": "Grok Build",
-        "grok build": "Grok Build",
-        grok_build: "Grok Build",
-        agy: "Antigravity CLI",
-        antigravity: "Antigravity CLI",
-        "antigravity-cli": "Antigravity CLI",
-        "antigravity cli": "Antigravity CLI",
-        antigravity_cli: "Antigravity CLI",
-        opencode: "OpenCode",
-        "open-code": "OpenCode",
-        open_code: "OpenCode",
-        openclaw: "OpenClaw",
-        "open-claw": "OpenClaw",
-        open_claw: "OpenClaw",
-        hermes: "Hermes Agent",
-        "hermes-agent": "Hermes Agent",
-        "hermes agent": "Hermes Agent",
-        hermes_agent: "Hermes Agent",
-        gh: "GitHub Copilot",
-        copilot: "GitHub Copilot",
-        "github-copilot": "GitHub Copilot",
-        "github copilot": "GitHub Copilot",
-        github_copilot: "GitHub Copilot",
-        muse: "Muse Code",
-        musecode: "Muse Code",
-        "muse-code": "Muse Code",
-        "muse code": "Muse Code",
-        muse_code: "Muse Code",
-        qwen: "Qwen Code",
-        qwencode: "Qwen Code",
-        "qwen-code": "Qwen Code",
-        "qwen code": "Qwen Code",
-        qwen_code: "Qwen Code",
-        zcode: "ZCode",
-        "z-code": "ZCode",
-        "z code": "ZCode",
-      });
-
       const GENERIC_AGENT_ROLE_LABELS = new Set(["agent", "window"]);
 
       function normalizedAgentRoleKey(value) {
@@ -1828,11 +1784,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function agentRoleLabel(windowData) {
-        const agentIdLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.agent_id)] || "";
+        const agentIdLabel = knownToolName(windowData?.agent_id);
         if (agentIdLabel) return agentIdLabel;
-        const presetLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.preset)] || "";
+        const presetLabel = knownToolName(windowData?.preset);
         if (presetLabel) return presetLabel;
         const launchTitle = String(windowData?.title || "").trim();
         if (launchTitle && !isGenericAgentRoleLabel(launchTitle)) return launchTitle;
@@ -2741,6 +2695,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onPmAction: (id, { windowId }, { refused }) => {
           if (id === "github-app-install") appGuide.open();
           else if (id === "github-app-later") appGuide.dismiss();
+          else if (id === "github-app-retry") githubApps.recheck(answer => chatNotices.setAppCheck(answer));
           else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
           else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
@@ -3737,7 +3692,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
-        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+        toolName: knownToolName,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false, title } = {}) => {
           if (!taskScreen?.has(issue)) return false;
@@ -3830,7 +3785,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
-      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage } = createMessageStorage({ send, projectRoot: () => activeProjectTab()?.project_root || "" });
+      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage, connected: messageStorageConnected } = createMessageStorage({ send,
+        projectRoot: () => activeProjectTab()?.project_root || "", onSharingChanged: () => teamSettings.askSharing() });
       const {
         logStateMap,
         ensureLogState,
@@ -4853,6 +4809,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // typed presentation (impact + next action) is the headline; the
         // original travels as history details.
         const presentation = windowCommandErrorPresentation(event);
+        // One card under one id, however many keys were pressed.
+        if (presentation.passing) {
+          showNoticeCard({ id: presentation.key, level: "info", title: presentation.title, message: presentation.message, timeoutMs: 10_000 });
+          return;
+        }
         notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details, id: presentation.key,
           target: { type: "window", id: event.id } });
         // A failure stays until it is read or dismissed (notification-toast-center FR-030).
@@ -4923,6 +4884,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         receiveHubState(catalog);
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
+        chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5527,6 +5489,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
+      // A PM that starts or stops says so in its chat at once, not at the next read.
+      pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, () => projectChat?.pmChanged());
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
@@ -5766,7 +5730,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
         finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
-        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+        toolName: knownToolName,
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
@@ -5779,6 +5743,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
         onOpenTask: issue => openTask({ issue }),
         onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),

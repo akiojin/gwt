@@ -47,7 +47,7 @@ const COPY = {
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git", python: "Python" };
 
 const toolName = id => NAMES[id] || id;
-const isTool = id => !["github", "git", "python"].includes(id);
+const isTool = id => !["github", "git", "node", "docker", "python"].includes(id);
 
 // What installing does, said before the person agrees to it.
 export function planText(plan) {

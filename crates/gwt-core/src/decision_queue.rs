@@ -1511,6 +1511,22 @@ pub fn pending_deliveries(repo_path: &Path) -> Result<Vec<PendingDelivery>> {
         .collect())
 }
 
+/// Whether this session waits here: for an answer to an open question, or for
+/// an answer that is still on its way to it.
+pub fn session_waits(repo_path: &Path, session_id: &str) -> Result<bool> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    let is_it =
+        |waiter: &Waiter| matches!(waiter, Waiter::Session { session_id: id } if id == session_id);
+    Ok(queue.items.iter().any(|item| match item.status {
+        DecisionStatus::Open => item.waiters.iter().any(is_it),
+        DecisionStatus::Merged => false,
+        DecisionStatus::Answered | DecisionStatus::Withdrawn => item
+            .deliveries
+            .iter()
+            .any(|delivery| delivery.delivered_at.is_none() && is_it(&delivery.waiter)),
+    }))
+}
+
 /// Record that one waiter has `news`. A card that moved on meanwhile keeps
 /// its newer message pending.
 pub fn mark_delivered(repo_path: &Path, id: &str, waiter: &Waiter, news: usize) -> Result<()> {
@@ -1948,6 +1964,25 @@ mod tests {
         let saved = fs::read_to_string(queue_path(&repo)).unwrap();
         assert!(!saved.contains("against") && !saved.contains("unknowns"));
         assert_eq!(list(&repo, None, false).unwrap().len(), 2);
+    }
+
+    /// AC-023: the asker waits until the answer has reached it, and only the
+    /// asker does.
+    #[test]
+    fn a_session_waits_until_its_answer_has_reached_it() {
+        let (_home, _guard, repo) = scoped();
+        assert!(!session_waits(&repo, "a").unwrap());
+        let asked = register(&repo, &registration(1, "product", "word", "a"))
+            .unwrap()
+            .item;
+        assert!(session_waits(&repo, "a").unwrap());
+        assert!(!session_waits(&repo, "b").unwrap());
+        answer(&repo, &asked.id, "1. A", AnsweredBy::User).unwrap();
+        assert!(session_waits(&repo, "a").unwrap(), "on its way");
+        for pending in pending_deliveries(&repo).unwrap() {
+            mark_delivered(&repo, &asked.id, &pending.waiter, pending.news).unwrap();
+        }
+        assert!(!session_waits(&repo, "a").unwrap());
     }
 
     /// Issue #7518: an approval is for what the user just saw. A day later, or

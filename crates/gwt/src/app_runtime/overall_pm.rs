@@ -480,12 +480,12 @@ impl AppRuntime {
     /// its quota. It is typed in, in order, when the PM is back.
     pub(super) fn hold_channel_message(
         &self,
-        client_id: ClientId,
+        (client_id, request_id): (ClientId, u64),
         key: String,
         worktree: PathBuf,
         text: String,
-        request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
+        from: Option<delivery::FromPhone>,
     ) -> Vec<OutboundEvent> {
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
@@ -496,8 +496,9 @@ impl AppRuntime {
             } else {
                 stage_home_attachments(&worktree, &uploads, &text, &attachments)
             };
-            let held = words
-                .and_then(|text| delivery::hold(&key, &text).map_err(|error| error.to_string()));
+            let held = words.and_then(|text| {
+                delivery::hold(&key, &text, from.as_ref()).map_err(|error| error.to_string())
+            });
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(
                     &reply_to,

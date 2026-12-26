@@ -44,6 +44,15 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
 });
 
+test("a single task that would be folded is shown by its name", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt")], [task("shell", "idle")]));
+  assert.deepEqual(ids(side.store.read().tasks), ["shell"]);
+  assert.deepEqual(side.store.read().more, []);
+  side.receive(whole([project(A, "gwt")], [task("shell", "idle"), task("other", "idle")]));
+  assert.deepEqual(ids(side.store.read().more), ["other", "shell"]);
+});
+
 // gui-full-refresh FR-009, AC-019.
 test("the open task is marked, and stands in sight even when it is folded or not at work", () => {
   const side = createSideList({ currentKey: A });

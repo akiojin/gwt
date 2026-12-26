@@ -4084,7 +4084,11 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, un
                 canonical_rows: None,
             }),
             restore_feedback: Some(super::super::RestoreLaunchFeedback {
-                source: None,
+                source: Some(Box::new(gwt_agent::Session::new(
+                    "/tmp/pm/worktree",
+                    "work",
+                    gwt_agent::AgentId::ClaudeCode,
+                ))),
                 source_session_id: "pm-session-live".into(),
                 origin: super::super::startup::RestoreOrigin::Automatic,
                 placeholder_existed: true,
@@ -4113,6 +4117,11 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, un
         "the PM is starting again, so no start block may remain"
     );
     assert!(!events.is_empty(), "the restart must produce events");
+    assert!(
+        !events.iter().any(|event| matches!(&event.event,
+            BackendEvent::SchedulerToast { message, .. } if message.starts_with("Agent restore failed"))),
+        "one thing that happened is told once"
+    );
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
     let pending: Vec<_> = runtime
         .pending_launch_completions
@@ -4418,6 +4427,31 @@ fn check_pm_restart(
             assert_eq!(pending.len(), 1);
             assert!(!pending.values().next().unwrap().pm_restart_resume);
             assert_eq!(told(), ["Original account unavailable"]);
+            // agent-seat-and-conversation FR-029: the new conversation is told
+            // which one came before it, and so is a later start.
+            let left_behind = |runtime: &AppRuntime| {
+                let state = runtime.project_state(&runtime.test_context()).unwrap();
+                state.pm_fallback_restarts.left_behind().map(str::to_string)
+            };
+            assert_eq!(left_behind(&runtime).as_deref(), Some("pm-session-live"));
+            let config = AppRuntime::pm_launch_config_after(
+                &repo,
+                &pm_worktree,
+                (&runtime.sessions_dir, "pm-session-live"),
+            );
+            assert_eq!(config.session_mode, gwt_agent::SessionMode::Normal);
+            assert_eq!(
+                config.env_vars[gwt::conversation_move::TOOK_OVER_FROM_ENV],
+                "pm-session-live"
+            );
+            assert!(config
+                .args
+                .iter()
+                .any(|text| text.contains("pm-session-live")));
+            // The one that registers has read it.
+            let next = pm_registration_fixture("pm-session-next", &pm_worktree);
+            runtime.sync_pm_session_cache(&repo, Some(&next));
+            assert_eq!(left_behind(&runtime), None);
         }
         let before = pending_request.expect("pending request before failed restart");
         let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
@@ -5363,4 +5397,81 @@ fn issue_8530_foreign_live_window_is_not_this_projects_pm() {
         gwt::pm_registry::load_pm_prefs(&path).unwrap().registration,
         Some(registration)
     );
+}
+
+/// issue-window-sole-work-surface FR-082, frontend-shared-state-model FR-011:
+/// the PM is no work of its own, and counts among the agents only while
+/// something is wrong with it.
+#[test]
+fn the_pm_is_no_work_and_no_running_agent() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let mut tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "pm",
+        root.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let mut persisted = tab.workspace.persisted().clone();
+    persisted.windows[0].session_id = Some("pm-session".into());
+    let mut task = persisted.windows[0].clone();
+    task.id = "task".into();
+    task.session_id = Some("task-session".into());
+    persisted.windows.push(task);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(root.clone(), "pm-session".into());
+    let pm_worktree = gwt_core::paths::gwt_project_dir(&context.project_key).join("pm/worktree");
+    for (id, worktree) in [("pm", pm_worktree), ("task", root.join("work"))] {
+        let window_id = combined_window_id("tab-1", id);
+        runtime.register_window("tab-1", id);
+        runtime.set_window_status("tab-1", id, WindowProcessStatus::Running);
+        let mut session = sample_active_agent_session("tab-1", &window_id);
+        session.session_id = format!("{id}-session");
+        session.worktree_path = worktree;
+        runtime.active_agent_sessions.insert(window_id, session);
+    }
+
+    let works = |runtime: &AppRuntime| {
+        let tab = runtime.tab("tab-1").unwrap();
+        let view = runtime.in_memory_active_work_projection_for_tab("tab-1", tab);
+        assert_eq!(view.active_work_count, view.active_works.len());
+        view.active_works
+            .into_iter()
+            .map(|work| work.active_agents)
+            .collect::<Vec<_>>()
+    };
+    let counts = |runtime: &mut AppRuntime| {
+        runtime.refresh_project_aggregates();
+        let project = runtime
+            .tray_snapshot_after_aggregate_refresh()
+            .projects
+            .remove(0);
+        (project.running_count, project.error_count)
+    };
+    assert_eq!(works(&runtime), [1], "the task alone");
+    assert_eq!(counts(&mut runtime), (1, 0), "the task alone");
+
+    runtime.set_window_status("tab-1", "pm", WindowProcessStatus::Error);
+    assert_eq!(
+        counts(&mut runtime),
+        (1, 1),
+        "a PM that failed needs someone"
+    );
+
+    runtime
+        .active_agent_sessions
+        .remove(&combined_window_id("tab-1", "task"));
+    assert!(works(&runtime).is_empty(), "a PM alone is no work");
 }

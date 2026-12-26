@@ -26,7 +26,7 @@ test.describe("Header manual update check", () => {
       };
     });
     expect(checking).toEqual({ disabled: true, status: "Checking…" });
-    await expect(page.locator("#update-check-status")).toHaveText(/^Check failed: .+/);
+    await expect(page.locator("#update-check-status")).toHaveText("Check failed");
     await expect(button).toBeEnabled();
     expect(errors).toEqual([]);
   });
@@ -83,7 +83,7 @@ test.describe("Header manual update check", () => {
     await expect(page.locator("#update-check-reason")).toHaveText("Check failed: GitHub rate limit — Retry after 2026-11-05T10:00:00Z");
     await expect(button).toBeEnabled();
     await inject({ kind: "update_check_result", checking: false, result: { state: "failed", message: "Network unavailable" }, previous_failure: null });
-    await expect(status).toHaveText("Check failed: Network unavailable");
+    await expect(status).toHaveText("Check failed");
 
     await inject({
       kind: "update_check_result", checking: false,

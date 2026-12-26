@@ -1,6 +1,9 @@
 // SPEC-1933 and SPEC settings-and-profiles: the settings of this computer, as
 // the window shows them and as it saves them.
 import { createDeveloperMode } from "../developer-mode.js";
+import { createPmOverview, createStandingInstructions } from "../pm-overview.js";
+import { createProjectContainers } from "../project-containers.js";
+import { createOwnComputers, createTeamSettings } from "../team-settings.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -46,13 +49,13 @@ test("every machine setting has one place", () => {
   show(body);
   const titles = id => rowTitles(panel(body, id));
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools", "Node.js", "Docker"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Let tasks give way to your own work", "How tasks share this computer", "Priority of a task",
     "CPU limit of a task (%, Windows)", "Build steps of a task at once", "Let Codex run gwt's checks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for", "Tell me when a day's tokens pass"]);
-  assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
+  assert.deepEqual(titles("system"), ["Menu bar icon", "Launch gwt at login", "Logs"]);
   // The number of Monitor output lines is not a setting (FR-031).
   assert.doesNotMatch(body.textContent, /output lines|Cargo build jobs/i);
 });
@@ -136,7 +139,7 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   assert.equal(custom.hidden, true);
   surface.applySystemSettingsEvent({ kind: "system_settings", language: "ja", agent_resource: RESOURCE });
   assert.equal(custom.hidden, false);
-  const resource = more => ({ kind: "update_system_settings", language: "ja", agent_resource: { ...RESOURCE, ...more } });
+  const resource = more => ({ kind: "update_system_settings", agent_resource: { ...RESOURCE, ...more } });
   enterNumber(system(body, "agent-build-jobs"), "4");
   assert.deepEqual(sent.at(-1), resource({ build_jobs: 4 }));
   enterNumber(system(body, "agent-cpu-limit"), "");
@@ -151,7 +154,7 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   assert.deepEqual(sent.at(-1), resource({ build_jobs: 4, cpu_limit_percent: null, enabled: false }));
   for (const name of ["agent-preset", "agent-priority", "agent-cpu-limit", "agent-build-jobs"]) assert.equal(system(body, name).disabled, true, name);
   flip(system(body, "codex-hooks"));
-  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: false });
+  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", codex_trust_managed_hooks: false });
 });
 
 test("Slack and Teams are not offered; messages still kept there name it and can come back", () => {
@@ -167,7 +170,7 @@ test("Slack and Teams are not offered; messages still kept there name it and can
   assert.equal(board().querySelector("select, input"), null);
   sent.length = 0;
   board().querySelector('[data-action="board-keep-here"]').click();
-  assert.deepEqual(sent, [{ kind: "update_system_settings", language: "ja", board_provider: "local" }]);
+  assert.deepEqual(sent, [{ kind: "update_system_settings", board_provider: "local" }]);
 });
 
 const autostart = body => ({ toggle: system(body, "autostart"), status: body.querySelector('[data-role="autostart-settings-status"]') });
@@ -425,6 +428,13 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
   assert.equal(part("github-sign-in").hidden, true);
   assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
   assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Not checked yet.");
+  part("check").click();
+  surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "claude", state: "ready" }, { id: "codex", state: "missing", reason: "not_installed" },
+    { id: "node", state: "ready" }, { id: "docker", state: "missing", reason: "not_installed" }] });
+  assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Installed.");
+  assert.match(part("docker").textContent, /^Not installed\. Only projects whose tasks run in Docker/);
   assert.equal(part("python"), null, "nothing is said while the search has its Python");
   part("check").click();
   surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "python", state: "missing", reason: "not_installed",
@@ -495,6 +505,26 @@ test("Developer Mode stands under Measurement and is read only while that tab is
   assert.match(metrics.textContent, /changes only what is recorded, not how gwt works/);
   openTab(body, "general");
   assert.equal(rowTitles(metrics).length, 3);
+});
+
+test("a section that waited when the connection went asks again", () => {
+  const sent = [], ask = message => { sent.push([message.kind, message.action]); return "sent"; };
+  const { surface, show, body } = createSettings({
+    developerMode: createDeveloperMode({ replies: createUiStateStore(null), send: ask }),
+    teamSettings: createTeamSettings({ replies: createUiStateStore(null), send: ask }),
+    ownComputers: createOwnComputers({ replies: createUiStateStore(null), send: ask }),
+    standingInstructions: createStandingInstructions({ replies: createUiStateStore(null), send: ask }),
+    pmOverview: createPmOverview({ replies: createUiStateStore(null), send: ask, changes: () => () => {}, open: {} }),
+    projectContainers: createProjectContainers({ replies: createUiStateStore(null), send: ask }),
+  });
+  show(body);
+  const again = tab => { openTab(body, tab); sent.length = 0; surface.resyncSettings(); return sent.map(entry => entry.join(" ").trim()); };
+  assert.deepEqual(again("team"), ["team sharing", "team status"]);
+  assert.deepEqual(again("metrics"), ["team sharing", "developer_mode status"]);
+  assert.deepEqual(again("system"), ["team sharing", "own_machines status"]);
+  assert.deepEqual(again("pm"), ["team sharing", "load_pm_overview", "standing_instructions status"]);
+  assert.deepEqual(again("issues"), ["team sharing", "standing_instructions status", "load_containers"]);
+  assert.deepEqual(again("general"), ["team sharing"], "nothing is read for a section that is closed");
 });
 
 test("components.css declares the settings tab and panel surfaces under :root[data-theme]", () => {

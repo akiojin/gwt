@@ -646,6 +646,9 @@ pub enum FrontendEvent {
     GithubRepositorySearch {
         query: String,
     },
+    /// Folders under Git beside the projects of this computer (first-run-setup
+    /// FR-049). Reads names and dates only. Hub connections only.
+    FindProjectFolders,
     CloneProjectStart {
         url: String,
         parent_path: String,
@@ -2379,6 +2382,21 @@ pub struct GitHubRepositorySearchResultView {
     pub open: bool,
 }
 
+/// A folder under Git that could be opened as a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoundFolderView {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// The project that it already is, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProfileEnvEntryView {
     pub key: String,
@@ -2813,6 +2831,10 @@ pub struct HubStateView {
     /// permission, for every project (github-api-budget FR-012).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
+    /// Set while gwt cannot write with the App of these projects
+    /// (github-identity-separation FR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app_stop: Option<crate::github_apps::StoppedApp>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4916,6 +4938,16 @@ pub enum BackendEvent {
     CloneProjectParentSelected {
         path: String,
     },
+    /// The answer to [`FrontendEvent::FindProjectFolders`].
+    ProjectFolders {
+        folders: Vec<FoundFolderView>,
+    },
+    /// How far reading a project has come, out of the steps of
+    /// [`crate::project_inspection::InspectionStep`].
+    ProjectInspectionStep {
+        request_id: String,
+        step: crate::project_inspection::InspectionStep,
+    },
     GithubRepositorySearchResults {
         query: String,
         repositories: Vec<GitHubRepositorySearchResultView>,
@@ -5472,9 +5504,6 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// The GitHub Discussions this local Board is copied to, when it is.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        discussion: Option<BoardDiscussionView>,
         /// Sharing the Board of every project on GitHub Discussions, and what
         /// it means for this one.
         sharing: crate::board_discussions::BoardSharingSettings,
@@ -6183,6 +6212,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
+        "project_folders",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "project_inspection_step",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "github_repository_search_results",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -6588,6 +6627,8 @@ impl BackendEvent {
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
+            BackendEvent::ProjectInspectionStep { .. } => "project_inspection_step",
+            BackendEvent::ProjectFolders { .. } => "project_folders",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
@@ -6724,18 +6765,6 @@ impl BackendEvent {
         backend_event_policy(self.event_kind())
             .expect("BackendEvent variant must be present in BACKEND_EVENT_POLICIES")
     }
-}
-
-/// Where shareable Board posts are copied, and why the last copy did not reach
-/// GitHub (board-window FR-047). Read from the saved copy state only.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BoardDiscussionView {
-    pub repository: String,
-    /// `signed_out` / `permission` / `disabled` / `rate_limit` / `network` / `other`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
 }
 
 /// Stable machine-readable error code on [`BackendEvent::CustomAgentError`].
@@ -10027,7 +10056,6 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
-            discussion: None,
             sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");

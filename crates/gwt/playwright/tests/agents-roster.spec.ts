@@ -347,7 +347,7 @@ test.describe("Agents approved baseline", () => {
     await expect(roster(page)).not.toContainText("saved-manual-model");
     await expect(roster(page).locator("input, .roster-row [data-action]"), "agents are not edited here").toHaveCount(0);
     await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00");
-    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: Codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
     ]);
@@ -921,7 +921,7 @@ async function installAgentsBackend(page: Page) {
         } else socket.emit(phase === "catalog" ? workspace() : activity());
       },
       setCodexTiers(reason: string | null) {
-        tuningChoices = [{ id: "claude", name: "Claude Code", models: [], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } }, { id: "codex", name: "Codex", default_model: "tiered", level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null },
+        tuningChoices = [{ id: "claude", name: "Claude Code", models: [] }, { id: "codex", name: "Codex", default_model: "tiered",
           models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
         socket.emit(rosterSnapshot());
       },

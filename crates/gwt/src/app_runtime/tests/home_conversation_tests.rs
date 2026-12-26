@@ -563,7 +563,13 @@ fn a_phone_reads_and_answers_only_its_own_project() {
         option: 1,
     };
     let mut ask = |project, id, ask, allowed: bool| {
-        let events = runtime.carry_out_ask(project, "home".into(), id, ask, move || allowed);
+        let events = runtime.carry_out_ask(
+            project,
+            "home".into(),
+            id,
+            ("phone".into(), ask),
+            move || allowed,
+        );
         run();
         let mut results = decision_results(&recorded);
         results.extend(

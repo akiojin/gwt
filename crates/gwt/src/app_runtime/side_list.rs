@@ -338,12 +338,20 @@ impl AppRuntime {
                 .as_ref()
                 .and_then(|inbox| inbox.as_deref())
                 .unwrap_or_default();
+            // This runs on the event loop, and a project keeps hundreds of
+            // windows and Issues: each is looked up, never searched for.
+            let mut status_of = self.tab_window_status_reader(&tab.id);
+            let mut issues = HashMap::with_capacity(inbox.len());
+            for item in inbox {
+                issues.entry(item.issue.number).or_insert(item);
+            }
+            let mut rows = HashMap::new();
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
                     continue;
                 }
                 let id = combined_window_id(&tab.id, &window.id);
-                let status = self.window_status(&id).unwrap_or(window.status);
+                let status = status_of(&id).unwrap_or(window.status);
                 if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
@@ -351,20 +359,28 @@ impl AppRuntime {
                 let state = state_of(status);
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
-                if let Some(task) = number.and_then(|number| {
-                    list.tasks[first..]
-                        .iter_mut()
-                        .find(|task| task.issue_number == Some(number))
-                }) {
-                    if state < task.state {
+                if let Some(row) = number.and_then(|number| rows.get(&number)) {
+                    let task: &mut SideTaskView = &mut list.tasks[*row];
+                    // Two agents at rest: the later one says how the task
+                    // ended. One stopped earlier said "stopped" for good.
+                    let rests =
+                        |state| matches!(state, SideTaskState::Stopped | SideTaskState::Idle);
+                    let speaks = if rests(state) && rests(task.state) {
+                        started > task.started_at_ms
+                    } else {
+                        state < task.state
+                    };
+                    if speaks {
                         task.state = state;
                         task.window_id = Some(id);
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
                     continue;
                 }
-                let issue =
-                    number.and_then(|number| inbox.iter().find(|item| item.issue.number == number));
+                if let Some(number) = number {
+                    rows.insert(number, list.tasks.len());
+                }
+                let issue = number.and_then(|number| issues.get(&number));
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),
@@ -384,22 +400,17 @@ impl AppRuntime {
                     window_id: Some(id),
                 });
             }
-            let at_work = list.tasks.len();
             for item in inbox {
                 let Some(state) = held_state(item) else {
                     continue;
                 };
-                let number = Some(item.issue.number);
-                if list.tasks[first..at_work]
-                    .iter()
-                    .any(|task| task.issue_number == number)
-                {
+                if rows.contains_key(&item.issue.number) {
                     continue;
                 }
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{}", item.issue.number),
                     project_key: key.to_string(),
-                    issue_number: number,
+                    issue_number: Some(item.issue.number),
                     title: item.issue.title.clone(),
                     state,
                     started_at_ms: None,
@@ -459,8 +470,7 @@ impl AppRuntime {
         line.filter_map(|(entry, position)| {
             let item = inbox
                 .iter()
-                .filter(waits)
-                .find(|item| item.issue.number == entry.number)?;
+                .find(|item| item.issue.number == entry.number && waits(item))?;
             Some(SideNextView {
                 issue_number: entry.number,
                 title: item.issue.title.clone(),

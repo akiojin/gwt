@@ -37,14 +37,17 @@ function fixture(search = "?view=open") {
   const open = () => document.querySelector("[data-open-project]");
   const find = selector => open().querySelector(selector);
   const last = kind => socket.sent.filter(message => message.kind === kind).at(-1);
-  const type = value => {
+  const write = value => {
     const input = find("[data-open-input]");
     input.value = value;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    input.closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    return input;
+  };
+  const type = value => {
+    write(value).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   };
   const answer = (inspection, extra = {}) => socket.deliver({ kind: "project_inspected", request_id: last("inspect_project").request_id, inspection, ...extra });
-  return { document, socket, open, find, last, type, answer, assigned, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
+  return { document, socket, open, find, last, write, type, answer, assigned, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
 }
 
 test("a repository is searched, looked into, copied and opened", () => {
@@ -65,9 +68,29 @@ test("a repository is searched, looked into, copied and opened", () => {
   assert.match(open().textContent, /2 issues by people who cannot write to the repository/);
   press("[data-open-start]");
   assert.deepEqual(last("clone_project_start"), { kind: "clone_project_start", url: "https://github.com/example/library-desk", parent_path: "/home/dev/Workspace" });
-  assert.equal(find("[data-open-start]").disabled, true);
+  // FR-050: what it does now, and what comes next.
+  const steps = () => [...find("[data-open-steps]").querySelectorAll("li")].map(step => step.dataset.state);
+  assert.equal(find("[data-open-start]"), null);
+  assert.deepEqual(steps(), ["running", "next"]);
+  socket.deliver({ kind: "clone_project_progress", message: "Opening the project..." });
+  assert.deepEqual(steps(), ["done", "running"]);
   socket.deliver({ kind: "clone_project_done", project_key: KEY, workspace_home: "/home/dev/Workspace/library-desk" });
   assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
+});
+
+test("typing on while a search runs still shows what that search found", () => {
+  const { open, find, type, write, socket } = fixture();
+  const found = query => socket.deliver({ kind: "github_repository_search_results", query, repositories: [{ full_name: `example/${query}`, url: `https://github.com/example/${query}` }] });
+  type("library");
+  write("library-desk");
+  found("library");
+  assert.match(find("[data-open-results]").textContent, /example\/library/);
+  assert.doesNotMatch(open().textContent, /Searching…/);
+  assert.equal(find("[data-open-input]").value, "library-desk");
+  type("third");
+  write("third-one");
+  socket.deliver({ kind: "github_repository_search_error", query: "third", message: "GitHub did not answer." });
+  assert.match(find("[data-open-error]").textContent, /GitHub did not answer/);
 });
 
 // first-run-setup FR-047: the person's own repositories are there before anything is typed.
@@ -122,6 +145,45 @@ test("a new project can open stopped, and one from before keeps how it was left"
   before.answer({ ...found, folder: { shape: "ready" } }, { runs: false });
   assert.ok(!before.find("[data-open-auto]"));
   assert.match(before.find('[data-open-row="auto"]').textContent, /It is stopped/);
+});
+
+// FR-049.
+test("folders beside the projects can be picked, and only a path is looked into", () => {
+  const { find, last, type, socket, assigned } = fixture("?view=open&from=folder");
+  assert.ok(last("find_project_folders"));
+  assert.equal(last("github_repository_search"), undefined, "only the list in view is read");
+  assert.equal(find("[data-open-results]"), null);
+  socket.deliver({ kind: "project_folders", folders: [
+    { name: "recipe-box", path: "/home/dev/recipe-box", updated_at: new Date(Date.now() - 2 * 86_400_000).toISOString() },
+    { name: "garden", path: "/home/dev/garden", project_key: KEY },
+  ] });
+  const rows = () => [...find("[data-open-results]").querySelectorAll("button")];
+  assert.deepEqual(rows().map(row => row.textContent), ["recipe-box/home/dev/recipe-box · changed 2 days ago", "gardenOn this computer/home/dev/garden"]);
+  type("reci");
+  assert.equal(last("inspect_project"), undefined);
+  assert.equal(find("[data-open-submit]").disabled, true);
+  assert.equal(rows().length, 1);
+  rows()[0].click();
+  assert.equal(last("inspect_project").path, "/home/dev/recipe-box");
+  find("[data-open-cancel]").click();
+  type("");
+  rows()[1].click();
+  assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
+});
+
+// FR-050.
+test("looking inside says which part it reads now", () => {
+  const { find, last, type, socket } = fixture("?view=open&from=url");
+  type("https://github.com/example/library-desk");
+  const steps = () => [...find("[data-open-steps]").querySelectorAll("li")].map(step => step.dataset.state);
+  assert.deepEqual(steps(), ["running", "next", "next"]);
+  const at = step => socket.deliver({ kind: "project_inspection_step", request_id: last("inspect_project").request_id, step });
+  at("branches");
+  assert.deepEqual(steps(), ["done", "running", "next"]);
+  at("tasks");
+  assert.deepEqual(steps(), ["done", "done", "running"]);
+  socket.deliver({ kind: "project_inspection_step", request_id: "open-view-other", step: "source" });
+  assert.deepEqual(steps(), ["done", "done", "running"], "another look says nothing here");
 });
 
 test("an address that is not a GitHub repository is refused in place", () => {

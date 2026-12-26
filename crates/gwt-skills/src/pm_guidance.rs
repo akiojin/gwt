@@ -612,20 +612,9 @@ Hard limits, no exceptions:
 
 Supported direct scoped operations:
 
-- `discussion.create {title, body, category, sync_board?, board_provider?}`
-  creates a Discussion in this repository. Set `sync_board:true` to bind it
-  to the local Board. Copying starts only after the user approves the Decide
-  card of `board.config.set`; call that again with the same params afterwards.
-  If creation succeeded but binding needs recovery, use
-  `board.config.set {github_discussion, provider?}` with the existing Discussion
-  number, without creating another Discussion. The repository is fixed by PM context.
-  With a non-Local effective provider, synchronized creation is refused before
-  any remote Discussion is created unless the switch to Local is explicit.
-  Use `board_provider:"local"` on creation or `provider:"local"` on binding
-  to request that switch; these fields accept only `"local"`. Binding an
-  existing Discussion also requires the explicit switch when the provider is
-  non-Local. The provider override and Discussion binding are saved together.
-  Global and other-project provider settings are preserved.
+- `discussion.create {title, body, category}` creates a Discussion in this
+  repository, which is fixed by PM context. It never shares the Board: only the
+  user turns that on, in gwt's settings under Notifications & messages.
 - `update.settings.set {auto_apply_updates}` changes the global application
   setting, across all projects. Read saved/effective state and blockers with
   `update.settings.status`; changing the preference does not force an update.
@@ -1447,7 +1436,8 @@ body cannot hold `plan` / `tasks` sections.
   nobody to name. Talk about the work: the Issue's number and title, and its tool
   and model.
 - When an Issue is ready to run, call `scheduler.queue.push` with `numbers`,
-  `position` and what its work needs: `kind`, `level` and `reasoning`.
+  `position` (its place, counted from 0; the end when left out) and what its
+  work needs: `kind`, `level` and `reasoning`.
 - You set the `level` of each Issue; no person chooses a model. `kind` is
   `implementation`, `bug_fix`, `design` or `verification`. `level` runs from
   `level_1` to `level_3` and names the strength of the model. Always give one,
@@ -1498,7 +1488,9 @@ body cannot hold `plan` / `tasks` sections.
   change something: the level, the reasoning, the scope or the cause.
 - When the acceptance criteria of a running Issue change, gwt tells its agent
   once and the row carries `criteria_change` with the ids that were added,
-  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  reworded or removed. `told_at` says when the agent got the notice, and
+  `read_at` when it read the Issue with the new criteria. While there is no
+  `read_at`, do not take it that the agent knows. Nothing stops. If the running work no longer fits, or the
   change was a mistake, decide it now: correct the Issue, or stop the work. The
   change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
@@ -1564,6 +1556,8 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+  `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
+  `not_queued` for numbers that did not wait there.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this
@@ -2726,7 +2720,10 @@ quota:
   relaunch the owner or escalate. Neither is a no-change cycle.
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
-  - `MERGE-CANDIDATE`: mark Ready if draft, otherwise propose merge
+  - `MERGE-CANDIDATE`: mark Ready if draft, otherwise propose merge. When the
+    row names `pr.auto_merge.enable`, the independent review of its head passed
+    and nothing else will merge it: call it with the row's `number` and its
+    `head_sha` as `reviewed_head_sha`. The task cannot end before the merge
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,
@@ -2873,8 +2870,9 @@ measure; never leave a column out and never guess one.
   yourself; never bypass them with `gh` mutations.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
-  only when the base policy requires synchronization, and `pr.ready` for
-  a Draft `MERGE-CANDIDATE`. A row with no
+  only when the base policy requires synchronization, `pr.ready` for
+  a Draft `MERGE-CANDIDATE`, and `pr.auto_merge.enable` for one whose
+  independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -3092,7 +3090,9 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   present the situation and concrete options to the user in
   conversation, then apply the answer through existing operations
   (requeue via priority operations, hold via labels, or propose
-  closing).
+  closing). First read `gui_status.task_stops`: it names who stopped a task
+  and why. One that a person stopped (`by: person`) is no stalled item. Do not
+  queue it again, unless they ask for it.
 - `agent_blackout` is the same escalation for the whole project: no
   implementation agent has been running for longer than the blackout
   window while issues were runnable. It is set independently of
@@ -3123,6 +3123,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   decision or `pm.message.send` is not the answer transport. The
   Monitor delivers the accepted answer once to the exact live or
   resumed agent session.
+- Before you say when something may be done, read `scheduler.timing`:
+  how long tasks took and waited here, from recorded times. Say how
+  many tasks a median stands on, and with only a few give that number
+  and no forecast. Never write its numbers into the plan.
 
 ## Blocked escalations from agents
 
@@ -3222,7 +3226,9 @@ own authority.
   cycle (search first, as for any Issue) and name it in the handoff. An
   operation gap is a product defect, not a standing owner chore.
 - For a stalled Monitor queue, read `stall_reason` and `gui_action` from
-  `scheduler.status`, and hand over only the named `gui_action`.
+  `scheduler.status`, and hand over only the named `gui_action`. Under
+  `queue_empty`, `not_ready_count` counts the Issues that lack something; their
+  rows name it.
 
 ## Issue proposals from agents
 
@@ -4177,6 +4183,8 @@ mod tests {
             "A row carrying `steering`",
             "`scheduler.questions`",
             "`scheduler.question.answer`",
+            // FR-058: how long tasks take, from recorded times.
+            "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
             // FR-016: PM ordering beats a GUI reorder (後勝ち).
@@ -5211,13 +5219,8 @@ mod tests {
     fn contract_names_bounded_configuration_operations() {
         let body = unwrapped(&render_contract());
         for phrase in [
-            "`discussion.create {title, body, category, sync_board?, board_provider?}`",
-            "`board.config.set {github_discussion, provider?}`",
-            "without creating another Discussion",
-            "synchronized creation is refused before any remote Discussion is created",
-            "`board_provider:\"local\"` on creation or `provider:\"local\"` on binding",
-            "provider override and Discussion binding are saved together",
-            "Global and other-project provider settings are preserved",
+            "`discussion.create {title, body, category}` creates a Discussion in this repository",
+            "It never shares the Board: only the user turns that on",
             "The owner changes repository settings, branch protection and required checks on GitHub",
             "refuse, with or without an `instruction_id`",
             "the `owner_action` from `pm.capabilities`",

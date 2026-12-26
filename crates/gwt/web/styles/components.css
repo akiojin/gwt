@@ -1709,7 +1709,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .app-tabs :is(.app-head__count, .app-head__error) {
     position: absolute;
     top: var(--space-1);
-    left: calc(50% + 6px);
+    left: calc(50% + 8px);
   }
 
   /* The other corner: the two marks never lie on each other. */
@@ -2499,6 +2499,8 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
+.op-status-strip__cell--runtime-health { overflow: hidden; }
+
 .op-status-strip__cell--runtime-health .op-status-strip__value {
   min-width: 6ch;
   text-align: right;
@@ -2574,8 +2576,13 @@ button.op-status-strip__cell {
 
 @container status-strip (max-width: 700px) {
   .op-status-strip__sub { display: none; }
-  .op-status-strip__cell--runtime-health { flex-shrink: 1; }
+  .op-status-strip__cell--runtime-health { flex-shrink: 1; min-width: 5.5em; }
   .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
+}
+
+/* The label and the numbers stay readable: a connection that works says nothing. */
+@container status-strip (max-width: 560px) {
+  .op-status-strip__cell--connection[data-connected="true"] { display: none; }
 }
 
 /* A phone shows its address itself (mock v4). Whether tasks start and the

@@ -3563,8 +3563,7 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     repo_path: &Path,
     args: &[&str],
 ) -> Result<(UtcTimestamp, GhCliOutput)> {
-    let cache_dir =
-        gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages");
+    let cache_dir = monitor_list_cache_dir(repo_path);
     let (observed_at, stdout) = crate::gh_rest::cached_list_response_at_with(
         &cache_dir,
         &args.join(" "),
@@ -3625,7 +3624,7 @@ where
 }
 
 /// `owner/repo` of the project's own `origin` on github.com.
-fn origin_github_repository(repo_path: &Path) -> Option<String> {
+pub fn origin_github_repository(repo_path: &Path) -> Option<String> {
     let url = gwt_core::repo_hash::configured_origin_url(repo_path)?;
     let normalized = gwt_core::repo_hash::normalize_origin_url(&url);
     let slug = normalized.strip_prefix("github.com/")?;
@@ -3638,7 +3637,7 @@ fn origin_github_repository(repo_path: &Path) -> Option<String> {
 /// Left to itself `gh` picks a repository from the remotes and prefers one
 /// named `upstream`, so in a fork a PR number would address the parent
 /// project's PR. The project is its `origin`: say so on every call.
-fn project_gh_options(
+pub fn project_gh_options(
     label: impl Into<String>,
     repo_path: &Path,
 ) -> gwt_core::process_console::SpawnOptions {
@@ -4006,6 +4005,22 @@ fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
         .collect()
 }
 
+const OPEN_PULLS_ENDPOINT: &str = "repos/{owner}/{repo}/pulls?state=open";
+
+/// gwt opened a pull request itself. A scan keeps the list of open ones for up
+/// to ten minutes, and the review of the new one would wait for its end.
+pub fn forget_open_pr_list(repo_path: &Path) {
+    let page = crate::gh_rest::page_endpoint(OPEN_PULLS_ENDPOINT, 1);
+    crate::gh_rest::forget_list_response(
+        &monitor_list_cache_dir(repo_path),
+        &["api", &page, "--include"].join(" "),
+    );
+}
+
+fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages")
+}
+
 /// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
 /// state, from the same single read.
 pub fn try_fetch_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
@@ -4034,7 +4049,7 @@ where
 {
     // SPEC #4093 FR-002: the inventory is a paged REST read (`core` budget,
     // one request per 100 rows), never `gh pr list` (GraphQL).
-    let pages = crate::gh_rest::read_pages_with("repos/{owner}/{repo}/pulls?state=open", |path| {
+    let pages = crate::gh_rest::read_pages_with(OPEN_PULLS_ENDPOINT, |path| {
         let output =
             run_gh(repo_path, &["api", path, "--include"]).map_err(|error| error.to_string())?;
         if output.success {

@@ -117,7 +117,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const toggle = settings.getByLabel("Auto-apply updates", { exact: true });
       const status = { auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null };
       transport!.send(JSON.stringify({ kind: "update_settings", project_root: PROJECT, status }));
-      await expect(panel).toContainText("Saved: On · Effective: On");
       await expect(toggle).toBeChecked();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await toggle.focus();
@@ -126,9 +125,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         const before = panel.innerHTML;
         const focused = document.activeElement;
         let renders = 0;
-        const observer = new MutationObserver(records => {
-          renders += records.filter(record => record.type === "childList" && record.removedNodes.length > 0).length;
-        });
+        // One call for one commit, however many lines it adds.
+        const observer = new MutationObserver(() => { renders += 1; });
         observer.observe(panel, { childList: true });
         try {
           for (let index = 1; index <= 50; index++) {
@@ -577,8 +575,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(trust).toBeFocused();
       await expect.poll(() => requests.filter(request => request.kind === "update_system_settings").length).toBe(2);
       expect(requests.filter(request => request.kind === "update_system_settings")).toEqual([
-        { kind: "update_system_settings", language: "ja", agent_resource: { ...resource, build_jobs: 4 } },
-        { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: true },
+        { kind: "update_system_settings", agent_resource: { ...resource, build_jobs: 4 } },
+        { kind: "update_system_settings", codex_trust_managed_hooks: true },
       ]);
       reply({ kind: "system_settings_error", message: "System fixture rejected" });
       await expect(status).toHaveText("System fixture rejected");
@@ -666,7 +664,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         await expect(settings).toHaveCount(0, { timeout: 30_000 });
       };
       const panel = settings.locator('[data-system-settings-content]');
-      const toggle = panel.getByLabel("Launch GWT at login", { exact: true });
+      const toggle = panel.getByLabel("Launch gwt at login", { exact: true });
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
       const language = panel.getByLabel("Output Language", { exact: true });

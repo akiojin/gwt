@@ -23,7 +23,7 @@ function fixture() {
   }
   symlinkSync(join(repo, "crates/gwt/web-react/node_modules"), join(pkg, "node_modules"), "dir");
   mkdirSync(join(root, "crates/gwt/web/react"), { recursive: true });
-  for (const entry of ["focus-trap.js", "project-page-metadata.js", "setup-python.js", "time-format.js", "ui-state-store.js", "react/islands.js"]) {
+  for (const entry of ["agent-avatar.js", "focus-trap.js", "project-page-metadata.js", "setup-python.js", "time-format.js", "ui-state-store.js", "react/islands.js"]) {
     cpSync(join(repo, "crates/gwt/web", entry), join(root, "crates/gwt/web", entry));
   }
   return root;
@@ -55,7 +55,7 @@ test("source change without a regenerated bundle fails with a recovery hint", ()
   const root = fixture();
   try {
     const surface = join(root, "crates/gwt/web-react/src/surfaces/WorkspaceStateNotice.jsx");
-    writeFileSync(surface, readFileSync(surface, "utf8").replace(">Retry<", ">Retry now<"));
+    writeFileSync(surface, readFileSync(surface, "utf8").replace(">Try again<", ">Try again now<"));
     const result = check(root);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /islands\.js is stale/);
@@ -95,7 +95,7 @@ export function AddedByOneBranch() {
     // The other branch changes an existing one.
     rmSync(source("surfaces/AddedByOneBranch.jsx"));
     writeFileSync(source("islands/index.js"), original);
-    edit("surfaces/WorkspaceStateNotice.jsx", ">Retry<", ">Retry now<");
+    edit("surfaces/WorkspaceStateNotice.jsx", ">Try again<", ">Try again now<");
     const theirs = buildBundle(root);
     assert.notEqual(readFileSync(source("surfaces/WorkspaceStateNotice.jsx"), "utf8"), notice);
 

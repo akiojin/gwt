@@ -659,8 +659,9 @@ test("Hub retries Close after its preview connection is lost", () => {
 });
 
 
-// What a page asks for, next to the accounts of this computer.
-const kinds = socket => socket.sent.map(({ kind }) => kind).filter(kind => kind !== "get_execution_environments");
+// What a page asks for, next to the accounts of this computer and what there is to pick from.
+const kinds = socket => socket.sent.map(({ kind }) => kind)
+  .filter(kind => !["get_execution_environments", "find_project_folders"].includes(kind));
 
 test("the menu bar's Open Project asks for the folder once, after frontend readiness", () => {
   const { document, sockets, timers } = fixture("?action=open-folder");
@@ -849,6 +850,15 @@ test("the list of projects says what today brought, how many tasks run and what 
   socket.deliver({ kind: "machine_settings", worker_count: 3 });
   await settle();
   assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today3 tasks finished2 pull requests landed");
+  assert.equal(document.querySelector("[data-hours]"), null);
+  const todayHours = Array.from({ length: 24 }, (_, hour) => hour === 8 ? 300 : hour === 9 ? 1_200 : 0);
+  socket.deliver({ kind: "provider_usage", accounts: [], consumption: [{ provider: "codex", today: { input: 1_500, output: 0, cached: 0 }, today_hours: todayHours }] });
+  await settle();
+  const hours = document.querySelector("[data-hours]");
+  assert.equal(hours.getAttribute("aria-label"), "Tokens by hour. Most were used from 09:00 to 10:00.");
+  assert.equal(hours.querySelectorAll("i").length, 24);
+  assert.equal(hours.children[8].title, "08:00 to 09:00: 300 tokens");
+  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today1.5K tokens3 tasks finished2 pull requests landed");
   assert.match(document.querySelector("[data-at-once]").textContent, /2 of 3.*1 more can start/);
   assert.equal(document.querySelectorAll(".gwt-hub__places [data-on]").length, 2);
   const next = document.querySelector('[data-hub-list="next"] a');

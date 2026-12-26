@@ -67,8 +67,7 @@ fn project_open_surfaces_have_ci_runnable_browser_coverage() {
     for contract in [
         "#project-picker",
         "#picker-open-project",
-        "#picker-clone-project",
-        "open_project_dialog",
+        "[data-open-project]",
         "non_repo",
         "#project-onboarding",
         "elementFromPoint",

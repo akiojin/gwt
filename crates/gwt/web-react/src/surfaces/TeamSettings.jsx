@@ -182,7 +182,7 @@ function View({ view, pending, error, actions, openSharing }) {
     <Section title="Questions between PMs" count={questions.length || null}>
       <SettingsRow title="Stop the questions" help={questionsHelp(view)}
         details={<>
-          {!view.board_shared && openSharing ? <button type="button" className="text-button" onClick={openSharing}>Choose whether to share them</button> : null}
+          {!view.board_shared && openSharing ? <Help><button type="button" className="text-button" onClick={openSharing}>Choose whether to share them</button></Help> : null}
           {view.all_questions_stopped ? null : view.questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart.</Help> : null}
         </>}>
         <Switch label="Stop the questions" checked={view.questions_stopped} disabled={!!pending} onChange={actions.stopQuestions} />
