@@ -1201,9 +1201,9 @@ pub enum FrontendEvent {
         discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
     },
     /// Try GitHub again right away, after the user fixed what stopped the
-    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    /// Board. [`BackendEvent::ProjectBoardConfig`] follows once GitHub answered.
     RetryBoardSharing {
-        id: String,
+        project_root: String,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1875,8 +1875,8 @@ pub enum FrontendEvent {
         port: u16,
     },
     /// Turn the canonical Board on GitHub Discussions on or off, or change its
-    /// category. `None` leaves a field unchanged. Replies like
-    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    /// category. `None` leaves a field unchanged. Replies with
+    /// [`BackendEvent::ProjectBoardConfig`] and takes effect with the next post.
     UpdateBoardDiscussions {
         #[serde(default)]
         enabled: Option<bool>,
@@ -4828,6 +4828,9 @@ pub enum BackendEvent {
         /// The GitHub Discussions this local Board is copied to, when it is.
         #[serde(skip_serializing_if = "Option::is_none")]
         discussion: Option<BoardDiscussionView>,
+        /// Sharing the Board of every project on GitHub Discussions, and what
+        /// it means for this one.
+        sharing: crate::board_discussions::BoardSharingSettings,
     },
     /// SPEC-1933 US-4: confirmation that
     /// [`FrontendEvent::UpdateSystemSettings`] persisted successfully.
@@ -9290,9 +9293,11 @@ mod tests {
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
             discussion: None,
+            sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "project_board_config");
+        assert_eq!(value["sharing"]["enabled"], false);
         assert_eq!(value["project_root"], "/repo/a");
         assert_eq!(value["provider"], "slack");
         assert_eq!(value["channel"], "C-A");
