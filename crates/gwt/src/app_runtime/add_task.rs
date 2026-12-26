@@ -42,6 +42,7 @@ impl AppRuntime {
             let event = if queue {
                 FrontendEvent::SchedulerQueuePush {
                     issue_numbers: vec![number],
+                    force: false,
                 }
             } else {
                 FrontendEvent::ListScheduler

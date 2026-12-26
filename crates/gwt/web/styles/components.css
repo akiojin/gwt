@@ -1830,9 +1830,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     display: none;
   }
 
+  /* A long name gives way before the entries beside it do. */
   .project-switch {
     display: block;
-    min-width: 0;
+    flex: 0 9999 auto;
+    min-width: 64px;
   }
 
   .project-switch__button {

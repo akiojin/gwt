@@ -14,6 +14,7 @@ pub mod cache;
 pub mod claude;
 pub mod codex;
 pub mod consumption;
+pub mod context_room;
 pub mod grok;
 pub(crate) mod incremental;
 pub mod limit_notice;

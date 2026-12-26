@@ -579,6 +579,7 @@ fn project_tab() -> ProjectTabView {
         kind: ProjectKind::Git,
         workspace: WorkspaceView {
             launches: Default::default(),
+            not_resumed: Default::default(),
             windows: default_workspace_state().windows,
             work_items: Vec::new(),
         },
