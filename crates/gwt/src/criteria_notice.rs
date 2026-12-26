@@ -94,7 +94,7 @@ pub(crate) fn leading_binding(
     .then_some(binding)
 }
 
-fn load_session(session_id: &str) -> Option<gwt_agent::Session> {
+pub(crate) fn load_session(session_id: &str) -> Option<gwt_agent::Session> {
     gwt_agent::validate_session_id_path_component(session_id).ok()?;
     gwt_agent::Session::load(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
