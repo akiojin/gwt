@@ -23,6 +23,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
+        projectSessionUrlPath,
       } from "/frontend-route.js";
       import { createStartupMetrics } from "/startup-metrics.js";
 
@@ -3767,8 +3768,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusOrSpawnPreset,
         projectWindowContextById,
-        openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        openIssue: (number, projectKey) => projectKey
+          ? window.location.assign(projectSessionUrlPath(projectKey, { issue: number }))
+          : runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         reportBug: () => bugReport.open(),
+        projects: appChrome.side,
         copyText: text => writeClipboardText(text),
       });
 
@@ -4029,6 +4033,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const { status, statusObserved } = schedulerModel.read();
         return {
           projectTitle: activeProjectTab()?.title || "",
+          pmKind: pmLauncherModel.read().projectStatus?.kind,
           onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
           autonomy: statusObserved ? {
             monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
@@ -5200,6 +5205,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "log_entries":
           case "log_messages":
+          case "logs_export":
           case "log_entry_appended":
           case "log_stream_gap":
             applyLogsReceiveEvent(event);
@@ -5520,6 +5526,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
+      pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });

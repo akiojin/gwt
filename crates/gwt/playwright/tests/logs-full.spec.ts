@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }, info) => {
   page.on("console", message => { if (message.type() === "error") captured.push(message.text()); });
   await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), info.project.name.includes("light") ? "light" : "dark");
   await installEmbeddedRoutes(page);
-  await installBoardLogsBackend(page, { surface: "logs", entries: [], logs: logEntries });
+  await installBoardLogsBackend(page, { surface: "logs", entries: [], logs: logEntries, otherLogs: [{ ...logEntries[0], id: 90, message: "The other project opened" }] });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(APP_URL);
   await expect(logs(page).locator(".logs-entry")).toHaveCount(7);
@@ -137,4 +137,32 @@ test("gwt logs show only gwt's own records, and no match can be cleared", async 
   await expect(logs(page).getByRole("heading", { name: "No matching records" })).toBeVisible();
   await logs(page).getByRole("button", { name: "Clear filters" }).click();
   await expect(logs(page).locator(".logs-entry")).toHaveCount(1);
+});
+
+// FR-023.
+test("the log of another open project, and the diagnostics as a file", async ({ page }, info) => {
+  await expect(logs(page).getByRole("combobox", { name: "Project" })).toHaveCount(0);
+  const project = (key: string, title: string) => ({ project_key: key, title, running: 0, error: false, disconnected: false });
+  await page.evaluate(projects => (window as any).__emit({ kind: "side_list", full: true, projects, tasks: [], removed: [] }),
+    [project(APP_PROJECT_KEY, "sample-app"), project("fedcba9876543210", "notes-with-a-rather-long-project-name")]);
+  const choice = logs(page).getByRole("combobox", { name: "Project" });
+  await choice.selectOption("fedcba9876543210");
+  await expect(logs(page).locator(".logs-entry-message")).toHaveText(["The other project opened"]);
+  await expect(logs(page).locator(".logs-foot")).toContainText("newer records of this project");
+  await logs(page).getByRole("button", { name: "Export diagnostics" }).click();
+  await expect(logs(page).locator(".logs-export")).toContainText("The file holds 1 record of this list. Keys, tokens");
+  await logs(page).getByText("See what is in the file").click();
+  await expect(logs(page).locator(".logs-export pre")).toContainText("Project opened");
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    expect(await logs(page).evaluate(node => node.scrollWidth <= node.clientWidth), `nothing scrolls sideways at ${width}px`).toBe(true);
+    const path = info.outputPath(`logs-export-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`logs-export-${width}`, { path, contentType: "image/png" });
+  }
+  const download = page.waitForEvent("download");
+  await logs(page).getByRole("link", { name: "Save file" }).click();
+  expect((await download).suggestedFilename()).toBe("gwt-diagnostics-2026-12-25T02-00-00Z.jsonl");
+  await logs(page).locator(".logs-export").getByRole("button", { name: "Close" }).click();
+  await expect(logs(page).locator(".logs-export")).toHaveCount(0);
 });

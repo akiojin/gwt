@@ -319,8 +319,8 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
-        FrontendEvent::RetryBoardSharing { id } => {
-            FrontendUserActionLog::new("retry_board_sharing", "board").window(id)
+        FrontendEvent::RetryBoardSharing { project_root } => {
+            FrontendUserActionLog::new("retry_board_sharing", "settings").target(project_root)
         }
         FrontendEvent::OpenBoardOriginAgent {
             id,
@@ -362,6 +362,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_profile", "profile")
                 .window(id)
                 .profile(profile_name)
+        }
+        FrontendEvent::ExportLogs { id, .. } => {
+            FrontendUserActionLog::new("export_logs", "logs").window(id)
         }
         FrontendEvent::LoadLogs { id, .. } => {
             FrontendUserActionLog::new("load_logs", "logs").window(id)

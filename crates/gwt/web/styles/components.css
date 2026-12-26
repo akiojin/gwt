@@ -1102,7 +1102,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-run__text b { font-weight: 600; }
 .task-run__text span { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .task-run__note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); font-size: var(--type-xs); }
-.task-run__text :is([data-held], .task-run__setup) { color: var(--color-state-needs-input); }
+.task-run__text :is([data-held], [data-stopped], .task-run__setup) { color: var(--color-state-needs-input); }
 
 .task-run__counts {
   display: flex;
@@ -2259,7 +2259,7 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
-#op-strip-needs-human {
+:is(#op-strip-needs-human, #op-strip-decision-waits) {
   white-space: nowrap;
 }
 

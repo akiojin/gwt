@@ -158,7 +158,7 @@ function Note({ note, actions }) {
     <OwnFold className="task-talk__note" data-note={note.id} label={label}>
       {[note, ...(note.replies || [])].map((part, index) => (
         <div className="task-talk__reply" key={index}>
-          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} /></p>
+          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} />{part.unsent ? <span data-unsent="">{part.unsent}</span> : null}</p>
           <Words message={part} />
         </div>
       ))}

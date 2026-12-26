@@ -3988,6 +3988,13 @@ summary.profile-group-title:focus-visible {
 .logs-count { font-family: var(--font-mono); font-weight: 400; color: var(--color-text-muted); }
 .logs-process-kind-select { min-width: 0; }
 .logs-more-toggle { display: none; }
+.logs-project-select { min-width: 0; max-width: 220px; }
+.logs-export { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.logs-export p { max-width: 90ch; margin: 0 0 var(--space-2); }
+.logs-export__actions { display: flex; align-items: center; gap: var(--space-3); }
+.logs-export__contents { margin-top: var(--space-2); }
+.logs-export__contents summary { cursor: pointer; color: var(--color-text-muted); }
+.logs-export__contents pre { max-height: 40vh; margin: var(--space-2) 0 0; overflow: auto; }
 .logs-search-input {
   flex: 1 1 200px;
   min-width: 0;
@@ -4102,6 +4109,7 @@ summary.profile-group-title:focus-visible {
   .logs-level button { flex: none; }
   /* The search has a row of its own, so neither it nor the process cuts its text. */
   .logs-process-kind-select { flex: 1 1 auto; }
+  .logs-project-select { flex: 1 0 100%; max-width: none; }
   .logs-search-input { order: 1; flex: 1 1 100%; max-width: none; }
   .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
   .logs-entry-source { text-align: right; }
@@ -4117,6 +4125,8 @@ summary.profile-group-title:focus-visible {
   .logs-copy-button,
   .logs-open-task,
   .logs-process-kind-select,
+  .logs-project-select,
+  .logs-export :is(.wizard-button, .text-button, summary),
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
   /* The records come first: source and level stay, the rest opens with "More". */

@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
@@ -83,6 +83,29 @@ function Choice({ name, label, options, value, counts, onChange }) {
   </div>;
 }
 
+// FR-023. The browser saves exactly the text that is shown.
+function Exported({ exported: { busy, error, fileName, text, records }, onClose }) {
+  const [href, setHref] = useState(null);
+  useEffect(() => {
+    if (!text) return undefined;
+    const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
+    setHref(url);
+    return () => URL.revokeObjectURL(url);
+  }, [text]);
+  return <div className="logs-export">
+    <p role={error ? "alert" : "status"} className={error ? "logs-status error" : undefined}>
+      {busy ? "Making the file..." : error ? `The file was not made: ${error}`
+        : `The file holds ${records === 1 ? "1 record" : `${records} records`} of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.`}
+    </p>
+    {!busy && <div className="logs-export__actions">
+      {text && href ? <a className="wizard-button is-compact" href={href} download={fileName}>Save file</a> : null}
+      <button type="button" className="text-button" onClick={onClose}>Close</button>
+    </div>}
+    {text ? <details className="logs-export__contents"><summary>See what is in the file</summary>
+      <pre className="logs-detail-block" tabIndex={0}>{text}</pre></details> : null}
+  </div>;
+}
+
 function Empty({ filtered, onClearFilters }) {
   return <div className="logs-empty">
     <h3>{filtered ? "No matching records" : "No records yet"}</h3>
@@ -92,12 +115,12 @@ function Empty({ filtered, onClearFilters }) {
 }
 
 export function LogsWindow({
-  entries, total, loading, error, unreadAlerts, scope, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
+  entries, total, loading, error, unreadAlerts, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
+  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
 }) {
   const [more, setMore] = useState(false);
-  // On a phone the rest of the controls is folded away, but never a filter that hides records.
-  const filtering = Boolean(processKind || query);
+  // On a phone the rest of the controls is folded away, but never a choice that changes the records.
+  const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
@@ -106,6 +129,12 @@ export function LogsWindow({
         <button className="text-button logs-more-toggle" type="button" aria-expanded={moreOpen} disabled={filtering}
           aria-label={moreOpen ? "Less log controls" : "More log controls"}
           onClick={() => setMore(open => !open)}>{moreOpen ? "Less" : "More"}</button>
+        {scope === "project" && projects.length > 1 ? (
+          <select className="logs-project-select logs-extra settings-select" aria-label="Project" value={otherProject}
+            onChange={event => onProject(event.target.value)}>
+            {projects.map(project => <option key={project.key} value={project.current ? "" : project.key}>{project.name}</option>)}
+          </select>
+        ) : null}
         <Choice name="level" label="Level" options={LEVELS} value={severity} counts={levelCounts} onChange={onSeverity} />
         <select className="logs-process-kind-select logs-extra settings-select" aria-label="Process" value={processKind}
           onChange={event => onProcessKind(event.target.value)}>
@@ -120,9 +149,11 @@ export function LogsWindow({
             {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
           </button>
           <button className="icon-button logs-extra" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
+          <button type="button" className="wizard-button is-compact logs-extra" data-action="export-logs" disabled={loading || exported?.busy} onClick={onExport}>Export diagnostics</button>
           {onReportBug ? <button type="button" className="wizard-button is-compact logs-extra" data-action="report-bug" onClick={onReportBug}>Report a gwt bug</button> : null}
         </div>
       </div>
+      {exported ? <Exported exported={exported} onClose={onCloseExport} /> : null}
       {error && <div className="logs-status error" role="alert">{error}</div>}
       {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
@@ -137,7 +168,7 @@ export function LogsWindow({
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
           {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
         </span>}
-        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.</span>
+        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : ""}</span>
       </footer>
     </div>
   );

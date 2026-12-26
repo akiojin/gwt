@@ -4260,6 +4260,7 @@ mod tests {
             drain: None,
             task_stops: Vec::new(),
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 1,
             total_candidates: 1,
             active_issue_number: None,
