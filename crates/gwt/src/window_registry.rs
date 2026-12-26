@@ -636,9 +636,11 @@ impl WindowRegistry {
 
 /// Whether this says nothing about what the work is for: the id of a work
 /// record, or one of the lines gwt posts when an agent starts or ends a turn
-/// (`cli::hook::coordination_event`). Both end up as the title of a record.
+/// (`cli::hook::coordination_event`) or while it runs (`workspace_projection`).
+/// All of them end up as the title of a record.
 pub(crate) fn names_no_work(title: &str) -> bool {
     title.starts_with("work-session-")
+        || title.ends_with(" is running")
         || title.contains(" is ready for the next instruction on ")
         || title.contains(" started work on Issue #")
         || title.contains(" started review on Issue #")
@@ -663,6 +665,7 @@ mod tests {
         for line in [
             "Claude Code is ready for the next instruction on Issue #3 Filter the list (work/issue-3)",
             "Claude Code started work on Issue #3 Filter the list (work/issue-3)",
+            "Claude Code is running",
             "work-session-6d22dd3d-cdc6-4c2e-a1b4-72b73e1d90f1",
         ] {
             assert!(workspace.set_purpose_title(&id, Some(line.into())));
