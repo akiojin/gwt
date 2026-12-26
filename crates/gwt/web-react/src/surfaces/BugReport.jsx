@@ -32,7 +32,7 @@ const COPY = {
   send: "Send this report",
   sending: "Sending…",
   automaticTitle: "Automatic reports",
-  automaticState: on => (on == null ? "gwt could not read whether Autonomous is on in this project." : on ? "Autonomous is on in this project now." : "Autonomous is off in this project now."),
+  automaticState: on => (on == null ? "gwt could not read whether \"Work without asking\" is on in this project." : on ? "\"Work without asking\" is on in this project now." : "\"Work without asking\" is off in this project now."),
   loading: "Loading reports…",
   none: "No reports yet.",
   author: { user: "You", agent: "Agent", automatic: "Automatic" },
@@ -182,7 +182,7 @@ function History({ state, actions }) {
     <>
       <section className="bug-report__automatic" aria-labelledby="bug-report-automatic">
         <h3 id="bug-report-automatic">{COPY.automaticTitle}</h3>
-        <p className="bug-report__meta"><strong>Autonomous.</strong> {state.note}</p>
+        <p className="bug-report__meta"><strong>Work without asking.</strong> {state.note}</p>
         <p className="bug-report__meta" data-bug-automatic>{COPY.automaticState(state.automatic)}</p>
       </section>
       {!reports ? <p className="bug-report__meta" role="status">{COPY.loading}</p>

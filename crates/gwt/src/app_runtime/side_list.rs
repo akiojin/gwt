@@ -379,39 +379,34 @@ impl AppRuntime {
         inbox: &[gwt::SchedulerInboxItem],
         shown: &[SideTaskView],
     ) -> Vec<SideNextView> {
-        let starts_tasks = self.project_state_for_tab(&tab.id).is_some_and(|state| {
-            let status = state.scheduler_status_cache.borrow();
-            status.as_ref().is_some_and(|status| status.enabled)
-        });
-        // Finding the places asks the disk where the project is, so only a
-        // project with tasks in line does it.
+        let status = self
+            .project_state_for_tab(&tab.id)
+            .map(|state| state.scheduler_status_cache.borrow());
+        let Some(status) = status.as_deref().and_then(Option::as_ref) else {
+            return Vec::new();
+        };
         let waits = |item: &&gwt::SchedulerInboxItem| {
             item.state == MonitorInboxState::Queued
                 && !shown
                     .iter()
                     .any(|task| task.issue_number == Some(item.issue.number))
         };
-        if !starts_tasks || !inbox.iter().any(|item| waits(&item)) {
+        if !status.enabled {
             return Vec::new();
         }
-        let positions = self
-            .knowledge_monitor_snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .queue_positions(&tab.project_root);
-        let mut next: Vec<_> = inbox
-            .iter()
-            .filter(waits)
-            .filter_map(|item| {
-                Some(SideNextView {
-                    issue_number: item.issue.number,
-                    title: item.issue.title.clone(),
-                    position: *positions.get(&item.issue.number)?,
-                })
+        let line = status.terminal_queue.iter().zip(1..);
+        line.filter_map(|(entry, position)| {
+            let item = inbox
+                .iter()
+                .filter(waits)
+                .find(|item| item.issue.number == entry.number)?;
+            Some(SideNextView {
+                issue_number: entry.number,
+                title: item.issue.title.clone(),
+                position,
             })
-            .collect();
-        next.sort_by_key(|item| item.position);
-        next.truncate(NEXT);
-        next
+        })
+        .take(NEXT)
+        .collect()
     }
 }

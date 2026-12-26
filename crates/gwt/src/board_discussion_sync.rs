@@ -49,7 +49,7 @@ fn record_local_root(root: &Path, entry: &BoardEntry) -> std::io::Result<()> {
 /// Record only locally authored posts; remote exact imports never call this.
 /// No sync lock/network, and failure cannot change the local post result.
 pub(crate) fn local_post_committed(root: &Path, entry: &BoardEntry) {
-    if binding_for(root).is_some() {
+    if binding_for(root).is_some_and(|binding| is_allowed(root, &binding)) {
         if let Err(error) = record_local_root(root, entry) {
             tracing::warn!(%error, "cannot record local Discussion topic origin");
         }
@@ -180,12 +180,51 @@ fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
         .github_discussion
 }
 
+/// The repository the user allowed on this computer. `board.toml` comes with
+/// the repository, so whoever can change that file must not decide for them.
+fn allowed_path(root: &Path) -> std::path::PathBuf {
+    coordination::coordination_dir(root).join("discussion-copy-allowed.json")
+}
+
+#[derive(Serialize, Deserialize)]
+struct Allowed {
+    repository: String,
+}
+
+fn repository_of(binding: &GitHubDiscussionConfig) -> String {
+    format!("{}/{}", binding.owner, binding.repo).to_ascii_lowercase()
+}
+
+/// Called only after the user approved the copy on its card.
+pub(crate) fn allow(root: &Path, binding: &GitHubDiscussionConfig) -> std::io::Result<()> {
+    let path = allowed_path(root);
+    std::fs::create_dir_all(path.parent().expect("Board directory"))?;
+    let allowed = Allowed {
+        repository: repository_of(binding),
+    };
+    gwt_github::cache::write_atomic(&path, &serde_json::to_vec(&allowed)?)
+}
+
+fn is_allowed(root: &Path, binding: &GitHubDiscussionConfig) -> bool {
+    std::fs::read(allowed_path(root))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Allowed>(&raw).ok())
+        .is_some_and(|allowed| allowed.repository == repository_of(binding))
+}
+
+const NOT_ALLOWED: &str = "gwt stopped this copy until you allow it on this computer. \
+     Ask the PM to turn it on and approve its card, or share messages with the switch here.";
+
 /// What the Board screen shows about the copy. Never asks GitHub.
 pub fn view(root: &Path) -> Option<crate::protocol::BoardDiscussionView> {
     let binding = binding_for(root)?;
-    let detail = match load_state(root, &binding) {
-        Ok(state) => state.last_error,
-        Err(error) => Some(error),
+    let detail = if is_allowed(root, &binding) {
+        match load_state(root, &binding) {
+            Ok(state) => state.last_error,
+            Err(error) => Some(error),
+        }
+    } else {
+        Some(NOT_ALLOWED.to_string())
     };
     Some(crate::protocol::BoardDiscussionView {
         repository: format!("{}/{}", binding.owner, binding.repo),
@@ -678,6 +717,11 @@ pub fn sync_now(root: &Path) -> Result<SyncReport, String> {
     {
         return Err("github_discussion requires owner, repo, and a nonempty category".into());
     }
+    if !is_allowed(root, &binding) {
+        let mut report = SyncReport::from_state("not_allowed", None);
+        report.last_error = Some(NOT_ALLOWED.into());
+        return Ok(report);
+    }
     let dir = coordination::coordination_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let lock = OpenOptions::new()
@@ -741,6 +785,7 @@ pub(crate) fn schedule(root: &Path) {
     if binding.owner.trim().is_empty()
         || binding.repo.trim().is_empty()
         || binding.category.trim().is_empty()
+        || !is_allowed(root, &binding)
     {
         return;
     }
@@ -953,9 +998,25 @@ mod tests {
             "provider = \"local\"\n[github_discussion]\nowner = \"example\"\nrepo = \"project\"\n",
         )
         .unwrap();
+        // The file alone, which anybody can change in the repository, starts
+        // nothing on this computer.
         let shown = view(root.path()).unwrap();
         assert_eq!(shown.repository, "example/project");
-        assert_eq!(shown.problem, None);
+        assert_eq!(shown.detail.as_deref(), Some(NOT_ALLOWED));
+        assert_eq!(sync_now(root.path()).unwrap().status, "not_allowed");
+        let entry = post(root.path(), BoardEntryKind::Decision, "waiting");
+        std::fs::remove_file(origin_path(root.path(), &entry.id)).unwrap();
+        local_post_committed(root.path(), &entry);
+        assert!(!origin_path(root.path(), &entry.id).exists());
+
+        // Allowing one repository is not allowing another.
+        let mut binding = state().binding;
+        binding.repo = "another".into();
+        allow(root.path(), &binding).unwrap();
+        assert_eq!(sync_now(root.path()).unwrap().status, "not_allowed");
+        allow(root.path(), &state().binding).unwrap();
+        let shown = view(root.path()).unwrap();
+        assert_eq!((shown.problem, shown.detail), (None, None));
 
         for (error, expected) in [
             (ApiError::Unauthorized, "signed_out"),

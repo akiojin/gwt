@@ -189,15 +189,17 @@ pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
     })
 }
 
-/// How many tasks landed since `start`.
+/// How many tasks landed since `start`. A time ahead of the clock is not one:
+/// the clock was set back since.
 pub fn finished_since(
     project_root: &Path,
     start: gwt_core::timestamp::UtcTimestamp,
 ) -> io::Result<usize> {
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     Ok(finished(&read(project_root)?)
         .iter()
         .filter_map(|task| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&task.landed_at))
-        .filter(|landed| *landed >= start)
+        .filter(|landed| (start..=now).contains(landed))
         .count())
 }
 

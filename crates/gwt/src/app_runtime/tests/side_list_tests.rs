@@ -174,10 +174,15 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
             serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
         })
         .into();
-    runtime.replace_knowledge_terminal_queue(&root, &queue);
+    // More projects than the Tasks screen keeps the queues of.
+    for index in 0..8 {
+        let other = temp.path().join(format!("other-{index}"));
+        runtime.replace_knowledge_terminal_queue(&other, &[]);
+    }
     let starts_tasks = |runtime: &AppRuntime, enabled| {
         let mut status = test_monitor(gwt::SchedulerConfig::default()).status_view();
         status.enabled = enabled;
+        status.terminal_queue.clone_from(&queue);
         let context = runtime.project_context("a").unwrap();
         let state = runtime.project_state(&context).unwrap();
         state.scheduler_status_cache.replace(Some(status));

@@ -2252,6 +2252,7 @@ fn sample_runtime_with_events(
         usage_refresh: None,
         image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
         agent_backend_probe_generation: 0,
+        migrations_running: HashMap::new(),
         agent_backend_latest_probe_generations: HashMap::new(),
     };
     runtime.rebuild_window_lookup();

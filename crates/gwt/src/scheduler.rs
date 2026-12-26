@@ -34,10 +34,12 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
+pub use person_stop::PersonStops;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -1214,6 +1216,9 @@ pub struct SchedulerPrefs {
     /// Who stopped each held task, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_stops: BTreeMap<u64, TaskStopRecord>,
+    /// What a person turned off on the screen; only a person turns it on again.
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    pub person_stops: PersonStops,
     /// Issue #8950: explicit launch instructions and the Session each opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_reservations: Vec<LaunchReservation>,
@@ -1643,6 +1648,7 @@ impl Default for SchedulerPrefs {
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
+            person_stops: PersonStops::default(),
             launch_reservations: Vec::new(),
             schema_version: SCHEDULER_PREFS_SCHEMA_VERSION,
             enabled: false,
@@ -4731,6 +4737,9 @@ pub struct SchedulerStatusView {
     /// Tasks somebody stopped, and stops that still wait for a save.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_stops: Vec<TaskStopView>,
+    /// What a person turned off, and when.
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    pub person_stops: PersonStops,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -6111,6 +6120,8 @@ pub struct SchedulerState {
     agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     task_stops: BTreeMap<u64, TaskStopRecord>,
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    person_stops: PersonStops,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     launch_reservations: Vec<LaunchReservation>,
     /// Waiting launches this process already offered to the GUI.
@@ -9910,6 +9921,7 @@ impl SchedulerState {
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
+            person_stops: PersonStops::default(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
             agent_schedule_source: None,
@@ -10062,6 +10074,7 @@ impl SchedulerState {
         state.agent_issue_schedule = prefs.agent_issue_schedule.clone();
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
         state.task_stops = prefs.task_stops.clone();
+        state.person_stops = prefs.person_stops.clone();
         state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
@@ -10252,6 +10265,7 @@ impl SchedulerState {
             agent_issue_schedule: self.agent_issue_schedule.clone(),
             agent_switch_intents: self.agent_switch_intents.clone(),
             task_stops: self.kept_task_stops(),
+            person_stops: self.person_stops.clone(),
             launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
@@ -14131,6 +14145,7 @@ impl SchedulerState {
         // Switch intents are written only by explicit controls and Host transactions.
         self.agent_switch_intents = disk.agent_switch_intents.clone();
         self.task_stops = disk.task_stops.clone();
+        self.person_stops = disk.person_stops.clone();
         self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
@@ -17756,6 +17771,7 @@ impl SchedulerState {
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
+            person_stops: self.person_stops.clone(),
             needs_human_count,
             decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
@@ -19512,9 +19528,9 @@ impl SchedulerState {
     }
 
     /// Whether the user's next Start turns autonomous mode on: it was never
-    /// set in this project, and the project is ready to start.
+    /// set in this project.
     pub fn start_turns_automatic_on(&self) -> bool {
-        !self.autonomous_mode && !self.autonomous_mode_set && self.has_launch_profile()
+        !self.autonomous_mode && !self.autonomous_mode_set
     }
 
     fn capture_legacy_update_drain_origin(&mut self, automatic: bool) {

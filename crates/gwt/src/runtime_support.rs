@@ -320,7 +320,16 @@ pub fn resolve_project_target(path: &Path) -> Result<ProjectOpenTarget, String> 
         ),
         gwt_git::RepoType::Bare {
             develop_worktree: None,
-        } => (canonical.clone(), gwt::ProjectKind::Git, false),
+        } => (
+            canonical.clone(),
+            gwt::ProjectKind::Git,
+            // Without its `.git`, a folder whose change stopped near the end
+            // looks like one that is done.
+            !matches!(
+                gwt_core::migration::journal::leftover(&canonical),
+                gwt_core::migration::Leftover::None
+            ),
+        ),
         gwt_git::RepoType::NonRepo => (canonical.clone(), gwt::ProjectKind::NonRepo, false),
     };
 
@@ -1358,6 +1367,7 @@ mod tests {
             title: "Project".to_string(),
             project_root: root,
             kind: gwt::ProjectKind::Git,
+            migration_pending: false,
         };
         let recent = [entry(&kept), entry(&moved), entry(&unplugged)];
 

@@ -300,7 +300,7 @@ test.describe("Project Hub and routes", () => {
     const rows = page.locator('[data-hub-list="open"] [data-project-row]');
     await expect(rows).toHaveCount(projects.length);
     const first = rows.first();
-    await expect(first.locator("[data-project-autonomy-state]")).toHaveText("Partly running");
+    await expect(first.locator("[data-project-autonomy-state]")).toHaveText("Running without the PM");
     const buttons = first.getByRole("button");
     await expect(buttons).toHaveText(["Start", "Stop…", "Close Project"]);
     expect.soft(await buttons.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopStyle)))

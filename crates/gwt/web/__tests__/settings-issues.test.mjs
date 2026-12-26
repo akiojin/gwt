@@ -10,7 +10,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { typeInto } from "./type-into.mjs";
 import { choose, chosen, createSettings, enterNumber, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
-const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
+const autonomous = body => body.querySelector('[aria-label="Work without asking"]');
 
 test("other screens open one section of the open window, or of the one that opens next", () => {
   const { document, body, show, open, focused, sent } = createSettings();
@@ -136,7 +136,7 @@ test("the project's state stands below its stop and start", () => {
   assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
-test("this project starts, stops and runs Autonomous, and never writes a capacity", () => {
+test("this project starts, stops and works without asking, and never writes a capacity", () => {
   const controls = [];
   const { surface, document, body, show, sent } = createSettings({ createProjectAutonomyControl: options => {
     const control = { element: document.createElement("span"), shown: [], ended: false, ...options,
@@ -147,9 +147,10 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   show(body);
   const project = panel(body, "issues"), [control] = controls;
   assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Project", "Autonomous", "At the same time"]);
+  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Run automatically", "Work without asking", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
+  assert.equal(control.switchLabel, "Run automatically");
   assert.deepEqual(control.shown, [null]);
   assert.equal(project.querySelector("fieldset").hasAttribute("disabled"), true);
   assert.equal(autonomous(body).disabled, true);
@@ -323,7 +324,7 @@ test("AC-6: a control of this project explains itself to the pointer and the key
   const popup = document.getElementById("settings-control-explanation-settings"), control = autonomous(body), asked = sent.length;
   const event = name => control.dispatchEvent(new document.defaultView.Event(name, { bubbles: true }));
   const text = control.getAttribute("aria-description");
-  assert.match(text, /human approval.*without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent.*capacity/i);
+  assert.match(text, /for your approval.*without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent.*capacity/i);
   for (const [enter, leave] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
     event(enter);
     assert.deepEqual([popup.hidden, popup.textContent], [false, text], enter);

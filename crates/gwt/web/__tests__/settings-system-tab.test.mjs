@@ -421,6 +421,14 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
   assert.equal(part("github-command").hidden, true);
   assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
   assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("python"), null, "nothing is said while the search has its Python");
+  part("check").click();
+  surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "python", state: "missing", reason: "not_installed",
+    versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" }] });
+  assert.match(part("python").textContent, /^Only searching needs it\. Needs Python 3\.10 to 3\.14\. To install it, run this/);
+  assert.equal(part("python-command").textContent, "brew install python@3.13");
+  assert.equal(part("python-terminal").hidden, false);
+  assert.doesNotMatch(part("tools").textContent, /python/i);
 
   answer({ state: "missing", reason: "not_signed_in" });
   assert.match(part("github").textContent, /Not signed in/);

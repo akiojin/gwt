@@ -109,6 +109,29 @@ workload. These workloads give no reason to expect a different result on a
 candidate than on the formal release.
 Compressed, `gwtd` is 23.6 MB instead of 22.3 MB on Linux.
 
+### Unwinding instead of aborting on a panic
+
+The lanes of the terminal `gwtd` need `panic = "unwind"` (spec `project-lanes`,
+NF-003). Cargo sets it for a whole program and all its libraries. Compared on
+Linux x86_64 on 2026-12-26 with thin LTO and 16 units; `gwtd` is stripped.
+
+| | `abort` | `unwind` | Change |
+| --- | ---: | ---: | ---: |
+| `gwtd` | 64.6 MB | 75.5 MB | +16.9% |
+| `gwtd`, compressed | 24.7 MB | 29.3 MB | +18.6% |
+| Instructions, 300 session records read 10 times | 395 M | 402 M | +1.6% |
+| CPU time, 3,000 session records read 10 times | 657 ms | 687 ms | +4.6% |
+| CPU time, load and save 2,700 Works | 778 ms | 760 ms | -2.3% |
+
+CPU time is the smallest of 8 interleaved runs on a shared machine. The size is
+the price, so the profile changes only once a lane's answer is used.
+
+With `unwind`, `gwt::end_on_panic` still ends the process on every panic outside
+a lane. A program made of `gwt-lanes` alone was built with fat LTO both ways:
+with `unwind` a panicking lane left the other lane answering, and a panic on
+another thread, or in code that catches it, ended the process with SIGABRT. With
+`abort` all three ended it.
+
 ### Symbols of a release
 
 `release.yml` builds without stripping and takes the symbols out afterwards

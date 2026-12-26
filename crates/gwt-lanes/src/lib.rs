@@ -18,19 +18,22 @@
 //! being handled, so idle lanes cost no wake-ups.
 //!
 //! The host process must be built with `panic = "unwind"` for a lane to
-//! survive its own panic.
+//! survive its own panic. It calls [`abort_outside_lanes`] first, so that any
+//! other panic ends it.
 
 #![forbid(unsafe_code)]
 
 mod errand;
 mod host;
 mod lane;
+mod panic;
 mod reply;
 mod work;
 
 pub use errand::{Backoff, End, Errand, NoErrand};
 pub use host::{Host, OpenError, Settings};
 pub use lane::{Lane, LaneStatus, Phase, Refused};
+pub use panic::abort_outside_lanes;
 pub use reply::{Outcome, Reply};
 pub use work::{Decider, Event, Keeper, Notice, Outbox};
 

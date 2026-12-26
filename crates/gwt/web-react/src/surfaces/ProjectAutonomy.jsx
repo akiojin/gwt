@@ -13,7 +13,8 @@ import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 const COPY = {
   unknown: "Unknown",
   running: "Running",
-  partial: "Partly running",
+  pmOnly: "Only the PM runs",
+  tasksOnly: "Running without the PM",
   stopped: "Stopped",
   stopPending: agents => `Stop pending · ${agents} ${agents === 1 ? "agent" : "agents"} finishing`,
   stop: "Stop…",
@@ -23,8 +24,8 @@ const COPY = {
   dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. Until then, Keep running takes the stop back.",
   cancel: "Cancel",
   confirm: "Stop project",
-  noticeTitle: "Start automatic work?",
-  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
+  noticeTitle: "Run automatically?",
+  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off \"Work without asking\" in Project settings. gwt tells you this once per project.",
   noticeConfirm: "Start",
 };
 
@@ -37,7 +38,7 @@ export function projectAutonomyState(autonomy) {
   }
   if (autonomy.monitor_enabled && !autonomy.pm_paused) return { state: "running", label: COPY.running };
   // Only one half runs (an older saved state). Start brings both up, Stop both down.
-  if (autonomy.monitor_enabled || !autonomy.pm_paused) return { state: "partial", label: COPY.partial };
+  if (autonomy.monitor_enabled || !autonomy.pm_paused) return { state: "partial", label: autonomy.monitor_enabled ? COPY.tasksOnly : COPY.pmOnly };
   const agents = Number.isSafeInteger(autonomy.active_agents) ? autonomy.active_agents : 0;
   if (agents > 0) return { state: "stop_pending", label: COPY.stopPending(agents) };
   return { state: "stopped", label: COPY.stopped };
@@ -52,8 +53,9 @@ export function KeepRunning({ autonomy, onSetRunning }) {
 }
 
 // `switchLabel` draws the one operation that fits the state as a switch; the
-// forced stops stay buttons, because each names the work it ends.
-export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", execution = null }) {
+// forced stops stay buttons, because each names the work it ends. `showState`
+// puts the state in words beside the switch, and the way back from a stop.
+export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", showState = false, execution = null }) {
   const view = projectAutonomyState(autonomy);
   const rootRef = useRef(null);
   const actionRef = useRef(null);
@@ -139,6 +141,10 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
     <span className="project-autonomy" ref={rootRef} data-state={view.state}>
       {switchLabel ? (
         <>
+          {showState && <>
+            <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}</span>
+            <KeepRunning autonomy={autonomy} onSetRunning={onSetRunning} />
+          </>}
           <button type="button" role="switch" className="task-switch" aria-label={switchLabel} aria-checked={view.state === "running"}
             disabled={!main} title={view.label} data-project-autonomy-action={main?.kind} data-state={view.state} onClick={main?.run} />
           {overdueWork && <span className="project-autonomy__state" role="status">{overdueWork}</span>}

@@ -114,7 +114,7 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
     setConnected: connected => set({ connected }),
     applyTelemetryCounts: counts => store.update(state => ({ ...state, counts: telemetryCountsView(counts, state.counts.branches) })),
     // SPEC #5016 AC-HS1/HS2: the derived operator summary owns the stuck
-    // summary, the Auto-run status, its counts and the combined attention.
+    // summary, the "Run automatically" status, its counts and the combined attention.
     watchSummary(model) {
       const stuck = model.subscribeFrame(state => state?.stuck ?? "", value => set({ stuck: value }));
       let selected, selectedKey;
@@ -162,8 +162,8 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
     label: [`Open Tasks: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
-    // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
-    title: ["Open Tasks", view.title, detail, waiting, waits?.text, "Auto-run starts agents on queued tasks automatically."].filter(Boolean).join(" | "),
+    // Issue #8516: say what this is; the full value stays here when the strip ellipsizes it.
+    title: ["Open Tasks", view.title, detail, waiting, waits?.text, "While it is on, tasks start in the PM's order as places open."].filter(Boolean).join(" | "),
   };
 }
 
@@ -177,7 +177,7 @@ function schedulerStatusStripView(status, counts, projectStatus) {
       state,
       value: label,
       needsHuman,
-      title: `Auto-run: ${label}`,
+      title: `Run automatically: ${label}`,
       alert: false,
     };
   }
@@ -192,7 +192,7 @@ function schedulerStatusStripView(status, counts, projectStatus) {
     state,
     value,
     needsHuman,
-    title: detail ? `Auto-run: ${value} | ${detail}` : `Auto-run: ${value}`,
+    title: detail ? `Run automatically: ${value} | ${detail}` : `Run automatically: ${value}`,
     alert: monitorState === "error" || monitorState === "auth_required",
   };
 }

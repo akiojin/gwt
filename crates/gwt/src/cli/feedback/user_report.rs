@@ -746,7 +746,7 @@ fn automatic_reason(reason: AutoReason) -> &'static str {
             "gwt did not know which operation failed, so it had nothing safe to send."
         }
         AutoReason::PolicyUnavailable => "gwt could not read the Autonomous setting.",
-        AutoReason::PolicyRevoked => "Autonomous was turned off before the report was sent.",
+        AutoReason::PolicyRevoked => "Work without asking was turned off before the report was sent.",
         AutoReason::WorkerUnavailable => "gwt could not start sending it.",
         AutoReason::AuthUnavailable => {
             "Automatic reports need a GitHub token in GH_TOKEN or GITHUB_TOKEN. Signing in to the GitHub CLI is not enough."
