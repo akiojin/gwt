@@ -248,12 +248,13 @@ pub fn clone_project_as_nested_bare(
             target.workspace_home.display()
         )));
     }
-    if !parent_dir.is_dir() {
-        return Err(GwtError::Git(format!(
-            "clone destination parent is not a directory: {}",
+    // The folder for projects does not exist on a new computer.
+    fs::create_dir_all(parent_dir).map_err(|error| {
+        GwtError::Git(format!(
+            "The folder {} could not be made: {error}",
             parent_dir.display()
-        )));
-    }
+        ))
+    })?;
 
     // The project gets its own name only when it is whole, so a clone that gwt
     // did not live to finish is never in the way of the next one (FR-066).

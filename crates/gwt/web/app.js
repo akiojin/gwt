@@ -2665,11 +2665,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurface("issues");
       }
 
+      // The queue on this page may not hold a task yet, right after a reload.
+      function sideTaskTitle(issue) {
+        const { tasks, more } = appChrome.side.read();
+        return [...tasks, ...more].find(task => task.projectKey === routeProjectKey && task.issue === issue)?.name ?? "";
+      }
+
       function openTask({ windowId, issue, name, terminal, draft }) {
         // The agent shortcut lands in the terminal, ready to type.
         terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
-          taskScreen.open(issue, { title: name, windowId, terminal, draft });
+          taskScreen.open(issue, { title: name || sideTaskTitle(issue), windowId, terminal, draft });
           openSurface("task");
         } else if (!issue && windowId && taskScreen?.has(null, windowId)) {
           // An agent that was started by hand is a task without an issue.
@@ -3713,9 +3719,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openLoneAgent: id => openTask({ windowId: id }),
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         // One press opens the task itself once someone worked on it.
-        openTask: (issue, { probe = false, terminal = false } = {}) => {
+        openTask: (issue, { probe = false, terminal = false, title } = {}) => {
           if (!taskScreen?.has(issue)) return false;
-          if (!probe) openTask({ issue, terminal });
+          if (!probe) openTask({ issue, terminal, name: title });
           return true;
         },
         openReports: () => bugReport.open(),
@@ -4039,6 +4045,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function sendProjectAutonomy(running, force_stop, automatic) {
+        alertsToasts.dismiss("project-start-refused");
         return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
       }
 
@@ -5146,6 +5153,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               kind: event.kind, id: event.id, status: event.status, detail: event.detail,
               retryable: event.retryable,
             }));
+            break;
+          case "project_start_refused":
+            alertsToasts.push({ id: "project-start-refused", level: "error", title: "This project did not start", message: event.message,
+              dismissible: true, timeoutMs: 0, ...(event.needs_account && { onActivate: openExecutionEnvironments }) });
             break;
           case "window_command_error":
             windowCommandErrorModel.update(() => ({ ...event }));

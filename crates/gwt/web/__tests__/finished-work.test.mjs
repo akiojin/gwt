@@ -40,7 +40,7 @@ test("finished tasks stand under their day with the tool, the model and the time
   assert.deepEqual(days.map(day => [day.label, day.rows.map(row => row.number)]), [["Today", [9, 8]], ["Yesterday", [7]], [days[2].label, [6]]]);
   assert.match(days[2].label, /Dec 16/);
   assert.deepEqual(days[0].rows.map(({ title, at, work, time }) => [title, at, work, time]),
-    [["Shared status bar", "14:00", "codex · gpt-6.1", "1h 15m"], ["Issue #8", "09:00", "codex", "12m"]]);
+    [["Shared status bar", "14:00", "Codex · gpt-6.1", "1h 15m"], ["Issue #8", "09:00", "Codex", "12m"]]);
   assert.equal(days[2].rows[0].time, "");
   const found = query => finishedView(work, { now: NOW, query }).days.flatMap(day => day.rows.map(row => row.number));
   assert.deepEqual([found("queue"), found("#9"), found("nothing")], [[7], [9], []]);
