@@ -203,7 +203,8 @@ export function createSettingsSurface({
   const setSystemStatus = (statusMessage, statusKind) => patchSystem({ statusMessage, statusKind });
   function saveSystem(patch, message) {
     patchSystem({ ...patch, statusMessage: "Saving…", statusKind: "info" });
-    send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", ...message });
+    // Only what was changed goes out: another window may have saved the rest since.
+    send({ kind: "update_system_settings", ...message });
   }
   function setAgentResource(patch) {
     const agentResource = { ...systemSettingsModel.read().agentResource, ...patch };
@@ -610,10 +611,7 @@ export function createSettingsSurface({
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
-      setLanguage: language => {
-        patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
-        send({ kind: "update_system_settings", language });
-      },
+      setLanguage: language => saveSystem({ language }, { language }),
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
       setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
       setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, "Build parallelism must be a whole number of at least 1, or empty for automatic."),

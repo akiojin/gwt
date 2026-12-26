@@ -139,7 +139,7 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   assert.equal(custom.hidden, true);
   surface.applySystemSettingsEvent({ kind: "system_settings", language: "ja", agent_resource: RESOURCE });
   assert.equal(custom.hidden, false);
-  const resource = more => ({ kind: "update_system_settings", language: "ja", agent_resource: { ...RESOURCE, ...more } });
+  const resource = more => ({ kind: "update_system_settings", agent_resource: { ...RESOURCE, ...more } });
   enterNumber(system(body, "agent-build-jobs"), "4");
   assert.deepEqual(sent.at(-1), resource({ build_jobs: 4 }));
   enterNumber(system(body, "agent-cpu-limit"), "");
@@ -154,7 +154,7 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   assert.deepEqual(sent.at(-1), resource({ build_jobs: 4, cpu_limit_percent: null, enabled: false }));
   for (const name of ["agent-preset", "agent-priority", "agent-cpu-limit", "agent-build-jobs"]) assert.equal(system(body, name).disabled, true, name);
   flip(system(body, "codex-hooks"));
-  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: false });
+  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", codex_trust_managed_hooks: false });
 });
 
 test("Slack and Teams are not offered; messages still kept there name it and can come back", () => {
@@ -170,7 +170,7 @@ test("Slack and Teams are not offered; messages still kept there name it and can
   assert.equal(board().querySelector("select, input"), null);
   sent.length = 0;
   board().querySelector('[data-action="board-keep-here"]').click();
-  assert.deepEqual(sent, [{ kind: "update_system_settings", language: "ja", board_provider: "local" }]);
+  assert.deepEqual(sent, [{ kind: "update_system_settings", board_provider: "local" }]);
 });
 
 const autostart = body => ({ toggle: system(body, "autostart"), status: body.querySelector('[data-role="autostart-settings-status"]') });

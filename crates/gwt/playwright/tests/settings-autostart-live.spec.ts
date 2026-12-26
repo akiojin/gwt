@@ -577,8 +577,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(trust).toBeFocused();
       await expect.poll(() => requests.filter(request => request.kind === "update_system_settings").length).toBe(2);
       expect(requests.filter(request => request.kind === "update_system_settings")).toEqual([
-        { kind: "update_system_settings", language: "ja", agent_resource: { ...resource, build_jobs: 4 } },
-        { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: true },
+        { kind: "update_system_settings", agent_resource: { ...resource, build_jobs: 4 } },
+        { kind: "update_system_settings", codex_trust_managed_hooks: true },
       ]);
       reply({ kind: "system_settings_error", message: "System fixture rejected" });
       await expect(status).toHaveText("System fixture rejected");
