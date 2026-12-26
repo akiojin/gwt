@@ -113,6 +113,6 @@ test("AC-043: a row is read by gwt's answer, opens its project, and Escape leave
   await expect(screen).toBeHidden();
   await bell.click();
   await screen.getByRole("button", { name: /^All/ }).click();
-  await screen.getByRole("button", { name: /Waiting for input/ }).click();
+  await screen.getByRole("button", { name: /Choose when to switch/ }).click();
   await expect(page).toHaveURL(new RegExp(`/p/${BETA}`));
 });
