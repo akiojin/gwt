@@ -9727,7 +9727,6 @@ mod tests {
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
             discussion: None,
-            conclusion: None,
             sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");

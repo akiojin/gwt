@@ -4776,7 +4776,6 @@ mod tests {
                 mentions: Vec::new(),
                 target_workspace: None,
                 discussion: None,
-                conclusion: None,
                 broadcast: false,
             }
         ));

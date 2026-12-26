@@ -8784,6 +8784,37 @@ mod tests {
     }
 
     #[test]
+    fn board_post_carries_a_conclusion_and_the_check_of_one() {
+        use gwt_core::coordination::{BoardConclusionAct, ConclusionCheck};
+        let act = |conclusion: serde_json::Value| {
+            let command = ok(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": conclusion}),
+            );
+            let CliCommand::Board(BoardCommand::Post(command)) = command else {
+                panic!("board.post must stay a normal post");
+            };
+            command.conclusion.expect("the conclusion is carried")
+        };
+        assert!(matches!(
+            act(json!({"type": "propose", "evidence": ["crates/a.rs:10"]})),
+            BoardConclusionAct::Propose { ref open_points, .. } if open_points.is_empty()
+        ));
+        assert!(matches!(
+            act(json!({"type": "check", "conclusion_id": "c1", "result": "cannot_check"})),
+            BoardConclusionAct::Check { ref conclusion_id, result: ConclusionCheck::CannotCheck, .. }
+                if conclusion_id == "c1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("conclusion:")
+        ));
+    }
+
+    #[test]
     fn board_sync_is_available_without_enabling_external_io() {
         let command = ok("board.sync", json!({}));
         let dir = tempfile::tempdir().unwrap();
