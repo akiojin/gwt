@@ -253,6 +253,14 @@ fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
         [Some(NoticeState::IssuesFailure), Some(NoticeState::NoAgent)],
         "a page can lead to each"
     );
+    // A row kept by an earlier gwt says nothing of its state.
+    let mut kept = NoticeList {
+        rows: list.rows().to_vec(),
+        ..Default::default()
+    };
+    kept.rows[1].state = None;
+    observe(&mut kept, standing(None, Some("no agent")), 6);
+    assert_eq!(kept.rows()[1].state, Some(NoticeState::NoAgent));
     observe(&mut list, standing(None, None), 6);
     assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
 
