@@ -809,6 +809,16 @@ pub enum FrontendEvent {
     LoadDecisionCounts {
         request_id: u64,
     },
+    /// How every PM of this computer is, for Settings > PM.
+    LoadPmOverview {
+        request_id: u64,
+    },
+    /// Read the standing instructions for the settings, add one or withdraw one.
+    StandingInstructions {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::standing_instructions::StandingRequest,
+    },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
     /// a session or a window. Without a project it is for the overall PM.
@@ -865,6 +875,16 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         spec: Option<String>,
+    },
+    /// SPEC lessons-semantic-search FR-036: read what this project's agents
+    /// learned, after the `change` the person made to it, if any.
+    ProjectMemory {
+        request_id: u64,
+        #[serde(default)]
+        query: String,
+        limit: usize,
+        #[serde(default)]
+        change: Option<gwt_core::project_memory::MemoryChange>,
     },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
@@ -1288,6 +1308,41 @@ pub enum FrontendEvent {
     LoadTaskNotes {
         request_id: u64,
         issue_number: u64,
+    },
+    /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
+    /// that wrote in it are told.
+    ReplyToTaskNote {
+        request_id: u64,
+        issue_number: u64,
+        /// The post that is answered.
+        note_id: String,
+        text: String,
+    },
+    /// What delivered tasks still wait for: all of them, or one task's.
+    LoadMergedChecks {
+        request_id: u64,
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// The user made one of these checks. The words go to the Project Manager,
+    /// which certifies the criterion or adds a task for the fix; the reply is
+    /// [`BackendEvent::PaneSendResult`].
+    ReportMergedCheck {
+        request_id: u64,
+        issue_number: u64,
+        criterion_id: String,
+        /// The check as the user read it.
+        text: String,
+        works: bool,
+        #[serde(default)]
+        note: String,
+    },
+    /// Put uploaded files where the agent of this Session can read them. The
+    /// words that name them come back, for the message that goes with them.
+    StageSessionFiles {
+        request_id: u64,
+        session_id: String,
+        files: Vec<FileAttachment>,
     },
     /// Go on from a finished task: `text` becomes a new Issue under the same
     /// theme, last in the queue.
@@ -2222,6 +2277,37 @@ pub struct SideProjectView {
     pub disconnected: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmCondition {
+    Running,
+    Starting,
+    /// It asks in its terminal.
+    Waiting,
+    /// It waits for its provider's quota.
+    Limit,
+    /// It could not start.
+    Blocked,
+    Stopped,
+}
+
+/// One PM in Settings > PM (settings-and-profiles FR-039).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PmRow {
+    pub project_key: String,
+    pub name: String,
+    pub state: PmCondition,
+    /// What it asks for, or why it could not start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the person can do about a start that failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    /// When its quota is back, if the provider said so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returns_at: Option<gwt_core::timestamp::UtcTimestamp>,
+}
+
 /// What a task in the navigation is doing, the most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -2725,6 +2811,15 @@ pub struct ActiveWorkspaceWorkView {
     pub execution_diagnosis: Option<WorkspaceExecutionDiagnosisView>,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// Two findings about a task that cannot both hold
+/// (multi-agent-discussion-mode FR-017).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskDisagreement {
+    pub entry_id: String,
+    /// Two round trips without new evidence (FR-060).
+    pub stalled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3689,6 +3784,23 @@ pub enum BackendEvent {
         request_id: u64,
         projects: Vec<DecisionCountView>,
     },
+    /// Reply to [`FrontendEvent::LoadPmOverview`].
+    PmOverview {
+        request_id: u64,
+        overall_on: bool,
+        /// Omitted while the overall PM is off or has no place to run yet.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        overall: Option<PmRow>,
+        projects: Vec<PmRow>,
+    },
+    /// Reply to [`FrontendEvent::StandingInstructions`].
+    StandingInstructions {
+        request_id: u64,
+        lists: Vec<crate::standing_instructions::StandingList>,
+        /// Why the change was not made.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// PM status, request themes and decisions. The report ledger never expires
     /// and no surface lists it, so it is not sent (SPEC #5016 AC-016).
     PmReports {
@@ -3955,6 +4067,15 @@ pub enum BackendEvent {
         message: String,
         /// The spec that was asked for is not in the commit that was read.
         missing: bool,
+    },
+    /// The one answer to a [`FrontendEvent::ProjectMemory`]. `forgotten` is
+    /// what the change took out, so that the person can put it back.
+    ProjectMemory {
+        request_id: u64,
+        view: Option<gwt_core::project_memory::MemoryView>,
+        forgotten: Option<gwt_core::project_memory::ForgottenMemory>,
+        change_error: Option<String>,
+        error: Option<String>,
     },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
@@ -4388,6 +4509,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// The ones of `entries` that opened a disagreement nobody has ended.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        disagreements: Vec<TaskDisagreement>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4414,6 +4538,33 @@ pub enum BackendEvent {
     },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
+    /// Client-scoped reply to [`FrontendEvent::ReplyToTaskNote`]. The answer is
+    /// on record unless there is an `error`.
+    TaskNoteReply {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadMergedChecks`].
+    MergedChecks {
+        request_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
+        tasks: Vec<crate::merged_checks::MergedTaskView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::StageSessionFiles`].
+    SessionFiles {
+        request_id: u64,
+        session_id: String,
+        /// Goes after the words of the message.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -4699,6 +4850,8 @@ pub enum BackendEvent {
         measurement_enabled: bool,
         /// Zero keeps every record.
         measurement_retention_days: u32,
+        /// What happens to the worktree of a completed task.
+        worktree_cleanup: gwt_config::WorktreeCleanupMode,
         /// How many tasks run at once, once gwt has decided the first number.
         #[serde(skip_serializing_if = "Option::is_none")]
         worker_count: Option<usize>,
@@ -4956,6 +5109,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_overview",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "standing_instructions",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "themes",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4988,6 +5151,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
+    BackendEventPolicy::new(
+        "project_memory",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
@@ -5500,9 +5669,24 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "merged_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes_changed",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
+    ),
+    BackendEventPolicy::new(
+        "task_note_reply",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
+        "session_files",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "session_continue_result",
@@ -5774,6 +5958,8 @@ impl BackendEvent {
             BackendEvent::HomeMessageResult { .. } => "home_message_result",
             BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
+            BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
             BackendEvent::PaneSyncComplete { .. } => "pane_sync_complete",
@@ -5801,6 +5987,7 @@ impl BackendEvent {
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
+            BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
@@ -5870,6 +6057,9 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::MergedChecks { .. } => "merged_checks",
+            BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
             BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",

@@ -491,6 +491,17 @@ pub(super) fn store_home_attachments(
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     files: &[gwt::FileAttachment],
 ) -> Result<Vec<(Option<PathBuf>, String)>, String> {
+    let host = gwt_agent::LaunchRuntimeTarget::Host;
+    store_uploaded_files(worktree, host, uploads, files)
+}
+
+/// The same for an agent that may work in a container.
+pub(super) fn store_uploaded_files(
+    worktree: &Path,
+    runtime_target: gwt_agent::LaunchRuntimeTarget,
+    uploads: &crate::attachment_upload::AttachmentUploadStore,
+    files: &[gwt::FileAttachment],
+) -> Result<Vec<(Option<PathBuf>, String)>, String> {
     use super::attachments::{prepare_file_attachment, save_file_attachment_with_progress};
     if files.len() > 16 {
         return Err("Choose up to 16 uploaded attachments.".into());
@@ -499,7 +510,7 @@ pub(super) fn store_home_attachments(
         .iter()
         .map(|file| {
             let gwt::FileAttachment::Uploaded { upload_id, .. } = file else {
-                return Err("Home attachments must be uploaded first.".to_string());
+                return Err("Attachments must be uploaded first.".to_string());
             };
             uuid::Uuid::parse_str(upload_id)
                 .map(|id| id.simple().to_string())
@@ -511,7 +522,7 @@ pub(super) fn store_home_attachments(
         let prepared = prepare_file_attachment(
             worktree,
             "",
-            gwt_agent::LaunchRuntimeTarget::Host,
+            runtime_target,
             file,
             &token,
             gwt::protocol::ContentLimits::default(),

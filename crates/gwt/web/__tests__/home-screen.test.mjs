@@ -10,7 +10,9 @@ import { mountHubApp } from "../hub-app.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const ALPHA = "0123456789abcdef", BETA = "fedcba9876543210";
-const at = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+// One moment for the whole file: what was made at the same minute keeps its order.
+const now = Date.now();
+const at = minutes => new Date(now - minutes * 60_000).toISOString();
 const decision = (id, question, extra = {}) => ({ id, question, materials: question, options: ["Yes", "No"],
   recommendation: "Yes", reason: null, impact: null, status: "open", created_at: at(20), deferred_seq: null, ...extra });
 const projectView = (key, title, decisions = [], messages = []) => ({ project_key: key, title, pm_available: true,

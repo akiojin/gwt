@@ -13270,11 +13270,15 @@ mod pm_context_tests;
 #[cfg(test)]
 mod pm_delivery_tests;
 #[cfg(test)]
+mod pm_overview_tests;
+#[cfg(test)]
 mod pm_registration_work_tests;
 #[cfg(test)]
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_memory_tests;
 #[cfg(test)]
 mod project_navigation_tests;
 #[cfg(test)]
