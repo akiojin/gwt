@@ -52,7 +52,17 @@ pub enum WorktreeCommand {
         /// Restrict the sweep to these branches; empty means every worktree.
         branches: Vec<String>,
     },
+    /// `worktree.saved_work` — list the uncommitted work that was set aside
+    /// before a worktree was removed (Issue #8069).
+    SavedWork {
+        /// Only the copies of this branch.
+        branch: Option<String>,
+        limit: usize,
+    },
 }
+
+/// How many saved copies `worktree.saved_work` describes by default.
+pub const SAVED_WORK_LIMIT: usize = 20;
 
 /// Directory whose removal frees the build cache.
 pub const BUILD_ARTIFACT_DIR: &str = "target";
@@ -286,6 +296,23 @@ pub(super) fn run<E: CliEnv>(
             out.push('\n');
             Ok(0)
         }
+        WorktreeCommand::SavedWork { branch, limit } => {
+            let (saved_work, total) =
+                gwt_git::saved_work::list_saved_work(env.repo_path(), branch.as_deref(), limit)
+                    .map_err(|error| {
+                        super::io_as_api_error(std::io::Error::other(error.to_string()))
+                    })?;
+            let report = serde_json::json!({
+                "total": total,
+                "shown": saved_work.len(),
+                "saved_work": saved_work,
+            });
+            out.push_str(
+                &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
     }
 }
 
@@ -458,7 +485,6 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         })
         .collect();
     let root_paths: Vec<PathBuf> = roots.iter().map(|(root, _)| root.clone()).collect();
-    let kept = crate::worktree::protected_by_settings();
     let system = process_table().map_err(unexpected)?;
     let processes = scan_processes(&system, &root_paths);
     let hosts = live_gwt_hosts(&system);
@@ -468,9 +494,9 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         .enumerate()
         .map(|(index, (root, branch))| WorktreeProbe {
             root: root.clone(),
-            is_base_branch_workspace: branch.as_deref().is_some_and(|branch| {
-                branch == base || gwt_git::is_protected_branch(branch) || kept.contains(branch)
-            }),
+            is_base_branch_workspace: branch
+                .as_deref()
+                .is_some_and(|branch| branch == base || gwt_git::is_protected_branch(branch)),
             branch: branch.clone(),
             is_main: index == 0,
             has_build_artifacts: root.join(BUILD_ARTIFACT_DIR).is_dir(),

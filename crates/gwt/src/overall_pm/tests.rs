@@ -593,6 +593,49 @@ fn a_prompt_only_a_hook_reported_is_passed_on_with_proof() {
     assert_eq!(deliver().len(), 1);
 }
 
+/// mobile-remote-access FR-008: a phone does nothing any more once its access
+/// was ended, also not with words that still wait for a PM.
+#[test]
+fn words_of_a_phone_whose_access_ended_reach_no_pm() {
+    let _fixture = Fixture::on(&["a"]);
+    let phone = |id: &str, allowed: bool| delivery::FromPhone {
+        device_id: id.into(),
+        still_allowed: Box::new(move || allowed),
+    };
+    let ended = delivery::hold("a", "From the lost phone", Some(&phone("lost", true))).unwrap();
+    delivery::hold("a", "From my phone", Some(&phone("mine", true))).unwrap();
+    delivery::hold("a", "From the computer", None).unwrap();
+    delivery::end_phone("lost").unwrap();
+    // One that was on its way when the access ended is not kept either.
+    let late = delivery::hold("a", "Too late", Some(&phone("lost", false))).unwrap_err();
+    assert_eq!(late.kind(), io::ErrorKind::PermissionDenied);
+
+    let texts = |held: Vec<delivery::Held>| -> Vec<(String, bool)> {
+        held.into_iter()
+            .map(|held| (held.text, held.access_ended))
+            .collect()
+    };
+    assert_eq!(
+        texts(delivery::held().unwrap().remove("a").unwrap()),
+        [
+            ("From the lost phone".to_owned(), true),
+            ("From my phone".to_owned(), false),
+            ("From the computer".to_owned(), false),
+        ],
+        "the person still sees them"
+    );
+    let due = delivery::due_in_channels(UtcTimestamp::now()).unwrap();
+    let prompts: Vec<_> = due
+        .waiting
+        .iter()
+        .map(|delivery| delivery.prompt().unwrap())
+        .collect();
+    assert_eq!(prompts, ["From my phone\r", "From the computer\r"]);
+    assert_eq!(delivery::claim(&ended.id, "pm-a").unwrap(), None);
+    conversation::cancel_held(&ended.id).unwrap();
+    assert_eq!(delivery::held().unwrap()["a"].len(), 2);
+}
+
 #[test]
 fn each_message_is_answered_once_and_by_its_own_turn() {
     let fixture = Fixture::on(&["a"]);

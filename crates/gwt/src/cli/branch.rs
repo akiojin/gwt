@@ -8,7 +8,7 @@
 
 use gwt_git::merged_branch_prune::{
     list_remote_work_branches, prune_merged_branches, refresh_remote_refs, GitPruneEnvironment,
-    PruneReport,
+    PruneEnvironment, PruneReport, PruneSkipReason, PruneSkipped,
 };
 use gwt_github::SpecOpsError;
 
@@ -122,5 +122,100 @@ fn run_prune(
         branches.to_vec()
     };
     let mut environment = GitPruneEnvironment::new(repo_path, base);
-    prune_merged_branches(&mut environment, &branches, dry_run)
+    prune_unprotected(&mut environment, branches, dry_run)
+}
+
+/// Prune `branches` except the ones the gwt settings protect
+/// (settings-and-profiles FR-045), which are reported as kept.
+fn prune_unprotected<E: PruneEnvironment>(
+    environment: &mut E,
+    branches: Vec<String>,
+    dry_run: bool,
+) -> PruneReport {
+    let protected = match crate::worktree::protected_by_settings() {
+        Ok(protected) => protected,
+        Err(error) => {
+            return PruneReport {
+                dry_run,
+                skipped_reason: Some(error),
+                ..PruneReport::default()
+            }
+        }
+    };
+    let (kept, branches): (Vec<_>, Vec<_>) = branches
+        .into_iter()
+        .partition(|branch| protected.contains(branch));
+    let mut report = prune_merged_branches(environment, &branches, dry_run);
+    report
+        .plan
+        .skip
+        .extend(kept.into_iter().map(|branch| PruneSkipped {
+            branch,
+            reason: PruneSkipReason::Protected,
+        }));
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::*;
+
+    /// A remote where every branch is merged.
+    #[derive(Default)]
+    struct FakeRemote {
+        deleted: Vec<String>,
+    }
+
+    impl PruneEnvironment for FakeRemote {
+        fn merged_prs(&mut self) -> Result<BTreeMap<String, u64>, String> {
+            Ok(BTreeMap::from([
+                ("work/issue-1".to_string(), 11),
+                ("work/issue-2".to_string(), 12),
+            ]))
+        }
+
+        fn open_prs(&mut self) -> Result<HashMap<String, u64>, String> {
+            Ok(HashMap::new())
+        }
+
+        fn unmerged_commits(&mut self, _branch: &str) -> Option<u64> {
+            Some(0)
+        }
+
+        fn delete_batch(&mut self, branches: &[String]) -> Result<(), String> {
+            self.deleted.extend(branches.iter().cloned());
+            Ok(())
+        }
+    }
+
+    /// settings-and-profiles FR-045: the sweep keeps what the settings
+    /// protect, and everything while they cannot be read.
+    #[test]
+    fn the_sweep_keeps_what_the_settings_protect() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let settings = gwt_core::paths::gwt_config_path();
+        std::fs::create_dir_all(settings.parent().expect("config folder")).expect("config folder");
+        let branches = vec!["work/issue-1".to_string(), "work/issue-2".to_string()];
+        let mut remote = FakeRemote::default();
+
+        std::fs::write(&settings, "protected_branches = [\n").expect("settings");
+        let report = prune_unprotected(&mut remote, branches.clone(), false);
+        let reason = report.skipped_reason.expect("reason");
+        assert!(reason.contains("settings could not be read"), "{reason}");
+        assert!(remote.deleted.is_empty());
+
+        std::fs::write(&settings, "protected_branches = [\"work/issue-1\"]\n").expect("settings");
+        for dry_run in [true, false] {
+            let report = prune_unprotected(&mut remote, branches.clone(), dry_run);
+            assert_eq!(report.plan.prune.len(), 1);
+            assert_eq!(report.plan.prune[0].branch, "work/issue-2");
+            assert_eq!(report.plan.skip.len(), 1);
+            assert_eq!(report.plan.skip[0].branch, "work/issue-1");
+            assert_eq!(report.plan.skip[0].reason, PruneSkipReason::Protected);
+        }
+        assert_eq!(remote.deleted, ["work/issue-2"]);
+    }
 }

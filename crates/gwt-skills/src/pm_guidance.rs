@@ -2721,6 +2721,9 @@ quota:
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
   `branches:[...]`) to remove them with their local branches. The agent's own
   records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- When uncommitted work went missing with a worktree, read JSON operation
+  `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
+  aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. Never
