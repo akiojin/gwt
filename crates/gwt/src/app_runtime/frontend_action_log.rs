@@ -241,6 +241,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
         }
+        FrontendEvent::AddFollowUpTask { issue_number, .. } => {
+            FrontendUserActionLog::new("add_follow_up_task", "issue")
+                .target(format!("#{issue_number}"))
+        }
         FrontendEvent::StopTask {
             issue_number, how, ..
         } => FrontendUserActionLog::new("stop_task", "issue")
@@ -624,6 +628,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::DeleteTheme { number, .. } => {
             FrontendUserActionLog::new("delete_theme", "themes").target(number.to_string())
         }
+        FrontendEvent::ChangeTheme { number, change, .. } => FrontendUserActionLog::new(
+            match change {
+                gwt::themes::ThemeChange::Describe { .. } => "describe_theme",
+                gwt::themes::ThemeChange::Stop => "stop_theme",
+                gwt::themes::ThemeChange::Restart => "restart_theme",
+                gwt::themes::ThemeChange::Unfinished { .. } => "unfinished_theme",
+            },
+            "themes",
+        )
+        .target(number.to_string()),
         FrontendEvent::SetProjectAccounts { account_ids } => FrontendUserActionLog::new(
             if account_ids.is_some() {
                 "choose_project_accounts"

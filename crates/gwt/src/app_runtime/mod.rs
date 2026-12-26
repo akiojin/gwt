@@ -1230,6 +1230,7 @@ enum WorktreeFormProjection {
 
 mod execution_environments;
 mod finished_work;
+mod follow_up_task;
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
 mod issue_monitor_profiles;
@@ -12318,6 +12319,7 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::StopTask { .. }
+            | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13799,6 +13801,11 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::AddFollowUpTask {
+                request_id,
+                issue_number,
+                text,
+            } => self.add_follow_up_task_events(context, client_id, request_id, issue_number, text),
             FrontendEvent::StopTask {
                 request_id,
                 issue_number,
@@ -14211,7 +14218,7 @@ impl AppRuntime {
                 self.finished_work_events(client_id, context, request_id)
             }
             FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, None)
+                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
             }
             FrontendEvent::Repository {
                 request_id,
@@ -14237,9 +14244,22 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => {
-                self.theme_events(client_id, context, request_id, Some(number))
-            }
+            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Delete(number),
+            ),
+            FrontendEvent::ChangeTheme {
+                number,
+                request_id,
+                change,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Change(number, change),
+            ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(
                 client_id,
                 gwt::agent_backend_dispatch::list_event(agent),
