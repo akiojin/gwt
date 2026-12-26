@@ -315,9 +315,12 @@ export function createSettingsSurface({
   }
 
   // Letters, a picture, or neither for the mark that comes from the name.
+  let markQueued = false;
   function setProjectMark(root, { mark = null, picture = null } = {}) {
     projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
-    if (projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+    const went = projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] });
+    markQueued = went === "queued";
+    if (went === "unavailable") applyProjectMark({ error: "gwt is not connected." });
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
@@ -530,6 +533,10 @@ export function createSettingsSurface({
       const base = projectBaseModel.read();
       if (base.pending) requestBaseBranch(base.root);
     }
+    // One that waited for the connection goes out now; one that was on its way
+    // is never answered.
+    if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: "The connection was lost, so this change may not have been made. Look before you repeat it." });
+    markQueued = false;
     for (const section of [teamSettings, ownComputers, pmOverview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
 
