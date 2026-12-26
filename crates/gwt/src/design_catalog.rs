@@ -13,6 +13,7 @@
 
 pub mod results;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use gwt_github::{Cache, CacheEntry, IssueNumber, SectionName};
@@ -349,11 +350,46 @@ pub fn entry_decisions(entry: &CacheEntry) -> Option<String> {
         .or_else(|| decisions_section(&entry.snapshot.body))
 }
 
+/// Whether a text is the id of a catalog item, such as `DC-2`.
+pub fn is_item_id(text: &str) -> bool {
+    item_id(text).is_some_and(|(id, rest)| rest.is_empty() && !id.starts_with("AC-"))
+}
+
+/// The catalog items the saved design of a `bug` Issue names: what kind of
+/// defect it was (FR-014). Empty for any other Issue.
+pub fn defect_items(project_root: &Path, number: u64) -> Result<BTreeSet<String>, String> {
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    let decisions = Cache::new(cache)
+        .load_entry_with_artifact_comments(IssueNumber(number))
+        .filter(|entry| {
+            entry
+                .snapshot
+                .labels
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case("bug"))
+        })
+        .and_then(|entry| entry_decisions(&entry));
+    let (Some(decisions), Some(base)) = (
+        decisions,
+        gwt_git::known_integration_base_branch(project_root),
+    ) else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(read_at_base(project_root, &base)?
+        .map(|project| {
+            named_items(&project.catalog, &decisions)
+                .into_iter()
+                .map(|item| item.id.clone())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The catalog items a text names by id.
 pub fn named_items<'a>(catalog: &'a DesignCatalog, text: &str) -> Vec<&'a DesignItem> {
     let words = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     catalog
         .items
         .iter()

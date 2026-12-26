@@ -245,7 +245,9 @@ operation is refused on permission, immutability, or authority grounds
 (for example `execution.reopen` on a completed record, or
 `workspace.ensure` with a mismatched authority), and when you settle the
 execution with `execution.blocked`, whose `params.reason` becomes the
-escalation and whose optional `params.waits_for` is that kind. Add the context gwt could not know; do not post a second
+escalation and whose optional `params.waits_for` is that kind. When the
+project's design is what stops you, pass `params.design_items` too: the ids
+from its design catalog, or `[]` when no item covers it. Add the context gwt could not know; do not post a second
 escalation for the same operation.
 
 When the blocker clears, close the escalation explicitly - nothing else

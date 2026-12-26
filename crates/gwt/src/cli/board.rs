@@ -662,6 +662,23 @@ pub(super) fn auto_file_declared_block<E: CliEnv>(
     env: &mut E,
     block: &super::json_envelope::DeclaredBlock,
 ) {
+    if let Some(items) = &block.design_items {
+        let issue = current_session_from_env()
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(super::hook::coordination_event::linked_issue_number);
+        if let Some(issue) = issue {
+            if let Err(error) = crate::design_catalog::results::record_stop(
+                env.repo_path(),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                issue,
+                items.iter().cloned(),
+            ) {
+                tracing::warn!(issue, %error, "the stop because of the design was not counted");
+            }
+        }
+    }
     file_escalation(
         env,
         "execution.blocked",
