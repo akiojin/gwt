@@ -5028,6 +5028,16 @@ const COPY = {
   issue: (number) => `Open #${number}`,
   check: "Check whether it arrived",
   checking: "Checking…",
+  follow: "See what became of it",
+  followAgain: "Check again",
+  outcome: {
+    open: () => "It is open on GitHub. The developers have not taken it up yet.",
+    working: ({ owner }) => `The developers work on it in #${owner}.`,
+    finished: ({ owner }) => `The work in #${owner} is done and waits for a release.`,
+    released: ({ version, installed }) => `gwt ${version} has a change for it. ${installed ? "You already have that version." : "Update gwt to get it."}`,
+    closed: () => "It was closed on GitHub, and no release is recorded for it."
+  },
+  checkedAt: (time) => `Checked ${time}`,
   sendAgain: "Send again",
   reading: "Reading the report…"
 };
@@ -5112,6 +5122,17 @@ function NewReport({ state, actions, what }) {
     ] })
   ] });
 }
+function Outcome({ report, busy, actions }) {
+  const { outcome } = report;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__meta bug-report__outcome", "data-bug-outcome": outcome?.stage, role: "status", children: outcome ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: COPY.outcome[outcome.stage](outcome) }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { title: outcome.time.title, children: COPY.checkedAt(outcome.time.text) })
+    ] }) : null }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-bug-follow": true, disabled: Boolean(busy), onClick: () => actions.follow(report.id), children: busy === report.id ? COPY.checking : outcome ? COPY.followAgain : COPY.follow })
+  ] });
+}
 function Report({ report, detail, busy, actions }) {
   const open = detail?.id === report.id;
   const reason = report.reason || COPY.why[report.state];
@@ -5130,6 +5151,7 @@ function Report({ report, detail, busy, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__row-foot", children: [
       report.state !== "sent" && reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__meta", children: reason }) : null,
       report.issue_url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: report.issue_url, target: "_blank", rel: "noreferrer noopener", children: COPY.issue(report.issue_number) }) : null,
+      report.state === "sent" && report.issue_number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Outcome, { report, busy, actions }) : null,
       report.state === "uncertain" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-bug-check": true, disabled: Boolean(busy), onClick: () => actions.check(report.id), children: busy === report.id ? COPY.checking : COPY.check }) : null
     ] }),
     open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__detail", id, children: [
