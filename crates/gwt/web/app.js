@@ -2863,6 +2863,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               : runtimeDescription;
             windowHeaders.get(windowId)?.set({
               ...windowKillSwitchControls(windowData, runtimeState),
+              reason: runtimeState === "waiting" || HALTED_RUNTIME_STATES.has(runtimeState) ? effectiveDetail : "",
               status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
                 name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
             });

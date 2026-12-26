@@ -537,6 +537,32 @@ body {
   bottom: 0;
 }
 
+/* Why an agent stopped or waits, between the title and what the window shows. */
+.window-reason {
+  flex: none;
+  max-height: 25%;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.workspace-window:not([hidden]):has(> .react-island > .window-reason) {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-window:has(> .react-island > .window-reason) > .window-body {
+  position: relative;
+  top: auto;
+  bottom: auto;
+  flex: 1;
+  min-height: 0;
+}
+
 /* SPEC-2356 FR-013 (revised): the terminal surface body must stay
    continuous with the mock v3 terminal background. If
    Light theme leaks var(--color-canvas) here, the xterm region picks

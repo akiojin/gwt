@@ -128,6 +128,12 @@ test("the header sits above the body, shows the state in words, and offers only 
   assert.equal(chip.className, "status-chip error");
   assert.deepEqual([chip.title, chip.getAttribute("aria-label"), find(".status-label").textContent], ["Stopped by an error: disk full", "Error: Stopped by an error: disk full", "Error"]);
   assert.equal(find(".window-role-badge").textContent, "Codex");
+  const reason = () => element.querySelector(".titlebar + .window-reason")?.textContent;
+  assert.equal(reason(), undefined, "nothing to explain takes no room");
+  model.set({ reason: "disk full" });
+  assert.equal(reason(), "disk full", "the reason can be read without a mouse");
+  model.set({ reason: "" });
+  assert.equal(reason(), undefined);
   press('[data-action="restart"]');
   press('[data-action="open-issue"]');
   assert.deepEqual(calls, ["Restart", "OpenIssue"], "a control does not also choose the window");
