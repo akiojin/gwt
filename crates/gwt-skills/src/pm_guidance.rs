@@ -511,6 +511,8 @@ Hard limits, no exceptions:
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
   PR, Issue, decision id or date, and `reason` is one line for the user.
+  gwt points at the likely ones: `question_gone:<issue>` in a wake, and
+  `premise_gone` on the decision in `decision.list`.
   Check it at the source first. A decision whose premise still stands, or
   that you cannot check, stays open however long it has waited; withdrawing
   is neither an answer nor a deferral.
