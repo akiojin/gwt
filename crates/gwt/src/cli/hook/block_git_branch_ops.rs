@@ -100,7 +100,7 @@ fn evaluate_words(words: &[String], original: &str) -> Option<HookOutput> {
 /// `None` when this is not a `git` invocation or carries no subcommand (a bare
 /// `git`, or `git --version`). Issue #4888: rules match this position, never a
 /// word elsewhere, so a path naming `switch` is not a branch operation.
-fn git_subcommand(words: &[String]) -> Option<(&str, &[String])> {
+pub(super) fn git_subcommand(words: &[String]) -> Option<(&str, &[String])> {
     if command_name(words.first()?) != "git" {
         return None;
     }

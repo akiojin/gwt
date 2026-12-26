@@ -56,6 +56,20 @@ pub(super) fn context(
     })
 }
 
+/// What a PM in the middle of a turn has to know about who waits for it.
+pub(super) fn waiting_notice(worktree: &Path, session: Option<&str>) -> Option<String> {
+    let read = || -> io::Result<Option<String>> {
+        match pm_of(worktree, session)? {
+            Some((_, role)) => conversation::keeps_waiting(&role, UtcTimestamp::now()),
+            None => Ok(None),
+        }
+    };
+    read().unwrap_or_else(|error| {
+        tracing::warn!(%error, "what waits for the PM could not be read");
+        None
+    })
+}
+
 /// Carry the answer of a finished turn to Home or to the overall PM.
 pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) {
     let carry = || -> io::Result<()> {

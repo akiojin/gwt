@@ -508,6 +508,7 @@ pub const TABLE: &[HostOperation] = &[
 pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("AddAgentBackend", ENTER_KEY),
     ("AddCustomAgentFromPreset", ENTER_KEY),
+    ("AddExecutionEnvironment", ACCOUNT_LIST),
     ("AddPoolAccount", SIGN_IN),
     (
         "ApplyUpdateRestartNow",
@@ -516,6 +517,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("BoardProviderSignIn", BOARD),
     ("BoardProviderSignOut", BOARD),
     ("ClosePoolAccountLogin", SIGN_IN),
+    ("DeleteExecutionEnvironment", ACCOUNT_LIST),
     ("DeletePoolAccount", SIGN_IN),
     (
         "DeveloperMode",
@@ -536,6 +538,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "ModelServer",
         "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
+    ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
@@ -570,14 +573,13 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveProfile",
         "Enter the variables in gwt's Settings, under Environment variables. Their values never go through the PM.",
     ),
-    (
-        "SetAccountOrder",
-        "Move an account up or down in gwt's list of accounts. The order decides which plan is used first.",
-    ),
+    ("SetAccountOrder", ACCOUNT_ORDER),
     (
         "SetAccountUsed",
         "Turn an account on or off in gwt's list of accounts.",
     ),
+    ("SetAgentExecutionEnvironments", ACCOUNT_ORDER),
+    ("SetPmExecutionEnvironments", ACCOUNT_ORDER),
     (
         "SetPmLaunchProfile",
         "The PM always runs the strongest model of the first account that has usage left. To change it, move an account up in gwt's list of accounts.",
@@ -624,12 +626,17 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
+    ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
-const SIGN_IN_NAME: &str = "Rename the sign-in on gwt's Environments screen.";
+const SIGN_IN_NAME: &str = "Rename the sign-in in gwt's list of accounts.";
+const ACCOUNT_ORDER: &str = "Move an account up or down in gwt's list of accounts. The order decides which plan is used first.";
+const ACCOUNT_LIST: &str =
+    "Add, rename or remove it in gwt's list of accounts. The user chooses where the work is sent.";
 const HOME_MESSAGE: &str = "Correct or cancel what you sent on Home, on the message itself.";
 const BOARD: &str = "Change the Slack or Teams connection in gwt's settings.";
 

@@ -1009,17 +1009,10 @@ mod tests {
         /// screen action an operation in `host_operations::TABLE`, or an
         /// owner step in `OWNER_ONLY` when the PM must not have it.
         const NO_OPERATION_YET: &[&str] = &[
-            "AddExecutionEnvironment",
-            "DeleteExecutionEnvironment",
             "HomePmSend",
-            "MovePoolAccount",
             "OpenPmAgent",
             "RestartWedgedOwner",
             "ResumeNextPoolAccount",
-            "SetAgentExecutionEnvironments",
-            "SetPmExecutionEnvironments",
-            "UpdateExecutionEnvironment",
-            "UsePoolAccount",
         ];
         use crate::host_operations::{OWNER_ONLY, TABLE};
 
