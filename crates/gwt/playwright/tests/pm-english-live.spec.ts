@@ -27,7 +27,7 @@ test.describe('English application UI', () => {
       const home = page.locator('[data-home]');
       await expect(home.getByRole('button', { name: 'Themes', exact: true })).toBeVisible({ timeout: 30_000 });
       await expect(home.getByRole('textbox', { name: 'Message to the Project Manager', exact: true })).toBeVisible();
-      const fixedHome = await home.locator('[data-home-greeting] > :not(.gwt-home__meta), [data-home-tasks], .gwt-home__composer button')
+      const fixedHome = await home.locator('[data-home-greeting] .gwt-home__said > :not(.gwt-home__meta), [data-home-tasks], .gwt-home__to')
         .allTextContents();
       expect(fixedHome.join('').trim()).not.toBe('');
       expect(fixedHome.join('\n')).not.toMatch(CJK);

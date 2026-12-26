@@ -490,7 +490,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator('[data-system-settings-content]');
       const language = panel.getByLabel("Output Language", { exact: true });
-      const trust = panel.getByLabel("Trust gwt-managed Codex hooks", { exact: true });
+      const trust = panel.getByLabel("Let Codex run gwt's checks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
       const show = (tab: string) => openSettingsTab(settings, tab);
       await show("general");
@@ -498,7 +498,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       reply({ kind: "system_settings", language: "en", board_provider: "slack", agent_resource: resource });
       await expect(language).toHaveValue("en");
-      await expect(panel.getByLabel("Build parallelism per agent (jobs)", { exact: true })).toHaveValue("2");
+      await expect(panel.getByLabel("Build steps of a task at once", { exact: true })).toHaveValue("2");
       await language.focus();
       await language.dispatchEvent("pointerdown");
       await language.evaluate(element => element.setAttribute("data-system-probe", "original"));
@@ -565,7 +565,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
           body: JSON.stringify(result), contentType: "application/json",
         });
       }
-      const jobs = panel.getByLabel("Build parallelism per agent (jobs)", { exact: true });
+      const jobs = panel.getByLabel("Build steps of a task at once", { exact: true });
       await jobs.fill("4");
       await jobs.evaluate(element => element.setAttribute("data-focused-resource", "original"));
       await jobs.press("Enter");
@@ -600,7 +600,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       await expect(language).toHaveValue("en");
-      await expect(panel.getByLabel("Build parallelism per agent (jobs)", { exact: true })).toHaveValue("2");
+      await expect(panel.getByLabel("Build steps of a task at once", { exact: true })).toHaveValue("2");
       await expect(secret).toHaveValue("");
       expect(requests.filter(request => request.kind === "update_system_settings")).toHaveLength(2);
       await settings.evaluate(element => element.querySelector('select[id$="-settings-system-language"]')?.scrollIntoView({ block: "center" }));
@@ -696,7 +696,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(status).toHaveText("Checking login launch status…");
       await settings.getByRole("tab", { name: "Custom Agents", exact: true }).click();
       await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
-      await settings.getByRole("tab", { name: "System", exact: true }).click();
+      await settings.getByRole("tab", { name: "Phone & system", exact: true }).click();
       await expect(status).toHaveText("Checking login launch status…");
       await expect(language).toBeEnabled();
       const originalLanguage = await language.inputValue();

@@ -104,7 +104,8 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
   const set = change => store.update(state => ({ ...state, ...change }));
   let sort = RUNTIME_HEALTH_DEFAULT_SORT, snapshot = null, owner = null;
   const drawHealth = () => { if (snapshot) set({ health: runtimeHealthView(snapshot, sort) }); };
-  const island = mountIsland("status-strip", container, { store, view, onFocusWindow, formatElapsed,
+  const island = mountIsland("status-strip", container, { store, view, url: view.location?.origin ?? "", onFocusWindow, formatElapsed,
+    onOpenTasks: () => runCommand(doc, "open-tasks"),
     onOpenAutoRun: () => runCommand(doc, "open-issue-monitor"),
     onSort: mode => { sort = mode; drawHealth(); },
     onAskRestart: () => owner?.ask(), onCancelRestart: () => owner?.cancel(), onConfirmRestart: () => owner?.confirm() });
@@ -144,12 +145,14 @@ function telemetryCountsView(counts, branches) {
   // Issue #3884 AC-3: the running agents that are inline terminals in the Issue
   // window, so "Running 6" next to an empty Agents view explains itself.
   const inline = Math.max(0, Number(counts.running_inline ?? 0));
+  // SPEC #5016 AC-HS1: the server's BLOCK count, the agents that need someone.
+  const waiting = Number(counts.waiting ?? 0), idle = Number(counts.idle ?? 0), error = Number(counts.error ?? 0);
+  const works = "branches" in counts ? counts.branches ?? "—" : branches;
   return {
-    running, inline, idle: Number(counts.idle ?? 0), error: Number(counts.error ?? 0),
+    running, waiting, idle, error, branches: works,
+    // What the numbers mean, for the button that holds them.
+    label: `Open Tasks. Agents: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
     runningNote: inline ? `${inline} of ${running} running agents are shown inside Tasks` : "",
-    // SPEC #5016 AC-HS1: the server's BLOCK count, the agents that need someone.
-    waiting: Number(counts.waiting ?? 0),
-    branches: "branches" in counts ? counts.branches ?? "—" : branches,
   };
 }
 
@@ -217,12 +220,13 @@ function runtimeHealthView(snapshot, sort = RUNTIME_HEALTH_DEFAULT_SORT) {
   const queue = snapshot.queue || {};
   const state = runtimeHealthState(snapshot.state);
   const cpu = formatRuntimeAggregateCpu(snapshot.cpu_percent), memory = formatRuntimeMemory(snapshot.memory_bytes, true);
-  const reading = [runtimeHealthStateLabel(state, true), cpu !== "--" && `CPU ${cpu}`, memory !== "--" && `Memory ${memory}`]
-    .filter(Boolean).join(" · ");
+  const level = runtimeHealthStateLabel(state, true);
+  const usage = [cpu !== "--" && `CPU ${cpu}`, memory !== "--" && `Memory ${memory}`].filter(Boolean).join(" · ");
+  const reading = [level, usage].filter(Boolean).join(" · ");
   const raw = Array.isArray(snapshot.processes) ? snapshot.processes : [];
   const processes = runtimeHealthDisplayProcesses(raw, sort);
   return {
-    state, reading, sort,
+    state, level, usage, sort,
     label: `Runtime performance ${reading}. ${RUNTIME_HEALTH_CPU_UNITS}`,
     title: runtimeHealthTitle(reading, snapshot, queue),
     summary: [

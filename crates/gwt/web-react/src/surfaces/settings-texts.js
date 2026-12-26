@@ -1,12 +1,10 @@
 // What the settings say about the state they show.
 
-// What limits this project now: its agents, or the limit of this computer.
+// A project has no limit of its own (core/work-slots FR-008).
 export function projectCapacityNote(status) {
-  const limit = status?.max_active_agents, agents = status?.agent_roster_capacity;
+  const limit = status?.max_active_agents;
   if (!Number.isInteger(limit)) return "Not known yet.";
-  const things = count => `${count} thing${count === 1 ? "" : "s"}`;
-  if (!Number.isInteger(agents)) return `Up to ${things(limit)}, the limit of this computer.`;
-  return `Up to ${things(Math.min(limit, agents))}: the lower of ${agents} agent${agents === 1 ? "" : "s"} and this computer's limit of ${limit}.`;
+  return `Up to ${limit} task${limit === 1 ? "" : "s"}, the limit of this computer. All projects share it.`;
 }
 
 // How long measurements can be kept, in days. Any other saved value stays
@@ -38,23 +36,22 @@ export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity
 
 const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
 
-// What one check of first-run-setup FR-015 found, and the command that fixes a
-// GitHub sign-in. A check that could not run never reads as something missing.
+// What one check of first-run-setup FR-015 found, and which GitHub sign-in puts
+// it right. A check that could not run never reads as something missing.
 export function setupCheckText(check) {
   if (!check) return { text: "Not checked yet." };
   const unknown = {
     offline: "Could not check: this computer is offline.",
     timed_out: "Could not check: it took too long.",
   }[check.reason] || "Could not check.";
-  const signIn = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
   if (check.id === "github") {
     if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
     if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "not_signed_in") return { text: "Not signed in. Run this in a terminal, then check again.", command: signIn, attention: true };
+    if (check.reason === "not_signed_in") return { text: "Not signed in. gwt cannot read tasks or merge changes until you are.", signIn: "account", attention: true };
     if (check.reason === "permission_needed") {
       return {
-        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}. Run this in a terminal, then check again.`,
-        command: "gh auth refresh --hostname github.com --scopes workflow", attention: true,
+        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}.`,
+        signIn: "permission", attention: true,
       };
     }
     return { text: unknown };
@@ -64,6 +61,12 @@ export function setupCheckText(check) {
     if (check.reason === "not_installed") return { text: "Git is not installed. Install it, then check again.", attention: true };
     if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
     return { text: unknown };
+  }
+  if (check.id === "node" || check.id === "docker") {
+    if (check.state === "ready") return { text: "Installed." };
+    if (check.reason !== "not_installed") return { text: unknown };
+    return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed."
+      : "Not installed. Only projects whose tasks run in Docker need it." };
   }
   const name = SETUP_TOOL_NAMES[check.id] || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };
@@ -95,9 +98,9 @@ export function assignedText({ assigned_projects: names = [], assigned_project_c
 export function updateBlocker(blocker) {
   switch (blocker.kind) {
     case "active_pane": return `Agent: ${blocker.label} (${blocker.state})`;
-    case "pending_acquire_claim": return `Pending claim: #${blocker.issue_number}`;
-    case "active_execution": return `Active execution: ${blocker.worktree}`;
-    case "held_verification_lease": return `Verification: ${blocker.lease_id}`;
+    case "pending_acquire_claim": return `Task #${blocker.issue_number}, which is about to start`;
+    case "active_execution": return `A change being made in ${blocker.worktree}`;
+    case "held_verification_lease": return "A check of finished work";
     default: return blocker.kind || "Waiting for work to finish";
   }
 }

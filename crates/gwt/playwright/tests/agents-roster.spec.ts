@@ -657,14 +657,14 @@ test.describe("Agents approved baseline", () => {
     await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
     await page.evaluate(() => (window as any).__agentsFixture.restartRejected());
     await expect(panel.getByRole("alert")).toContainText("repo_hash");
-    await expect(panel.getByRole("button", { name: "Repair PM registration" })).toBeEnabled();
+    await expect(panel.getByRole("button", { name: "Choose again" })).toBeEnabled();
     await panel.screenshot({ path: info.outputPath("pm-restart-rejected.png") });
   });
 
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRecovery());
-    await panel.getByRole("button", { name: "Repair PM registration" }).click();
+    await panel.getByRole("button", { name: "Choose again" }).click();
     const register = panel.getByRole("button", { name: "Register selected Session" });
     await expect(register).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Unlink invalid registration" })).toBeVisible();
@@ -921,7 +921,7 @@ async function installAgentsBackend(page: Page) {
         } else socket.emit(phase === "catalog" ? workspace() : activity());
       },
       setCodexTiers(reason: string | null) {
-        tuningChoices = [{ id: "claude", name: "Claude Code", models: [], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } }, { id: "codex", name: "Codex", default_model: "tiered", level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null },
+        tuningChoices = [{ id: "claude", name: "Claude Code", models: [] }, { id: "codex", name: "Codex", default_model: "tiered",
           models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
         socket.emit(rosterSnapshot());
       },
@@ -953,7 +953,7 @@ async function installAgentsBackend(page: Page) {
       },
       restartRejected() {
         socket.emit({ kind: "pm_restart_rejected", project_key: pmStatus().project_key,
-          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Settings, under PM." });
+          message: "Restart request declined. PM Session repo_hash mismatch. Choose the conversation again in Settings, under PM." });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {

@@ -11,21 +11,33 @@ import { createIslandContainer, mountIsland, removeIslandContainer } from "./rea
 
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
+// An outage that lasts says since when, and what to do. The chat and the
+// overlay say the same.
+export const LONG_OUTAGE_MS = 60_000;
+export const stillLost = lostAt => ({
+  title: "gwt is still not connected",
+  text: `Reconnecting by itself since ${new Date(lostAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. gwt may have stopped.`,
+  steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."],
+});
+
 export function createConnectionOverlay({
   document: documentRef,
   setTimeoutFn = (callback, ms) => setTimeout(callback, ms),
   clearTimeoutFn = (timer) => clearTimeout(timer),
   onInputDropped = () => {},
+  now = () => Date.now(),
 } = {}) {
-  let graceTimer = null;
-  const store = createUiStateStore({ visible: false });
+  let graceTimer = null; // Then the one of a long outage.
+  let lostAt = null;
+  let long = null;
+  const store = createUiStateStore({ visible: false, long: null });
   let container = null;
   let island = null;
   let inputDropped = false;
   let disposed = false;
   let quiet = false;
   let lost = false;
-  const draw = () => store.update(() => ({ visible: lost && !quiet }));
+  const draw = () => store.update(() => ({ visible: lost && !quiet, long }));
 
   function reportInputDropped() {
     inputDropped = true;
@@ -36,6 +48,11 @@ export function createConnectionOverlay({
   function show() {
     graceTimer = null;
     if (disposed || !documentRef?.body) return;
+    graceTimer = setTimeoutFn(() => {
+      graceTimer = null;
+      long = stillLost(lostAt);
+      draw();
+    }, LONG_OUTAGE_MS);
     if (!island) {
       container = createIslandContainer(documentRef.body);
       island = mountIsland("connection-overlay", container, { store });
@@ -56,6 +73,7 @@ export function createConnectionOverlay({
     if (connected) {
       cancelGraceTimer();
       lost = false;
+      long = null;
       draw();
       if (inputDropped) {
         inputDropped = false;
@@ -64,6 +82,7 @@ export function createConnectionOverlay({
       return;
     }
     if (lost || graceTimer !== null) return;
+    lostAt = now();
     graceTimer = setTimeoutFn(show, CONNECTION_OVERLAY_GRACE_MS);
   }
 

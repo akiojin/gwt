@@ -332,11 +332,145 @@ test("a task that is not ready says what to do about it, and leads there (schedu
   page.openDetail(entries[0]);
   assert.match(place().textContent, /what counts as done/);
   assert.doesNotMatch(place().textContent, /acceptance criteria heading/);
-  place().querySelector('[data-action="ask-for-criteria"]').click();
+  place().querySelector('[data-action="ask-for-help"]').click();
   assert.deepEqual(asked, [{ number: 1, title: "Issue 1", request: "Please write what counts as done for this task." }]);
   page.openDetail(entries[1]);
   assert.match(place().textContent, /does not protect/);
   assert.equal(place().querySelector('[data-action="open-branch-settings"]').getAttribute("href"), link);
+});
+
+test("what came of a queue change is said on the task where it was pressed, with the way on (FR-075)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entries = [issue(1), issue(2)];
+  page.show(entries);
+  let pane = page.openDetail(entries[0]);
+  const said = () => pane.querySelector(".issue-queue-feedback").textContent;
+  const pushed = () => page.sent.filter(message => message.kind === "issue_monitor_queue_push");
+  assert.equal(said(), "");
+  pane.querySelector('[data-action="queue-push"]').click();
+  assert.match(said(), /waiting/);
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1], error: "not added.",
+    held: [{ issue_number: 1, machine: "studio", working: false }] });
+  assert.equal(said(), "Not added. Issue #1 is in the queue of studio.");
+  pane.querySelector('[data-action="queue-anyway"]').click();
+  assert.deepEqual(pushed().at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [1], force: true });
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1] });
+  assert.equal(said(), "Task #1: added to the queue.");
+  assert.equal(pane.querySelector('[data-action="queue-anyway"]'), null);
+  pane = page.openDetail(entries[1]);
+  assert.equal(said(), "", "another task does not say it");
+});
+
+test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-076)", async t => {
+  const replies = createUiStateStore(null), begun = new Set([2]);
+  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
+  t.after(page.close);
+  const entries = [issue(1, "needs_human"), issue(2)];
+  page.show(entries);
+  const pane = page.openDetail(entries[0]);
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const reply = event => replies.update(() => event);
+  const notes = extra => reply({ kind: "task_notes", request_id: asked("load_task_notes").at(-1).request_id, issue_number: 1, entries: [], ...extra });
+  const post = (id, kind, extra = {}) => ({ id, kind, author: "agent", title: id, body: `about ${id}`, related_owners: ["#1"], created_at: "2026-12-25T01:00:00Z", ...extra });
+  const question = { id: "d1", issue: 1, question: "Which tab comes first?", options: ["Issue", "Logs"], recommendation: "Logs" };
+  assert.equal(asked("load_task_notes").length, 1);
+  assert.equal(page.action("answer-on-home").textContent, "Answer in Needs you");
+  notes({ question, entries: [post("tabs", "decision"), post("split", "handoff"), post("colour", "question"),
+    post("end", "status", { parent_id: "colour", discussion: { question_id: "colour", ending: "withdrawn" } })] });
+  assert.match(pane.querySelector("[data-question]").textContent, /Which tab comes first\?/);
+  assert.equal(page.action("answer-on-home"), null);
+  assert.deepEqual([...pane.querySelectorAll("[data-note] b")].map(node => node.textContent), ["Decided", "Handed over", "Withdrawn"]);
+  pane.querySelector('[data-question] [data-home-answer], [data-question] .need-option, [data-question] button').click();
+  assert.equal(asked("answer_decision").length, 1);
+  assert.deepEqual({ ...asked("answer_decision")[0], request_id: 0, answer: "" }, { kind: "answer_decision", answer: "", id: "p", request_id: 0, decision_id: "d1" });
+  reply({ kind: "decision_result", id: "p", request_id: asked("answer_decision")[0].request_id, decision_id: "d1", action: "answer", ok: true });
+  assert.equal(pane.querySelector("[data-question]"), null);
+  assert.match(pane.querySelector("[data-answered]").textContent, /Your answer/);
+  notes({ question });
+  assert.equal(pane.querySelector("[data-question]"), null, "a read from before the answer does not ask it again");
+  pane.querySelector('[data-action="take-back"]').click();
+  reply({ kind: "decision_result", id: "p", request_id: asked("reopen_decision")[0].request_id, decision_id: "d1", action: "reopen", ok: true });
+  notes({ question });
+  assert.ok(pane.querySelector("[data-question]"));
+  const reads = asked("load_task_notes").length;
+  page.openDetail(entries[1]);
+  reply({ kind: "task_notes_changed" });
+  assert.equal(asked("load_task_notes").length, reads, "a task that began has all this in its conversation");
+});
+
+test("after gwt was opened again, the list begins with the tasks that did not go on (FR-077)", async t => {
+  const stopped = { id: "w1", preset: "agent", session_id: "s1", linked_issue_number: 1, status: "stopped" };
+  const catalog = left => ({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1" }, stopped], not_resumed: left } }] }, runtimeStates: {} } });
+  const windowCatalogModel = createUiStateStore(catalog([{ session_id: "s1", reason: "too_old", message: "This agent had not worked for a long time." }]));
+  const opened = [];
+  const page = await mount({ surface: { windowCatalogModel, getWorkspaceWindows: () => [{ id: "win-1", preset: "issue" }, stopped],
+    launchPending: { isPending: () => false, begin: () => true }, openTask: (number, options) => options?.probe || opened.push(number) > 0 } });
+  t.after(page.close);
+  page.show([issue(1, "agent_failed"), issue(2)]);
+  const box = () => page.body.querySelector('[data-task-section="not-resumed"]');
+  assert.match(box().textContent, /1 task did not go on when gwt was opened again.*#1Issue 1.*not worked for a long time/s);
+  assert.equal(page.body.querySelector(".task-section"), box());
+  page.action("resume-left").click();
+  assert.deepEqual(page.sent.filter(({ kind }) => kind === "resume_workspace_agent").map(message => message.session_id), ["s1"]);
+  page.action("put-back-left").click();
+  assert.deepEqual(page.sent.at(-1), { kind: "issue_monitor_requeue", issue_number: 1 });
+  page.action("open-left").click();
+  assert.deepEqual(opened, [1]);
+  page.filter("waiting").click();
+  assert.equal(box(), null);
+});
+
+test("each reason a task waits has its way out beside it, where gwt has one (FR-078)", async t => {
+  const went = [], running = [];
+  const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"), openGithubSignIn: () => went.push("sign-in"),
+    projectAutonomy: () => ({ autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 }, onSetRunning: value => running.push(value) }) } });
+  t.after(page.close);
+  document.addEventListener("settings:open", event => went.push(event.detail.section));
+  page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2, terminal_queue: [{ number: 1 }] });
+  const show = (...codes) => {
+    const entry = { ...issue(1, "queued"), start_waits: codes.map(code => ({ code, message: `Because of ${code}.`, detail: code === "queued_under_other_name" ? "old-mac" : undefined })) };
+    page.show([entry]);
+    page.openDetail(entry);
+    return [...page.body.querySelectorAll(".issue-place__help button")];
+  };
+  assert.deepEqual(show("retry_later", "github_limit", "memory_low"), [], "what lifts by itself has no button");
+  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many run at once"]);
+  for (const code of ["usage_limit", "first_order", "github_sign_in", "slots_full"]) show(code)[0].click();
+  assert.deepEqual(went, ["accounts", "needs", "sign-in", "work"]);
+  show("queued_under_other_name")[0].click();
+  assert.deepEqual(page.sent.findLast(message => message.kind.startsWith("issue_monitor_queue")), { kind: "issue_monitor_queue_adopt", terminal: "old-mac" });
+  page.surface.applySchedulerQueueResult({ operation: "adopt", issue_numbers: [] });
+  assert.match(page.body.querySelector(".knowledge-detail-pane .issue-queue-feedback").textContent, /in this computer's queue now/);
+  const [button] = show("auto_start_stopped");
+  assert.equal(button.getAttribute("aria-label"), "Run automatically");
+  button.click();
+  assert.deepEqual(running, [true]);
+});
+
+test("a task opens on GitHub once its Issue was read, wherever the repository is there (FR-079)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1)]);
+  page.openDetail(issue(1));
+  assert.equal(page.action("open-on-github"), null);
+  page.openDetail(issue(1), { url: "https://github.com/o/r/issues/1" });
+  assert.equal(page.action("open-on-github").getAttribute("href"), "https://github.com/o/r/issues/1");
+});
+
+test("while the tasks are read the list has their shape, and a read that failed can be tried again there (FR-080)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const loads = () => page.sent.filter(({ kind }) => kind === "load_knowledge_bridge");
+  assert.ok(page.body.querySelector(".task-unread"));
+  assert.equal(page.body.querySelector('.task-note[role="status"]').textContent, "Reading the tasks…");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_error", id: "win-1", knowledge_kind: "issue", request_id: loads()[0].request_id, message: "no" });
+  assert.equal(page.body.querySelector(".task-unread"), null);
+  page.action("load-again").click();
+  assert.equal(loads().length, 2);
+  assert.ok(page.body.querySelector(".task-unread"));
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue", request_id: loads()[1].request_id, entries: [issue(1)], refresh_enabled: true });
+  assert.deepEqual([page.body.querySelector(".task-unread"), page.action("load-again"), page.rows().length], [null, null, 1]);
 });
 
 test("a project without issues says how work starts and leads to Home", async t => {
@@ -389,6 +523,15 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.deepEqual([...failure.querySelectorAll("dt")].map(node => node.textContent), ["What happened", "Impact", "Next"]);
   assert.match(failure.textContent, /invalid lineage.*No agent is working.*Close that work under Related Work/);
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
+});
+
+test("a merged task is done although its agent's window is still open", async t => {
+  const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
+  t.after(page.close);
+  page.show([issue(3, "merged"), issue(4, "merged"), issue(5, "launched")]);
+  assert.deepEqual(page.rows(), [[5, "Idle"], [4, "Running"], [3, "Done"]], "an agent that still works keeps its task at work");
+  const badges = [...page.openDetail(issue(5, "launched")).querySelectorAll(".issue-detail-status span")].map(node => node.textContent);
+  assert.ok(badges.includes("Agent is idle") && !badges.includes("Idle"), badges.join());
 });
 
 test("AC-042: the detail lists every run on the issue and opens each one's terminal", async t => {
@@ -689,7 +832,7 @@ test("AC-051: a similar open issue is offered before a second one is registered"
   const title = page.body.ownerDocument.querySelector('[data-role="issue-new-title"]');
   const similar = () => [...page.body.ownerDocument.querySelectorAll(".issue-new-similar button")];
   typeInto(title, "Export board to Markdown");
-  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as Markdown"]);
+  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as MarkdownNot queued"]);
   typeInto(title, "Rotate the log files");
   assert.deepEqual(similar(), []);
   typeInto(title, "export the board");

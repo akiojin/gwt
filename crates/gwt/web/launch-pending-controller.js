@@ -34,6 +34,7 @@ export function createLaunchPendingController({
 } = {}) {
   const pending = new Map();
   const correlations = new Map();
+  const acceptedResumes = new Set();
   let timeoutNotice = "";
 
   function notify() {
@@ -116,6 +117,9 @@ export function createLaunchPendingController({
   /// `branch` — clears both key namespaces in one call.
   function settleAck(event) {
     let settled = false;
+    if (event?.kind === "workspace_resume_agent_started" && event.operation_id) {
+      acceptedResumes.add(String(event.operation_id));
+    }
     const settleExact = (key) => {
       const entry = pending.get(key);
       if (!entry) return false;
@@ -161,6 +165,12 @@ export function createLaunchPendingController({
     return false;
   }
 
+  /// A Resume of a linked Work is accepted first and started afterwards. Its
+  /// outcome arrives after the ack that settled the button, once.
+  function settleAcceptedResume(event) {
+    return acceptedResumes.delete(String(event?.operation_id || ""));
+  }
+
   function correlatedOperation(key) {
     return correlations.get(key)?.operationId || "";
   }
@@ -198,6 +208,7 @@ export function createLaunchPendingController({
     settle,
     settleAck,
     settleCorrelated,
+    settleAcceptedResume,
     settleWhere,
     isPending,
     pendingCount,
@@ -323,7 +334,12 @@ export function createContinueWorkDispatcher({
     if (event?.kind !== "continue_work_outcome") {
       return null;
     }
-    return launchPending?.settleCorrelated(event) ? event : null;
+    if (launchPending?.settleCorrelated(event)) return event;
+    // The window shows a Resume that worked; only one that did not has to be told.
+    return launchPending?.settleAcceptedResume(event)
+      && !isStrongContinueWorkSuccess(event)
+      ? event
+      : null;
   }
 
   return {

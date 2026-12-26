@@ -214,6 +214,7 @@ test("accounts are signed in to, moved and switched off from the list", async ()
   assert.equal(press("codex", "down").disabled, true);
   await click(press("codex", "up"));
   assert.match(document.querySelector('.repo-screen__sr[role="status"]').textContent, /^Codex 1 is number 2 now\.$/);
+  assert.deepEqual([...document.querySelectorAll("[data-moved]")].map(row => row.dataset.account), ["codex"], "the row that moved stands out");
   await click(rowOf(document, "claude").querySelector('[role="switch"]'));
   assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
 });
@@ -235,6 +236,24 @@ test("a second press at the same spot goes on with the account that just moved",
   assert.deepEqual(calls.pool, [["move", "claude", 1], ["move", "claude", 2]]);
   await press("claude-2", 9000);
   assert.deepEqual(calls.pool.at(-1), ["move", "claude-2", 1], "later, a press is for the row it is on");
+});
+
+test("the list says when the Project Manager moves, and where a project chooses its accounts", async () => {
+  const { document } = await mount({ accounts: [codex()] }, { definitions: definitionsOf(definition("codex")),
+    extra: { projectAccounts: [{ id: "a", title: "alpha", same: true, accounts: ["codex"], url: "/p/a?view=project-settings" }] } });
+  assert.match(document.querySelector(".gwt-env__moves").textContent, /less than 20% of its plan is left.*It does not move back by itself/);
+  assert.deepEqual([...document.querySelectorAll("[data-account-projects] a")].map(link => [link.textContent, link.getAttribute("href")]), [["alpha", "/p/a?view=project-settings"]]);
+});
+
+test("the tab of the tools counts the ones that need something", async () => {
+  const tool = (id, more) => ({ id, name: id, installed: true, error: "", items: [], actions: [], ...more });
+  const item = kind => ({ id: kind, title: kind, state: { kind, label: "" } });
+  const { document } = await mount({ accounts: [codex()] }, { definitions: definitionsOf(definition("codex")), extra: { tools: [
+    tool("a", { error: "Settings cannot be read." }), tool("b", { items: [item("signed_out")] }),
+    tool("c", { items: [item("signed_out"), item("ok")] }), tool("d", { installed: false, error: "It failed." }), tool("e"),
+  ] } });
+  const tab = document.querySelector('[data-tool-section="tools"]');
+  assert.deepEqual([tab.textContent, tab.getAttribute("aria-label")], ["Tools2", "Tools section, 2 need you"]);
 });
 
 test("empty and loading states are told apart", async () => {
@@ -269,7 +288,8 @@ test("an account says which projects use it, and a deletion which ones it stops"
   const { document, click, button } = await mount({ accounts: [codex()] }, { definitions, view: detail("codex"), extra: { projectAccounts } });
   assert.deepEqual([...document.querySelectorAll("[data-project]")].map(item => item.querySelector("span > span").textContent), [
     "Same as this computer, so it is used", "Chosen, so it is used", "Chosen, so it is used", "Not chosen, so it is not used"]);
-  assert.equal(document.querySelector('[data-project="b"] a').getAttribute("href"), "/p/b?view=settings");
+  const change = document.querySelector('[data-project="b"] a');
+  assert.deepEqual([change.getAttribute("href"), change.hasAttribute("target")], ["/p/b?view=settings", false], "it opens in this tab, as every other link");
   await click(button("Delete"));
   assert.match(document.querySelector("[data-only-in]").textContent, /^beta uses only this account/);
 
@@ -473,15 +493,15 @@ test("an environment offers no agent setting and only clears one saved earlier",
   assert.equal(runtime(plain.document), null, "nothing to set here");
 
   // AC-PERM5: the whole sentences, so the form cannot promise other launches.
-  const scope = "Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.";
+  const scope = "gwt chooses the model and the speed now. These were saved here earlier and still apply to the tasks that start here.";
   const hints = document => [...runtime(document).querySelectorAll(".exec-env__hint")].map(item => item.textContent);
   const { document, click, calls } = await edit({ model: "claude-opus-4-8", skip_permissions: true, fast_mode: true, runtime_target: "Docker" });
   assert.equal(runtime(document).querySelector("input"), null, "a saved option is only cleared");
   assert.deepEqual(hints(document), [scope,
-    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when the scheduler starts an agent here. An agent's own Speed overrides Fast mode."]);
+    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of the one gwt would choose. Skip permissions counts only when gwt starts the task by itself."]);
   const modelOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
   assert.deepEqual(hints(modelOnly.document), [scope,
-    "Saved here earlier: Model opus. The saved model is used instead of an agent's own Model."]);
+    "Saved here earlier: Model opus. The saved model is used instead of the one gwt would choose."]);
   await click(clearButton(document));
   assert.deepEqual(calls.updated, [
     ["claude", { runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } }],
@@ -524,10 +544,10 @@ test("an environment sets where it runs and its Windows shell without losing its
   assert.equal(field(via.document, "Windows shell").disabled, true, "only Windows has these shells");
   const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
   // AC-RUN5: the whole sentences, so the form cannot promise other launches.
-  const scope = "These apply only when the scheduler starts an agent here. Launch Agent keeps its own choices.";
-  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host. "
-    + "Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.";
-  assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
+  const scope = "For the tasks that gwt starts by itself. When you start one by hand, you choose there.";
+  const runsOn = "A project without a Docker setup runs on this computer itself. "
+    + "Not set keeps what each project saved earlier. Without a saved choice, tasks run on this computer in the default shell.";
+  assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when a task runs on this computer itself."]);
   assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
   await via.change(field(via.document, "Runs on"), "");
   assert.deepEqual(via.calls.updated, [["claude:hermes", { runtime: {
@@ -553,7 +573,7 @@ test("deleting names what is lost first, and a tool's own sign-in says why it st
   const dialog = document.querySelector('[role="dialog"]');
   assert.match(dialog.textContent, /The sign-in inside Hermes Agent stays\./);
   assert.match(dialog.textContent, /Taken off the list of alpha\./);
-  assert.match(dialog.textContent, /Impact unknown.*Hermes review/s);
+  assert.match(dialog.textContent, /gwt could not tell whether these use it.*Hermes review/s);
   assert.deepEqual(calls.deleted, []);
   await click(remove());
   assert.deepEqual(calls.deleted, ["claude:hermes"]);
@@ -570,13 +590,13 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("sessions can be resumed on the next sign-in", async () => {
+test("a task can go on with the next account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
-  await click(button("Resume on the next sign-in"));
+  await click(button("Go on with Claude Code 2"));
   assert.deepEqual(calls.pool, [["resume", "w1"]]);
 });
 

@@ -65,6 +65,7 @@ fn inspect_app(answers: &[(&str, u16, Value)]) -> ProjectInspection {
         &ProjectSource::Github("example/app".into()),
         None,
         &github_with(answers).0,
+        &|_| {},
     )
     .unwrap()
 }
@@ -171,14 +172,14 @@ fn a_chosen_branch_is_read_instead() {
         ),
     ]);
     let source = ProjectSource::Github("example/app".into());
-    let report = inspect(&source, Some("release/next"), &probe).unwrap();
+    let report = inspect(&source, Some("release/next"), &probe, &|_| {}).unwrap();
     assert_eq!(report.base_branch.as_deref(), Some("release/next"));
     assert_eq!(report.required_checks, Some(0));
     assert!(!asked
         .lock()
         .unwrap()
         .contains(&"repos/example/app/branches/develop".to_owned()));
-    let refused = inspect(&source, Some("gone"), &probe).unwrap_err();
+    let refused = inspect(&source, Some("gone"), &probe, &|_| {}).unwrap_err();
     assert_eq!(refused, "This repository has no branch named gone.");
 }
 
@@ -213,7 +214,13 @@ fn an_author_without_a_read_permission_is_unconfirmed() {
         ("", 200, repository(false)),
         ("/issues?state=open&per_page=100", 200, issues.clone()),
     ]);
-    let report = inspect(&ProjectSource::Github("example/app".into()), None, &probe).unwrap();
+    let report = inspect(
+        &ProjectSource::Github("example/app".into()),
+        None,
+        &probe,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(report.can_write, Some(false));
     let summary = report.issues.unwrap();
     assert_eq!(
@@ -251,6 +258,7 @@ fn a_repository_that_cannot_be_opened_says_why() {
             &ProjectSource::Github(name.into()),
             None,
             &github_with(answers).0,
+            &|_| {},
         )
         .unwrap_err()
     };
@@ -267,11 +275,14 @@ fn a_repository_that_cannot_be_opened_says_why() {
         assert!(refused(&[], name).contains("owner/name"), "{name}");
     }
     let offline: Arc<Probe> = Arc::new(|_: &str, _: &[&str]| Err(io::ErrorKind::TimedOut.into()));
-    assert!(
-        inspect(&ProjectSource::Github("example/app".into()), None, &offline)
-            .unwrap_err()
-            .contains("Could not reach GitHub")
-    );
+    assert!(inspect(
+        &ProjectSource::Github("example/app".into()),
+        None,
+        &offline,
+        &|_| {}
+    )
+    .unwrap_err()
+    .contains("Could not reach GitHub"));
 }
 
 #[test]
@@ -325,7 +336,7 @@ fn an_ordinary_checkout_reports_its_changes_and_the_space_it_needs() {
 
     // Offline: the folder is still described.
     let (probe, _) = github_with(&[("", 500, Value::Null)]);
-    let report = inspect(&ProjectSource::Folder(path.into()), None, &probe).unwrap();
+    let report = inspect(&ProjectSource::Folder(path.into()), None, &probe, &|_| {}).unwrap();
     assert_eq!(report.repository.as_deref(), Some("example/app"));
     assert_eq!(report.can_write, None);
     assert_eq!(report.instructions, Some(vec!["AGENTS.md".to_owned()]));
@@ -337,7 +348,7 @@ fn an_ordinary_checkout_reports_its_changes_and_the_space_it_needs() {
     assert_eq!(std::fs::read_dir(path).unwrap().count(), before);
 
     let (probe, _) = github_with(&[("", 200, repository(true))]);
-    let report = inspect(&ProjectSource::Folder(path.into()), None, &probe).unwrap();
+    let report = inspect(&ProjectSource::Folder(path.into()), None, &probe, &|_| {}).unwrap();
     assert_eq!(report.can_write, Some(true));
     assert_eq!(report.base_branch.as_deref(), Some("main"));
     assert_eq!(report.folder.unwrap().uncommitted, Some(2));
@@ -348,7 +359,13 @@ fn a_folder_without_git_is_only_described() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("note.txt"), "x").unwrap();
     let (probe, asked) = github_with(&[]);
-    let report = inspect(&ProjectSource::Folder(temp.path().into()), None, &probe).unwrap();
+    let report = inspect(
+        &ProjectSource::Folder(temp.path().into()),
+        None,
+        &probe,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(report.folder.unwrap().shape, FolderShape::NoGit);
     assert_eq!(report.repository, None);
     assert!(asked.lock().unwrap().is_empty());
@@ -356,7 +373,8 @@ fn a_folder_without_git_is_only_described() {
     assert!(inspect(
         &ProjectSource::Folder(temp.path().join("gone")),
         None,
-        &probe
+        &probe,
+        &|_| {}
     )
     .is_err());
 }
@@ -378,4 +396,27 @@ fn locked_work_folders_are_named() {
                 worktree /src/app fix\nHEAD 2\nbranch refs/heads/locked\nlocked on a drive\n\n\
                 worktree /src/old\nHEAD 3\ndetached\nlocked\n";
     assert_eq!(locked_worktrees(list), ["/src/app fix", "/src/old"]);
+}
+
+#[test]
+fn each_part_is_named_before_it_is_read() {
+    let probe = github_with(&[
+        ("", 200, repository(true)),
+        ("/branches/develop", 404, Value::Null),
+    ])
+    .0;
+    let heard = std::sync::Mutex::new(Vec::new());
+    let source = ProjectSource::Github("example/app".into());
+    inspect(&source, None, &probe, &|step| {
+        heard.lock().unwrap().push(step)
+    })
+    .unwrap();
+    assert_eq!(
+        heard.into_inner().unwrap(),
+        [
+            InspectionStep::Source,
+            InspectionStep::Branches,
+            InspectionStep::Tasks
+        ]
+    );
 }

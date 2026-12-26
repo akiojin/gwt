@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createAgentActivityModel } from "../agent-activity-model.js";
 import { openTasksMenu } from "./knowledge-surface-module.mjs";
+import { createUiStateStore } from "../ui-state-store.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
@@ -80,7 +81,9 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
     agents: workspaceWindows.map(target => ({ window_id: target.id, session_id: target.session_id,
       runtime_incarnation: 1, issue_number: target.linked_issue_number ?? target.placement?.issue_number,
       is_pm: false })) });
+  const replies = createUiStateStore(null);
   const surface = mod.createKnowledgeKanbanSurface({
+    taskReplies: replies,
     agentActivityModel: activity.model,
     scheduleFrame: run => { run(); return () => {}; },
     send: (message) => sent.push(message),
@@ -117,7 +120,7 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(Boolean(load), "Issue surface requests its cache-backed rows");
-  return {
+  return { window, replies,
     body,
     document,
     load,
@@ -233,6 +236,28 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
   click(list[1].querySelector(".issue-split-header"));
   const select = fx.sent.filter((m) => m.kind === "select_knowledge_bridge_entry").at(-1);
   assert.equal(select?.number, 3672, "clicking a pair header selects its Issue");
+});
+
+// FR-014: up to four stand side by side, and the person chooses which.
+test("the terminals that stand side by side are chosen above them", async (t) => {
+  const numbers = [3671, 3672, 3673, 3674, 3675];
+  const fx = await makeFixture(t, { workspaceWindows: numbers.map((number, index) => previewWindow(`agent-${index + 1}`, number)) });
+  applyEntries(fx.surface, fx.load, numbers.map(number => knowledgeEntry(number)), null);
+  await openSplit(fx.body);
+  const shown = () => pairs(fx.body).map(pair => pair.dataset.windowId);
+  const choice = id => fx.body.querySelector(`[data-pair-choice="${id}"]`);
+  assert.deepEqual(shown(), ["agent-1", "agent-2", "agent-3", "agent-4"]);
+  assert.equal(choice("agent-5").getAttribute("aria-pressed"), "false");
+  click(choice("agent-5"));
+  assert.deepEqual(shown(), ["agent-2", "agent-3", "agent-4", "agent-5"], "a fifth takes the place of the first chosen");
+  for (const id of ["agent-2", "agent-3", "agent-4", "agent-5"]) click(choice(id));
+  assert.deepEqual(shown(), ["agent-5"], "one always stays");
+  const root = fx.body.querySelector(".issue-bridge-root");
+  assert.equal(root.dataset.previewHidden, "true", "the terminals have the whole width");
+  click(fx.body.querySelector(".issue-split-header"));
+  assert.equal(root.dataset.previewHidden, "false");
+  click(fx.body.querySelector('[data-action="close-issue-preview"]'));
+  assert.equal(root.dataset.previewHidden, "true");
 });
 
 test("T-018: switching back to list restores the tasks and leaves the runtime alone", async (t) => {
@@ -407,13 +432,23 @@ test("FR-015: stopping an agent is offered only in the ⋯ menu", async (t) => {
 
   const detail = fx.body.querySelector(".knowledge-detail-pane");
   const stop = detail.querySelector('[data-action="stop-agent"]');
-  assert.equal(stop?.getAttribute("role"), "menuitem", "the task's ⋯ menu offers Stop agent, never a visible button");
+  assert.equal(stop?.getAttribute("role"), "menuitem", "the task's ⋯ menu offers the stop, never a visible button");
 
+  // FR-074: it asks how to stop, as on the task's conversation, and only the answer stops.
+  const stops = () => fx.sent.filter(({ kind }) => ["stop_window", "stop_task"].includes(kind));
   click(stop);
-  assert.deepEqual(
-    fx.sent.filter((m) => m.kind === "stop_window"),
-    [{ kind: "stop_window", id: "agent-1" }],
-  );
+  assert.deepEqual(stops(), []);
+  assert.equal(detail.querySelectorAll('.task-talk__stop input[type="radio"]').length, 4);
+  click(detail.querySelector('[data-action="stop-cancel"]'));
+  assert.deepEqual([detail.querySelector(".task-talk__stop"), stops()], [null, []]);
+  click(detail.querySelector('[data-action="stop-agent"]'));
+  detail.querySelector(".task-talk__stop").dispatchEvent(new fx.window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve));
+  const { request_id: id, ...asked } = stops()[0];
+  assert.deepEqual(asked, { kind: "stop_task", issue_number: 3671, how: "after_save", next: "hold" });
+  assert.match(detail.querySelector("[data-stop]").textContent, /Stopping…/);
+  fx.replies.update(() => ({ kind: "stop_task_result", request_id: id, issue_number: 3671, error: "The stop was not recorded." }));
+  assert.match(detail.querySelector('[data-stop] [role="alert"]').textContent, /not recorded/);
 
   fx.surface.requestKnowledgeDetail("win-1", "issue", 3672);
   assert.equal(Boolean(detail.querySelector('[data-action="stop-agent"]')), false,
@@ -423,7 +458,9 @@ test("FR-015: stopping an agent is offered only in the ⋯ menu", async (t) => {
   // The same offer exists in split mode, in the pair's menu.
   await openSplit(fx.body);
   const pair = pairs(fx.body)[0];
-  assert.ok(Boolean(pair.querySelector('.knowledge-row-menu [data-action="stop-agent"]')));
+  click(pair.querySelector('.knowledge-row-menu [data-action="stop-agent"]'));
+  assert.ok(pair.querySelector(".task-talk__stop"), "the pair asks where it was pressed");
+  assert.equal(detail.querySelector(".task-talk__stop"), null);
 });
 
 test("T-020: a pair's elapsed time prefers the backend agent start time", async (t) => {

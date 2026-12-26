@@ -129,6 +129,8 @@ pub fn app_state_view_from_parts(
                 path: project.path.display().to_string(),
                 title: project.title.clone(),
                 kind: project.kind,
+                opened_at: None,
+                folder_gone: false,
                 project_key: None,
             })
             .collect(),
@@ -263,7 +265,7 @@ pub fn project_folder_state(path: &Path) -> gwt::ProjectFolderState {
 /// A missing folder is a deleted one only when the place that held it can still
 /// be read and holds something else. An unplugged disk takes the parent with
 /// it, or leaves its mount point empty.
-fn recent_project_was_deleted(path: &Path) -> bool {
+pub fn recent_project_was_deleted(path: &Path) -> bool {
     if !matches!(path.try_exists(), Ok(false)) {
         return false;
     }
@@ -334,10 +336,11 @@ pub fn resolve_project_target(path: &Path) -> Result<ProjectOpenTarget, String> 
     };
 
     Ok(ProjectOpenTarget {
+        // gwt made the overall PM's place itself, and works in it as it is.
+        needs_migration: needs_migration && !gwt::overall_pm::is_home(&project_root),
         title,
         project_root,
         kind,
-        needs_migration,
     })
 }
 
@@ -1290,18 +1293,21 @@ mod tests {
                 title: "alive a".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/missing-x"),
                 title: "deleted x".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/exists-b"),
                 title: "alive b".to_string(),
                 kind: gwt::ProjectKind::Bare,
                 project_key: None,
+                opened_at: None,
             },
         ];
 
@@ -1327,6 +1333,7 @@ mod tests {
             path,
             kind: gwt::ProjectKind::Git,
             project_key: None,
+            opened_at: None,
         };
         let kept = [
             work.join("alive"),
@@ -1361,6 +1368,7 @@ mod tests {
             title: "Project".to_string(),
             kind: gwt::ProjectKind::Git,
             project_key: None,
+            opened_at: None,
         };
         let tab = |id: &str, root: PathBuf| gwt::PersistedSessionTabState {
             id: id.to_string(),
@@ -1416,6 +1424,7 @@ mod tests {
             title: "alive".to_string(),
             kind: gwt::ProjectKind::Git,
             project_key: None,
+            opened_at: None,
         }];
         let pruned = super::prune_missing_recent_projects_with(entries.clone(), |_| true);
         assert_eq!(pruned.len(), 1);
@@ -1641,18 +1650,21 @@ upstream\tgit@github.com:anthropics/example.git (push)
                 title: "workspace".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("develop"),
                 title: "develop".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("work/20260518"),
                 title: "20260518".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
         ];
 

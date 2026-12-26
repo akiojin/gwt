@@ -2268,6 +2268,100 @@ fn a_github_limit_reaches_every_page_once_and_answers_launch_now() {
     assert_eq!(limits(&over), [None]);
 }
 
+/// github-api-budget FR-012: every page hears once that the person has to sign
+/// in to GitHub again, and once that it is over. The daemon's tick is enough.
+#[test]
+fn an_ended_github_sign_in_reaches_every_page_once() {
+    use gwt_core::github_sign_in::{accepted, record, SignInProblem};
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let mut tick = || -> Vec<Option<SignInProblem>> {
+        runtime
+            .retry_pm_wake_for_cached_inbox_events(&repo)
+            .into_iter()
+            .filter_map(|event| match (event.target, event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(hub.github_sign_in),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(tick().is_empty());
+    record(&ledger, Some(SignInProblem::SignedOut));
+    assert_eq!(tick(), [Some(SignInProblem::SignedOut)]);
+    assert!(tick().is_empty());
+    accepted(&ledger);
+    assert_eq!(tick(), [None]);
+}
+
+/// github-identity-separation FR-053: the projects that write with the App
+/// hear once why it stopped, and once that it writes again.
+#[test]
+fn a_stopped_github_app_reaches_every_page_once() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let path = gwt::github_apps::ledger_path();
+    fs::create_dir_all(path.parent().expect("parent")).expect("create state folder");
+    // `written` stands for a later moment than the writes before it.
+    let write = |used: bool, stop: serde_json::Value, written: u64| {
+        let mut ledger =
+            serde_json::to_value(gwt::github_apps::AppLedger::default()).expect("json");
+        ledger["apps"] = serde_json::json!([{
+            "record_id": "r", "account": "octo", "repository": "octo/tool", "proposed_name": "gwt-octo",
+            "app": { "app_id": 77, "name": "gwt-octo", "slug": "gwt-octo", "account": "octo" },
+            "key": "stored",
+            "repositories": { "octo/tool": { "installed": true, "checked_at": 1 } },
+            "write_stop": stop,
+        }]);
+        if used {
+            ledger["projects"] = serde_json::json!({ "project-1": { "repository": "octo/tool" } });
+        }
+        fs::write(&path, serde_json::to_vec(&ledger).expect("json")).expect("write ledger");
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + written);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(at))
+            .expect("set the time");
+    };
+    let mut tick = || -> Vec<Option<gwt::github_apps::StoppedApp>> {
+        runtime
+            .retry_pm_wake_for_cached_inbox_events(&repo)
+            .into_iter()
+            .filter_map(|event| match (event.target, event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(hub.github_app_stop),
+                _ => None,
+            })
+            .collect()
+    };
+    let stop = serde_json::json!({ "reason": "GitHub answered 503.", "retry_at": 1_800_000_060 });
+    assert!(tick().is_empty());
+    write(false, stop.clone(), 1);
+    assert!(tick().is_empty(), "no project writes with it");
+    write(true, stop, 2);
+    assert_eq!(
+        tick(),
+        [Some(gwt::github_apps::StoppedApp {
+            reason: "GitHub answered 503.".into(),
+            retry_at: 1_800_000_060,
+            projects: vec!["project-1".into()],
+        })]
+    );
+    assert!(tick().is_empty());
+    write(true, serde_json::Value::Null, 3);
+    assert_eq!(tick(), [None]);
+}
+
 /// Issue #3628 AC-3/AC-6: the GUI recovery for a row whose launch is gone.
 ///
 /// Launch Now only opens the wizard, so an operator who wanted the row back in
@@ -3249,6 +3343,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: false,
         },
@@ -3271,6 +3366,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: true,
         },
@@ -3284,6 +3380,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3318,6 +3415,7 @@ fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3849,6 +3947,7 @@ fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
         FrontendEvent::SetProjectAutonomy {
             automatic: true,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3907,6 +4006,7 @@ fn app_runtime_project_start_turns_automatic_work_on_after_one_notice() {
             FrontendEvent::SetProjectAutonomy {
                 automatic,
                 force_stop: None,
+                now: false,
                 project_key: None,
                 running,
             },

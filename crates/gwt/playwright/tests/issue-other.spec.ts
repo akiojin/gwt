@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { expectTraceNotice } from "./_helpers/notices";
 import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
@@ -364,13 +365,10 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await emitList("Integrate other window", { id: "closed-issue-window" });
   await emitList("Integrate wrong kind", { knowledge_kind: "board" });
   // A later message on the same FIFO proves all rejected replies were consumed.
-  const processed = page.waitForEvent("dialog");
   await page.evaluate(() => (window as any).__otherEmit({
     kind: "ui_trace_error", message: "Issue list snapshots processed",
   }));
-  const dialog = await processed;
-  expect(dialog.message()).toBe("UI trace error: Issue list snapshots processed");
-  await dialog.dismiss();
+  await expectTraceNotice(page, "Issue list snapshots processed");
   await expect(entry.locator(".knowledge-row-title")).toHaveText(latest);
   expect(await entry.evaluate(node => node === (window as any).__klistRow)).toBe(true);
   await expect(entry.locator("img, script")).toHaveCount(0);
@@ -447,16 +445,13 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await boot(page);
   await page.locator(".issue-other-summary").click();
   const emitBranches = async (id: string, branches: string[]) => {
-    const processed = page.waitForEvent("dialog");
     await page.evaluate(({ id, branches }) => {
       const fixture = window as any;
       fixture.__otherEmit({ kind: "remote_start_work_branches", id, branches });
       // Observe completion on the same receive FIFO before negative assertions.
       fixture.__otherEmit({ kind: "ui_trace_error", message: "Remote snapshot processed" });
     }, { id, branches });
-    const dialog = await processed;
-    expect(dialog.message()).toBe("UI trace error: Remote snapshot processed");
-    await dialog.dismiss();
+    await expectTraceNotice(page, "Remote snapshot processed");
   };
   await emitBranches("closed-issue-window", ["origin/feature/ignored"]);
   await expect(row(page, "remote-start:feature/ignored")).toHaveCount(0);

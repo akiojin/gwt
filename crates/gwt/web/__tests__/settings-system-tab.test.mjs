@@ -27,8 +27,8 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
     [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
   assert.deepEqual(groups, [
-    ["General", "PM", "Work", "Environment variables", "Notifications & messages", "Measurement", "System"],
-    ["Custom Agents", "Agent Backends", "Usage & Limits"],
+    ["General", "PM", "Tasks", "Environment variables", "Notifications & messages", "Measurement", "Phone & system"],
+    ["Custom Agents", "Agent Backends"],
     ["This project", "Team"],
   ]);
   assert.deepEqual([...body.querySelectorAll(".settings-tab-group[hidden]")].map(group => group.dataset.settingsScope), ["project"]);
@@ -49,10 +49,10 @@ test("every machine setting has one place", () => {
   show(body);
   const titles = id => rowTitles(panel(body, id));
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools", "Node.js", "Docker"]);
   assert.deepEqual(titles("pm"), []);
-  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Isolate agent process trees", "Resource preset", "Agent process priority",
-    "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
+  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Let tasks give way to your own work", "How tasks share this computer", "Priority of a task",
+    "CPU limit of a task (%, Windows)", "Build steps of a task at once", "Let Codex run gwt's checks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for", "Tell me when a day's tokens pass"]);
   assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
@@ -134,7 +134,7 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   show(body);
   assert.deepEqual([system(body, "agent-resource-enabled").checked, chosen(system(body, "agent-preset"))], [true, "automatic"]);
   assert.deepEqual([...system(body, "agent-preset").querySelectorAll("option")].map(option => option.textContent),
-    ["Automatic (recommended)", "Prioritize GUI responsiveness", "Prioritize build speed", "Custom"]);
+    ["Automatic (recommended)", "Keep this computer quick", "Finish builds sooner", "Custom"]);
   const custom = body.querySelector('[data-role="agent-resource-custom"]');
   assert.equal(custom.hidden, true);
   surface.applySystemSettingsEvent({ kind: "system_settings", language: "ja", agent_resource: RESOURCE });
@@ -186,9 +186,12 @@ test("launch at login keeps what is known through checks, saves and refusals", (
   each(({ toggle, status }) => assert.deepEqual([toggle.disabled, status.textContent], [true, "Checking login launch status…"]));
   surface.applyAutostartError({ message: "Status query timed out." });
   each(({ toggle, status }) => assert.deepEqual([toggle.disabled, status.textContent], [true, "Login launch status unavailable. Status query timed out."]));
+  const retry = () => body.querySelector('[data-action="retry-autostart"]');
+  retry().click();
+  assert.deepEqual([sent.at(-1).kind, retry()], ["get_autostart_status", null], "one press asks once");
   surface.applyAutostartStatus({ enabled: true, mechanism: "fixture", install_path: "/fixture/gwt" });
   each(({ toggle }) => assert.deepEqual([toggle.disabled, toggle.checked], [false, true]));
-  assert.match(panel(body, "system").textContent, /Autostart: fixture · \/fixture\/gwt/);
+  assert.doesNotMatch(panel(body, "system").textContent, /fixture/, "how gwt is started is its own matter");
   surface.applySystemSettingsEvent({ kind: "system_settings_updated" });
   flip(windows[0].toggle);
   assert.deepEqual(sent.at(-1), { kind: "update_autostart", enabled: false });
@@ -405,7 +408,8 @@ test("how many tasks run at once is one number and one switch", async () => {
 });
 
 test("General says what gwt lacks and how to fix it, and checks only when shown or asked", async () => {
-  const { surface, show, body, window, sent } = createSettings();
+  const signIns = [];
+  const { surface, show, body, window, sent } = createSettings({ signInToGithub: permission => signIns.push(permission) });
   const checks = () => sent.filter(message => message.kind === "get_setup_checks").length;
   const part = name => body.querySelector(`[data-setup-part="${name}"]`);
   const ready = { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" };
@@ -421,9 +425,16 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
 
   answer({ state: "ready", account: "octo" });
   assert.equal(part("github").textContent, "Signed in as octo.");
-  assert.equal(part("github-command").hidden, true);
+  assert.equal(part("github-sign-in").hidden, true);
   assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
   assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Not checked yet.");
+  part("check").click();
+  surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "claude", state: "ready" }, { id: "codex", state: "missing", reason: "not_installed" },
+    { id: "node", state: "ready" }, { id: "docker", state: "missing", reason: "not_installed" }] });
+  assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Installed.");
+  assert.match(part("docker").textContent, /^Not installed\. Only projects whose tasks run in Docker/);
   assert.equal(part("python"), null, "nothing is said while the search has its Python");
   part("check").click();
   surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "python", state: "missing", reason: "not_installed",
@@ -435,11 +446,17 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
 
   answer({ state: "missing", reason: "not_signed_in" });
   assert.match(part("github").textContent, /Not signed in/);
-  assert.match(part("github-command").textContent, /^gh auth login /);
-  assert.equal(part("github-terminal").hidden, false);
+  assert.equal(part("github-sign-in").textContent, "Sign in to GitHub");
+  part("github-sign-in").click();
+  assert.deepEqual(signIns, [false]);
   answer({ state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] });
   assert.match(part("github").textContent, /as octo without a permission gwt needs: workflow/);
-  assert.match(part("github-command").textContent, /^gh auth refresh /);
+  assert.equal(part("github-sign-in").textContent, "Add permission");
+  part("github-sign-in").click();
+  assert.deepEqual(signIns, [false, true]);
+  // The sign-in checks again by itself; Settings shows what it found.
+  surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "github", state: "ready", account: "octo" }, ready] });
+  assert.equal(part("github").textContent, "Signed in as octo.");
   answer({ state: "unknown", reason: "offline" }, { id: "git", state: "missing", reason: "identity_needed" });
   assert.equal(part("github").textContent, "Could not check: this computer is offline.");
   assert.equal(part("github").classList.contains("settings-row-attention"), false, "unknown is not missing");

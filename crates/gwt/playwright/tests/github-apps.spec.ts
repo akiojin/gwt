@@ -1,8 +1,9 @@
-/* SPEC github-identity-separation FR-028 to FR-051: gwt's GitHub App in the
+/* SPEC github-identity-separation FR-028 to FR-052: gwt's GitHub App in the
  * settings at every width, with the embedded frontend and a stub backend.
  * Nothing here reaches GitHub. */
 import { expect, test } from "@playwright/test";
 import { APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 import { openSettingsTab } from "./_helpers/settings";
 
 type Message = Record<string, any>;
@@ -26,7 +27,7 @@ const READY = view("ready", { ...MADE, used_by: ["octo/tool"], installed_on: ["o
 const left = (extra: Message) => ({ record_id: "r1", name: "gwt-octo", stage: "delete_registration", unconfirmed: false,
   installation_may_remain: false, can_keep: true, delete_url: "https://github.com/settings/apps/gwt-octo/advanced", ...extra });
 
-async function openSettings(page: any, info: any) {
+async function openSettings(page: any, info: any, first = view("not_created")) {
   const theme = info.project.name.includes("light") ? "light" : "dark";
   const errors: string[] = [];
   page.on("console", (message: any) => { if (message.type() === "error") errors.push(message.text()); });
@@ -44,10 +45,21 @@ async function openSettings(page: any, info: any) {
     }) as any;
   }, theme);
   const actions: Message[] = [];
-  const host = { view: view("not_created") as Message, open: undefined as string | undefined };
+  const host = { view: first as Message, open: undefined as string | undefined };
   await page.routeWebSocket(/\/ws(?:\?|$)/, (socket: any) => {
-    if (!new URL(socket.url()).searchParams.has("repo_hash")) return;
     const send = (event: Message) => socket.send(JSON.stringify(event));
+    if (!new URL(socket.url()).searchParams.has("repo_hash")) {
+      // The Hub connection: the project's chat reads its conversation there.
+      socket.onMessage((raw: unknown) => {
+        const message = typeof raw === "string" ? JSON.parse(raw) : {};
+        if (message.kind === "load_home_conversation") {
+          send({ kind: "home_conversation", request_id: message.request_id, pm: null, projects: [{ project_key: APP_PROJECT_KEY, title: "App Fixture",
+            pm_available: true, waiting_count: 0, decisions: [], conversation: { availability: "available", messages: [
+              { id: "m1", role: "assistant", text: "The change is in a pull request. Look it over when you have time." }] } }] });
+        }
+      });
+      return;
+    }
     socket.onMessage((raw: unknown) => {
       if (typeof raw !== "string") return;
       const message = JSON.parse(raw);
@@ -222,5 +234,43 @@ test("a project chooses its name on GitHub", async ({ page }, info) => {
   await answer(view("write_stopped", { ...MADE, write_stop: "GitHub gave no token." }, { identity: { kind: "app" } }));
   await expect(section.getByRole("alert")).toContainText("does not use your login instead");
   await shoot("name-stopped", section);
+  expect(errors).toEqual([]);
+});
+
+test("AC-027: a project's chat offers to install the App, and the App's sheet goes on from there", async ({ page }, info) => {
+  const { actions, answer, errors, host, sheet } = await openSettings(page, info, view("not_installed", MADE));
+  await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+  const notice = page.locator('[data-chat-notice="github-app-install"]');
+  await expect(notice).toContainText("octo/tool");
+  expect(actions, "GitHub is not asked").toEqual([]);
+  for (const [width, height] of WIDTHS) {
+    await page.setViewportSize({ width, height });
+    await expect(notice.getByRole("button", { name: "Install the App", exact: true })).toBeInViewport();
+    expect(await notice.evaluate((node: HTMLElement) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`github-app-guide-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await notice.getByRole("button", { name: "Install the App", exact: true }).click();
+  await expect(sheet).toHaveAttribute("data-github-app-sheet", "not_installed");
+  await page.screenshot({ path: info.outputPath("github-app-guide-sheet.png") });
+  host.open = "https://github.com/apps/gwt-octo/installations/new";
+  await sheet.getByRole("button", { name: "Install on GitHub", exact: true }).click();
+  host.open = undefined;
+  await answer(READY);
+  await expect(notice).toHaveCount(0);
+  await expect(page.locator('[data-chat-notice="past"]').filter({ hasText: "gwt writes here as gwt-octo[bot] now" })).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test("AC-027: putting the offer away holds for the project", async ({ page }, info) => {
+  const { errors } = await openSettings(page, info, view("not_installed", MADE));
+  await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+  const notice = page.locator('[data-chat-notice="github-app-install"]');
+  await notice.getByRole("button", { name: "Not now", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+  await expect(page.getByRole("log", { name: "Conversation with the Project Manager" })).toContainText("Look it over");
+  await expect(notice).toHaveCount(0);
   expect(errors).toEqual([]);
 });

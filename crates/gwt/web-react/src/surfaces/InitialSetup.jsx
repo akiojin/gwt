@@ -1,16 +1,11 @@
 import { useEffect, useRef } from "react";
+import { SignInTerminal } from "../components/SignInTerminal.jsx";
 import { ProjectsFolder } from "./ProjectsFolder.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // The first setup, on one screen. The host (crates/gwt/web/initial-setup.js)
 // derives everything shown here; this surface only draws it.
 const selectModel = state => state;
-
-function Terminal({ id, onMount }) {
-  const element = useRef(null);
-  useEffect(() => onMount(element.current, id), [id, onMount]);
-  return <div className="gwt-initial__terminal" data-setup-terminal ref={element} />;
-}
 
 function Identity({ identity, actions }) {
   return (
@@ -92,7 +87,7 @@ export function CheckRow({ row, identity, copyLabel, actions }) {
           {row.ways ? <Ways id={row.id} ways={row.ways} onPick={actions.row} /> : null}
           {row.key ? <ApiKey tool={row.id} form={row.key} onSave={actions.saveKey} /> : null}
           {row.identity ? <Identity identity={identity} actions={actions} /> : null}
-          {row.login ? <Terminal id={row.login} onMount={actions.mountTerminal} /> : null}
+          {row.login ? <SignInTerminal id={row.login} onMount={actions.mountTerminal} /> : null}
         </div>
       ) : null}
     </li>
@@ -133,7 +128,7 @@ export function InitialSetup({ store, actions }) {
   const view = useStoreSelector(store, selectModel);
   return (
     <section className="gwt-initial" data-initial-setup aria-labelledby="gwt-initial-brand">
-      <header className="gwt-initial__brand"><span aria-hidden="true">g</span><h1 id="gwt-initial-brand">{view.brand}</h1></header>
+      <header className="gwt-initial__brand"><span aria-hidden="true">g</span><h1 id="gwt-initial-brand">{view.brand}</h1>{view.computer ? <span data-setup-computer>{view.computer}</span> : null}</header>
       <div className="gwt-initial__card">
         <p className="gwt-initial__status" role="status">{view.status}</p>
         {view.error ? <p className="gwt-initial__error" role="alert" data-setup-error>{view.error}</p> : null}

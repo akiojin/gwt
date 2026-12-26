@@ -48,9 +48,7 @@ test.describe("Status Strip runtime telemetry", () => {
     // SPEC #5016 AC-HS1: stopped agents need the operator, so BLOCK counts them.
     await expect(page.locator("#op-strip-waiting")).toHaveText("3");
     await expect(page.locator("#op-strip-mission, .op-status-strip__cell--complete")).toHaveCount(0);
-    // A narrow strip leaves out the Work cell.
-    await page.setViewportSize({ width: 1720, height: 900 });
-    await expect(page.locator("#op-strip-branches")).toBeVisible();
+    await expect(page.locator("#op-strip-tasks")).toHaveAttribute("title", /3 need you/);
     await info.attach("stopped-status-strip", {
       body: await page.screenshot({ path: info.outputPath("stopped-status-strip.png") }), contentType: "image/png",
     });

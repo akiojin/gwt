@@ -40,10 +40,6 @@ pub fn setup_tools() -> Vec<&'static str> {
         .collect()
 }
 
-/// Token scopes gwt needs on GitHub: the repositories themselves, and changes
-/// that touch their workflow files.
-const REQUIRED_GITHUB_SCOPES: [&str; 2] = ["repo", "workflow"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
@@ -167,7 +163,7 @@ impl SetupTool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupCheck {
-    /// The command of a tool, `github`, `git` or `python`.
+    /// The command of a tool, `github`, `git`, `node`, `docker` or `python`.
     pub id: String,
     pub state: CheckState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -257,6 +253,24 @@ fn node_install_command(os: &str) -> Option<&'static str> {
         "windows" => Some("winget install --id OpenJS.NodeJS.LTS"),
         _ => None,
     }
+}
+
+/// Remember what the check of GitHub showed about the person's sign-in, so
+/// that every page tells the same. A check that could not run shows nothing.
+pub fn settle_github_sign_in(checks: &[SetupCheck]) {
+    use gwt_core::github_sign_in::{record, SignInProblem};
+    let Some(github) = checks.iter().find(|check| check.id == "github") else {
+        return;
+    };
+    let now = match github.reason {
+        _ if github.is_ready() => None,
+        Some(CheckReason::NotSignedIn) => Some(SignInProblem::SignedOut),
+        Some(CheckReason::PermissionNeeded) => Some(SignInProblem::PermissionMissing {
+            missing: github.missing.clone(),
+        }),
+        _ => return,
+    };
+    record(&gwt_core::github_budget::BudgetLedger::global(), now);
 }
 
 /// Whether the setup can go on to the Project Manager and the agents: GitHub,
@@ -384,7 +398,7 @@ pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<Setu
     let ids: Vec<String> = tools
         .iter()
         .copied()
-        .chain(["github", "git", "python"])
+        .chain(["github", "git", "node", "docker", "python"])
         .map(str::to_owned)
         .collect();
     let running: Vec<_> = ids
@@ -412,6 +426,12 @@ fn check(id: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     match id {
         "github" => check_github(probe),
         "git" => check_git(probe),
+        // Some tools and some projects need them; neither holds up the setup.
+        "node" | "docker" => match probe(id, &["--version"]) {
+            Ok(output) if output.success() => SetupCheck::ready(id),
+            Ok(_) => SetupCheck::unknown(id, CheckReason::CheckFailed),
+            Err(error) => not_run(id, &error),
+        },
         "python" => match known.python_missing() {
             None => SetupCheck::ready(id),
             Some(found) => SetupCheck {
@@ -626,7 +646,7 @@ fn check_github(probe: &Probe) -> SetupCheck {
     // A fine-grained token lists no scopes. What it allows shows only on
     // the repository itself, which is checked when a project opens.
     let missing: Vec<String> = answer.scopes.map_or_else(Vec::new, |scopes| {
-        REQUIRED_GITHUB_SCOPES
+        gwt_core::github_sign_in::NEEDED_SCOPES
             .iter()
             .filter(|needed| !scopes.iter().any(|scope| scope == *needed))
             .map(|needed| (*needed).to_owned())
