@@ -8067,6 +8067,23 @@ mod bounded_cache_merge_tests {
         let places = roster.members.iter().filter(|member| member.place);
         assert_eq!((roster.enabled_count(), places.count()), (3, 2));
         assert_eq!(read().members.len(), 1);
+        // Fewer: the ones that never held work go, the registered one stays.
+        gwt::agent_names::ensure_places(20).unwrap();
+        let before = std::fs::read(&machine).unwrap();
+        gwt::agent_names::ensure_places(2).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let places = roster.members.iter().filter(|member| member.place);
+        assert_eq!((roster.enabled_count(), places.count()), (2, 1));
+        assert_eq!(roster.members[0].name, "Updated member");
+        // The file from before puts every place back.
+        std::fs::write(&machine, before).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        assert_eq!(roster.enabled_count(), 20);
+        gwt::agent_names::ensure_places(1).unwrap();
+        gwt::agent_names::ensure_places(1).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        assert_eq!(roster.enabled_count(), 1);
+        assert_eq!(roster.members[0].name, "Updated member");
     }
 
     #[test]

@@ -235,6 +235,17 @@ pub fn role(worktree: &Path) -> io::Result<Option<Role>> {
     }))
 }
 
+/// Where the standing instructions are that the user gave the overall PM.
+pub fn standing_instructions_path() -> PathBuf {
+    gwt_core::user_instruction::instructions_path(&home_root())
+}
+
+/// The same, for the PM that works in `worktree`: a project's PM follows them
+/// too while there is an overall PM, and the overall PM has them as its own.
+pub fn standing_instructions_for(worktree: &Path) -> Option<PathBuf> {
+    matches!(role(worktree), Ok(Some(Role::Project(_)))).then(standing_instructions_path)
+}
+
 /// Whether the PM that works in `worktree` is the overall PM, on or off.
 pub fn is_home_worktree(worktree: &Path) -> bool {
     load()
