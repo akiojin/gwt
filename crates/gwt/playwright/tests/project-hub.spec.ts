@@ -313,7 +313,8 @@ test.describe("Project Hub and routes", () => {
       expect.soft(box!.y + box!.height).toBeCloseTo(600, 0);
       const content = await main.boundingBox();
       expect(content!.y + content!.height).toBeLessThanOrEqual(box!.y);
-      await expect(end ? main.locator('[data-hub-action="open-project"]') : first).toBeInViewport({ ratio: 1 });
+      await expect(end ? rows.last() : first).toBeInViewport({ ratio: 1 });
+      if (!end) await expect(main.locator('[data-hub-action="open-project"]'), "the way in stands above the lists").toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: testInfo.outputPath(end ? "bottom.png" : "top.png") });
     }
   });
@@ -401,10 +402,25 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator('[data-destination="updates"] .app-head__pill')).toHaveText("Update");
     await expect(page.locator('[data-destination="pm"] .app-head__state')).toHaveText("Running");
     await expect(page.locator(`[data-side-project="${projectB.project_key}"] .task-mark`)).toHaveAttribute("title", "The PM stopped with an error");
+    // project-list-screen FR-012: a row has the mark, the errors and the PM of
+    // the navigation, and pressing it anywhere opens the project.
+    await say({ kind: "hub_state", hub: { app_version: "9.9.9", orphan_daemons: [], recent_projects: [],
+      projects: [projectA, projectB].map(project => ({ ...project, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 2 } })) } });
+    const task = (id: string, state: string) => ({ id, project_key: projectA.project_key, issue_number: null, title: id, state, started_at_ms: null, window_id: null });
+    await say({ ...side, full: false, tasks: [task("a", "error"), task("b", "running"), task("c", "waiting")] });
+    const rowOf = (project: typeof projectA) => view.locator(`[data-project-row="${project.project_key}"]`);
+    await expect(rowOf(projectA).locator("[data-fact]")).toHaveText(["1 error", "2 working"]);
+    await expect(rowOf(projectB).locator('[data-fact="trouble"]')).toHaveText("The PM stopped with an error");
+    await expect(page.locator("[data-foot-tasks] .op-status-strip__value")).toHaveText(["1", "1", "1"]);
+    const icon = (await rowOf(projectA).locator(".side-row__icon").boundingBox())!;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("a")?.getAttribute("href"), [icon.x + 8, icon.y + 8]))
+      .toBe(`/p/${projectA.project_key}`);
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: testInfo.outputPath(`projects-today-${theme}.png`), fullPage: true });
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await fits()).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`projects-rows-phone-${theme}.png`) });
     await next.last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`projects-today-phone-${theme}.png`) });
 
@@ -734,7 +750,7 @@ test.describe("shared header and footer", () => {
         // server-url-surface FR-015: one line with the address on every page. A
         // phone shows its address itself and has no room for it here.
         await expect(footer.locator("[data-server-url]")).toBeVisible({ visible: width === 1280 });
-        await expect(footer.locator("[data-server-url]")).toHaveText(new URL(page.url()).origin);
+        await expect(footer.locator("[data-server-url]")).toHaveText(await page.evaluate(() => location.origin));
         expect((await footer.boundingBox())!.height).toBe(width === 1280 ? 32 : 30);
         const cells = footer.locator(".op-status-strip__cell:visible");
         if (path === `/p/${projectA.project_key}`) {

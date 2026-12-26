@@ -74,7 +74,7 @@ function projectMarks(projects) {
   return marks;
 }
 
-function projectRow(project, waiting, current, icon) {
+function projectRow(project, waiting, current, icon, errors) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
   const [mark, note] = project.disconnected ? ["error", "Not connected"]
@@ -84,6 +84,9 @@ function projectRow(project, waiting, current, icon) {
   return {
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, picture: project.picture ?? null, ownIcon: Boolean(project.mark || project.picture),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
+    // What keeps the project itself from working, and its tasks with an error,
+    // for the list of projects (project-list-screen FR-012).
+    trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
     mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
   };
@@ -93,7 +96,8 @@ function projectRow(project, waiting, current, icon) {
 // and the project the page shows.
 function sideView({ list, waiting, currentKey }) {
   const marks = projectMarks(list.projects);
-  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key)));
+  const errorsOf = key => list.tasks.reduce((count, task) => count + (task.project_key === key && task.state === "error"), 0);
+  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key), errorsOf(project.project_key)));
   const byKey = new Map(projects.map(project => [project.key, project]));
   const rows = list.tasks
     .map(task => ({ task, order: ORDER.indexOf(task.state) }))

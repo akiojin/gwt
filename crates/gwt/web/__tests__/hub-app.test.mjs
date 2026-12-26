@@ -176,12 +176,44 @@ test("empty catalog states are explicit", () => {
   sockets[0].open();
   sockets[0].deliver(hubState([], []));
   assert.equal(document.querySelector('[data-hub-list="open"]').textContent, "No open projects");
-  assert.equal(document.querySelector('[data-hub-list="recent"]').textContent, "No closed projects");
+  assert.equal(document.querySelector('[data-hub-list="recent"]').closest("section").hidden, true, "an empty list of closed projects is not worth a heading");
+  // project-list-screen FR-013: the first time, the page says what opening does.
+  const view = document.querySelector("[data-hub-projects]");
+  assert.equal(view.hasAttribute("data-first"), true);
+  assert.match(view.querySelector("[data-hub-about]").textContent, /its own Project Manager reads its tasks/);
+  const button = view.querySelector('[data-hub-action="open-project"]');
+  sockets[0].deliver(hubState([projectA]));
+  assert.equal(view.hasAttribute("data-first"), false);
+  assert.equal(view.querySelector("[data-hub-about]"), null);
+  assert.ok(view.querySelector('[data-hub-action="open-project"]') === button, "the button keeps its focus");
 });
 
-// Issue #8079 AC-1: the list is the page; adding a project is one group below
-// it, and the search only appears once there are many projects.
-test("Issue #8079: Projects is a name-and-open list with one add group and a search only for many projects", () => {
+// project-list-screen FR-012: the same mark and the same trouble as in the
+// navigation, read from the same list.
+test("a project row has the project's mark, its errors and a PM that stopped", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA, projectB]));
+  const row = key => document.querySelector(`[data-project-row="${key}"]`);
+  const facts = key => [...row(key).querySelectorAll("[data-fact]")].map(node => [node.dataset.fact, node.textContent]);
+  assert.equal(row(projectA.project_key).querySelector(".side-row__icon"), null, "no mark before the list has arrived");
+  const task = (id, state) => ({ id, project_key: projectA.project_key, issue_number: null, title: id, state, started_at_ms: null, window_id: null });
+  const side = (error, pm_error) => ({ kind: "side_list", full: true, removed: [], tasks: error ? [task("a", "error"), task("b", "error"), task("c", "running")] : [],
+    projects: [{ project_key: projectA.project_key, title: "Alpha", running: 1, error }, { project_key: projectB.project_key, title: "Beta", running: 0, pm_error }] });
+  sockets[0].deliver(side(true, true));
+  assert.equal(row(projectA.project_key).querySelector(".side-row__icon").textContent, "A");
+  assert.equal(row(projectA.project_key).querySelector(".task-mark").dataset.state, "error");
+  assert.deepEqual(facts(projectA.project_key), [["error", "2 errors"]]);
+  assert.deepEqual(facts(projectB.project_key), [["trouble", "The PM stopped with an error"]]);
+  sockets[0].deliver(side(false, false));
+  assert.deepEqual([facts(projectA.project_key), facts(projectB.project_key)], [[], []]);
+});
+
+// Issue #8079 AC-1: the list is the page, and the search only appears once there
+// are many projects. The one way to add a project stands beside it, above the
+// lists (project-list-screen FR-013).
+test("Issue #8079: Projects is a name-and-open list with one way in above it and a search only for many projects", () => {
   const { app, document, sockets } = fixture();
   app.showView("projects");
   sockets[0].open();
@@ -190,9 +222,9 @@ test("Issue #8079: Projects is a name-and-open list with one add group and a sea
   assert.equal(view.querySelector("[data-hub-search]").hidden, true, "a short list has no search");
   const add = view.querySelector("[data-hub-add]");
   assert.ok(add, "one add group");
-  assert.deepEqual([...add.querySelectorAll("button, input")].map(control => control.textContent), ["Open a project…"], "one way in");
+  assert.deepEqual([...add.querySelectorAll("button")].map(control => control.textContent), ["Open a project…"], "one way in");
   const order = [...view.children].map(child => child.dataset.hubList ?? child.querySelector("[data-hub-list]")?.dataset.hubList ?? (child.hasAttribute("data-hub-add") ? "add" : child.tagName.toLowerCase()));
-  assert.ok(order.indexOf("open") < order.indexOf("add") && order.indexOf("recent") < order.indexOf("add"), `the add group follows the lists: ${order}`);
+  assert.ok(order.indexOf("add") < order.indexOf("open") && order.indexOf("open") < order.indexOf("recent"), `the way in stands above the lists: ${order}`);
   const row = view.querySelector(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
   const link = row.querySelector("a");
   assert.equal(link.textContent, "Alpha");

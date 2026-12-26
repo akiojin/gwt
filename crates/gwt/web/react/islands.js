@@ -7926,8 +7926,10 @@ __export(HubProjects_exports, {
 });
 module.exports = __toCommonJS(HubProjects_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
+var import_ProjectIcon = require("src/components/ProjectIcon.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const selectState = (state) => state;
 function HubNotices({ store }) {
@@ -7990,11 +7992,22 @@ function NextTasks({ store }) {
   ] });
 }
 const ProjectLink = ({ project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__project", href: project.href, "data-project-key": project.key, children: project.name });
-function OpenRow({ project, actions }) {
+const useSideRow = (side, key) => (0, import_useStoreSelector.useStoreSelector)(side, (0, import_react.useMemo)(() => (state) => state.projects.find((project) => project.key === key) ?? null, [key]));
+function OpenRow({ project, side, actions }) {
   const { key, name, health, autonomy, facts } = project;
+  const known = useSideRow(side, key);
   const screen = (view, label) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "text-button", href: `${project.href}?view=${view}`, "aria-label": `${label} of ${name}`, children: label });
+  const wrong = [
+    known?.trouble ? ["trouble", known.trouble] : null,
+    known?.errors ? ["error", `${known.errors} ${known.errors === 1 ? "error" : "errors"}`] : null
+  ].filter(Boolean);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-project-row": key, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
+    known ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectIcon.ProjectIcon, { project: known }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__main", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__facts", "data-project-facts": key, children: [...wrong, ...facts].map(([kind, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": kind, children: text }, kind)) })
+    ] }),
+    known?.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: known.mark, label: known.note }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-hub__project-status", "data-project-status": "", children: [
       health ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-owner-health", role: "status", "data-project-health": key, "data-state": health.state, title: health.detail, children: health.label }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-project-autonomy": key, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { autonomy, projectTitle: name, onSetRunning: (...how) => actions.setRunning(key, ...how) }) })
@@ -8003,8 +8016,7 @@ function OpenRow({ project, actions }) {
       screen("issues", "Tasks"),
       screen("project-settings", "Settings"),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-close-project": key, onClick: () => actions.close(key), children: "Close Project" })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__facts", "data-project-facts": key, children: facts.map(([kind, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": kind, children: text }, kind)) })
+    ] })
   ] });
 }
 function ClosedRow({ project }) {
@@ -8017,35 +8029,40 @@ function OrphanRow({ project, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-orphan-retry": "", disabled: !project.token || project.retried, onClick: () => actions.retry(project.token), children: "Retry shutdown" })
   ] });
 }
-function Section({ id, title, list, copy, hidden, items, empty, row, children }) {
+function Section({ id, title, list, copy, hidden, items, empty, about, row, children }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__section", "aria-labelledby": id, hidden, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "gwt-hub__section-title", id, children: title }),
     copy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__section-copy", children: copy }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-hub__list", "data-hub-list": list, children: items.length ? items.map((item, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-hub__item", children: row(item) }, item.key || `${item.name}-${index}`)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-hub__empty", children: empty }) }),
+    about ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__about", "data-hub-about": true, children: about }) : null,
     children
   ] });
 }
 function HubProjects({ store, side, now, actions }) {
   const { shown, open, closed, orphans, search } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub", "data-hub-projects": "", "aria-labelledby": "gwt-hub-title", hidden: !shown, children: [
+  const first = !open.total && !closed.total && !orphans.length;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub", "data-hub-projects": "", "data-first": first || void 0, "aria-labelledby": "gwt-hub-title", hidden: !shown, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-hub__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "gwt-hub__title", id: "gwt-hub-title", children: "Projects" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__lead", children: "The projects on this computer." })
     ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__top", "data-hub-add": "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "search",
+          className: "gwt-hub__search",
+          "data-hub-search": "",
+          "aria-label": "Search projects",
+          placeholder: "Search projects…",
+          hidden: search === null,
+          value: search ?? "",
+          onInput: (event) => actions.search(event.currentTarget.value)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-hub-action": "open-project", onClick: actions.openProject, children: "Open a project…" })
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Now, { store: now, canChange: open.total > 0, onChange: actions.changeAtOnce }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      "input",
-      {
-        type: "search",
-        className: "gwt-hub__search",
-        "data-hub-search": "",
-        "aria-label": "Search projects",
-        placeholder: "Search projects…",
-        hidden: search === null,
-        value: search ?? "",
-        onInput: (event) => actions.search(event.currentTarget.value)
-      }
-    ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Section,
       {
@@ -8068,7 +8085,8 @@ function HubProjects({ store, side, now, actions }) {
         list: "open",
         items: open.rows,
         empty: open.total ? "No project matches." : "No open projects",
-        row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenRow, { project, actions })
+        about: open.total ? "" : "Once a project is open, its own Project Manager reads its tasks and suggests which to start first.",
+        row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenRow, { project, side, actions })
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NextTasks, { store: side }),
@@ -8078,15 +8096,12 @@ function HubProjects({ store, side, now, actions }) {
         id: "gwt-hub-recent-title",
         title: "Closed projects",
         list: "recent",
+        hidden: !closed.total,
         items: closed.rows,
         empty: closed.total ? "No project matches." : "No closed projects",
         row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ClosedRow, { project })
       }
-    ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__section gwt-hub__add", "data-hub-add": "", "aria-labelledby": "gwt-hub-add-title", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "gwt-hub__section-title", id: "gwt-hub-add-title", children: "Add a project" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-hub-action": "open-project", onClick: actions.openProject, children: "Open a project…" }) })
-    ] })
+    )
   ] });
 }
 });

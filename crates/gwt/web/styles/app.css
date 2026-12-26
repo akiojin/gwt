@@ -5879,7 +5879,6 @@ body.route-body {
   }
 }
 
-.gwt-hub,
 .route-not-found {
   width: min(760px, calc(100vw - 2 * var(--space-6)));
   margin: var(--space-12) auto;
@@ -5890,12 +5889,41 @@ body.route-body {
   box-shadow: var(--shadow-1);
 }
 
+/* The list of projects is laid out like every other page (mock v4 ".settings"). */
+.gwt-hub {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  width: 100%;
+  max-width: 920px;
+  padding: var(--space-6) var(--space-10) var(--space-16);
+}
+
+.gwt-hub[hidden] { display: none; }
+
+@media (max-width: 860px) {
+  .gwt-hub { padding: var(--space-4) var(--space-3) var(--space-10); }
+}
+
 .gwt-hub__header {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  margin-bottom: var(--space-4);
 }
+
+/* The search and the one way in, above the lists however long they are. */
+.gwt-hub__top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.gwt-hub__top .gwt-hub__search { flex: 1 1 0; min-width: 0; margin: 0; }
+.gwt-hub__top .wizard-button { flex: none; }
+
+/* With no project at all the button follows the words about it. */
+.gwt-hub[data-first] .gwt-hub__top { order: 1; }
 
 .gwt-hub__lead,
 .gwt-hub__section-copy {
@@ -5913,13 +5941,6 @@ body.route-body {
   margin: 0;
   color: var(--color-display-fg);
   font: var(--font-section-heading);
-}
-
-.gwt-hub__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
 }
 
 .gwt-hub__notice,
@@ -5942,7 +5963,6 @@ body.route-body {
 .gwt-hub__now {
   display: grid;
   gap: var(--space-3);
-  margin-bottom: var(--space-4);
 }
 
 .gwt-hub__today,
@@ -6000,11 +6020,6 @@ body.route-body {
   text-decoration: none;
 }
 
-.gwt-hub__next:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-}
-
 .gwt-hub__next-title {
   flex: 1 1 auto;
   min-width: 0;
@@ -6039,10 +6054,6 @@ body.route-body {
   }
 }
 
-.gwt-hub__section + .gwt-hub__section {
-  margin-top: var(--space-6);
-}
-
 .gwt-hub__section-title {
   margin: 0 0 var(--space-2);
   color: var(--color-text-muted);
@@ -6051,21 +6062,33 @@ body.route-body {
   font-weight: 600;
 }
 
-/* Issue #8079: one bordered list, rows divided by a rule (mock v3). */
+/* Issue #8079: one bordered list, rows divided by a rule. */
 .gwt-hub__list {
   margin: 0;
-  padding: 0 var(--space-4);
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
+  background: var(--color-surface);
   list-style: none;
 }
 
 .gwt-hub__item {
-  padding: var(--space-2) 0;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 48px;
+  padding: 11px 14px;
 }
 
 .gwt-hub__item + .gwt-hub__item {
   border-top: 1px solid var(--color-border);
+}
+
+.gwt-hub__item:has(a.gwt-hub__project, .gwt-hub__next):hover {
+  background: var(--color-neutral-soft);
 }
 
 .gwt-hub__row {
@@ -6075,22 +6098,28 @@ body.route-body {
   gap: var(--space-2) var(--space-3);
 }
 
-.gwt-hub__row > .gwt-hub__project {
-  flex: 1 1 12rem;
+.gwt-hub__main {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: 2px;
   min-width: 0;
+}
+
+/* The controls of a row stand above the link that covers it. */
+.gwt-hub__row :is(.gwt-hub__project-status, .gwt-hub__screens) {
+  position: relative;
 }
 
 .gwt-hub__row .text-button {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface);
 }
 
 /* Mock v4: under the name, one quiet line that wraps as a whole. */
 .gwt-hub__facts {
   display: flex;
-  flex: 1 1 100%;
   flex-wrap: wrap;
   gap: 0 var(--space-3);
   min-width: 0;
@@ -6113,6 +6142,11 @@ body.route-body {
 
 .gwt-hub__fact[data-fact="waiting"] {
   color: var(--color-state-needs-input);
+  font-weight: 600;
+}
+
+.gwt-hub__fact:is([data-fact="trouble"], [data-fact="error"]) {
+  color: var(--color-state-blocked);
   font-weight: 600;
 }
 
@@ -6186,22 +6220,18 @@ body.route-body {
 .gwt-hub__project,
 .gwt-hub__notice-link {
   display: block;
-  padding: var(--space-1) 0;
   color: var(--color-text-strong);
+  font-size: var(--type-sm);
   font-weight: 600;
   text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-/* The name is the Open action: it opens the project in a new tab. */
-a.gwt-hub__project::after {
-  content: " \2197" / "";
-  color: var(--color-text-muted);
-  font-weight: 400;
-}
-
-.gwt-hub__add .gwt-hub__actions {
-  margin-bottom: var(--space-2);
+/* The name is the Open action, and the whole row is its target. */
+:is(a.gwt-hub__project, .gwt-hub__next)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
 }
 
 .gwt-hub__notice-link {
@@ -6217,20 +6247,32 @@ a.gwt-hub__project:hover,
   color: var(--color-link-hover);
 }
 
-.gwt-hub__project:focus-visible,
 .gwt-hub__notice-link:focus-visible,
 .route-not-found__home:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
 
+/* The ring goes round what the press covers. */
+:is(a.gwt-hub__project, .gwt-hub__next):focus-visible { outline: none; }
+.gwt-hub__item:has(:is(a.gwt-hub__project, .gwt-hub__next):focus-visible) {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
 .gwt-hub__project.is-pending {
   color: var(--color-text-muted);
 }
 
-.gwt-hub__empty {
+.gwt-hub__empty,
+.gwt-hub__about {
   color: var(--color-text-muted);
   font-size: var(--type-sm);
+}
+
+.gwt-hub__about {
+  max-width: 440px;
+  margin: var(--space-2) 0 0;
 }
 
 .route-not-found__copy {

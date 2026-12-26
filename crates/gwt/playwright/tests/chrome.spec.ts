@@ -136,7 +136,7 @@ test.describe("Operator chrome smoke", () => {
     await expect(page.locator(".project-bar")).toBeVisible();
     await expect(page.locator(".op-status-strip")).toBeVisible();
     await expect(page.locator("#op-theme-toggle")).toBeVisible();
-    await expect(page.locator("[data-server-url]")).toHaveText(new URL(page.url()).origin);
+    await expect(page.locator("[data-server-url]")).toHaveText(await page.evaluate(() => location.origin));
     // The navigation is always visible — no reveal state, no peek 帯.
     await expect(page.locator(".workspace-tools")).toBeVisible();
     await expect(page.locator(".op-sidebar-peek")).toHaveCount(0);
