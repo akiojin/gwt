@@ -16,7 +16,7 @@ const projectB = { id: "tab-b", project_key: "fedcba9876543210", title: "Beta", 
 const originalWindow = globalThis.window;
 test.afterEach(() => { globalThis.window = originalWindow; });
 
-function fixture(action = "", popupBlocked = false) {
+function fixture(action = "", popupBlocked = false, storage = {}) {
   const { document, window } = parseHTML(indexHtml);
   globalThis.window = window;
   const sockets = [];
@@ -47,8 +47,10 @@ function fixture(action = "", popupBlocked = false) {
   const timers = [];
   const tabs = [];
   const assigned = [];
+  const replaced = [];
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${action}`, pathname: "/", assign: url => assigned.push(url) },
+    location: { href: `http://127.0.0.1:4545/${action}`, pathname: "/", assign: url => assigned.push(url), replace: url => replaced.push(url) },
+    localStorage: { getItem: key => storage[key] ?? null, setItem: (key, value) => { storage[key] = value; } },
     WebSocket: FakeSocket,
     setTimeout: (callback) => { timers.push(callback); return timers.length; },
     clearTimeout() {},
@@ -64,7 +66,7 @@ function fixture(action = "", popupBlocked = false) {
     },
   });
   const app = mountHubApp({ window: win, document });
-  return { app, document, sockets, timers, tabs, assigned };
+  return { app, document, sockets, timers, tabs, assigned, replaced };
 }
 
 function hubState(projects, recent = []) {
@@ -751,7 +753,7 @@ test("the search leaves out a project that is still shutting down, and keeps tha
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,600}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSettingsScreen\("machine"\)[\s\S]{0,100}openSettingsScreen\("project"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,600}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,700}openSettingsScreen\("machine"\)[\s\S]{0,100}openSettingsScreen\("project"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and
@@ -849,4 +851,35 @@ test("a newer gwt is marked on this page too, and a failed check changes nothing
   assert.equal(pill(), "Update");
   await say({ state: "up_to_date" });
   assert.equal(pill(), null);
+});
+
+test("the shortcuts of Home open its own views, and a project's screens on its page", () => {
+  const { app, document, sockets, assigned } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  const view = () => document.querySelector("[data-hub]").dataset.hubView;
+  app.showView("projects");
+  app.runCommand("open-home");
+  assert.equal(view(), "home");
+  for (const command of ["open-tasks", "open-terminals", "open-search", "open-logs", "open-settings", "open-needs"]) app.runCommand(command);
+  assert.deepEqual(assigned, [...["issues", "terminals", "index", "logs", "settings"].map(screen => `/p/${projectA.project_key}?view=${screen}`), "/?view=decisions"]);
+});
+
+// settings-and-profiles FR-043. The address comes from the menu bar or `gwt open`.
+test("gwt opens on the last screen while its project is still open, and on Home otherwise", () => {
+  const place = `${projectA.project_key} logs`;
+  const opened = (kept, projects) => {
+    const page = fixture("?view=last", false, { "gwt.lastPlace": kept });
+    page.sockets[0].open();
+    page.sockets[0].deliver(hubState(projects));
+    page.sockets[0].deliver(hubState(projects));
+    return [page.replaced, page.document.querySelector("[data-hub]").dataset.hubView];
+  };
+  assert.deepEqual(opened(place, [projectA]), [[`/p/${projectA.project_key}?view=logs`], "home"]);
+  assert.deepEqual(opened(place, []), [[], "home"], "a closed project is not opened again");
+  assert.deepEqual(opened(" projects", [projectA]), [[], "projects"]);
+  assert.deepEqual(opened("", [projectA]), [[], "home"]);
+  const home = fixture("", false, { "gwt.lastPlace": place });
+  home.sockets[0].deliver(hubState([projectA]));
+  assert.deepEqual(home.replaced, [], "the address of Home is always Home");
 });

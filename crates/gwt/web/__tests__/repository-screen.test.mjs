@@ -1,4 +1,4 @@
-/* SPEC #7007 (SPEC repository-browser-window FR-077..FR-093) — the
+/* SPEC #7007 (SPEC repository-browser-window FR-077..FR-097) — the
  * Branches screen: what it asks the backend, and how the answers show.
  */
 import { test } from "node:test";
@@ -37,6 +37,11 @@ const VIEW = {
     worktree("work/14", "work/issue-14", { agents: [hana], kept: "In use by Hana" }),
     worktree("work/8", "work/issue-8", { kept: "Its folder is missing", readable: false }),
   ],
+  github: [
+    { name: "fix/login", author: "Aki Mori", updated: "2026-12-22 10:00:00 +0900", issue: null, merged: false },
+    { name: "work/issue-21-notes", author: null, updated: "2026-12-02 10:00:00 +0900", issue: 21, merged: true },
+  ],
+  github_checked_at: "2026-12-26T05:02:00Z",
   auto_cleanup: { device: "off", project: null, repository_known: true, recent: [] },
 };
 
@@ -312,5 +317,57 @@ test("a long list starts with fifty rows and counts them all", async () => {
   assert.match(page.text(".repo-screen__more"), /Show all 130/);
   await page.click(".repo-screen__more");
   assert.equal(page.document.querySelectorAll("[data-repo-branch]").length, 130);
+  page.screen.dispose();
+});
+
+test("branches that are only on GitHub can be started here", async () => {
+  const page = fixture();
+  await page.open();
+  assert.match(page.text(".repo-screen__github"), /On GitHub only2.*Last checked Dec 26, 2026/);
+  assert.match(page.text('[data-repo-github="fix/login"]'), /^fix\/loginAki Mori · Last commit Dec 22, 2026Start here$/);
+  assert.match(page.text('[data-repo-github="work/issue-21-notes"]'), /Merged.*Last commit Dec 2, 2026.*#21.*Start here/);
+  await page.click('[data-repo-github="work/issue-21-notes"] [aria-label="Open issue #21"]');
+  const sent = page.sent.length;
+  await page.click('[data-repo-github="fix/login"] [data-repo-start]');
+  assert.deepEqual([page.issues, page.started], [[21], ["fix/login"]]);
+  assert.equal(page.sent.length, sent, "opening the launch screen starts nothing by itself");
+  page.screen.dispose();
+});
+
+test("GitHub is asked only when a person checks, and a failed check keeps the list", async () => {
+  const page = fixture();
+  await page.open({ ...VIEW, github: [], github_checked_at: null });
+  assert.match(page.text(".repo-screen__github"), /It is not known when GitHub was last checked.*no other branches/);
+  assert.deepEqual(page.sent.map(({ action }) => action), ["load", "list_files"]);
+
+  await page.click("[data-repo-check-github]");
+  const asked = page.sent.at(-1);
+  assert.equal(asked.action, "check_github");
+  assert.match(page.text("[data-repo-check-github]"), /Checking GitHub…/);
+  await page.click("[data-repo-check-github]");
+  assert.equal(page.sent.at(-1), asked, "a check runs once");
+  // A read under way during the check may be older than it: it is read again.
+  page.screen.reload();
+  const older = page.sent.at(-1);
+  await page.reply({ reply: "view", view: VIEW }, asked);
+  assert.equal(page.sent.at(-1).action, "load");
+  assert.notEqual(page.sent.at(-1), older);
+  await page.reply({ reply: "view", view: { ...VIEW, github: [] } }, older);
+  assert.ok(page.find('[data-repo-github="fix/login"]'), "the older answer is dropped");
+  await page.reply({ reply: "view", view: VIEW });
+  assert.equal(page.find("[data-repo-refresh]").disabled, false);
+
+  await page.click("[data-repo-check-github]");
+  await page.reply({ reply: "refused", message: "GitHub could not be reached." });
+  assert.match(page.text(".repo-screen__github [role=alert]"), /could not be reached/);
+  assert.ok(page.find('[data-repo-github="fix/login"]'));
+  assert.match(page.text("[data-repo-check-github]"), /Check GitHub/);
+  page.screen.dispose();
+});
+
+test("a project without a repository on origin has no GitHub part", async () => {
+  const page = fixture();
+  await page.open({ ...VIEW, github: [], auto_cleanup: { ...VIEW.auto_cleanup, repository_known: false } });
+  assert.equal(page.find(".repo-screen__github"), null);
   page.screen.dispose();
 });

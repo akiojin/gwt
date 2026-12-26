@@ -50,6 +50,7 @@ node_check crates/gwt/web/issue-other-surface.js
 node_check crates/gwt/web/theme-manager.js
 node_check crates/gwt/web/theme-toggle.js
 node_check crates/gwt/web/hotkey.js
+node_check crates/gwt/web/shortcuts.js
 node_check crates/gwt/web/operator-shell.js
 node_check crates/gwt/web/focus-trap.js
 node_check crates/gwt/web/update-cta.js
@@ -65,6 +66,7 @@ node_check crates/gwt/web/ui-trace-wiring.js
 node_check crates/gwt/web/close-project-confirm-modal.js
 node_check crates/gwt/web/release-notes-window.js
 node_check crates/gwt/web/bug-report.js
+node_check crates/gwt/web/guide.js
 node_check crates/gwt/web/developer-mode.js
 node_check crates/gwt/web/team-settings.js
 node_check crates/gwt/web/pm-overview.js

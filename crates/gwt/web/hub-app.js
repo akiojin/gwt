@@ -1,7 +1,7 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
@@ -15,7 +15,7 @@ import { createDetachedIslandContainer, createDialogShell, createPageMain, focus
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController } from "./project-clone-modal.js";
-import { HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { createAllNotices } from "./all-notices.js";
 import { projectDisplayName } from "./project-page-metadata.js";
@@ -23,6 +23,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
 import { createThemeToggleModel } from "./theme-toggle.js";
+import { installShortcuts } from "./shortcuts.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -215,6 +216,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   let view = "home", placed = null;
   // `/?view=decisions` is Home narrowed to what waits for the user.
   const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
+  // Read before this page counts as the last place itself.
+  let lastPlace = new URL(win.location.href).searchParams.get("view") === HUB_LAST_VIEW ? readLastPlace(win) : null;
   const tasksRefresh = createUiStateStore(null);
   let lastTasksHomeRequest = 0;
   tasksRefresh.subscribe(value => value, requestId => {
@@ -483,7 +486,15 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setDevice(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
     receiveCatalog(hub);
+    returnToLastPlace(hub.projects);
   });
+
+  // A project that was closed since then is not opened again: Home stays.
+  function returnToLastPlace(projects) {
+    const place = lastPlace;
+    lastPlace = null;
+    if (place?.url && !setupOnly && projects?.some(project => project.project_key === place.projectKey)) win.location.replace(place.url);
+  }
 
   function beginOpenRequest() {
     said.update(state => ({ ...state, opened: null, error: "" }));
@@ -779,8 +790,17 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function openInitialAction() {
     const params = new URL(win.location.href).searchParams;
     const action = params.get("action");
+    if (lastPlace) {
+      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      if (!lastPlace.projectKey) showView(lastPlace.screen);
+      return;
+    }
     // An action link opens the picker's own flow, so it lands on Projects.
     showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
+    if (params.get("focus") === "message") {
+      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      focusMessage();
+    }
     if (params.get("from")) openProject.show(params.get("from"));
     // A Settings link opens the setup on the step it names.
     if (params.get("step")) {
@@ -811,7 +831,22 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (decisionsRoute) win.location.assign(HUB_URL_PATH);
     else showView("home");
   }
-  return { root, cloneModal, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  function focusMessage() { focusWhenShown(doc, ".gwt-home__draft"); }
+  // The shared shortcuts (shortcuts.js). A project's screens open on its page.
+  function runCommand(command) {
+    if (setupOnly) return;
+    const screen = { "open-tasks": "issues", "open-terminals": "terminals", "open-search": "index", "open-logs": "logs" }[command];
+    if (screen) openInProject(screen);
+    else if (command === "open-home") openHome();
+    else if (command === "open-needs" && !decisionsRoute) win.location.assign(HUB_DECISIONS_URL_PATH);
+    else if (command === "open-settings") openSettings();
+    else if (command === "open-project") openFolderDialog();
+    else if (command === "talk-to-pm") {
+      if (decisionsRoute) win.location.assign(HUB_TALK_URL_PATH);
+      else { openHome(); focusMessage(); }
+    }
+  }
+  return { root, cloneModal, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -835,7 +870,10 @@ export function mountHubApp({ window: win, document: doc }) {
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs]);
+  const shortcuts = createDetachedIslandContainer(doc);
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs, shortcuts]);
+  installShortcuts({ document: doc, container: shortcuts, hub: true,
+    run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.
   app.openInitialAction();

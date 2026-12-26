@@ -93,7 +93,76 @@ impl SideList {
     }
 }
 
+/// A mark as it is saved: up to two letters, or one emoji, which can be several
+/// code points long.
+fn cleaned_mark(mark: &str) -> Result<String, &'static str> {
+    let mark = mark.trim().to_uppercase();
+    let letters = mark.chars().filter(|c| c.is_alphanumeric()).count();
+    let refused = mark.is_empty()
+        || letters > 2
+        || mark.chars().count() > 12
+        || mark.chars().any(|c| c.is_control() || c.is_whitespace());
+    if refused {
+        return Err("A mark is up to two letters, or one emoji.");
+    }
+    Ok(mark)
+}
+
 impl AppRuntime {
+    /// The marks people chose. Read once; this process is the only writer.
+    fn project_marks(&self) -> &BTreeMap<String, String> {
+        self.project_marks.get_or_init(|| {
+            gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path())
+                .map(|settings| settings.project_marks)
+                .unwrap_or_default()
+        })
+    }
+
+    pub(super) fn set_project_mark_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        mark: Option<&str>,
+    ) -> Vec<OutboundEvent> {
+        let error = self
+            .save_project_mark(context.project_key.as_str(), mark)
+            .err();
+        let saved = error.is_none();
+        let mut events = vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::ProjectMark { error },
+        )];
+        if saved {
+            events.extend(self.side_list_change());
+        }
+        events
+    }
+
+    fn save_project_mark(&mut self, key: &str, mark: Option<&str>) -> Result<(), String> {
+        let mark = mark.map(cleaned_mark).transpose()?;
+        if let Some(mark) = &mark {
+            let taken = self
+                .side_list()
+                .projects
+                .into_iter()
+                .find(|other| other.project_key != key && other.mark.as_ref() == Some(mark));
+            if let Some(other) = taken {
+                return Err(format!("{} already has this mark.", other.title));
+            }
+        }
+        let marks =
+            gwt_config::Settings::update_at_path(&gwt_core::paths::gwt_config_path(), |settings| {
+                match mark {
+                    Some(mark) => settings.project_marks.insert(key.to_string(), mark),
+                    None => settings.project_marks.remove(key),
+                };
+                Ok(settings.project_marks.clone())
+            })
+            .map_err(|error| error.to_string())?;
+        self.project_marks = marks.into();
+        Ok(())
+    }
+
     /// The change since the last one, for every page: each has a Hub connection
     /// of its own. Runs with the aggregates' paced refresh, so it adds no timer.
     pub(super) fn side_list_change(&mut self) -> Option<OutboundEvent> {
@@ -129,6 +198,7 @@ impl AppRuntime {
             }),
             ..SideList::default()
         };
+        let marks = self.project_marks();
         for tab in self.listed_tabs() {
             let Some(key) = self.project_key_for_tab(&tab.id) else {
                 continue;
@@ -214,6 +284,7 @@ impl AppRuntime {
             list.projects.push(SideProjectView {
                 project_key: key.to_string(),
                 title: tab.title.clone(),
+                mark: marks.get(key.as_str()).cloned(),
                 running: tasks
                     .iter()
                     .filter(|task| task.state == SideTaskState::Running)
