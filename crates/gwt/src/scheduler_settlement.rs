@@ -190,8 +190,15 @@ impl IssueCertification {
 }
 
 fn certification_path(project_root: &Path, issue_number: u64) -> PathBuf {
-    crate::scheduler_prefs_path_for_repo_path(project_root)
-        .with_file_name("issue-certifications")
+    certification_file(
+        &crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name(""),
+        issue_number,
+    )
+}
+
+fn certification_file(project_state: &Path, issue_number: u64) -> PathBuf {
+    project_state
+        .join("issue-certifications")
         .join(format!("{issue_number}.json"))
 }
 
@@ -199,7 +206,11 @@ pub fn load_certification(
     project_root: &Path,
     issue_number: u64,
 ) -> io::Result<Option<IssueCertification>> {
-    match std::fs::read(certification_path(project_root, issue_number)) {
+    read_certification(&certification_path(project_root, issue_number))
+}
+
+fn read_certification(path: &Path) -> io::Result<Option<IssueCertification>> {
+    match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(io::Error::other),
@@ -209,9 +220,10 @@ pub fn load_certification(
 }
 
 /// Whether the Issue was closed as completed because the Project Manager
-/// accepted every criterion of it.
-pub fn completed_by_acceptance(project_root: &Path, issue_number: u64) -> bool {
-    load_certification(project_root, issue_number)
+/// accepted every criterion of it. `project_state` is the folder of the
+/// project's records.
+pub fn completed_by_acceptance(project_state: &Path, issue_number: u64) -> bool {
+    read_certification(&certification_file(project_state, issue_number))
         .ok()
         .flatten()
         .is_some_and(|saved| saved.completed_its_issue())

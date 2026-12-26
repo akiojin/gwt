@@ -625,7 +625,8 @@ pub(super) fn run<E: CliEnv>(
             Ok(0)
         }
         PmCommand::PlanStatus => {
-            let path = peer_project_dir(env.repo_path()).join("project-state/pm-planning.json");
+            let project_state = peer_project_dir(env.repo_path()).join("project-state");
+            let path = project_state.join("pm-planning.json");
             let mut state = crate::pm_planning::load_planning_state(&path)
                 .map_err(|error| refusal(format!("pm.plan.status: {error}")))?;
             // A file from before the receipt history can hold every receipt.
@@ -679,7 +680,7 @@ pub(super) fn run<E: CliEnv>(
                     monitor: monitor.as_ref(),
                     standing: &standing,
                     accepted: &|issue| {
-                        crate::scheduler_settlement::completed_by_acceptance(env.repo_path(), issue)
+                        crate::scheduler_settlement::completed_by_acceptance(&project_state, issue)
                     },
                     today: now.utc_date(),
                 },
