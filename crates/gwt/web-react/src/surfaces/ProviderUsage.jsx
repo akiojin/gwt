@@ -136,7 +136,7 @@ function Consumption({ data }) {
         {[["Today", data.today], ["Week", data.this_week]].flatMap(([label, values]) => [
           <span key={label} className="op-usage-cgrid__rowh">{label}</span>,
           ...["input", "output", "cached"].map(field => (
-            <span key={label + field} className="op-usage-cgrid__num">{usageFmtTokens(values?.[field] || 0)}</span>
+            <span key={label + field} className="op-usage-cgrid__num">{usageFmtTokens(values?.[field] || 0)}{data.partial ? "+" : ""}</span>
           )),
         ])}
       </div>
@@ -231,16 +231,6 @@ export function ProviderUsage({ account, descriptor, creditRate, consumption, se
         {sessions.map((row, i) => <SessionRow key={row.session.session_id || i} {...row} />)}
         {hidden > 0 && <div className="op-usage-sess__more">+{hidden} more session{hidden === 1 ? "" : "s"}</div>}
       </div>}
-    </div>
-  );
-}
-
-export function UsageSettings({ openAccounts }) {
-  return (
-    <div className="settings-section">
-      <h3>Usage &amp; Limits</h3>
-      <p className="settings-hint">What is left of each plan, reset times and limits are shown on the accounts.</p>
-      <button type="button" className="wizard-button" onClick={openAccounts}>Open accounts</button>
     </div>
   );
 }

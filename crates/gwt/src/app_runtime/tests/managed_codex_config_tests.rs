@@ -678,6 +678,8 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             url: "".to_string(),
             parent_path: "".to_string(),
             accounts: None,
+            base_branch: None,
+            stopped: false,
         },
     );
 
@@ -736,6 +738,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
                 title: "Registered".to_string(),
                 kind: ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             }];
             if registration == "cached_recent" {
                 runtime.remember_recent_project_key(repo, key.clone());
@@ -749,7 +752,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
             "clone-client",
             "git@github.com:EXAMPLE/Registered.git",
             parent.to_str().expect("parent path"),
-            None,
+            Default::default(),
         );
         assert!(started
             .iter()

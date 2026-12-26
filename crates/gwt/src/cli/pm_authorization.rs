@@ -910,6 +910,11 @@ mod tests {
         let decisions = gwt_core::decision_queue::list(&repo, None, false).unwrap();
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].target, "pm-operation:update.settings.set");
+        let changed = decisions[0].changed.as_ref().unwrap();
+        assert_eq!(changed.changes[0].rows.len(), 1);
+        assert_eq!(changed.changes[0].rows[0].label, "Update gwt by itself");
+        assert_eq!(changed.changes[0].rows[0].after, "On");
+        assert!(changed.changes[0].rows[0].before.is_some());
     }
 
     /// board-remote-discussion-sync FR-038: sharing is the user's switch.

@@ -95,11 +95,20 @@ pub fn resolve_canonical_root_tree(repo_path: &Path) -> Result<Option<CanonicalR
         }
         return Ok(None);
     }
+    let chosen = crate::chosen_base_branch(&repo_path).map(|branch| {
+        (
+            format!("origin/{branch}"),
+            format!("refs/remotes/origin/{branch}"),
+        )
+    });
     let refs = run_canonical_git(
         &repo_path,
         &[
             "for-each-ref",
             "--format=%(refname)",
+            chosen
+                .as_ref()
+                .map_or("refs/remotes/origin/develop", |(_, full_ref)| full_ref),
             "refs/remotes/origin/develop",
             "refs/remotes/origin/HEAD",
             "refs/remotes/origin/main",
@@ -143,9 +152,11 @@ pub fn resolve_canonical_root_tree(repo_path: &Path) -> Result<Option<CanonicalR
         }
     };
 
-    let candidate_presence = REMOTE_CANDIDATES
+    let candidate_presence = chosen
         .iter()
-        .map(|(reference, full_ref)| (*reference, existing_refs.contains(*full_ref)))
+        .map(|(reference, full_ref)| (reference.as_str(), full_ref.as_str()))
+        .chain(REMOTE_CANDIDATES)
+        .map(|(reference, full_ref)| (reference, existing_refs.contains(full_ref)))
         .chain(std::iter::once(("HEAD", head_exists)));
     for (reference, exists) in candidate_presence {
         if !exists {

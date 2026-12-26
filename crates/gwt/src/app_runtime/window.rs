@@ -448,6 +448,7 @@ impl AppRuntime {
         for state in self.project_states.values_mut() {
             state.pending_pm_wakes.remove(id);
             state.pending_pm_launches.remove(id);
+            state.failed_pm_windows.remove(id);
         }
     }
 
@@ -471,6 +472,9 @@ impl AppRuntime {
             }
             if state.pending_pm_launches.contains_key(id) {
                 residue.push("pending_pm_launches");
+            }
+            if state.failed_pm_windows.contains(id) {
+                residue.push("failed_pm_windows");
             }
         }
         residue

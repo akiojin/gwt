@@ -5271,7 +5271,7 @@ fn issue_8530_restart_replies_to_stale_context_and_preserves_foreign_session() {
                 .as_ref(),
             Some(&registration)
         );
-        refused(events, "Repair PM registration");
+        refused(events, "Choose the conversation again");
     }
     // A failed read is not an empty registration and must not start a new PM.
     fs::write(&path, b"{").unwrap();

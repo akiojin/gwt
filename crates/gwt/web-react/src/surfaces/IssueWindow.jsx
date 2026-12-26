@@ -35,14 +35,14 @@ export function IssueWindow({ view, actions }) {
           </div>
           <div className="knowledge-list" role="list" aria-label="Terminals and other work" hidden={view.listHidden}>
             {view.notice ? <IssueNotice notice={view.notice} onOpen={actions.openNotice} /> : null}
-            {view.pairs && !view.notice ? <RenderGuard view={view.pairs} {...guard}><Pairs pairs={view.pairs} selected={view.selected} actions={actions.pairs} /></RenderGuard> : null}
+            {view.pairs && !view.notice ? <RenderGuard view={view.pairs} {...guard}><Pairs pairs={view.pairs} choices={view.pairChoices} selected={view.selected} actions={actions.pairs} /></RenderGuard> : null}
             <OtherWork place={actions.placeOtherWork} />
           </div>
         </div>
         <div ref={pane} className="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Task preview" tabIndex={-1}
           hidden={view.detail?.hidden === true}
           onKeyDown={event => {
-            if (event.key !== "Escape" || view.detailHidden || view.pairs) return;
+            if (event.key !== "Escape" || view.detailHidden) return;
             event.stopPropagation();
             actions.detail.closePreview();
           }}>

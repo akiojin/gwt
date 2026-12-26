@@ -99,7 +99,7 @@ test.describe("Workspace state diagnostics", () => {
       expect(burst.text).toBe("/fixture/current.json: Error <50>Retry");
       await testInfo.attach("notice-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
       const banner = page.locator('.workspace-state-notice[role="alert"]');
-      await banner.getByRole("button", { name: "Retry", exact: true }).click();
+      await banner.getByRole("button", { name: "Try again", exact: true }).click();
       await expect.poll(() => retries.length).toBe(1);
       await expect(banner).toContainText("Error <50>");
       await page.evaluate(() => {
@@ -150,7 +150,7 @@ test.describe("Workspace state diagnostics", () => {
         await expect(banner).toContainText("v9.106.0");
         await page.reload();
         await expect(banner).toContainText("v9.72.1");
-        await banner.getByRole("button", { name: "Retry", exact: true }).click();
+        await banner.getByRole("button", { name: "Try again", exact: true }).click();
         await expect(banner).toContainText("no longer imported");
         await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.endsWith("light") ? "light" : "dark");
         await page.screenshot({ path: join(CHECK_HOME, `retired-home-${testInfo.project.name}.png`), fullPage: true });
@@ -205,7 +205,7 @@ test.describe("Workspace state diagnostics", () => {
         await expect(banner).toBeVisible();
         await expect(banner).toContainText("current.json");
         await expect(banner).toContainText(/directory|denied|ディレクトリ|拒否|os error/i);
-        await expect(banner.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+        await expect(banner.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
         await page.reload();
         await expect(banner).toBeVisible();
         await expect(banner).toContainText("current.json");
@@ -220,7 +220,7 @@ test.describe("Workspace state diagnostics", () => {
           await rename(backup, statePath);
           restored = true;
         };
-        await banner.getByRole("button", { name: "Retry", exact: true }).click();
+        await banner.getByRole("button", { name: "Try again", exact: true }).click();
         await expect(page.locator(".workspace-state-notice")).toHaveCount(0);
         expect(restored, "the real Retry request repaired the isolated fixture").toBe(true);
         await expect(page.locator("#close-project-button")).toBeVisible();

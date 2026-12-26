@@ -652,6 +652,21 @@ impl AppRuntime {
         Vec::new()
     }
 
+    pub(super) fn projects_folder_look_events(
+        &self,
+        client_id: ClientId,
+        folder: String,
+    ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let event = gwt::machine_settings::look_at_folder(folder);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id, event,
+            )]));
+        });
+        Vec::new()
+    }
+
     pub(super) fn autostart_status_events(&self, client_id: ClientId) -> Vec<OutboundEvent> {
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {

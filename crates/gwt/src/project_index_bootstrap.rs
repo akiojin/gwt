@@ -1396,6 +1396,7 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
                 continue;
             }
         };
+        let claimed_root = gwt::index_worker::claimed_refresh_project_root(&claim);
         match gwt::index_worker::execute_claimed_project_index_refresh(claim) {
             Ok(project_root) => {
                 gwt::global_aggregated_status_cache().invalidate(&project_root);
@@ -1407,6 +1408,12 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
                     error = %error,
                     "project index refresh claim execution failed"
                 );
+                // The screens say why the search tools could not be installed.
+                if let Some(root) =
+                    claimed_root.filter(|_| gwt_core::runtime::missing_search_tools().is_some())
+                {
+                    request_project_index_refresh(&proxy, root);
+                }
             }
         }
     }

@@ -58,8 +58,8 @@ test.describe("Project Manager Settings", () => {
       await expect(select).toHaveValue("");
       await expect(register).toBeDisabled();
       await select.selectOption("local");
-      page.once("dialog", dialog => dialog.accept());
       await register.click();
+      await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
       await expect(panel.getByText("Saving registration…")).toBeVisible();
       expect(await page.evaluate(() => (window as any).repairFixture.sent)).toEqual([
         { kind: "get_pm_repair", project_key: "fixture" },

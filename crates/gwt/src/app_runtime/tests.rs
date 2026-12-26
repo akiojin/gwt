@@ -1405,7 +1405,7 @@ fn hook_center_registers_a_user_hook_into_the_project_audit() {
         }),
     );
     let listed = serde_json::json!([{
-        "timing": "stop", "script": script.to_string_lossy(), "state": "ready"
+        "timing": "stop", "script": script.to_string_lossy(), "on": true, "state": "ready"
     }]);
     assert_eq!(registered["hooks"], listed);
     assert!(registered["change_error"].is_null());
@@ -2124,6 +2124,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        permission_check_wizards: HashMap::new(),
         window_launches: HashMap::new(),
         not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
@@ -2193,6 +2194,8 @@ fn sample_runtime_with_events(
         project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
+        github_sign_in: Default::default(),
+        github_app_stop: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
@@ -7768,6 +7771,7 @@ fn history_agent_ref_view(
 ) -> gwt::WorkspaceHistoryAgentView {
     gwt::WorkspaceHistoryAgentView {
         session_id: session_id.to_string(),
+        agent_color: None,
         agent_id: agent_id.map(str::to_string),
         display_name: agent_id.map(str::to_string),
         updated_at: updated_at.to_string(),
@@ -10793,6 +10797,7 @@ fn workspace_test_agent_with_conversation(
         stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
+        agent_color: None,
         agent_id: "codex".to_string(),
         agent_name: None,
         display_name: "Codex".to_string(),

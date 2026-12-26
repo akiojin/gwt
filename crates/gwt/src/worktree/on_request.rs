@@ -1,6 +1,6 @@
 //! Removing the worktrees a person picked in Issues or on the Branches screen.
 //!
-//! "Clean Up" on an Issue row, "Clean Up Ready" and the Branches screen send
+//! "Clean Up" on an Issue row, "Clean up what is finished" and the Branches screen send
 //! branches. The row was offered from a background scan or a listing, so the
 //! click authorizes nothing by itself: every branch is judged here, by the
 //! conditions `worktree.remove_merged` and the cleanup of completed tasks share

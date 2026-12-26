@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use gwt_core::pm_authorization::{
-    self as authority, Authorization, ConfirmedAuthorization, OperationIntent,
+    self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
 };
+use gwt_core::pm_change::ChangeRow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -215,6 +216,23 @@ pub const TABLE: &[HostOperation] = &[
         replies: &["themes", "theme_error"],
         snapshot: None,
         effect: "Deletes this theme by closing its GitHub Issue as not planned.",
+    },
+    read(
+        "project.base_branch.read",
+        "GetProjectBaseBranch",
+        Reach::Project,
+        &[],
+        &["project_base_branch"],
+    ),
+    HostOperation {
+        name: "project.base_branch.set",
+        event: "SetProjectBaseBranch",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["branch"],
+        replies: &["project_base_branch"],
+        snapshot: Some("project.base_branch.read"),
+        effect: "Changes the branch new tasks of this project start from and are merged into, or goes back to the one gwt takes by itself.",
     },
     HostOperation {
         name: "project.clone",
@@ -541,12 +559,16 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
-        "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
+        "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
     (
         "ProjectMemory",
         "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
+    ),
+    (
+        "PutUnderGit",
+        "Choose the folder under Open a project in gwt, then where to keep it: also on GitHub, or only on this computer.",
     ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     (
@@ -596,6 +618,14 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveGitIdentity",
         "Set the name and email Git records in gwt's settings, under General.",
     ),
+    (
+        "StartByHand",
+        "Press Start by hand on the Tasks screen in gwt. The PM starts a task by putting it in the queue.",
+    ),
+    (
+        "SaveStartNote",
+        "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",
@@ -606,6 +636,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "StartMigration",
         "Open the project in gwt and choose Change the layout in the dialog that names the copy it saves first.",
+    ),
+    (
+        "StartOverallPm",
+        "Press Start again on gwt's Home, or in its Settings under PM.",
     ),
     ("StartToolSignIn", SIGN_IN),
     (
@@ -798,6 +832,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         }
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
+        }
+        "project.base_branch.set" if !params.contains_key("branch") => {
+            return Err("branch is required; null goes back to the automatic branch".into())
         }
         "project.mark.set" if !params.contains_key("mark") => {
             return Err("mark is required; null goes back to the automatic mark".into())
@@ -1142,6 +1179,45 @@ fn card(
     lines.join("\n")
 }
 
+/// What an id in the parameters stands for, so that the card names the thing
+/// and not only its id.
+fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value) -> Vec<ChangeRow> {
+    let named = |label: &str, value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(|value| ChangeRow::about(label, value))
+    };
+    let entry = |list: &str, id: &str, param: &str| {
+        before[list].as_array().and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| Some(&entry[id]) == params.get(param))
+        })
+    };
+    match operation.event {
+        "RestartWindow" => named(
+            "Agent",
+            before
+                .get("purpose_title")
+                .filter(|title| title.as_str().is_some_and(|title| !title.is_empty()))
+                .or_else(|| before.get("title")),
+        ),
+        "DeleteCustomAgent" => named(
+            "Name",
+            entry("agents", "id", "agent_id").and_then(|agent| agent.get("display_name")),
+        ),
+        "SetProjectEnvironmentDocker" => named(
+            "Account name",
+            entry("accounts", "environment_id", "environment_id")
+                .and_then(|account| account.get("name")),
+        ),
+        _ => None,
+    }
+    .into_iter()
+    .collect()
+}
+
 fn required_reason(reason: Option<&str>) -> Result<String, String> {
     let reason = one_line(reason.unwrap_or_default());
     if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
@@ -1254,12 +1330,13 @@ pub fn run(
             &intent,
             &request.session_id,
             before.clone(),
-            || {
-                (
-                    card(operation, params, &before, &reason),
-                    "gwt runs this only after you approve it, and only once with these values."
-                        .into(),
-                )
+            || ConfirmationText {
+                materials: card(operation, params, &before, &reason),
+                note: "gwt runs this only after you approve it, and only once with these values."
+                    .into(),
+                effect: operation.effect.into(),
+                reason: Some(reason.clone()),
+                about: about(operation, params, &before),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -1357,6 +1434,7 @@ mod tests {
             "project.clone" => {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
             }
+            "project.base_branch.set" => json!({"branch":"main"}),
             "project.container_use.set" => json!({
                 "environment_id":"claude-1","docker_service":"app","docker_lifecycle_intent":"Start"}),
             "project.mark.set" => json!({"mark":"GW"}),
@@ -1484,6 +1562,7 @@ mod tests {
                 json!({"folder":"/work/one","action":"stop"}),
             ),
             ("project.environment_set.set", json!({})),
+            ("project.base_branch.set", json!({})),
             ("project.mark.set", json!({})),
             ("pane.restart", json!({"id":" "})),
             ("settings.environment_set.create", json!({"name":" "})),
@@ -1604,6 +1683,48 @@ mod tests {
         }
     }
 
+    /// decision-queue FR-033: the plain words on the card leave out nothing of
+    /// what the user allows.
+    #[test]
+    fn an_approval_names_every_value_it_allows() {
+        fn leaves(value: &Value) -> usize {
+            match value {
+                Value::Object(fields) if !fields.is_empty() => fields.values().map(leaves).sum(),
+                _ => 1,
+            }
+        }
+        for operation in TABLE
+            .iter()
+            .filter(|operation| operation.access == Access::Confirm)
+        {
+            let params = sample(operation.name);
+            let asked = gwt_core::pm_change::asked(
+                operation.name,
+                &params,
+                &Value::Null,
+                Some("why"),
+                about(operation, params.as_object().unwrap(), &Value::Null),
+            );
+            assert_eq!(
+                asked.rows.len(),
+                leaves(&params),
+                "{}: {:?}",
+                operation.name,
+                asked.rows
+            );
+            for row in &asked.rows {
+                assert!(!row.label.is_empty() && !row.label.contains('_'), "{row:?}");
+            }
+        }
+        let operation = find("pane.restart").unwrap();
+        let rows = about(
+            operation,
+            sample("pane.restart").as_object().unwrap(),
+            &json!({"id":"tab-1::agent-1","title":"Agent","purpose_title":"Fix the import"}),
+        );
+        assert_eq!(rows, [ChangeRow::about("Agent", "Fix the import")]);
+    }
+
     /// AC-005: only the user's own approval of this exact run lets it happen,
     /// and only once.
     #[test]
@@ -1631,7 +1752,15 @@ mod tests {
         );
         let waiting = queue::snapshot(&fixture.repo).unwrap();
         assert_eq!(waiting.waiting_count, 1, "the user sees it in Decide");
-        assert!(waiting.items[0].question.contains("pm.theme.delete"));
+        assert_eq!(
+            waiting.items[0].question,
+            "Allow the PM to delete a theme, just this once?"
+        );
+        let changed = waiting.items[0].changed.as_ref().unwrap();
+        assert_eq!(
+            changed.summary(),
+            "Deletes this theme by closing its GitHub Issue as not planned.\nTheme: #12\nWhy: The theme is finished"
+        );
         assert!(waiting.items[0].materials.contains("- number: 12"));
         assert!(waiting.items[0].materials.contains("The theme is finished"));
         assert_eq!(waiting.items[0].recommendation, None);

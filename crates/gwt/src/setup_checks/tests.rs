@@ -86,7 +86,25 @@ fn ready_machine() -> Vec<(&'static str, Answer)> {
             "git config --global --get user.email",
             Ok((0, "me@example.com\n")),
         ),
+        ("node --version", Ok((0, "v24.0.0"))),
+        ("docker --version", Ok((0, "Docker version 29.0.0"))),
     ]
+}
+
+// settings-and-profiles FR-032: some tools and projects need these two, and a
+// machine without them starts all the same.
+#[test]
+fn node_and_docker_are_named_and_hold_nothing_back() {
+    let missing = Err(io::ErrorKind::NotFound);
+    let checks = with(&[
+        ("node --version", missing),
+        ("docker --version", Err(io::ErrorKind::TimedOut)),
+    ]);
+    let not_installed = (CheckState::Missing, Some(CheckReason::NotInstalled));
+    assert_eq!(result(&checks, "node"), not_installed);
+    let timed_out = (CheckState::Unknown, Some(CheckReason::TimedOut));
+    assert_eq!(result(&checks, "docker"), timed_out);
+    assert!(can_continue(&checks, true));
 }
 
 fn with(changes: &[(&'static str, Answer)]) -> Vec<SetupCheck> {
@@ -115,7 +133,7 @@ fn a_ready_machine_has_nothing_to_do() {
             .iter()
             .map(|check| check.id.as_str())
             .collect::<Vec<_>>(),
-        ["claude", "codex", "github", "git"]
+        ["claude", "codex", "github", "git", "node", "docker"]
     );
     assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
     assert_eq!(checks[2].account.as_deref(), Some("octo"));
@@ -278,6 +296,32 @@ fn a_github_sign_in_without_the_workflow_scope_names_it() {
     );
     assert_eq!(checks[2].missing, ["workflow"]);
     assert_eq!(checks[2].account.as_deref(), Some("octo"));
+}
+
+/// github-api-budget FR-012: the check of GitHub settles what every page is
+/// told of the sign-in, and a check that could not run settles nothing.
+#[test]
+fn the_check_of_github_settles_the_sign_in_for_every_page() {
+    use gwt_core::github_sign_in::{problem, SignInProblem};
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let settled = |change: Option<(&'static str, Answer)>| {
+        settle_github_sign_in(&with(change.as_slice()));
+        problem(&ledger)
+    };
+    let signed_out = Some(SignInProblem::SignedOut);
+    assert_eq!(settled(Some((GH_TOKEN, Ok((1, ""))))), signed_out);
+    let unreachable = Err(io::ErrorKind::TimedOut);
+    assert_eq!(settled(Some((GH_USER, unreachable))), signed_out);
+    let no_workflow = "HTTP/2.0 200 OK\nX-Oauth-Scopes: repo\n\n{\"login\":\"octo\"}";
+    assert_eq!(
+        settled(Some((GH_USER, Ok((0, no_workflow))))),
+        Some(SignInProblem::PermissionMissing {
+            missing: vec!["workflow".into()]
+        })
+    );
+    assert_eq!(settled(None), None);
 }
 
 #[test]

@@ -1,3 +1,5 @@
+import { changeLines } from "./pm-chat.js";
+
 // What the Needs you screen shows (pm-conversation-home FR-032 to FR-034): the
 // waiting questions in the queue's own order, what the PM already changed and
 // can put back, then what was answered and what the PM took back. The queue
@@ -40,19 +42,37 @@ function earlierFact({ earlier = [] }) {
 // An option was sent with its number in front; the number means nothing here.
 const said = answer => answer.text.replace(/^\d+\. /, "");
 
+// What a PM operation changed, as rows of words (decision-queue FR-033). The
+// card's text keeps the exact record: runs that are not among the changes are
+// read from there.
+function changesOf(item) {
+  if (!item.changed) return null;
+  const { place, effect, older = 0, changes = [] } = item.changed;
+  const told = line => changes.some(({ attempt_id: id }) => id && line.includes(id));
+  return {
+    place, times: changes.length + older, lead: effect || "",
+    list: changes.map(({ at, attempt_id: id, reason, rows }, index) => ({ id: id || String(index), at: item.confirms ? null : at, reason,
+      rows: rows.map(({ label, before = null, after }) => ({ label, before: before === after ? null : before, after: before === after ? `${after} (no change)` : after })) })),
+    record: item.confirms ? ["Exact request", item.result]
+      : [`${older} older change${older === 1 ? "" : "s"}`, older && ((item.result || "").split("\n").filter(line => !told(line)).join("\n") || "The PM has them on record.")],
+  };
+}
+
 export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
-  const happened = item.result && item.result !== item.question ? item.result : null;
-  const lead = item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
+  const changes = changesOf(item);
+  const happened = !changes && item.result && item.result !== item.question ? item.result : null;
+  const lead = changes ? changes.lead : item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
   return {
     id, issue, project, projectKey, question: item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
     kind: changed ? "Changed first" : item.confirms ? "Approval" : "Decision",
-    changed,
+    changed, changes,
     balance: facts(balanceOf(item)),
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([
       ...[earlierFact(item)].filter(Boolean),
       ["What happened", happened === lead ? null : happened],
+      ...(changes ? [changes.record] : []),
       ["Recommended", recommendation(item)],
       ["Impact", item.impact],
       ["Waiting", item.owner],
@@ -79,7 +99,7 @@ function takenBackRow(item) {
     // A newer question took its place, or it asked for one exact step.
     canReopen: gone !== "replaced" && item.confirms == null, facts: facts([
     ["No longer true", GONE[gone]?.(subject) ?? subject],
-    ["What was asked", item.materials === item.question ? null : item.materials],
+    ["What was asked", item.changed ? changeLines(item.changed).join("\n") : item.materials === item.question ? null : item.materials],
     ["Options", item.options?.join(" / ")],
     ...balanceOf(item),
   ]) };

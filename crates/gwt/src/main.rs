@@ -2618,6 +2618,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
             | FrontendEvent::LoadToday { .. }
+            | FrontendEvent::StartOverallPm { .. }
+            // gwt's settings, its updates and a report about gwt need no project.
+            | FrontendEvent::LoadPmOverview { .. }
+            | FrontendEvent::StandingInstructions { .. }
+            | FrontendEvent::NativeNotificationPermission { .. }
+            | FrontendEvent::GetUpdateSettings
+            | FrontendEvent::SetAutoApplyUpdates { .. }
+            | FrontendEvent::SetUpdateHours { .. }
+            | FrontendEvent::GetUpdateRestartImpact { .. }
+            | FrontendEvent::ApplyUpdateWhenIdle
+            | FrontendEvent::OpenReleaseNotes { .. }
+            | FrontendEvent::BugReport { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -2626,6 +2638,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
@@ -2651,6 +2664,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
+            | FrontendEvent::LookAtProjectsFolder { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
@@ -3903,6 +3918,20 @@ mod tests {
                 .expect("Supported Agents is a global read-only Settings request");
         assert!(hub_frontend_event_allowed(&supported_agents));
         assert!(hub_frontend_event_allowed(&FrontendEvent::ApplyUpdateStart));
+        // gwt's settings, its updates and a report about gwt need no project.
+        for message in [
+            r#"{"kind":"get_update_settings"}"#,
+            r#"{"kind":"set_auto_apply_updates","enabled":true}"#,
+            r#"{"kind":"open_release_notes","id":"notes-1"}"#,
+            r#"{"kind":"load_pm_overview","request_id":1}"#,
+            r#"{"kind":"standing_instructions","request_id":1,"action":"status"}"#,
+            r#"{"kind":"native_notification_permission","ask":false}"#,
+            r#"{"kind":"bug_report","request_id":1,"action":"open"}"#,
+            r#"{"kind":"start_overall_pm","request_id":1}"#,
+        ] {
+            let event: FrontendEvent = serde_json::from_str(message).expect(message);
+            assert!(hub_frontend_event_allowed(&event), "{message}");
+        }
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::OpenProjectDialog
         ));
@@ -4776,6 +4805,8 @@ mod tests {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
                 accounts: None,
+                base_branch: None,
+                stopped: false,
             }
         ));
 
@@ -6298,6 +6329,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
@@ -6338,6 +6370,8 @@ mod tests {
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
+            github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -7631,10 +7665,21 @@ mod tests {
             .expect("test project state")
             .launch_wizard = Some(sample_launch_wizard_session("tab-2", &other));
 
+        // project-tab-management FR-007: a closed project is found only here.
+        runtime.recent_projects = (1..=20)
+            .map(|number| gwt::RecentProjectEntry {
+                path: temp.path().join(format!("closed-{number}")),
+                title: format!("Closed {number}"),
+                kind: ProjectKind::Git,
+                project_key: None,
+                opened_at: None,
+            })
+            .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
         let existing_events = runtime.handle_project_navigation_prepared(
             take_project_navigation_completion(&recorded_events),
         );
+        assert_eq!(runtime.recent_projects.len(), 21);
         assert!(existing_events.iter().any(|event| matches!(&event.event,
             BackendEvent::WorkspaceState { workspace } if workspace.active_tab_id.as_deref() == Some("tab-1"))));
         assert!(
@@ -8420,6 +8465,8 @@ mod tests {
                     path: scratch.display().to_string(),
                     request_id: None,
                     accounts: None,
+                    base_branch: None,
+                    stopped: false,
                 },
             )
             .is_empty());
@@ -9842,12 +9889,14 @@ mod tests {
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
         ];
 
@@ -13420,6 +13469,7 @@ fn main() -> std::io::Result<()> {
                     BackendEvent::ProjectIndexStatus {
                         project_root,
                         status,
+                        missing_tools: gwt_core::runtime::missing_search_tools(),
                     },
                 )]);
             }

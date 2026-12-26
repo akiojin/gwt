@@ -41,7 +41,7 @@ mod switch;
 mod switch_checkpoint;
 mod task_stop;
 pub use person_pause::{PersonPause, PersonPauseReading};
-pub use person_stop::PersonStops;
+pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -118,7 +118,7 @@ pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
 pub use work_settings::{
     first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, WorkSettingsAuthor,
+    IssueWorkSettingsRecord, IssueWorkView, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;
@@ -8167,21 +8167,28 @@ pub fn scheduler_launch_prompt_with_requeue_reason(
 /// Append an operator's requeue reason to an already composed launch prompt;
 /// see [`scheduler_launch_prompt_with_requeue_reason`].
 pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&str>) -> String {
-    let Some(reason) = requeue_reason
-        .map(sanitize_requeue_reason)
-        .filter(|reason| !reason.is_empty())
-    else {
+    let Some(reason) = requeue_reason.and_then(fenced_prompt_text) else {
         return prompt;
     };
-    let longest_backtick_run = reason
+    format!(
+        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+    )
+}
+
+/// Words somebody wrote, as a block of a launch prompt that they cannot leave.
+/// `None` when nothing is left of them.
+pub(crate) fn fenced_prompt_text(text: &str) -> Option<String> {
+    let text = sanitize_requeue_reason(text);
+    if text.is_empty() {
+        return None;
+    }
+    let longest_backtick_run = text
         .split(|character| character != '`')
         .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest_backtick_run.max(2) + 1);
-    format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{fence}text\n{reason}\n{fence}"
-    )
+    Some(format!("{fence}text\n{text}\n{fence}"))
 }
 
 /// Normalize a reason for a launch prompt: line endings become `\n` (a `\r`
@@ -12243,7 +12250,7 @@ impl SchedulerState {
                         None => {
                             let count = self.request_autonomous_steering(
                                 issue_number,
-                                "stuck/idle timeout: the agent window is alive but made no progress within stuck_timeout_secs; send it a one-line instruction",
+                                "The agent has not moved on for a while, though its window is open. Write it one line to go on.",
                                 now,
                             );
                             AutonomousFailureOutcome::SteeringRequested { count }
@@ -12252,7 +12259,7 @@ impl SchedulerState {
                 } else {
                     self.record_classified_autonomous_failure(
                         issue_number,
-                        "stuck/idle timeout: no agent window is bound and no progress within stuck_timeout_secs",
+                        "The task has not moved on for a while, and no agent works on it.",
                         SchedulerFailureClass::Unknown,
                         now,
                     )
@@ -25487,7 +25494,7 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        format!("gwt switched the tool from {preferred} to {selected}"),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -54960,7 +54967,7 @@ mod tests {
             .and_then(|record| record.steering.clone())
             .expect("steering request recorded");
         assert!(
-            steering.reason.contains("stuck/idle timeout"),
+            steering.reason.contains("has not moved on for a while"),
             "{steering:?}"
         );
         assert_eq!(steering.requested_at, "2026-06-29T01:00:00Z");

@@ -87,7 +87,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
         workspaceWindowById: (id: string) => id === knowledgeWindow.id ? knowledgeWindow : null,
         getWorkspaceWindows: () => [knowledgeWindow], pendingIndexOpenTargetsByPreset: new Map(),
         knowledgeKindForPreset: () => 'issue', focusWindowLocally: noop, sendWindowFocus: noop,
-        focusOrSpawnPreset: noop, openIssueLaunchWizard: noop, launchPending: {},
+        focusOrSpawnPreset: noop, startByHand: noop, launchPending: {},
         visibleBounds: () => ({ x: 0, y: 0, width: 1400, height: 420 }), getActiveWorkProjection: () => null });
       cleanup.push(() => knowledge.clearKnowledgeBridgeState(knowledgeWindow.id));
       knowledge.mountKnowledgeWindow(knowledgeWindow, knowledgeRoot);

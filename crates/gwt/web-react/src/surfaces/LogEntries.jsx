@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
-const KINDS = [["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind])];
+const KINDS = [["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"]];
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -43,6 +43,7 @@ function LogDetail({ entry }) {
   const date = new Date(entry.timestamp || NaN);
   return <div className="logs-entry-more">
     {!Number.isNaN(date.getTime()) && <time className="logs-detail-meta" dateTime={entry.timestamp}>{full.format(date)}</time>}
+    <span className="logs-detail-meta">{entry.source || "gwt"}</span>
     {entry.detail && <pre className="logs-detail-block">{entry.detail}</pre>}
     {hasFields(entry) && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
   </div>;
@@ -57,7 +58,7 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
       <button type="button" className="logs-entry-main" aria-expanded={open} onClick={() => onSelect(entry)}>
         <span className="logs-entry-time">{logTimeLabel(entry.timestamp)}</span>
         <span className="logs-severity">{severityLabel(entry)}</span>
-        <span className="logs-entry-source">{entry.source || "gwt"}</span>
+        <span className="logs-entry-source" title={entry.source || "gwt"}>{entry.source || "gwt"}</span>
         <span className="logs-entry-text">
           <span className="logs-entry-message">{entry.message || "(empty log event)"}</span>
           {command && <span className="logs-entry-command">{command}</span>}
@@ -114,8 +115,11 @@ function Empty({ filtered, onClearFilters }) {
   </div>;
 }
 
+const counted = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
+const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "error"), counted(warnings, "warning")].filter(Boolean).join(", ")}`;
+
 export function LogsWindow({
-  entries, total, loading, error, unreadAlerts, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
+  entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
   onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
 }) {
   const [more, setMore] = useState(false);
@@ -145,8 +149,8 @@ export function LogsWindow({
           onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
         <div className="logs-tools">
           <button className="text-button logs-unread-button" type="button"
-            hidden={unreadAlerts === 0} onClick={onUnread}>
-            {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
+            hidden={!unread.errors && !unread.warnings} onClick={onUnread} title="Opens them one by one, the oldest first">
+            {unreadText(unread)}
           </button>
           <button className="icon-button logs-extra" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
           <button type="button" className="wizard-button is-compact logs-extra" data-action="export-logs" disabled={loading || exported?.busy} onClick={onExport}>Export diagnostics</button>

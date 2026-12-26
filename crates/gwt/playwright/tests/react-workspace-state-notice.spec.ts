@@ -81,8 +81,9 @@ test.describe("React workspace state notice", () => {
     await page.evaluate(payload => window.__gwtReactNoticeSocket!.emit({ kind: "workspace_state_notice", notice: payload }), notice);
     const banner = page.locator("#app > .react-island > .workspace-state-notice[role='alert']");
     await expect(banner).toBeVisible({ timeout: 10_000 });
-    await expect(banner).toContainText(`${notice.path}: ${notice.message}`);
-    await expect(banner.locator("img, b")).toHaveCount(0);
+    await expect(banner.locator("details p")).toHaveText(notice.message);
+    await expect(banner.locator("details code")).toHaveText(notice.path);
+    await expect(banner.locator("img, details b")).toHaveCount(0);
 
     // The island is display: contents, so the banner keeps its grid area:
     // the whole width beside the navigation.
@@ -91,7 +92,7 @@ test.describe("React workspace state notice", () => {
     const bannerBox = await banner.boundingBox();
     expect(bannerBox!.width).toBeGreaterThan((appBox!.width - sideBox!.width) * 0.9);
 
-    await banner.getByRole("button", { name: "Retry" }).click();
+    await banner.getByRole("button", { name: "Try again" }).click();
     await expect.poll(() => page.evaluate(() => window.__gwtReactNoticeSocket!.sent))
       .toContainEqual({ kind: "retry_workspace_state_load" });
     await expect(banner).toBeVisible();

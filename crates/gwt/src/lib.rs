@@ -54,6 +54,7 @@ pub mod earlier_agents;
 mod environment_choice;
 pub mod error_report;
 pub mod execution_environments;
+pub mod first_record;
 pub mod first_run_setup;
 pub mod follow_up_task;
 pub mod github_apps;
@@ -115,6 +116,7 @@ pub mod preset;
 pub mod process;
 pub mod profile_dispatch;
 pub mod project_execution_policy;
+pub mod project_finder;
 pub mod project_inspection;
 pub mod project_lanes;
 pub mod project_memory;
@@ -153,9 +155,12 @@ pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
+pub mod start_by_hand;
+pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;
+pub mod task_tokens;
 pub mod terminal_gwtd;
 pub mod themes;
 pub mod update_control;
@@ -311,14 +316,15 @@ pub use protocol::{
     IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
-    ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
+    ManagedHookSlowHandlerView, OwnChecksView, PausedAgent, PmAgentOption, ProfileEntryView,
     ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
     ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
-    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UiTraceEntry,
-    UiTracePayload, WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
-    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
-    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
-    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskAnswer, TaskConclusion,
+    TaskDisagreement, UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
+    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
+    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
+    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
+    WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
@@ -341,7 +347,7 @@ pub use scheduler::{
     scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
     scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
     scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
-    scheduler_prefs_path_for_repo_path, select_launch_profile,
+    scheduler_prefs_path_for_repo_path, select_launch_profile, stop_project_for_person,
     take_autonomous_resume_prompt_from_prefs, take_start_answers,
     try_acquire_scheduler_local_fallback_lease, try_mutate_scheduler_prefs,
     try_mutate_scheduler_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
@@ -350,9 +356,9 @@ pub use scheduler::{
     AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
     AutonomousWaitInvalidation, AutonomousWaitOutcome, BundledReview, DeliveringExit,
     EligibilityDecision, IssueReadinessFailure, IssueStartGate, IssueWorkSettings,
-    IssueWorkSettingsChange, IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip,
-    MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState,
-    NeedsHumanKind, PendingSchedulerEffect, ProjectCrew, ProjectCrewMember,
+    IssueWorkSettingsChange, IssueWorkSettingsRecord, IssueWorkView, LaunchProfileSelection,
+    LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction,
+    MonitorInboxState, NeedsHumanKind, PendingSchedulerEffect, ProjectCrew, ProjectCrewMember,
     ProjectEnvironmentChoice, ProjectExecutionEnvironment, SchedulerAgentStatus,
     SchedulerAuthorityFence, SchedulerAuthorityFenceState, SchedulerAuthorityLease,
     SchedulerCandidateSource, SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt,

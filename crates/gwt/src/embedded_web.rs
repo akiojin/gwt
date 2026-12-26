@@ -96,11 +96,10 @@ root_js_modules! {
     "agent-completion-notifications.js" => "createAgentCompletionNotifier",
     "project-page-metadata.js" => "createProjectPageMetadata",
     "migration-modal.js" => "renderMigrationModal",
-    "project-clone-modal.js" => "renderProjectCloneModal",
+    "folder-picker.js" => "createFolderPickerController",
     "agent-kanban-surface.js" => "createAgentKanbanSurface",
     "agent-activity-model.js" => "createAgentActivityModel",
     "issue-other-surface.js" => "createIssueOtherSurface",
-    "workspace-resume-picker-modal.js" => "createWorkspaceResumePickerController",
     "update-cta.js" => "createUpdateCtaController",
     "terminal-context-menu.js" => "createTerminalContextMenuController",
     "terminal-copy-shortcut.js" => "classifyTerminalCopyKeyEvent",
@@ -158,6 +157,7 @@ root_js_modules! {
     "team-settings.js" => "createTeamSettings",
     // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
     "pm-overview.js" => "createPmOverview",
+    "project-cleanup.js" => "createProjectCleanup",
     "project-containers.js" => "createProjectContainers",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
@@ -168,6 +168,8 @@ root_js_modules! {
     "launch-pending-controller.js" => "createLaunchPendingController",
     // SPEC-2359 W-17 (FR-399) — full-screen Reconnecting overlay while the
     // WebSocket bridge is down.
+    "confirm-sheet.js" => "createConfirmSheet",
+    "start-by-hand.js" => "createStartByHand",
     "connection-overlay.js" => "createConnectionOverlay",
     // SPEC-3015 — generated protocol enum contract (wire values serde-derived
     // from the Rust enums; see crates/gwt/src/web_protocol_enums.rs).
@@ -189,7 +191,10 @@ root_js_modules! {
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
     // gwt's GitHub App. app.js imports it.
+    // gwt's settings, updates and bug report with no project open.
+    "hub-machine-screens.js" => "createHubMachineScreens",
     "github-apps.js" => "createGithubApps",
+    "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
@@ -229,6 +234,7 @@ root_js_modules! {
     "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "screen-history.js" => "createScreenHistory",
     "project-picture.js" => "drawPicture",
     // hub-app.js imports it at top level.
     "project-list-now.js" => "createProjectListNow",
@@ -310,6 +316,9 @@ root_js_modules! {
     "agents-surface.js" => "createAgentsSurface",
     // Imported by task-sessions.js at module top level.
     "monitor-issues.js" => "issueRecord",
+    // Imported by knowledge-kanban-surface.js at module top level.
+    "start-notes.js" => "createStartNotes",
+    "issue-talk.js" => "createIssueTalk",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     pm_authorization::OperationScope,
+    pm_change::{self, Change, ChangeCard},
     pm_report::{self, PmReportKind, ReportStatus},
     timestamp::UtcTimestamp,
     GwtError, Result,
@@ -37,6 +38,10 @@ const ANSWER_TO_PM: &str = "Answer to \"";
 const MAX_RECORD_BYTES: usize = 300;
 /// The target of a card that asks to keep or undo what the PM already did.
 const RATIFICATION_TARGET_PREFIX: &str = "pm-operation:";
+/// The target of a card that asks to allow one exact run.
+const CONFIRMATION_TARGET_PREFIX: &str = "pm-confirm:";
+/// How many runs a message to the PM names.
+const NAMED_RUNS: usize = 20;
 /// How many taken back cards a snapshot carries. `list` has them all.
 const SHOWN_WITHDRAWN: usize = 20;
 /// The latest answers a snapshot carries.
@@ -267,6 +272,10 @@ pub struct DecisionItem {
     /// [`register_operation_confirmation`] writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirms: Option<OperationScope>,
+    /// What a PM operation changed or would change, in plain words (FR-033).
+    /// Absent on every other card and on the ones from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<ChangeCard>,
 }
 
 impl DecisionItem {
@@ -623,6 +632,7 @@ fn new_item(
         created_at: UtcTimestamp::now(),
         deliveries: Vec::new(),
         confirms: None,
+        changed: None,
     }
 }
 
@@ -770,6 +780,16 @@ pub fn register_owner_decision(
     decision: &OwnerDecision<'_>,
     append: bool,
 ) -> Result<DecisionItem> {
+    raise_owner_decision(repo_path, decision, append, None)
+}
+
+/// `change` is the run a keep-or-undo card gains, with its operation.
+fn raise_owner_decision(
+    repo_path: &Path,
+    decision: &OwnerDecision<'_>,
+    append: bool,
+    change: Option<(&str, Change)>,
+) -> Result<DecisionItem> {
     let target = decision.target.trim();
     let materials = decision.materials.trim();
     if target.is_empty() || decision.question.trim().is_empty() || materials.is_empty() {
@@ -788,6 +808,16 @@ pub fn register_owner_decision(
             if !append {
                 return Ok((existing.clone(), false));
             }
+            if let Some((operation, change)) = change {
+                // Each line of the text is one run, so the ones from before
+                // gwt kept the values are counted and stay readable there.
+                let older = existing.materials.lines().count();
+                existing
+                    .changed
+                    .get_or_insert_with(|| ChangeCard::new(operation, older))
+                    .add(change);
+                existing.question = decision.question.trim().to_string();
+            }
             existing.materials = keep_tail(format!("{}\n{materials}", existing.materials));
             return Ok((existing.clone(), true));
         }
@@ -804,6 +834,11 @@ pub fn register_owner_decision(
             .collect();
         item.recommendation = Some(decision.options[0].to_string());
         item.reason = Some(decision.reason.to_string());
+        item.changed = change.map(|(operation, change)| {
+            let mut card = ChangeCard::new(operation, 0);
+            card.add(change);
+            card
+        });
         item.waiters.push(Waiter::Pm);
         queue.items.push(item.clone());
         Ok((item, true))
@@ -830,25 +865,33 @@ pub fn latest_for_target(repo_path: &Path, target: &str) -> Result<Option<Decisi
 /// The PM ran the operation without stopping for permission; this card is
 /// where the user decides on it later. One open card per operation kind
 /// collects every run, and the answer reaches whichever PM is registered.
+/// `entry` is the exact record of the run in one line, `change` the same for
+/// the person who reads the card.
 pub fn register_pm_ratification(
     repo_path: &Path,
     operation: &str,
     entry: &str,
+    change: Change,
 ) -> Result<DecisionItem> {
     let operation = operation.trim();
     if operation.is_empty() {
         return invalid("PM ratification requires an operation");
     }
-    register_owner_decision(
+    let question = pm_change::words(operation).map_or_else(
+        || format!("Keep or undo the PM's `{operation}` changes?"),
+        |words| format!("The PM {}. Keep or undo it?", words.done),
+    );
+    raise_owner_decision(
         repo_path,
         &OwnerDecision {
             target: &format!("{RATIFICATION_TARGET_PREFIX}{operation}"),
-            question: &format!("Keep or undo the PM's `{operation}` changes?"),
+            question: &question,
             materials: entry,
             options: &PM_RATIFICATION_OPTIONS,
             reason: "The PM already ran this without waiting; CI, branch protection and ownership gates still applied.",
         },
         true,
+        Some((operation, change)),
     )
 }
 
@@ -873,7 +916,7 @@ pub enum OperationConfirmation {
 
 fn confirmation_target(scope: &OperationScope) -> String {
     let digest: String = scope.params_sha256.chars().take(12).collect();
-    format!("pm-confirm:{}:{digest}", scope.operation)
+    format!("{CONFIRMATION_TARGET_PREFIX}{}:{digest}", scope.operation)
 }
 
 /// Read the user's own answer to one exact operation.
@@ -913,11 +956,15 @@ pub fn operation_confirmation(
 
 /// Ask the user to allow one exact operation. An open card for the same scope
 /// is reused, so a repeated call never stacks a second one.
+///
+/// `materials` is the exact text of what is allowed. `changed` says the same
+/// in plain words; one that cannot hold every value is left out.
 pub fn register_operation_confirmation(
     repo_path: &Path,
     scope: &OperationScope,
     materials: &str,
     reason: &str,
+    changed: Option<ChangeCard>,
 ) -> Result<DecisionItem> {
     let materials = materials.trim();
     // Refused, not trimmed: the user must see every part of what they allow.
@@ -933,13 +980,17 @@ pub fn register_operation_confirmation(
         let mut item = new_item(
             DecisionKind::PmDecision,
             confirmation_target(scope),
-            format!("Allow the PM to run `{}` once?", scope.operation),
+            pm_change::words(&scope.operation).map_or_else(
+                || format!("Allow the PM to run `{}` once?", scope.operation),
+                |words| format!("Allow the PM to {}, just this once?", words.ask),
+            ),
             materials.to_string(),
         );
         item.options = OPERATION_CONFIRMATION_OPTIONS.map(str::to_owned).to_vec();
         item.reason = Some(reason.to_string());
         item.waiters.push(Waiter::Pm);
         item.confirms = Some(scope.clone());
+        item.changed = changed.filter(ChangeCard::fits);
         queue.items.push(item.clone());
         Ok((item, true))
     })
@@ -1353,6 +1404,40 @@ pub fn defer(repo_path: &Path, id: &str) -> Result<DecisionItem> {
     })
 }
 
+/// The card says a PM operation in plain words. The PM acts on its exact name
+/// and runs, so the answer it receives carries them.
+fn operation_note(item: &DecisionItem) -> String {
+    let (operation, ends) =
+        if let Some(operation) = item.target.strip_prefix(RATIFICATION_TARGET_PREFIX) {
+            let changes = item.changed.iter().flat_map(|card| &card.changes);
+            let runs: Vec<&str> = changes
+                .filter_map(|change| change.attempt_id.as_deref())
+                .collect();
+            if runs.is_empty() {
+                return String::new();
+            }
+            let more = item.changed.as_ref().map_or(0, |card| card.older) + runs.len()
+                - runs.len().min(NAMED_RUNS);
+            let mut ends = format!(
+                ", attempts {}",
+                runs[..runs.len().min(NAMED_RUNS)].join(", ")
+            );
+            if more > 0 {
+                ends.push_str(&format!(" and {more} earlier in pm-operation-audit.jsonl"));
+            }
+            (operation, ends)
+        } else if let Some(scope) = item
+            .confirms
+            .as_ref()
+            .filter(|_| item.target.starts_with(CONFIRMATION_TARGET_PREFIX))
+        {
+            (scope.operation.as_str(), format!(", decision {}", item.id))
+        } else {
+            return String::new();
+        };
+    format!(" (operation `{operation}`{ends})")
+}
+
 pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
     if let Some(withdrawal) = &item.withdrawal {
         return format!(
@@ -1397,7 +1482,11 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
         .map(|before| format!(" (instead of the earlier answer \"{}\")", before.text))
         .unwrap_or_default();
     if *waiter == Waiter::Pm {
-        return format!("{ANSWER_TO_PM}{}\": {text}{instead}", item.question);
+        return format!(
+            "{ANSWER_TO_PM}{}\"{}: {text}{instead}",
+            item.question,
+            operation_note(item)
+        );
     }
     let by = match answer.map(|answer| answer.by) {
         Some(AnsweredBy::Pm) => "the PM",
@@ -1753,6 +1842,138 @@ mod tests {
         (home, guard, repo)
     }
 
+    fn run(attempt: &str, on: bool) -> Change {
+        pm_change::done(
+            UtcTimestamp::now(),
+            attempt,
+            "update.settings.set",
+            &serde_json::json!({"auto_apply_updates":on}),
+            &serde_json::json!({"auto_apply_updates":!on}),
+        )
+    }
+
+    /// FR-033: what the PM changed reads as a change, newest first, and the
+    /// PM still learns which operation and which runs the answer is about.
+    #[test]
+    fn what_the_pm_changed_is_said_in_plain_words_and_every_run_stays() {
+        let (_home, _guard, repo) = scoped();
+        let kept = |entry: &str, attempt: &str, on| {
+            register_pm_ratification(&repo, "update.settings.set", entry, run(attempt, on)).unwrap()
+        };
+        kept(
+            "- t1: {\"auto_apply_updates\":true} (attempt run-1)",
+            "run-1",
+            true,
+        );
+        let card = kept(
+            "- t2: {\"auto_apply_updates\":false} (attempt run-2)",
+            "run-2",
+            false,
+        );
+        assert_eq!(
+            card.question,
+            "The PM changed whether gwt updates itself. Keep or undo it?"
+        );
+        assert_eq!(card.options, PM_RATIFICATION_OPTIONS);
+        let changed = card.changed.as_ref().unwrap();
+        assert_eq!(changed.older, 0);
+        assert_eq!(changed.changes.len(), 2);
+        assert_eq!(changed.summary(), "Update gwt by itself: On → Off");
+        assert!(card.materials.contains("run-1") && card.materials.contains("run-2"));
+        answer(
+            &repo,
+            &card.id,
+            PM_RATIFICATION_OPTIONS[1],
+            AnsweredBy::User,
+        )
+        .unwrap();
+        let told = pending_deliveries(&repo).unwrap().remove(0).message;
+        assert_eq!(
+            told,
+            "Answer to \"The PM changed whether gwt updates itself. Keep or undo it?\" (operation `update.settings.set`, attempts run-2, run-1): Undo — the PM rolls the change back"
+        );
+    }
+
+    /// FR-033: a card an older gwt wrote stays as it was until the PM changes
+    /// something again; its runs are then counted and their text is kept.
+    #[test]
+    fn a_card_from_before_still_reads_and_is_answered() {
+        let (_home, _guard, repo) = scoped();
+        let old = register_owner_decision(
+            &repo,
+            &OwnerDecision {
+                target: "pm-operation:update.settings.set",
+                question: "Keep or undo the PM's `update.settings.set` changes?",
+                materials: "- t1: {} (attempt old-1)\n- t2: {} (attempt old-2)",
+                options: &PM_RATIFICATION_OPTIONS,
+                reason: "why",
+            },
+            false,
+        )
+        .unwrap();
+        assert!(!fs::read_to_string(queue_path(&repo))
+            .unwrap()
+            .contains("changed"));
+        assert_eq!(operation_note(&old), "");
+        let card = register_pm_ratification(&repo, "update.settings.set", "- t3", run("new", true))
+            .unwrap();
+        assert_eq!(card.id, old.id);
+        let changed = card.changed.as_ref().unwrap();
+        assert_eq!((changed.older, changed.changes.len()), (2, 1));
+        assert!(card.materials.starts_with(&old.materials));
+        let answered = answer(
+            &repo,
+            &card.id,
+            PM_RATIFICATION_OPTIONS[0],
+            AnsweredBy::User,
+        )
+        .unwrap();
+        assert!(delivery_message(&answered, &Waiter::Pm)
+            .contains("attempts new and 2 earlier in pm-operation-audit.jsonl"));
+    }
+
+    /// FR-033: the approval says what it lets happen, and only a card that can
+    /// hold every value replaces the exact text.
+    #[test]
+    fn an_approval_is_asked_in_plain_words_with_every_value() {
+        let (_home, _guard, repo) = scoped();
+        let scope = confirmed_scope();
+        let asked = |value: &str| {
+            let mut card = ChangeCard::new(&scope.operation, 0);
+            card.add(pm_change::asked(
+                &scope.operation,
+                &serde_json::json!({"number":12,"note":value}),
+                &serde_json::Value::Null,
+                Some("It is finished"),
+                Vec::new(),
+            ));
+            card
+        };
+        let card = register_operation_confirmation(&repo, &scope, "- 12", "why", Some(asked("n")))
+            .unwrap();
+        assert_eq!(
+            card.question,
+            "Allow the PM to delete a theme, just this once?"
+        );
+        assert_eq!(
+            card.changed.as_ref().unwrap().summary(),
+            "Note: \"n\"\nTheme: #12\nWhy: It is finished"
+        );
+        assert_eq!(card.options, OPERATION_CONFIRMATION_OPTIONS);
+        let answered = answer(&repo, &card.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
+        assert_eq!(
+            delivery_message(&answered, &Waiter::Pm),
+            format!(
+                "Answer to \"{}\" (operation `pm.theme.delete`, decision {}): {APPROVE_OPERATION}",
+                card.question, card.id
+            )
+        );
+        let long = asked(&"x".repeat(MAX_TEXT_BYTES));
+        let card =
+            register_operation_confirmation(&repo, &scope, "- 12", "why", Some(long)).unwrap();
+        assert_eq!(card.changed, None, "its text still shows all of it");
+    }
+
     fn confirmed_scope() -> OperationScope {
         crate::pm_authorization::OperationIntent {
             operation: "pm.theme.delete".into(),
@@ -1781,7 +2002,8 @@ mod tests {
         }
         let technical = register(&repo, &one_sided("technical")).unwrap().item;
         assert_eq!((technical.against, technical.unknowns), (None, None));
-        register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why").unwrap();
+        register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why", None)
+            .unwrap();
         let saved = fs::read_to_string(queue_path(&repo)).unwrap();
         assert!(!saved.contains("against") && !saved.contains("unknowns"));
         assert_eq!(list(&repo, None, false).unwrap().len(), 2);
@@ -1797,8 +2019,10 @@ mod tests {
             operation_confirmation(&repo, &scope).unwrap(),
             OperationConfirmation::None
         );
-        let card = register_operation_confirmation(&repo, &scope, "- number: 12", "why").unwrap();
-        let same = register_operation_confirmation(&repo, &scope, "other text", "why").unwrap();
+        let card =
+            register_operation_confirmation(&repo, &scope, "- number: 12", "why", None).unwrap();
+        let same =
+            register_operation_confirmation(&repo, &scope, "other text", "why", None).unwrap();
         assert_eq!(same, card, "an open card is reused as written");
         answer(&repo, &card.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
         assert_eq!(
@@ -1818,7 +2042,7 @@ mod tests {
             OperationConfirmation::None
         );
 
-        let bundled = register_operation_confirmation(&repo, &scope, "again", "why").unwrap();
+        let bundled = register_operation_confirmation(&repo, &scope, "again", "why", None).unwrap();
         let into = register(&repo, &registration(1, "scope", "harmless", "agent"))
             .unwrap()
             .item;
@@ -1829,7 +2053,7 @@ mod tests {
             OperationConfirmation::None
         );
         let long = "x".repeat(MAX_TEXT_BYTES + 1);
-        assert!(register_operation_confirmation(&repo, &scope, &long, "why").is_err());
+        assert!(register_operation_confirmation(&repo, &scope, &long, "why", None).is_err());
     }
 
     #[test]
@@ -1969,7 +2193,7 @@ mod tests {
     fn an_answer_that_was_acted_on_or_asked_anew_is_not_taken_back() {
         let (_home, _guard, repo) = scoped();
         let allowed =
-            register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why")
+            register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why", None)
                 .unwrap();
         answer(&repo, &allowed.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
         let report = register_owner_decision(
@@ -2388,7 +2612,8 @@ mod tests {
         // None of these says what the product should be.
         let technical = ask("technical", "cache");
         answer(&repo, &technical, "In memory", AnsweredBy::Pm).unwrap();
-        let kept = register_pm_ratification(&repo, "queue.reorder", "Moved #3 up").unwrap();
+        let kept = register_pm_ratification(&repo, "queue.reorder", "Moved #3 up", run("a", true))
+            .unwrap();
         answer(
             &repo,
             &kept.id,
@@ -2396,7 +2621,7 @@ mod tests {
             AnsweredBy::User,
         )
         .unwrap();
-        let once = register_operation_confirmation(&repo, &confirmed_scope(), "- 12", "why");
+        let once = register_operation_confirmation(&repo, &confirmed_scope(), "- 12", "why", None);
         answer(
             &repo,
             &once.unwrap().id,

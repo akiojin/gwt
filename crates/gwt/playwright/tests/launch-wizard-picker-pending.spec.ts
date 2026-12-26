@@ -168,8 +168,9 @@ test("live work advisory results preserve the prompt and ignore stale responses"
   await expect(panel).toContainText("<img src=x onerror=alert(1)>");
   await expect(panel.locator("img")).toHaveCount(0);
   await expect(panel).not.toContainText("Searching related work");
-  await reply(11, [{ scope: "issues", title: "Latest related work" }]);
+  await reply(11, [{ scope: "issues", title: "Latest related work", target: { kind: "issue", number: 4 } }]);
   await expect(panel).toContainText("Latest related work");
+  await expect(panel.getByRole("button", { name: "Open Latest related work" })).toBeVisible();
   // The debounced query has advanced the real request fence beyond request 0.
   await reply(0, [{ title: "Stale response" }]);
   await expect(panel).toContainText("Latest related work");

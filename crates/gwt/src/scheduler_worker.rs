@@ -4250,6 +4250,9 @@ pub fn try_resolve_default_base_branch(repo_path: &Path) -> Result<String, Sched
     // repo, anything else runs where the caller pointed us.
     let git_root = gwt_git::worktree::main_worktree_root(repo_path)
         .unwrap_or_else(|_| repo_path.to_path_buf());
+    if let Some(chosen) = gwt_git::chosen_base_branch(&git_root) {
+        return Ok(chosen);
+    }
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
@@ -11708,6 +11711,12 @@ exit 1
                 expected
             );
             assert_eq!(gwt_git::integration_base_branch(tmp.path()), expected);
+            // The branch a person chose for the project comes before both.
+            std::fs::write(bare.join("gwt-base-branch"), "release/next").unwrap();
+            assert_eq!(
+                try_resolve_default_base_branch(tmp.path()).unwrap(),
+                "release/next"
+            );
         }
     }
 
