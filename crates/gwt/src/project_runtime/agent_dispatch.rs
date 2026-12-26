@@ -459,10 +459,7 @@ pub fn live_pm_window_id(panes: &[PaneProjection], session_id: &str) -> Option<S
             pane.active
                 .as_ref()
                 .is_some_and(|active| active.session_id == session_id)
-                && !matches!(
-                    pane.window.status,
-                    crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
-                )
+                && !pane.window.status.is_ended()
         })
         .map(|pane| pane.window.id.clone())
 }

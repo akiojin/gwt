@@ -3221,10 +3221,9 @@ impl AppRuntime {
 
     fn is_live_pm_window_candidate(&self, window_id: &str) -> bool {
         self.window_lookup.contains_key(window_id)
-            && !matches!(
-                self.window_status(window_id),
-                Some(WindowProcessStatus::Stopped | WindowProcessStatus::Error)
-            )
+            && !self
+                .window_status(window_id)
+                .is_some_and(WindowProcessStatus::is_ended)
     }
 
     /// Window id of the live pane bound to `session_id`, if any: the session

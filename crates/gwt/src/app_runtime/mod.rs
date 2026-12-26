@@ -9778,7 +9778,9 @@ impl AppRuntime {
                                 .map(|at| at.to_rfc3339_seconds()),
                             session_id: window.session_id.clone(),
                             issue_number,
-                            status: window.status,
+                            status: gwt::project_runtime::runtime_events::scheduler_seat_status(
+                                window.status,
+                            ),
                             window_id,
                         })
                     })
@@ -14867,6 +14869,7 @@ impl AppRuntime {
                             WindowProcessStatus::Waiting
                                 | WindowProcessStatus::Stopped
                                 | WindowProcessStatus::Error
+                                | WindowProcessStatus::Interrupted
                         )
                 })
         });
@@ -16845,10 +16848,7 @@ impl AppRuntime {
         }
         // All durable Session/Work/Monitor mutations have already happened in the owner.
         let mut events = self.status_events(id.to_string(), status, detail);
-        if matches!(
-            status,
-            WindowProcessStatus::Error | WindowProcessStatus::Stopped
-        ) {
+        if status.is_ended() {
             if let Some(context) = self.project_context(&address.tab_id) {
                 if let Some(event) =
                     self.cached_active_work_projection_broadcast_for_tab(&address.tab_id)
@@ -17212,6 +17212,7 @@ impl AppRuntime {
                         WindowProcessStatus::Error
                             | WindowProcessStatus::Waiting
                             | WindowProcessStatus::Stopped
+                            | WindowProcessStatus::Interrupted
                     ) {
                     (runtime.status, runtime.detail.clone())
                 } else {
@@ -17511,10 +17512,7 @@ fn read_owner_diagnostic_outcome(
 ) -> Result<RemoteOwnerLaunchOutcome, String> {
     let status: WindowProcessStatus =
         serde_json::from_value(receipt["status"].clone()).map_err(|error| error.to_string())?;
-    if !matches!(
-        status,
-        WindowProcessStatus::Error | WindowProcessStatus::Stopped
-    ) {
+    if !status.is_ended() {
         return Err("owner diagnostic exit has no terminal status".into());
     }
     let session_id = receipt["session_id"].as_str().map(str::to_string);

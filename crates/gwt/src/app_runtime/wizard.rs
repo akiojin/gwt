@@ -2827,12 +2827,7 @@ impl AppRuntime {
                     && self.window_lookup.contains_key(window_id.as_str())
                     && self
                         .window_status(window_id.as_str())
-                        .is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        })
+                        .is_some_and(|status| !status.is_ended())
             })
             .map(|(window_id, session)| (window_id.clone(), session.session_id.clone()))
         {
@@ -4719,12 +4714,9 @@ impl AppRuntime {
                         );
                     }
                     let live_runtime = self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                        && self
+                            .window_status(&window_id)
+                            .is_some_and(|status| !status.is_ended());
                     if self.tracked_window_exists(&window_id)
                         && (live_runtime
                             || started_at.elapsed() < super::SCHEDULER_MATERIALIZING_TTL)
@@ -5686,12 +5678,9 @@ impl AppRuntime {
                     // this window. The TTL only recovers abandoned placeholders.
                     // Once a runtime exists, runtime status owns exit recovery.
                     let live_runtime = self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                        && self
+                            .window_status(&window_id)
+                            .is_some_and(|status| !status.is_ended());
                     if window_exists
                         && (self.has_pending_agent_launch_worker(&window_id)
                             || live_runtime
@@ -5779,12 +5768,9 @@ impl AppRuntime {
                 if !was_materialized {
                     let exact_live_holder = self.active_agent_sessions.contains_key(&window_id)
                         && self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                        && self
+                            .window_status(&window_id)
+                            .is_some_and(|status| !status.is_ended());
                     if !exact_live_holder {
                         recovery_events
                             .extend(self.close_window_after_scheduler_finalize_events(&window_id));
@@ -6970,12 +6956,9 @@ impl AppRuntime {
                 .runtimes
                 .get(window_id)
                 .is_some_and(|runtime| runtime.exit_confirmed)
-            && self.window_status(window_id).is_some_and(|status| {
-                !matches!(
-                    status,
-                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                )
-            })
+            && self
+                .window_status(window_id)
+                .is_some_and(|status| !status.is_ended())
     }
 
     pub(super) fn scheduler_native_conversation_holder_excluding(
@@ -7336,12 +7319,9 @@ impl AppRuntime {
                     )
                     && self.window_lookup.contains_key(window_id)
                     && runtime_incarnation.is_some()
-                    && self.window_status(window_id).is_some_and(|status| {
-                        !matches!(
-                            status,
-                            WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                        )
-                    }))
+                    && self
+                        .window_status(window_id)
+                        .is_some_and(|status| !status.is_ended()))
                 .then(|| {
                     (
                         window_id.clone(),
@@ -7550,13 +7530,9 @@ impl AppRuntime {
                             .is_some_and(|active| {
                                 active.session_id == intent.predecessor.session_id
                                     && self.window_lookup.contains_key(window_id)
-                                    && self.window_status(window_id).is_some_and(|status| {
-                                        !matches!(
-                                            status,
-                                            WindowProcessStatus::Stopped
-                                                | WindowProcessStatus::Error
-                                        )
-                                    })
+                                    && self
+                                        .window_status(window_id)
+                                        .is_some_and(|status| !status.is_ended())
                             })
                 });
                 if !exact {
@@ -7630,13 +7606,9 @@ impl AppRuntime {
                             .is_some_and(|active| {
                                 active.session_id == intent.predecessor.session_id
                                     && self.window_lookup.contains_key(window_id)
-                                    && self.window_status(window_id).is_some_and(|status| {
-                                        !matches!(
-                                            status,
-                                            WindowProcessStatus::Stopped
-                                                | WindowProcessStatus::Error
-                                        )
-                                    })
+                                    && self
+                                        .window_status(window_id)
+                                        .is_some_and(|status| !status.is_ended())
                             })
                 }) else {
                     let error = "The current holder changed; review the refreshed launch decision."

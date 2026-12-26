@@ -303,12 +303,9 @@ impl AppRuntime {
             .iter()
             .find(|(window_id, active)| {
                 active.session_id == session_id
-                    && self.window_status(window_id).is_some_and(|status| {
-                        !matches!(
-                            status,
-                            WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                        )
-                    })
+                    && self
+                        .window_status(window_id)
+                        .is_some_and(|status| !status.is_ended())
             })
             .map(|(window_id, _)| window_id.as_str())
     }

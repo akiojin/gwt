@@ -635,12 +635,7 @@ impl AppRuntime {
                     && self.window_lookup.contains_key(window_id.as_str())
                     && self
                         .window_status(window_id.as_str())
-                        .is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        })
+                        .is_some_and(|status| !status.is_ended())
                     && active_agent_session_matches_work(
                         session,
                         normalized_branch.as_deref(),

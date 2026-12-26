@@ -78,7 +78,15 @@ pub enum WindowState {
     #[serde(alias = "exited")]
     Stopped,
     Error,
+    /// The process ended by itself before the agent finished its turn.
     Interrupted,
+}
+
+impl WindowState {
+    /// Whether the process behind the window is gone.
+    pub fn is_ended(self) -> bool {
+        matches!(self, Self::Stopped | Self::Error | Self::Interrupted)
+    }
 }
 
 pub type WindowProcessStatus = WindowState;
@@ -397,7 +405,9 @@ pub fn pause_process_windows_for_restore(state: &mut PersistedWindowRegistry) {
     for window in &mut state.windows {
         // Keep the durable failure signal: otherwise the next restore may
         // mistake a diagnostic Agent pane for an empty stopped placeholder.
-        if window.preset.is_agent_terminal() && window.status == WindowState::Error {
+        if window.preset.is_agent_terminal()
+            && matches!(window.status, WindowState::Error | WindowState::Interrupted)
+        {
             continue;
         }
         if window.preset.requires_process() {

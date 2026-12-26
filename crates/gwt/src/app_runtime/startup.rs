@@ -2264,11 +2264,7 @@ impl AppRuntime {
                 active.next().is_some_and(|active| {
                     active.tab_id == tab_id
                         && self.runtimes.get(&active.window_id).is_some_and(|runtime| {
-                            runtime.exit_confirmed
-                                && matches!(
-                                    runtime.status,
-                                    WindowProcessStatus::Error | WindowProcessStatus::Stopped
-                                )
+                            runtime.exit_confirmed && runtime.status.is_ended()
                         })
                 }) && active.next().is_none()
             };

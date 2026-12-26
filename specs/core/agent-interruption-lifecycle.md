@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -102,6 +102,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-072**（2026-12-26、FR-070 の続き）: Grok Build の Session も、言葉と、まとめた作業を読める。読むのは、Grok Build が会話を続ける時の正本にしている記録（`updates.jsonl`）とし、同じ所の `summary.json` にある会話の ID と作業の場所が、その Session と同じ時だけ読む。言葉は細かく分かれて書かれるので、同じ側の続きは 1 つの言葉にまとめる。考えている途中の言葉は出さない。PM が Grok Build の時のホームは、今までどおり端末を出す。GitHub Copilot と Antigravity は、gwt が会話の ID を受け取っていないので「対応していない」のままとする。
 - **FR-073**（2026-12-26、FR-012 と FR-013 の具体化）: 終わった担当（止まった、途中で落ちた、エラー）の端末に文を打つか貼ると、その担当のタスクの会話が開き、打った文が入力欄に入って、続けて書ける。送るまでは担当を始めない。PM の端末なら PM との会話の入力欄に入る。矢印など、動いているツールにしか意味の無いキーは、何も起こさない。続けられない時は、会話の欄がその理由を出す（FR-066）。会話の画面が無い窓では、届かなかったことと、会話に書けることを出す。`Restart agent` は、途中で落ちた担当にも出す。（文字ごとに担当を始めると、書き終わる前に送られてしまうため、送る操作を待つ）
 - **FR-074**（2026-12-26、FR-044 の例外）: 課題を止めた時に自動で閉じるのは、止める前からあった席だけにする。止めてある課題の席を人が開いた時や、起動し直した時は、使っていない時間が続いても閉じない。課題が閉じた時と、課題の停止が解けたあとでまた止めた時は、今までどおり閉じる。gwt は、課題が止まっていない間に見た席（window、Session、起動の回）を覚えておいて見分け、覚えのない席は残す。
+- **FR-075**（2026-12-27、FR-003 と FR-006 の具体化）: 担当のプロセスが終了コード 0 で終わった時、作業の途中（最後に確かめたフックの状態が Running か Waiting）なら、Session と窓を Interrupted にする。窓は閉じずに残し、「途中で終わった」ことと、最後に端末に出ていた行を出す。続きは、`Restart agent` か会話から始められる。順番待ちの席は、ほかの終わり方と同じように返す。自動では続けず、FR-004 の回数にも数えない。応答を終えた後（Idle）、まだ何も頼まれていない時、gwt が自分で終わらせた時、PM の時は、今までどおり窓を閉じる。gwt を起動し直しても、窓は Interrupted のまま残る。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -295,3 +296,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
 - v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
 - v13 r1（2026-12-26、#8121）：意味変更。止めてある課題の席を人が開いた時は、自動で閉じないことにした（FR-074、AC-068）。指示を書いて送る前の約 1 分で、席が閉じていた。
+- v14 r1（2026-12-27、#8149）：意味変更。動いている間に担当が作業の途中で正常終了した時の、残し方と続け方を定めた（FR-075）。AC-016 を満たす形を決めた。

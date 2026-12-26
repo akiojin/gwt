@@ -471,6 +471,8 @@ pub struct ExitPolicyInput<'a> {
     pub preset: crate::WindowPreset,
     pub agent_id: Option<&'a str>,
     pub has_agent_session: bool,
+    /// The PM starts again by itself, so its exit is never shown as cut off.
+    pub is_pm: bool,
     pub raw_status: crate::WindowProcessStatus,
     pub hook_state: Option<crate::WindowProcessStatus>,
     pub exit_confirmed: bool,
@@ -529,13 +531,25 @@ pub fn composed_policy_status(
     crate::window_state::apply_provider_api_error_block(composed, state.api_error.is_some())
 }
 
+const ENDED_MID_TURN: &str = "The agent ended before it finished its turn";
+
+/// The scheduler asks whether a seat still works. A seat that ended in the
+/// middle of its turn does not, and must not keep its place.
+pub fn scheduler_seat_status(status: crate::WindowProcessStatus) -> crate::WindowProcessStatus {
+    if status == crate::WindowProcessStatus::Interrupted {
+        crate::WindowProcessStatus::Stopped
+    } else {
+        status
+    }
+}
+
 /// The existing exact-exit decision, separated from physical retirement so a
 /// retained diagnostic pane and a clean auto-close use one classification.
 pub fn classify_exit(
     state: &mut RuntimePolicyState,
     input: ExitPolicyInput<'_>,
 ) -> ExitPolicyOutcome {
-    use crate::WindowState::{Error, Stopped};
+    use crate::WindowState::{Error, Interrupted, Running, Stopped, Waiting};
     let is_agent = crate::window_state::uses_agent_hook_state(input.preset);
     let approval_active = state.approval.is_some()
         || (input.raw_status == Error
@@ -604,13 +618,34 @@ pub fn classify_exit(
         }
     }
     let clear_hook = input.raw_status == Error;
-    let status = composed_policy_status(
+    let mut status = composed_policy_status(
         state,
         input.raw_status,
         input.preset,
         input.hook_state.filter(|_| !clear_hook),
         input.has_agent_session,
     );
+    // A completed Stop reports Idle. Exit code 0 in any other live state means
+    // that the agent ended before it finished what it was asked.
+    if status == Stopped
+        && input.exit_confirmed
+        && input.exact_incarnation
+        && input.has_agent_session
+        && is_agent
+        && !input.is_pm
+        && matches!(input.hook_state, Some(Running | Waiting))
+    {
+        status = Interrupted;
+        detail = Some(
+            match input
+                .final_screen
+                .and_then(|screen| screen_tail_text(screen, 3, " "))
+            {
+                Some(tail) => format!("{ENDED_MID_TURN} — last output: {tail}"),
+                None => ENDED_MID_TURN.to_string(),
+            },
+        );
+    }
     if matches!(input.raw_status, Error | Stopped) {
         state.pending_account_post = None;
         state.approval = None;
@@ -1067,6 +1102,7 @@ mod tests {
             preset: crate::WindowPreset::Agent,
             agent_id: Some("codex"),
             has_agent_session: true,
+            is_pm: false,
             raw_status: crate::WindowProcessStatus::Error,
             hook_state: None,
             exit_confirmed: true,
@@ -1152,6 +1188,55 @@ mod tests {
             .is_some());
     }
 
+    /// AC-016 of SPEC core/agent-interruption-lifecycle.
+    #[test]
+    fn a_clean_exit_counts_as_cut_off_only_in_the_middle_of_a_turn() {
+        use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
+        use crate::WindowProcessStatus::{Idle, Interrupted, Running, Stopped, Waiting};
+        let exit = |hook_state, is_pm, has_agent_session, final_screen| {
+            classify_exit(
+                &mut RuntimePolicyState::default(),
+                ExitPolicyInput {
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    has_agent_session,
+                    is_pm,
+                    raw_status: Stopped,
+                    hook_state,
+                    exit_confirmed: true,
+                    exact_incarnation: true,
+                    detail: None,
+                    final_screen,
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+                        "2026-12-27T01:00:00Z",
+                    )
+                    .unwrap(),
+                },
+            )
+        };
+        for hook_state in [Running, Waiting] {
+            let cut_off = exit(Some(hook_state), false, true, Some("Editing main.rs\n"));
+            assert_eq!(cut_off.status, Interrupted);
+            assert!(!cut_off.auto_close, "the window stays with its reason");
+            assert!(!cut_off.keep_recovery, "nothing is left running");
+            assert_eq!(
+                cut_off.detail.as_deref(),
+                Some("The agent ended before it finished its turn — last output: Editing main.rs")
+            );
+        }
+        // The turn was finished, no turn was started, or the PM comes back.
+        for (hook_state, is_pm) in [(Some(Idle), false), (None, false), (Some(Running), true)] {
+            let finished = exit(hook_state, is_pm, true, None);
+            assert_eq!(finished.status, Stopped);
+            assert!(finished.auto_close);
+        }
+        assert_eq!(exit(Some(Running), false, false, None).status, Stopped);
+        assert_eq!(super::scheduler_seat_status(Interrupted), Stopped);
+        assert_eq!(super::scheduler_seat_status(Waiting), Waiting);
+    }
+
     #[test]
     fn exit_policy_does_not_relatch_released_quota_but_keeps_a_fresh_refusal() {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
@@ -1165,6 +1250,7 @@ mod tests {
             preset: crate::WindowPreset::Agent,
             agent_id: Some("codex"),
             has_agent_session: true,
+            is_pm: false,
             raw_status: crate::WindowProcessStatus::Stopped,
             hook_state: Some(crate::WindowProcessStatus::Idle),
             exit_confirmed: true,

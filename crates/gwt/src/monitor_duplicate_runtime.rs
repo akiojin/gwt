@@ -875,6 +875,7 @@ fn reclaim_closed_idle_runtimes(
                 registration.incarnation,
                 &entry.handle,
                 &registration.window_id,
+                gwt_agent::AgentStatus::Stopped,
                 Some(false),
                 None,
                 true, // settled automatic close

@@ -922,12 +922,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
         restore
             .placeholders
             .iter()
-            .filter(|row| {
-                matches!(
-                    row.status,
-                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                )
-            })
+            .filter(|row| row.status.is_ended())
             .find_map(|row| row.agent_name.clone())
     });
     if is_pm {
@@ -3744,10 +3739,7 @@ pub(crate) fn prepare_owner_agent_admission(
         let mut capacity_snapshot = input.snapshot.clone();
         for window in &mut capacity_snapshot.windows {
             if !window.review_dispatch
-                && matches!(
-                    window.status,
-                    crate::WindowProcessStatus::Error | crate::WindowProcessStatus::Stopped
-                )
+                && window.status.is_ended()
                 && input
                     .runtime_handles
                     .get(&window.window_id)

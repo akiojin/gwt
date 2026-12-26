@@ -5439,10 +5439,7 @@ impl OwnerState {
                     active: &agent.active,
                     token: agent.capability_token.as_deref(),
                     live: !self.closing.contains_key(id)
-                        && !matches!(
-                            Self::runtime_status(runtime),
-                            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
-                        ),
+                        && !Self::runtime_status(runtime).is_ended(),
                 })
             })
             .collect();
@@ -5921,10 +5918,7 @@ impl OwnerState {
             || agent.monitor_answer_inflight
             || agent.pending_fresh.is_some()
             || agent.pending_continue.is_some()
-            || !matches!(
-                Self::runtime_status(runtime),
-                crate::WindowProcessStatus::Error | crate::WindowProcessStatus::Stopped
-            )
+            || !Self::runtime_status(runtime).is_ended()
             || runtime
                 .pty
                 .try_wait()
@@ -6708,10 +6702,7 @@ impl OwnerState {
                     let agent = runtime.agent.as_ref()?;
                     (!self.closing.contains_key(existing_id)
                         && agent.snapshot.agent_id == config.agent_id
-                        && !matches!(
-                            Self::runtime_status(runtime),
-                            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
-                        )
+                        && !Self::runtime_status(runtime).is_ended()
                         && (branch.as_deref().is_some_and(|branch| {
                             crate::launch_runtime::normalize_branch_name(&agent.active.branch_name)
                                 == branch
@@ -8820,7 +8811,9 @@ impl OwnerState {
                     ) == gwt_agent::LaunchRoute::Autonomous,
                     window_id: id.clone(),
                     issue_number: agent.snapshot.linked_issue_number,
-                    status: Self::runtime_status(runtime),
+                    status: super::runtime_events::scheduler_seat_status(Self::runtime_status(
+                        runtime,
+                    )),
                     review_dispatch: agent.snapshot.review_dispatch,
                     hold_reason: None,
                     last_output_at: None,
@@ -9601,7 +9594,7 @@ impl OwnerState {
                                         | gwt_agent::AgentStatus::Interrupted
                                 )
                                 || snapshot.restore_window_on_startup
-                                || runtime.status != gwt_agent::AgentStatus::Stopped
+                                || runtime.status != snapshot.status
                                 || !proof.matches_runtime(&snapshot.id, proof.host_pid, &runtime)
                             {
                                 return Err(std::io::Error::other(
@@ -9938,10 +9931,7 @@ impl OwnerState {
         }
         let current = agent.current.clone();
         let active = agent.active.clone();
-        let active_is_live = !matches!(
-            Self::runtime_status(runtime),
-            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
-        );
+        let active_is_live = !Self::runtime_status(runtime).is_ended();
         // Match the original active_agent_sessions set, including stopped records.
         let live_sessions = self
             .runtimes
@@ -12652,6 +12642,7 @@ impl OwnerState {
                 preset,
                 agent_id: agent_id.as_deref(),
                 has_agent_session: runtime.agent.is_some(),
+                is_pm: runtime_uses_pm_worktree(runtime),
                 raw_status,
                 hook_state: runtime.hook_status,
                 exit_confirmed,
@@ -12662,7 +12653,11 @@ impl OwnerState {
                 now: gwt_core::timestamp::UtcTimestamp::now(),
             },
         );
-        runtime.pty_status = raw_status;
+        runtime.pty_status = if outcome.status == WindowProcessStatus::Interrupted {
+            outcome.status
+        } else {
+            raw_status
+        };
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
@@ -12995,10 +12990,7 @@ impl OwnerState {
                 && agent.feedback.as_ref().is_some_and(|feedback| {
                     feedback.scheduler_launch_binding_issue_number() == Some(issue_number)
                 })
-                && matches!(
-                    Self::runtime_status(runtime),
-                    crate::WindowProcessStatus::Error | crate::WindowProcessStatus::Stopped
-                )
+                && Self::runtime_status(runtime).is_ended()
         })
     }
 
@@ -13592,6 +13584,7 @@ fn abandon_agent_launch(
                 success.incarnation,
                 &success.pane.shared_pty(),
                 id,
+                gwt_agent::AgentStatus::Stopped,
                 Some(false),
                 None,
             )?;
@@ -13699,12 +13692,14 @@ fn remove_unspawned_provisional_runtime(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_agent_session(
     sessions_dir: &std::path::Path,
     snapshot: &gwt_agent::Session,
     incarnation: u64,
     pty: &PtyHandle,
     id: &str,
+    ended: gwt_agent::AgentStatus,
     desired_restore_on_startup: Option<bool>,
     exit_receipt: Option<&gwt_agent::SessionExitReceipt>,
 ) -> Result<(), String> {
@@ -13715,6 +13710,7 @@ fn finish_agent_session(
             incarnation,
             pty,
             id,
+            ended,
             desired_restore_on_startup,
             exit_receipt,
         )
@@ -13781,10 +13777,10 @@ fn finish_agent_session(
                     ));
                 }
                 runtime = latest;
-                runtime.status = gwt_agent::AgentStatus::Stopped;
+                runtime.status = ended;
                 runtime.updated_at = gwt_core::timestamp::UtcTimestamp::now();
                 writer.save(&runtime)?;
-                session.update_status(gwt_agent::AgentStatus::Stopped);
+                session.update_status(ended);
                 if let Some(receipt) = exit_receipt {
                     session.record_process_exit(receipt);
                 }
@@ -14110,6 +14106,11 @@ fn close_agent_runtime(
             runtime.incarnation,
             &runtime.pty,
             id,
+            if runtime.pty_status == WindowProcessStatus::Interrupted {
+                gwt_agent::AgentStatus::Interrupted
+            } else {
+                gwt_agent::AgentStatus::Stopped
+            },
             desired_restore_on_startup,
             exit_receipt.as_ref(),
         )?;
@@ -16890,6 +16891,7 @@ mod tests {
                 1,
                 &pane.shared_pty(),
                 "pane",
+                gwt_agent::AgentStatus::Stopped,
                 Some(false),
                 None
             )
@@ -16903,6 +16905,7 @@ mod tests {
             1,
             &pane.shared_pty(),
             "pane",
+            gwt_agent::AgentStatus::Stopped,
             Some(false),
             None,
         );
@@ -18450,20 +18453,31 @@ mod tests {
 
     #[tokio::test]
     async fn natural_exit_commits_session_receipt_and_stopped_state_before_terminal_projection() {
-        check_exit_after_reader_drain(false, false).await;
+        check_exit_after_reader_drain(false, false, None).await;
+    }
+
+    /// AC-016 of SPEC core/agent-interruption-lifecycle.
+    #[tokio::test]
+    async fn clean_exit_in_the_middle_of_a_turn_is_kept_as_interrupted() {
+        check_exit_after_reader_drain(false, false, Some(WindowProcessStatus::Running)).await;
     }
 
     #[tokio::test]
     async fn reader_failure_before_clean_exit_retains_diagnostics_after_drain() {
-        check_exit_after_reader_drain(true, false).await;
+        check_exit_after_reader_drain(true, false, None).await;
     }
 
     #[tokio::test]
     async fn finalizer_killed_pty_is_published_as_stopped() {
-        check_exit_after_reader_drain(false, true).await;
+        // Even in the middle of a turn: gwt itself ended this one.
+        check_exit_after_reader_drain(false, true, Some(WindowProcessStatus::Running)).await;
     }
 
-    async fn check_exit_after_reader_drain(reader_error: bool, finalized: bool) {
+    async fn check_exit_after_reader_drain(
+        reader_error: bool,
+        finalized: bool,
+        hook_status: Option<WindowProcessStatus>,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -18503,6 +18517,7 @@ mod tests {
             purpose_title: None,
             readiness_deadline: None,
         });
+        state.runtimes.get_mut("pane").unwrap().hook_status = hook_status;
         let mut events = handle.subscribe();
         if reader_error {
             // Queue a real exit 0, then deliver the reader failure before the
@@ -18552,19 +18567,21 @@ mod tests {
                     incarnation: 1,
                     exit_confirmed: true,
                     status,
+                    ref detail,
                     ..
                 } = events.recv().await.unwrap()
                 {
                     if id == "pane" {
-                        break status;
+                        break (status, detail.clone());
                     }
                 }
             }
         })
         .await;
         handle.request(request(OwnerCommand::Health)).await.unwrap();
+        let (status, detail) = terminal.unwrap();
         if reader_error {
-            assert_eq!(terminal.unwrap(), WindowProcessStatus::Error);
+            assert_eq!(status, WindowProcessStatus::Error);
             let inventory = handle
                 .request(request(OwnerCommand::ListPanes))
                 .await
@@ -18583,12 +18600,30 @@ mod tests {
         let observed =
             gwt_agent::Session::load(&sessions.join(format!("{}.toml", snapshot.id))).unwrap();
         let child_gone = !crate::process::is_process_alive(child_pid);
+        let cut_off = !finalized && hook_status.is_some();
+        let removed = std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, OwnerEvent::WindowRemoved { .. }));
         handle.shutdown().await;
         actor.join().unwrap();
-        assert_eq!(terminal.unwrap(), WindowProcessStatus::Stopped);
+        assert_eq!(
+            removed, !cut_off,
+            "only an agent that finished its turn closes its window"
+        );
+        if cut_off {
+            assert_eq!(status, WindowProcessStatus::Interrupted);
+            assert!(detail
+                .unwrap()
+                .starts_with("The agent ended before it finished its turn"));
+        } else {
+            assert_eq!(status, WindowProcessStatus::Stopped);
+        }
         assert_eq!(
             observed.status,
-            gwt_agent::AgentStatus::Stopped,
+            if cut_off {
+                gwt_agent::AgentStatus::Interrupted
+            } else {
+                gwt_agent::AgentStatus::Stopped
+            },
             "natural exit must be finalized by its physical project owner"
         );
         assert_eq!(
@@ -18598,7 +18633,7 @@ mod tests {
         );
         assert!(
             !observed.restore_window_on_startup,
-            "a clean Agent exit closes its saved window"
+            "an Agent that ended by itself does not start again at the next launch"
         );
         assert!(
             child_gone,
