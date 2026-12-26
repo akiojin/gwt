@@ -45,7 +45,7 @@ pub fn handle_with_input(
             .is_some_and(|state| {
                 state.owner_spec.is_some()
                     && current_session_id == Some(state.session_id.as_str())
-                    && super::execution_control_stop_check::active_monitor_wait(
+                    && super::execution_control_stop_check::may_pause(
                         worktree,
                         current_session_id,
                         state.owner_spec,

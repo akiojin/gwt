@@ -118,6 +118,23 @@ pub struct AgentSwitchStop {
     pub by: Option<TaskStopActor>,
     #[serde(default, skip_serializing_if = "TaskStopNext::is_hold")]
     pub next: TaskStopNext,
+    /// gwt asked because the conversation is nearly full
+    /// (agent-seat-and-conversation FR-005): the task goes on at once, in a
+    /// new conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renews: bool,
+}
+
+impl AgentSwitchStop {
+    pub(crate) fn for_a_full_conversation() -> Self {
+        Self {
+            reason: "The conversation is nearly full".into(),
+            project_deadline_ms: None,
+            by: None,
+            next: TaskStopNext::QueueFront,
+            renews: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,8 +203,17 @@ pub struct AgentSwitchSnapshot {
 
 /// One Project stop asks one Session once, whichever process looks at it.
 fn project_stop_operation(deadline_ms: i64, session_id: &str) -> String {
+    operation_named(&format!("project-stop:{deadline_ms}:{session_id}"))
+}
+
+/// One conversation is asked once.
+fn renewal_operation(session_id: &str) -> String {
+    operation_named(&format!("conversation-renewal:{session_id}"))
+}
+
+fn operation_named(name: &str) -> String {
     use sha2::{Digest as _, Sha256};
-    let digest = Sha256::digest(format!("project-stop:{deadline_ms}:{session_id}"));
+    let digest = Sha256::digest(name);
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes)
@@ -875,6 +901,7 @@ impl SchedulerPrefs {
         let session = source.assignment.session_id.as_deref().unwrap_or_default();
         let operation_id = match stop.project_deadline_ms {
             Some(deadline) => project_stop_operation(deadline, session),
+            None if stop.renews => renewal_operation(session),
             None => uuid::Uuid::new_v4().to_string(),
         };
         if self.agent_switch_intents.contains_key(&operation_id) {
@@ -890,9 +917,25 @@ impl SchedulerPrefs {
                 )
         }) {
             return if pending.stop.is_some() && pending.source == source {
-                Ok(AgentStopRequest::Asked(
-                    pending.request.operation_id.clone(),
-                ))
+                let operation = pending.request.operation_id.clone();
+                // Whoever stops the task decides what becomes of it, also when
+                // gwt was about to go on with it in a new conversation.
+                let pending = self
+                    .agent_switch_intents
+                    .get_mut(&operation)
+                    .expect("found above");
+                if pending.stop.as_ref().is_some_and(|pending| pending.renews)
+                    && !stop.renews
+                    && matches!(
+                        pending.stage,
+                        AgentSwitchStage::Requested
+                            | AgentSwitchStage::Checkpointing
+                            | AgentSwitchStage::CheckpointVerified
+                    )
+                {
+                    pending.stop = Some(stop.clone());
+                }
+                Ok(AgentStopRequest::Asked(operation))
             } else {
                 Err("This member already has an unresolved switch request".into())
             };
@@ -922,6 +965,57 @@ impl SchedulerPrefs {
         self.agent_switch_intents
             .insert(operation_id, intent.clone());
         Ok(AgentStopRequest::New(Box::new(intent)))
+    }
+
+    /// The Issue whose work goes on in a new conversation when the one of
+    /// `session_id` gets full: this Project runs it by itself, no answer waits
+    /// to be told to this very conversation, and it was not asked before.
+    pub(crate) fn renewable_issue(&self, session_id: &str) -> Option<u64> {
+        if !self.enabled || !self.autonomous_mode {
+            return None;
+        }
+        let number = self
+            .agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .filter_map(|member| member.assignment.as_ref())
+            .find(|assignment| assignment.session_id.as_deref() == Some(session_id))?
+            .issue_number?;
+        (self
+            .launched_issues
+            .iter()
+            .any(|launched| launched.issue_number == number)
+            && !self
+                .autonomous_handoffs
+                .iter()
+                .any(|handoff| handoff.issue_number == number && handoff.delivered_at.is_none())
+            && !self
+                .agent_switch_intents
+                .contains_key(&renewal_operation(session_id)))
+        .then_some(number)
+    }
+
+    /// The request to `session_id` to save its work and end that is told as soon
+    /// as its turn ends.
+    pub(crate) fn save_request_waiting_for(&self, session_id: &str) -> Option<&AgentSwitchIntent> {
+        self.agent_switch_intents.values().find(|intent| {
+            intent.stage == AgentSwitchStage::Requested
+                && intent.source.assignment.session_id.as_deref() == Some(session_id)
+                && intent
+                    .stop
+                    .as_ref()
+                    .is_some_and(|stop| self.agent_stop_is_wanted(stop))
+        })
+    }
+
+    /// Whether the work of `session_id` goes on in a new conversation because
+    /// its own was full.
+    pub fn conversation_was_renewed(&self, session_id: &str) -> bool {
+        self.agent_switch_intents.values().any(|intent| {
+            intent.stage == AgentSwitchStage::Completed
+                && intent.stop.as_ref().is_some_and(|stop| stop.renews)
+                && intent.source.assignment.session_id.as_deref() == Some(session_id)
+        })
     }
 
     /// A Project that was started again takes its own request back.
@@ -2163,6 +2257,7 @@ mod tests {
             project_deadline_ms: Some(deadline),
             by: None,
             next: TaskStopNext::Hold,
+            renews: false,
         }
     }
 
@@ -2240,6 +2335,7 @@ mod tests {
                 project_deadline_ms: deadline,
                 by: None,
                 next: TaskStopNext::Hold,
+                renews: false,
             };
             prefs.request_agent_stop(41, &stop, "host").unwrap();
             let operation = prefs.agent_switch_intents.keys().next().unwrap().clone();
@@ -2320,6 +2416,7 @@ mod tests {
             project_deadline_ms: None,
             by: Some(TaskStopActor::Person),
             next: TaskStopNext::QueueFront,
+            renews: false,
         };
         let shown = |prefs: &SchedulerPrefs| {
             SchedulerState::with_prefs(Default::default(), prefs.clone()).task_stop_views()
@@ -2388,6 +2485,88 @@ mod tests {
         assert_eq!(stopped.state, TaskStopState::Stopped);
         assert_eq!(stopped.saved_commit.as_deref(), Some("abc"));
         assert_eq!((stopped.at.as_deref(), stopped.reason), (Some(now), None));
+    }
+
+    /// agent-seat-and-conversation AC-016: a full conversation is asked once, and
+    /// its task goes on at the front of the queue in a new one.
+    #[test]
+    fn the_task_of_a_full_conversation_goes_on_in_a_new_one() {
+        let (mut prefs, _, _) = fixture();
+        let session = prefs.agent_roster.as_ref().unwrap().members[0]
+            .assignment
+            .as_ref()
+            .unwrap()
+            .session_id
+            .clone()
+            .unwrap();
+        assert_eq!(prefs.renewable_issue(&session), None, "a person runs it");
+        prefs.enabled = true;
+        prefs.autonomous_mode = true;
+        assert_eq!(prefs.renewable_issue(&session), Some(41));
+        assert_eq!(prefs.renewable_issue("another"), None);
+
+        let renewal = AgentSwitchStop::for_a_full_conversation();
+        let AgentStopRequest::New(asked) = prefs.request_agent_stop(41, &renewal, "host").unwrap()
+        else {
+            panic!("the first look asks");
+        };
+        let operation = asked.request.operation_id;
+        assert_eq!(prefs.renewable_issue(&session), None, "asked once");
+        assert_eq!(
+            prefs
+                .save_request_waiting_for(&session)
+                .map(|intent| &intent.request.operation_id),
+            Some(&operation)
+        );
+        assert!(prefs.save_request_waiting_for("another").is_none());
+        let shown = SchedulerState::with_prefs(Default::default(), prefs.clone());
+        assert!(shown.task_stop_views().is_empty(), "nobody stops the task");
+
+        // A person who stops it meanwhile decides what becomes of it.
+        let mut stopped = prefs.clone();
+        let by_person = AgentSwitchStop {
+            by: Some(TaskStopActor::Person),
+            next: TaskStopNext::Hold,
+            renews: false,
+            ..renewal.clone()
+        };
+        let again = stopped.request_agent_stop(41, &by_person, "host").unwrap();
+        assert_eq!(self::asked(again), Some(operation.clone()));
+        assert_eq!(
+            stopped.agent_switch_intents[&operation].stop.as_ref(),
+            Some(&by_person)
+        );
+        // And a stop that waits already is not turned into a renewal.
+        stopped.request_agent_stop(41, &renewal, "host").unwrap();
+        assert_eq!(
+            stopped.agent_switch_intents[&operation].stop.as_ref(),
+            Some(&by_person)
+        );
+
+        let source = &prefs.agent_switch_intents[&operation].source;
+        let target = SchedulerStopTarget {
+            issue_number: 41,
+            claim_id: Some(source.claim_id.clone()),
+            delivery_id: source.assignment.delivery_id.clone(),
+            window_id: Some(source.window_id.clone()),
+        };
+        let mut front = SchedulerState::with_prefs(Default::default(), prefs.clone());
+        front.stop_saved_task(&target, &renewal, "abc", "2026-12-26T05:00:00Z");
+        assert_eq!(front.status_view().terminal_queue[0].number, 41);
+        assert!(front.task_stop_views().is_empty());
+        assert_eq!(
+            front.queued_launch_session_strategies.get(&41),
+            Some(&SchedulerLaunchSessionStrategy::FreshRequired)
+        );
+
+        assert!(!prefs.conversation_was_renewed(&session));
+        prefs
+            .agent_switch_intents
+            .get_mut(&operation)
+            .unwrap()
+            .stage = AgentSwitchStage::Completed;
+        assert!(prefs.conversation_was_renewed(&session));
+        assert!(prefs.save_request_waiting_for(&session).is_none());
     }
 
     #[test]

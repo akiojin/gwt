@@ -186,7 +186,7 @@ pub(crate) fn handle_with_input_with_context(
     }
     // A declared wait lets the watchdog observe an idle pane. The obligations
     // remain open and resume blocking Stop as soon as the wait ends.
-    if super::execution_control_stop_check::active_monitor_wait(&resolved, Some(session), None) {
+    if super::execution_control_stop_check::may_pause(&resolved, Some(session), None) {
         return HookOutput::Silent;
     }
     // Issue #4454: an obligation armed before this window lost (or never

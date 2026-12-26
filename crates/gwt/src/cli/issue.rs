@@ -2045,6 +2045,7 @@ fn run_monitor_stop_after_save<E: CliEnv>(
             project_deadline_ms: None,
             by: Some(monitor_stop_actor()),
             next: crate::scheduler::TaskStopNext::Hold,
+            renews: false,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -4425,6 +4426,7 @@ pub fn stop_task_launch(
                 project_deadline_ms: None,
                 by: Some(TaskStopActor::Person),
                 next,
+                renews: false,
             },
         )
         .map(|_| true);
