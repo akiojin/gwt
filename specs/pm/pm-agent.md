@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 24
+version: 25
 revision: 1
 status: current
 depends_on:
@@ -271,7 +271,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-058（metrics / forecasting）**: PM は lead time、cycle time、queue age、blocked time、failure/retry rate、WIP、provider/token/cost budget を revision-aware に集計し、milestone forecast と confidence を提示する。標本不足・欠測・外れ値では精度を偽らず low confidence と根拠を示す。
 - **FR-059（notification policy）**: PM は event severity、audience、channel、quiet hours、timezone、digest cadence、dedupe key を管理する。critical incident/credential exposure の urgent override は理由と受信者を監査可能にし、それ以外は quiet hours と通知集約を尊重する。
 - **FR-060（protected-action audit）**: PM が行う privileged mutation は exact target、expected/current revision、reason、risk class、policy version、requested/acting identity、outcome、readback、correlation/idempotency key を残す。audit retention と redaction を定義し、secret/raw credential/prompt 内 private data を保存しない。（後続 slice: 既存 pm.plan.apply の Recurring upsert へ protected-action audit を拡張し、cadence、owner、next_run、miss_policy と冪等キーの変更事実を同一 lock/revision の change_impact receipt へ保存する。）
-- **FR-061（recurring work management）**: PM は dependency update、maintenance、architecture review、security review、release calendar 等を cadence、owner、next run、miss policy、idempotency key 付きで管理し、重複 Issue/launch を作らず priority と capacity へ統合する。
+- **FR-061（recurring work management）**: PM は dependency update、maintenance、architecture review、security review、release calendar 等を cadence、owner、next run、miss policy、idempotency key 付きで管理し、重複 Issue/launch を作らず priority と capacity へ統合する。（2026-12-26 追加：`next_run` の時刻が来たら、gwt がその予定の名前を付けて PM を 1 回起こす。PM は、何の日が来たかと、これから何をするかを利用者に伝え、次の `next_run` を保存する。止めているプロジェクトでは起こさず、動かした後に起こす。同じ時刻のままの予定では、2 回目は起こさない）
 - **FR-062（portfolio boundary / future）**: cross-project goal、dependency、capacity、release coordination は v1 の mutation scope 外とする。要求を失わず別の portfolio SPEC 候補として記録し、明示的な multi-project authority と isolation が定義されるまで単一 project の外へ effect を出さない。
 - **FR-063（PM completion controller）**: implementation agent の完了申告は provisional とする。PM は最新 SPEC/Issue revision の全 stable acceptance criterion を、実装 SHA に束縛された test/CI/review/verify.run/必要な user verification evidence へ対応付け、#3200 の決定論的強ゲートを実行・照合する。全条件 PASS の時だけ Issue/Work を Done に確定し、未達・証拠不足・stale SHA・仕様更新後未検証なら閉じずに同じ execution を resume または再キューする。human-only acceptance は NeedsHuman に送り、PM/LLM が代替承認しない。
 - **FR-064（PM を実装エージェント向け hook の対象外とする）**: PM は実装成果物を持たず PR にも触れないため、実装セッション向けの gate と reminder を適用しない。対象は prompt-to-action gate、title-summary 要求、progress summary 要求、作業 phase の Board 投稿促進、Work/Git guidance。判定は canonical PM worktree の構造判定で行い、ambient 値で他セッションが巻き込まれないようにする。Board reminder は抑止ではなく PM 専用文面へ差し替え、`board.show` / `board.post` は他 agent とのやり取りに必要なので残す。（Clarification、原典「FR-064 clarification: Issue #5790」の文面: prompt-to-action 除外は、PM が成果物を作れない implementation / verification / pr に適用する。PM が実行できる issue_update は維持し、issue.comment / issue.spec.edit の成功で settle する。旧 producing obligation の Stop 誤爆も防ぐ。既知の自動 prompt は既存の完全形式識別で除外し、似た人間の明示依頼は除外しない。実装 owner Issue #5790 と親 Hooks SPEC Issue #3393 の AC-5790/T-5790 が受け入れ・計画・対象ファイルを管理する。その他の FR-064 対象は変更しない。 実装ギャップ修復: PM pane の SessionStart / Stop は実装 agent 形式の Board status を生成しない。automatic_restore の Issue 帰属は復元元 Session に対応する現在の Monitor launch と inbox から再解決し、一致がなければ Issue なしとして扱う。）
@@ -390,7 +390,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-3431-R2（指示の記憶、#5342）**: ユーザーの質問・指示を、原文・日時・答え・結果とともに machine-local に保存し、Chroma の index で意味検索できるようにする。常設の指示は PM の文脈に毎ターン載せる。矛盾する新しい指示が来たら、古い指示に `superseded_by` を記録する。
 - **FR-3431-R3（PM の現在、#5349）**: Reports の先頭に、PM の現在状態を置く。中身は、作業・待ち・次の契機・ユーザーへの依頼。Monitor 由来の事実は自動で埋める。15 分更新が無ければ停止として表示する。状態が変わったときにだけ更新する。
 - **FR-3431-R4（登録の規律、#5349 で guidance に反映）**: PM はユーザーの要望を Issue にする前に、次の順で進める。 1. **探す**: `issue.spec.list` と意味検索（日本語・英語、症状側と原因側の語彙）で、その領域の owner SPEC と関連 Issue（closed を含む）を洗い出す。 2. **読む**: owner SPEC は冒頭だけでなく、後の追補・訂正・PM 裁定・コメントまで読む。後から追加された追補が前の FR を改訂していることがあるので、最新の記述を正とする。 3. **鮮度を確かめる**: SPEC の FR・AC は古くなっている可能性がある（長期運用のプロジェクトでは特に）。該当する FR・AC を、現在の develop のコード・テスト・着地済み PR・closed Issue と突き合わせる。すでに実装されて契約が変わっているもの、後の修正で上書きされたもの、取り下げられたものを特定する。古い FR は、根拠（commit・PR・ファイルと行番号）を添えて改訂するか取り下げる。 4. **決める**: owner があり、要望がその範囲に入る場合は、owner SPEC の FR・AC を更新する（追補するか、既存の FR を改訂する）。配送単位が必要なときだけ、その追補を正本とする子 Issue を作る。owner が無いときだけ、新しい Issue または SPEC を作る。既存の FR と矛盾したまま 2 つの要件を並べてはならない。 5. **記録する**: 新規か更新かの判断と、その根拠を、追補または Issue 本文に 1〜3 行で残す。根拠とは、探した語彙、見つけた owner、鮮度の確認結果、改訂・取り下げた FR のこと。（原典 FR-3431-R4 の手順本文どおり）。
-- **FR-3431-R5（更新待ちの解消、2026-10-13 ユーザー指摘）**: #3906 の設計では、更新待ち（update drain）の間は新しい起動と claim が止まり、稼働中の窓は強制終了しない（#3906 AC-9）。そのため、窓が動き続ける限り更新は適用されない。PM は `issue.monitor.status.update_drain` に `blocking` があれば、その窓ごとに指示を出す。指示の内容は、実行中の検証を完走させること、新しい検証を始めないこと、記録と push をしてターンを終えること。更新が適用されたら、PM は止めた窓を起動し直す。PM は更新待ちを「ユーザーが手動で適用すべき」と取り違えない（自動適用が有効かどうかは `auto_apply_updates_effective` で確かめる）。
+- **FR-3431-R5（更新待ちの解消、2026-10-13 ユーザー指摘）**: #3906 の設計では、更新待ち（update drain）の間は新しい起動と claim が止まり、稼働中の窓は強制終了しない（#3906 AC-9）。そのため、窓が動き続ける限り更新は適用されない。PM は `issue.monitor.status.update_drain` に `blocking` があれば、その窓ごとに指示を出す。指示の内容は、実行中の検証を完走させること、新しい検証を始めないこと、記録と push をしてターンを終えること。更新が適用されたら、PM は止めた窓を起動し直す。PM は更新待ちを「ユーザーが手動で適用すべき」と取り違えない（自動適用が有効かどうかは `auto_apply_updates_effective` で確かめる）。（2026-12-26：PM への案内に入れた）
 - **FR-3431-R6（自律実行の判断境界、2026-10-13 ユーザー指示）**: ユーザーの指示（逐語）:「gwt の自律実行ですが、PM が推奨の方法があればそれで実行すれば良いと思います。推奨がない、例えば仕様変更とか仕様の新規追加、破壊的な変更などが PM が判断できないものかと。」 PM に推奨案がある判断は、ユーザーに聞かずにその推奨で実行する。実行した結果は Reports と回答で報告する。 PM が決めずにユーザーへ回すのは、次の 3 類だけとする。 (a) 仕様の変更（既存 SPEC の FR・AC の意味を変える改訂、取り下げ） (b) 仕様の新規追加（ユーザーが求めていない新しい FR・AC・SPEC） (c) 破壊的な変更（データ・設定・履歴の削除や上書き、互換性を壊す変更）これ以外にユーザーへ回すのは、ユーザーにしかできない操作だけとする。ユーザーの要望を受けて PM が FR・AC に書き起こすことは、ユーザーが求めた範囲の中であれば (b) に当たらない。 (a)〜(c) を回すときは、質問、PM の推奨とその理由、そのまま貼れる回答例をつける。既存の Phase 30 / #5306 の「判断は PM が下す」と同じ向きで、この FR はその境界を明文化するもの。（原典はこの逐語指示を判断境界の正本とする。）
 - **FR-3431-R7（2026-10-13 PM 追補）**: Codex の `■` 行（model at capacity / Conversation interrupted / 同族の provider 停止表示）を provider error として検出し、Waiting の窓でも PM へ「[gwt] Agent stalled: <title> (#N) — <理由>」を 1 回通知する。FR-068 / FR-069 に従い、事実の通知に留め、slot の自動解放はしない。観測: 2026-10-13、Codex 窓が「■ Selected model is at capacity. Please try a different model.」や「■ Conversation interrupted - use /feedback if something went wrong」を表示したまま idle で止まっていた。gwt はどちらも通知せず、PM は自作スクリプトと手作業の pane.read でしか気づけず、30 分以上見逃した例が複数あった。 根拠: `crates/gwt-core/src/usage/api_error.rs:53` の `detect_provider_api_error` は行頭が `API Error` の行だけを拾い（:120）、記号の除去一覧（:114）に `■` が無い。さらに FR-3932-002 は Waiting を idle 通知の対象外にしている。
 - **FR-3431-R8（Direct peer PM messages、2026-10-15、PM Board proposal を supersede）**: 登録済み PM は `pm.peer.send {project,kind,text,reply_to?}` の 1 operation で他 project の live registered PM へ request/reply/notice を送れる。project は明示的な project path で、pane/session selector ではない。未読 message は recipient の次の PM prompt に届き、exact reply が成功するまで残る。各 message は同じ durable record から両 project の Reports に 1 行として自動表示される。Board、thread/list/search API、専用 GUI はない。送信できるのは caller project の登録済み PM だけであり、実装 agent と未認証 CLI は送信できない。Replies は addressed peer から受信した message への acknowledgement のみ。Missing、stopped、stale、ambiguous な recipient PM は structured unavailable diagnostics を返し、sender Reports に waiting for the peer project として現れる。未回答 request の expiry は sender Reports に waiting for a PM response として現れる。既定 request deadline は 15 分、optional timeout_seconds は 1..86400。FR-062 の single-project mutation boundary は agent/execution operations について継続し、peer messages は明示的に認可された cross-project communication 例外であり、foreign agent control では決してない。AC-X3 drain checkpoint orchestration と AC-X4 resource negotiation は後続 slice。（2026-12-24 補足：common-pm-per-terminal FR-015 のスイッチがオンのときは、届いた伝言で相手の PM を起こす。全体の PM も、この伝言で頼みごとを送り、受け取る。同 FR-029）
@@ -491,7 +491,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 | FR-215 | 満たせる。PM の質問は課題が無くても登録できる（decision-queue FR-026） | 見える。断る文に、そのまま使える登録の呼び出しがある | 当たらない。働くのは、登録済みの PM のセッションが選択画面の道具を呼んだ時だけ。道具の名前は完全に一致するものだけを見る |
 | FR-216 | 満たせる。人が画面の Start か設定で戻せば、その場で通る | 見える。断る文に、人が止めたこと、何も変わっていないこと、戻す場所がある | 当たらない。人の操作の時だけ記録し、PM が切った物とひとりでに止まった物には残さない |
 
-未決：課題が「止まっている」と見なすまでの時間（FR-206）。決定が無い。
+決定（2026-12-26、実装時）：課題が「止まっている」と見なすまでの時間（FR-206）は 30 分とする。PM が見ても変化が無ければ、次は 1 時間、その後は 2 時間ごとにする。変化があれば 30 分に戻る。人の答えを待っている課題と、終わった課題は数えない。数え方は specs/pm/common-pm-per-terminal.md の FR-026 に置く。
 
 既存の規則との関係（解決はしない。所在だけを挙げる）：
 
@@ -1152,7 +1152,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 - **AC-6722-1**: Automatic/tool-answer/mid-turn cases cannot trap Stop, and native-human instruction authority remains strict.
 - **AC-6722-2**: An unresolved Q&A Stop obligation releases in a finite number of attempts.
-- **AC-6722-3**: Periodic wake follows PM pause/interval/quiet state independently of Monitor enabled and queue contents.
+- **AC-6722-3**: Periodic wake follows PM pause/interval/quiet state independently of Monitor enabled and queue contents.（2026-12-26 補足：全体の PM がオフの時の決まり。オンの時は common-pm-per-terminal の FR-026 に従い、変化があった時と、開いている課題が動かないまま時間がたった時だけ起こす）
 - **AC-6722-4**: Regression tests deliver wake after Monitor Off and after an automatic turn.
 
 ### Issue #6890 — PM lifecycle Board status と復元 Issue 帰属（原典）
@@ -1256,6 +1256,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-136**: 登録済みの PM が選択画面の道具を呼ぶと、開かずに断られ、登録の呼び出しが返る。同じ worktree の PM でないセッションでは今までどおり開く。登録した判断は選択肢つきで 1 件だけ待ち、PM が入れ替わっても、答えがその時の PM に届いて残る。全体の PM の質問もホームに出る。生成される案内に、端末の選択画面を使う指示が無い。（検証方法：自動テスト）（FR-215）
 - **AC-137**: 伝言の記録に、古い形の行、壊れた行、送った行を失った返事の行があっても、送る・読む・返事・取り消しが動く。一覧の件数に読めない行は入らず、行番号が出る。新しい伝言を足した後も、読めない行の中身は変わらない。（検証方法：古い形の行を置いたテスト）（FR-211）
 - **AC-138**: 人が画面で止めたプロジェクトと、切った自動の作業は、登録済みの PM の `scheduler.config.set` で ON にできず、設定は1バイトも変わらない。確かめた後に人が止めても、常駐側が保存の直前に断る。PM が自分で切った物は、PM が戻せる。人が画面で始めると、その後は PM の操作が通る。（検証方法：設定の変更と常駐側の試験）（FR-216）
+- **AC-139**: 予定の `next_run` が来ると、その予定の名前を付けた起こしが 1 回だけ PM に届き、次の日時を保存するとその日にまた 1 回届く。届かなかった起こしは、次の機会に届く。（検証方法：時計を進める試験）（FR-061）
 - **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）
 - **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）
 
@@ -1301,6 +1302,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v25 r1（2026-12-26、#3431、#8152）：意味変更。予定の日に PM を起こすことを FR-061 と AC-139 に、止まっていると見なす時間を FR-206 の決定に足した。AC-6722-3 に、全体の PM がオンの時は FR-026 に従うことを明記した。前は、2 つの仕様が食い違っていた。
 - v24 r1（2026-12-26、#3431）：意味変更。人が画面で止めた物を PM が ON に戻せないようにする FR-216 と AC-138 を足し、停止の3問の答えを記録した。FR-008 に補足を付けた。前は、FR-175 で「開始・停止は人の操作のみ」と決めていたのに、PM が止めた物を戻せた。
 - v23 r3（2026-12-26、#7007）：意味変更なし。FR-168 に、設定の画面からの指示の追加と取り下げ（specs/core/settings-and-profiles.md FR-040）への参照を足した。
 - v23 r2（2026-12-25、#7007）：意味変更なし。PM の状態と操作の置き場を、エージェントの台帳から設定の「PM」のタブ（specs/core/settings-and-profiles.md FR-037）に書き直した。

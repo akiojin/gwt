@@ -4356,7 +4356,7 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     monitor: Option<gwt::SchedulerState>,
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
-    standing_durable_work: bool,
+    pm_tick: gwt::pm_quiet::Tick,
 }
 
 /// Metadata fence for scheduled-scan projections, which publish observational
@@ -10110,7 +10110,14 @@ impl AppRuntime {
                 }
                 status
             });
-        let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
+        let pm_tick = monitor
+            .as_ref()
+            .map(|monitor| {
+                gwt::pm_quiet::Tick::read(&project_root, monitor, &now, || {
+                    pm::pm_has_standing_durable_work(&project_root)
+                })
+            })
+            .unwrap_or_default();
         PreparedScheduledSchedulerScan {
             project_root,
             prefs_path,
@@ -10121,7 +10128,7 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick,
         }
     }
 
@@ -10139,7 +10146,7 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick,
         } = prepared;
         let Some(context) = self
             .project_state_for_root(&project_root)
@@ -10215,7 +10222,7 @@ impl AppRuntime {
                 &project_root,
                 &monitor,
                 &now,
-                standing_durable_work,
+                &pm_tick,
             ));
             return events;
         };
@@ -10268,7 +10275,7 @@ impl AppRuntime {
             &project_root,
             &monitor,
             &now,
-            standing_durable_work,
+            &pm_tick,
         ));
         self.remember_scheduler_status(Some(&project_root), &status);
         events.push(OutboundEvent::project(
