@@ -1549,8 +1549,8 @@ fn app_runtime_scheduler_start_without_an_account_says_so_and_changes_nothing() 
     assert!(events.iter().any(|event| {
         matches!(
             &event.event,
-            BackendEvent::SchedulerToast { message, level, .. }
-                if message.starts_with("No account on this computer") && level == "error"
+            BackendEvent::ProjectStartRefused { message, needs_account: true }
+                if message.starts_with("No account on this computer")
         )
     }));
     assert!(
