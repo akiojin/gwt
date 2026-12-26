@@ -433,7 +433,7 @@ test("a waiting update names what it waits for and can stop waiting", () => {
   const { load, available, cta, kinds, q } = makeFixture();
   load({ current_version: "9.37.0" });
   available();
-  cta.handleIssueMonitorStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z",
+  cta.handleSchedulerStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z",
     blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] } });
   assert.match(q(".gwt-updates__notice").textContent, /Waiting for: Builder \(running\)\. New launches are held until then\./);
   q("[data-updates-stop-waiting]").click();

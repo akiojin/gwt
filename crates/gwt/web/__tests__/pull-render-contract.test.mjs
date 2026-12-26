@@ -459,7 +459,7 @@ test("Issues notification receiver only commits model data and rejects direct hi
   const monitorFindings = source => scanModule(source, 'crates/gwt/web/app.js')
     .filter(finding => finding.root === 'receive' && finding.context === '/issue_monitor_toast');
   assert.deepEqual(monitorFindings(app), []);
-  const bypass = app.replace('issueMonitorNotificationModel.update(() => ({ ...event }));',
+  const bypass = app.replace('schedulerNotificationModel.update(() => ({ ...event }));',
     'notificationCenter.record(event);');
   assert.notEqual(bypass, app);
   assert.ok(monitorFindings(bypass).length > 0);
@@ -524,7 +524,7 @@ test("lexical loop headers shadow shared models only within the loop", () => {
       ${header} {
         function receive(event) { model.update(event); }
       }
-      function applyIssueMonitorStatus(event) { model.update(event); }`, "entry.js");
+      function applySchedulerStatus(event) { model.update(event); }`, "entry.js");
     assert.deepEqual(findings.map(finding => [finding.root, finding.kind]),
       [["receive", "unresolved-call"]], header);
   }
@@ -693,14 +693,14 @@ test("migrated Issues and Usage receiver roots contain no DOM sinks", () => {
   for (const file of ["knowledge-kanban-surface.js", "provider-usage-surface.js", "operator-shell.js"]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     const migrated = scanModule(source, file).filter(finding =>
-      /^(applyIssueMonitorStatus|applyIssueMonitorInbox|applyProviderUsageUi)$/.test(finding.root)
+      /^(applySchedulerStatus|applySchedulerInbox|applyProviderUsageUi)$/.test(finding.root)
       && finding.kind.startsWith("dom-"));
     assert.deepEqual(migrated, [], file);
   }
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const bridge = app.match(/applyIssueMonitorStatus:\s*([^\n]+),/)[1];
+  const bridge = app.match(/applySchedulerStatus:\s*([^\n]+),/)[1];
   const committed = [];
-  const applyStatus = new Function('applyKnowledgeIssueMonitorStatus', 'applyIssueMonitorStatus', 'document',
+  const applyStatus = new Function('applyKnowledgeSchedulerStatus', 'applySchedulerStatus', 'document',
     `return (${bridge});`)(status => committed.push(status),
       () => assert.fail('the public status bridge must not bypass the shared Issue model'), {});
   const status = { enabled: true, state: 'active' };

@@ -138,14 +138,14 @@ fn unsettled_resume_failure_is_kept_as_a_resume() {
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
 
-    let events = runtime.issue_monitor_launch_failed_result_events_with_delivery(
+    let events = runtime.scheduler_launch_failed_result_events_with_delivery(
         Some(&repo),
         42,
         "resume failed",
         Some("launch:42"),
         gwt_agent::SessionMode::Resume,
         Err(
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::Busy(
+            gwt::runtime_daemon_events::SchedulerControlPublishError::Busy(
                 "scheduler is busy".to_string(),
             ),
         ),
@@ -153,13 +153,11 @@ fn unsettled_resume_failure_is_kept_as_a_resume() {
 
     assert!(!events.is_empty(), "the unsettled failure stays visible");
     assert!(matches!(
-        runtime.issue_monitor_launch_deliveries.get("launch:42"),
-        Some(
-            super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
-                session_mode: gwt_agent::SessionMode::Resume,
-                ..
-            }
-        )
+        runtime.scheduler_launch_deliveries.get("launch:42"),
+        Some(super::super::SchedulerLaunchDeliveryState::LaunchFailed {
+            session_mode: gwt_agent::SessionMode::Resume,
+            ..
+        })
     ));
 }
 
@@ -311,27 +309,27 @@ fn launch_answer_from_a_replaced_owner_ends_the_starting_window() {
 
 fn monitor_with_claim_to_settle(
     prefs_path: &Path,
-) -> (gwt::IssueMonitorState, gwt::PendingIssueMonitorEffect) {
-    let mut effect = gwt::PendingIssueMonitorEffect::prepared(
+) -> (gwt::SchedulerState, gwt::PendingSchedulerEffect) {
+    let mut effect = gwt::PendingSchedulerEffect::prepared(
         "release:claim:99:7",
         7,
-        gwt::IssueMonitorEffectPayload::ReleaseClaim {
+        gwt::SchedulerEffectPayload::ReleaseClaim {
             issue_number: 99,
             claim_id: "claim-99".to_string(),
             owner: "host/session".to_string(),
         },
     );
-    effect.state = gwt::IssueMonitorEffectState::Attempting;
+    effect.state = gwt::SchedulerEffectState::Attempting;
     effect.attempt = 1;
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
         effect_authority_epoch: 7,
         pending_effects: vec![effect.clone()],
         ..Default::default()
     };
-    gwt::save_issue_monitor_prefs(prefs_path, &prefs).expect("seed prefs");
+    gwt::save_scheduler_prefs(prefs_path, &prefs).expect("seed prefs");
     (
-        test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs),
+        test_monitor_with_prefs(gwt::SchedulerConfig::default(), prefs),
         effect,
     )
 }
@@ -359,11 +357,11 @@ fn claim_failure_asks_to_sign_in_only_when_github_refused_the_sign_in() {
         ),
     ] {
         let (mut monitor, effect) = monitor_with_claim_to_settle(&prefs_path);
-        super::super::commit_local_issue_monitor_effect_result(
+        super::super::commit_local_scheduler_effect_result(
             &prefs_path,
             &mut monitor,
             effect,
-            super::super::LocalIssueMonitorEffectOutcome::Release(Err(
+            super::super::LocalSchedulerEffectOutcome::Release(Err(
                 gwt_github::client::OwnerMutationError::PreSubmit(error),
             )),
             now,
@@ -390,7 +388,7 @@ fn claim_failure_asks_to_sign_in_only_when_github_refused_the_sign_in() {
     let (mut monitor, _) = monitor_with_claim_to_settle(&prefs_path);
     fs::remove_file(&prefs_path).expect("remove prefs");
     fs::create_dir(&prefs_path).expect("block prefs");
-    runtime.drive_local_issue_monitor_claim_effects(
+    runtime.drive_local_scheduler_claim_effects(
         &prefs_path,
         "example",
         "repo",

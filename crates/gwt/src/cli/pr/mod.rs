@@ -6161,7 +6161,7 @@ fn main() -> ExitCode {
         session.id = session_id.to_string();
         session.launch_route = route;
         if monitor_launched {
-            session.launch_args = vec![crate::issue_monitor::issue_monitor_launch_prompt(
+            session.launch_args = vec![crate::scheduler::scheduler_launch_prompt(
                 crate::LinkedIssueKind::Issue,
                 3752,
             )];

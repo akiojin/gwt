@@ -30,12 +30,12 @@ fn start_method_group(
 impl LaunchWizardState {
     /// Expose the Wizard's catalogs without applying its launch-time fallback
     /// normalization to the profiles the Settings window is editing.
-    pub fn issue_monitor_profile_choices(
+    pub fn scheduler_profile_choices(
         &self,
-        profiles: &[crate::IssueMonitorLaunchProfile],
-    ) -> IssueMonitorProfileChoices {
-        IssueMonitorProfileChoices {
-            agents: self.issue_monitor_agent_choices(profiles),
+        profiles: &[crate::SchedulerLaunchProfile],
+    ) -> SchedulerProfileChoices {
+        SchedulerProfileChoices {
+            agents: self.scheduler_agent_choices(profiles),
             docker_services: self.docker_service_options(),
             default_docker_service: self
                 .context
@@ -47,10 +47,10 @@ impl LaunchWizardState {
     }
 
     /// Pure input assistance; no launch, Monitor or Docker discovery.
-    pub fn issue_monitor_agent_choices(
+    pub fn scheduler_agent_choices(
         &self,
-        profiles: &[crate::IssueMonitorLaunchProfile],
-    ) -> Vec<IssueMonitorAgentChoices> {
+        profiles: &[crate::SchedulerLaunchProfile],
+    ) -> Vec<SchedulerAgentChoices> {
         self.detected_agents
             .iter()
             .map(|agent| {
@@ -63,7 +63,7 @@ impl LaunchWizardState {
                     .into_iter()
                     .map(|option| {
                         state.model = option.value.clone();
-                        IssueMonitorModelChoices {
+                        SchedulerModelChoices {
                             value: option.value,
                             label: option.label,
                             reasoning_options: state.reasoning_options_view(),
@@ -105,7 +105,7 @@ impl LaunchWizardState {
                 if state.current_agent_supports_resume_picker() {
                     session_modes.push(gwt_agent::SessionMode::Resume);
                 }
-                IssueMonitorAgentChoices {
+                SchedulerAgentChoices {
                     id: agent.id.clone(),
                     name: agent.name.clone(),
                     is_custom: agent.custom_agent.is_some(),
@@ -249,8 +249,8 @@ impl LaunchWizardState {
             // Issue #4079 AC-2: only the app runtime knows the saved candidate
             // pool, so it fills this in when the wizard is Issues
             // Agent Settings form.
-            issue_monitor_pool_impact: None,
-            issue_monitor_pool: None,
+            scheduler_pool_impact: None,
+            scheduler_pool: None,
             execution_environment: None,
             issue_plan: self.issue_plan_view(),
             hermes_provider: self.hermes_provider.clone(),
@@ -1058,7 +1058,7 @@ mod tests {
         );
         state.model = "private-model".into();
         state.reasoning = "high".into();
-        let choices = || serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
+        let choices = || serde_json::to_value(state.scheduler_agent_choices(&[])).unwrap();
         for malformed in [None, Some("{broken")] {
             if let Some(body) = malformed {
                 std::fs::write(&path, body).unwrap();
@@ -1153,7 +1153,7 @@ mod tests {
             ("odd-older", Some("unknown")),
             ("no-tiers", Some("does not offer")),
         ];
-        let choices = serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
+        let choices = serde_json::to_value(state.scheduler_agent_choices(&[])).unwrap();
         let codex = choices
             .as_array()
             .unwrap()
