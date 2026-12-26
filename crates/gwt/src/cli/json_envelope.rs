@@ -1529,6 +1529,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "update.auto_apply.cancel"
         | "update.download"
         | "update.download.cancel"
+        | "update.hours.set"
         | "update.restart_impact"
         | "usage.claude_account.set"
         | "usage.refresh" => {

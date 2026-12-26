@@ -388,6 +388,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("update.auto_apply.cancel", &[], Change, Machine, &[]),
     op("update.download", &[], Change, Machine, &["version"]),
     op("update.download.cancel", &[], Change, Machine, &[]),
+    op("update.hours.set", &[], Change, Project, &["hours"]),
     op("update.restart_impact", &[], Read, Project, &[]),
     op("update.settings.set", &[], Change, Machine, &["auto_apply_updates"]),
     op("update.settings.status", &[], Read, Machine, &[]),
