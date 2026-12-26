@@ -1008,7 +1008,7 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         if session.linked_issue_number != Some(number) || session.review_dispatch {
             continue;
         }
-        // agent-seat-and-conversation FR-040: its implementation is interrupted.
+        // agent-seat-and-conversation FR-042: its implementation is interrupted.
         let waiting = discussions
             .as_ref()
             .map(|store| crate::discussion_call::waiting_for(store, &session))

@@ -870,7 +870,7 @@ fn handle_stop(
                 pm_loop_stop_check::handle_with_input(worktree_root, input, current_session)
             }),
         ),
-        // agent-seat-and-conversation FR-039: whoever called this agent into a
+        // agent-seat-and-conversation FR-041: whoever called this agent into a
         // discussion waits for it.
         (
             "discussion-call-stop-check",

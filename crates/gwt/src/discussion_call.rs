@@ -1,5 +1,5 @@
 //! An agent that is called into a discussion answers before it goes on (the
-//! agent-seat-and-conversation specification, FR-017 and FR-038 to FR-040).
+//! agent-seat-and-conversation specification, FR-017 and FR-040 to FR-042).
 //!
 //! The Board records whose word an open question or disagreement waits for.
 //! While it waits for the agent of an Issue, the implementation is interrupted;
@@ -212,7 +212,7 @@ mod tests {
         post_entry, AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryKind, QuestionEnding,
     };
 
-    /// agent-seat-and-conversation AC-006, AC-019.
+    /// agent-seat-and-conversation AC-006, AC-020.
     #[test]
     fn a_called_agent_is_told_at_work_and_goes_back_to_it() {
         let home = tempfile::tempdir().unwrap();

@@ -173,7 +173,7 @@ pub struct Closing<E> {
 /// An agent whose word an open question or disagreement waits for. A post calls
 /// it by mentioning its Session or its branch; a whole tool (`agent:codex`) is
 /// nobody in particular and is only notified (agent-seat-and-conversation
-/// FR-038).
+/// FR-040).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscussionCall {
     /// `session:<id>` or `branch:<name>`.
@@ -770,7 +770,7 @@ mod tests {
         assert!(!store.disagreements[0].is_stalled(), "closed items rest");
     }
 
-    /// agent-seat-and-conversation FR-038.
+    /// agent-seat-and-conversation FR-040.
     #[test]
     fn a_called_agent_is_awaited_until_it_answers() {
         let by = |mut entry: BoardEntry, session: &str| {
