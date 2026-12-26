@@ -657,13 +657,17 @@ fn the_list_of_projects_counts_what_landed_today_and_says_what_it_could_not_read
         serde_json::json!({"issue_number": issue, "at": at, "event": event, "tool": "codex"})
             .to_string()
     };
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     std::fs::write(
         records,
         [
             line(8, "2026-01-01T01:00:00Z", "started"),
             line(8, "2026-01-01T02:00:00Z", "landed"),
             line(9, "2026-01-01T01:00:00Z", "started"),
-            line(9, "2999-01-01T00:00:00Z", "landed"),
+            line(9, &now, "landed"),
+            // The clock was ahead then.
+            line(10, "2026-01-01T01:00:00Z", "started"),
+            line(10, "2999-01-01T00:00:00Z", "landed"),
         ]
         .join("\n"),
     )

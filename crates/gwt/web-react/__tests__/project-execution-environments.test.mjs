@@ -118,7 +118,7 @@ const dockerView = (services, change = () => {}) => {
   return { ...chosen(null), docker: { entries, services } };
 };
 const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
-const DOCKER_HELP = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
+const DOCKER_HELP = "Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project. "
   + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
   + "Not set keeps what this project saved earlier, or the default service.";
 

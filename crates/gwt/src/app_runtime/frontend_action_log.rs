@@ -703,8 +703,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("test_agent_backend_connection", "agent_backends")
             .agent(agent.as_str())
             .target(sanitize_ui_action_url(base_url)),
-        FrontendEvent::StartMigration { tab_id } => {
-            FrontendUserActionLog::new("start_migration", "migration").target(tab_id)
+        FrontendEvent::StartMigration { tab_id, recover } => {
+            let action = match recover {
+                None => "start_migration",
+                Some(gwt::LayoutRecovery::Restore) => "restore_migration",
+                Some(gwt::LayoutRecovery::Keep) => "keep_migration",
+            };
+            FrontendUserActionLog::new(action, "migration").target(tab_id)
         }
         FrontendEvent::SkipMigration { tab_id } => {
             FrontendUserActionLog::new("skip_migration", "migration").target(tab_id)
