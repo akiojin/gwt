@@ -193,6 +193,13 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
   assert.equal(detail(), "queue #12, #13 instead");
   page.body.querySelectorAll(".issue-detail-wait button")[1].click();
   assert.equal(page.sent.findLast(message => message.kind === "select_knowledge_bridge_entry").number, 13);
+  const held = issue(5, "queued", { queue_position: 1, start_waits: [{ code: "dependency", message: "Waiting for #12." }, { code: "slots_full", message: "All 2 places are in use." }] });
+  page.show([held]);
+  page.openDetail(held);
+  const waits = () => [...page.body.querySelectorAll(".issue-detail-wait p")].map(line => line.textContent);
+  assert.deepEqual(waits(), ["Waiting for #12.", "All 2 places are in use."], "scheduler FR-072: every reason, the issue's own first");
+  status({ drain: { deadline_ms: 1 } });
+  assert.match(waits()[0], /project is stopping/);
 });
 
 test("a press opens the task once someone worked on it, and its Issue before that", async t => {

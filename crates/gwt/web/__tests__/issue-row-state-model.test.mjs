@@ -569,8 +569,10 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     label: "Needs your attention",
     tone: "needs-input",
   });
-  assert.deepEqual(needsHuman.actions, ["continue-work", "resume-work"]);
-  assert.deepEqual(needsHuman.overflow, ["configure-issue"]);
+  assert.deepEqual(needsHuman.actions, ["requeue-issue", "continue-work"], "a task gwt gave up can go back into the queue");
+  assert.deepEqual(needsHuman.overflow, ["resume-work", "configure-issue"]);
+  const asks = issueRowStateModel({ entry: knowledgeEntry(47, { monitor_state: "needs_human", waits_for_answer: true }) });
+  assert.equal([...asks.actions, ...asks.overflow].includes("requeue-issue"), false, "a question is answered, not tried again");
 
   const merged = issueRowStateModel({
     entry: knowledgeEntry(50, { monitor_state: "merged" }),

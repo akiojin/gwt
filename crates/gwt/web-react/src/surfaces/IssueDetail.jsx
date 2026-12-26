@@ -402,7 +402,7 @@ const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) =>
 function Place({ place, actions }) {
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
-    <p className="issue-detail-wait" role="status">{withIssueLinks(place.text, actions.openIssue)}</p>
+    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait}>{withIssueLinks(wait, actions.openIssue)}</p>)}</div>
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}

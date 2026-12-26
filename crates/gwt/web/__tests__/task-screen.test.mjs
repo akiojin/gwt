@@ -196,6 +196,18 @@ test("a task that could not start goes back into the queue from here", () => {
   at.close();
 });
 
+test("a task gwt gave up is put back from here, and one that only waits says for what", () => {
+  const at = page({ windows: [], inbox: { 8: { state: "needs_human", error_message: "autonomous attempts exhausted (3/3): The disk is full.", issue: { state: "open" } } } });
+  at.screen.open(8);
+  at.screen.setHost(at.host);
+  const said = at.host.querySelector("[data-task-failure]");
+  assert.match(said.textContent, /^Waiting for youThe disk is full\.gwt tried it 3 times/);
+  assert.equal(said.querySelector('[data-action="retry"]').textContent, "Put it back in the queue");
+  at.click('[data-action="retry"]');
+  assert.deepEqual(at.asked("issue_monitor_requeue"), [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
+  at.close();
+});
+
 test("the agent shortcut begins with that agent's terminal, once", () => {
   const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
   at.screen.open(7, { windowId: "w2", terminal: true });

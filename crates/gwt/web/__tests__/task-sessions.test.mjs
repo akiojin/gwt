@@ -65,6 +65,29 @@ test("a task that could not start, or stopped part-way, says why and can be put 
   assert.deepEqual([refused.failure.reason, refused.failure.canRetry], ["No such image.", false], "a start outside the queue has nothing to put back");
 });
 
+test("a task gwt gave up says why and goes back into the queue, unless it waits for an answer", () => {
+  const held = (error_message, status, extra = {}) => taskOf(7, { ...sources({ inbox: { 7: { state: "needs_human", error_message, issue: { state: "open" } } }, ...extra }), status }).failure;
+  assert.deepEqual(held("autonomous attempts exhausted (3/3): The disk is full."), { held: true, stopped: false, reason: "The disk is full.",
+    detail: "gwt tried it 3 times and does not try again by itself. Putting it back starts the count of tries again.", automatic: false, canRetry: true });
+  assert.equal(held("Window creation attempts exhausted (3/3): No window. After checking host load, retry with issue.monitor.requeue.").reason, "No window.");
+  assert.equal(held("closed without completing (1/1 attempts used)", null, { windows: [window("a", { status: "stopped" })] }).stopped, true);
+  assert.equal(held("").reason, "gwt recorded no reason.");
+  const waiting = record => held("Which format?", { autonomous_issues: [{ issue_number: 7, ...record }] }).canRetry;
+  assert.deepEqual([waiting({ needs_human_kind: "user_choice_required" }), waiting({ pending_question: { question: "Which?" } }), waiting({ needs_human_kind: "destructive_change_approval" })],
+    [true, false, false], "an answer or an approval is not replaced by one more try");
+  assert.equal(held("stopped: later", { task_stops: [{ issue_number: 7, state: "stopped", by: "person" }] }), null, "a stop says so itself and has its own way back");
+  assert.equal(taskOf(7, sources({ inbox: { 7: { state: "needs_human", error_message: "x", issue: { state: "closed" } } } })).failure, null);
+});
+
+test("a queued task names everything it waits for, until an agent is at work", () => {
+  const start_waits = [{ code: "dependency", message: "Waiting for #5." }, { code: "retry_later", message: "It is tried again later.", until: "2026-12-25T03:00:00Z" }, { code: "slots_full" }];
+  const waits = windows => taskOf(7, sources({ windows, inbox: { 7: { state: "queued", start_waits, issue: { state: "open" } } } })).waits;
+  assert.equal(waits([]).length, 2);
+  assert.equal(waits([])[0], "Waiting for #5.");
+  assert.match(waits([])[1], /^It is tried again later\. Next try: /);
+  assert.deepEqual(waits([window("a")]), []);
+});
+
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),

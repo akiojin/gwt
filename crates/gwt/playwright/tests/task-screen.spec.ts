@@ -160,6 +160,30 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
         { issue_number: 8231, how: "after_save", next: "hold", reason: "The other task comes first" }, { issue_number: 8231, how: "now" }]);
     });
 
+    test("says why it waits or was given up, and goes back into the queue", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      const row = (item: object) => page.evaluate(change => {
+        (window as any).__taskScreenAgent({ status: "stopped" });
+        (window as any).__taskScreenEmit({ kind: "issue_monitor_inbox", items: [{ issue: { number: 8231, title: "Split the output panel into tabs", state: "open", labels: [], url: "https://github.com/example/repo/issues/8231" }, ...change }] });
+      }, item);
+      await row({ state: "queued", start_waits: [{ code: "dependency", message: "Waiting for #8228.", blocked_by: [8228] }, { code: "slots_full", message: "All 2 places are in use." }] });
+      const waits = screen.getByRole("status", { name: "Why it has not started" });
+      await expect(waits).toContainText("Waiting for #8228.");
+      await expect(waits).toContainText("All 2 places are in use.");
+      await photo(page, info, "task-waits");
+      await row({ state: "needs_human", error_message: "autonomous attempts exhausted (3/3): The tool ended with code 1." });
+      const held = screen.getByRole("alert").filter({ hasText: "Waiting for you" });
+      await expect(held).toContainText("The tool ended with code 1.");
+      await expect(waits).toHaveCount(0);
+      await photo(page, info, "task-given-up");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await held.getByRole("button", { name: "Put it back in the queue" }).click();
+      await expect(held.getByRole("button", { name: "Putting it back…" })).toBeDisabled();
+      expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
+    });
+
     test("starts the next task from what is written once it is finished", async ({ page }, info) => {
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');

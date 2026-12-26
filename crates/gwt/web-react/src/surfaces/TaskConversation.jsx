@@ -195,13 +195,13 @@ function Failure({ failure, actions }) {
     ["Other tasks", failure.others], ["Still there", failure.kept]].filter(([, value]) => value);
   return (
     <section className="task-talk__failure" role="alert" data-task-failure="">
-      <h2>{failure.stopped ? "Stopped part-way" : "Could not start"}</h2>
+      <h2>{failure.held ? "Waiting for you" : failure.stopped ? "Stopped part-way" : "Could not start"}</h2>
       <p>{failure.reason}</p>
       {failure.detail ? <p className="task-talk__quiet">{failure.detail}</p> : null}
       {facts.length ? <dl className="monitor-facts">{facts.map(([label, value]) => (
         <div className="monitor-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>))}</dl> : null}
       {failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
-        {failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
+        {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
       {failure.error ? <p className="task-talk__error">{failure.error}</p> : null}
     </section>
   );
@@ -352,7 +352,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.question, view.answered, view.checks?.left]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -367,9 +367,11 @@ function Conversation({ view, actions }) {
       {view.loading ? <p role="status">Reading the conversation…</p> : null}
       {view.errors.map(error => <p className="task-talk__error" role="alert" key={error}>{error}</p>)}
       {view.details.map(detail => <p className="task-talk__quiet" key={detail}>{detail}</p>)}
-      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure
+      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length
         ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
+      {view.waits?.length ? <section className="task-talk__waits" role="status" aria-label="Why it has not started">
+        <h2>In the queue</h2>{view.waits.map(wait => <p key={wait}>{wait}</p>)}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}

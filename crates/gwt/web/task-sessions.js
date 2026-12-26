@@ -1,4 +1,4 @@
-import { clockTime, issueRecord } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -80,6 +80,16 @@ function stopOf(status, number) {
     detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
 }
 
+// A task gwt does not start again by itself: why, after how many tries, and
+// whether putting it back is what it needs (scheduler FR-014, FR-068).
+function heldOf(status, number, item, begun) {
+  const { tries, reason } = givenUp(item.error_message), canRetry = !waitsForAnswer(status, number);
+  return { held: true, stopped: begun, reason: reason || "gwt recorded no reason.",
+    detail: [tries > 0 && `gwt tried it ${tries === 1 ? "once" : `${tries} times`} and does not try again by itself.`,
+      canRetry ? "Putting it back starts the count of tries again." : "It goes on once its question is answered."].filter(Boolean).join(" "),
+    automatic: false, canRetry };
+}
+
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
 export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, status }) {
@@ -130,9 +140,14 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed,
   } : null;
+  // gwt gave it up, and only a person or the Project Manager starts it again.
+  const stop = stopOf(status, number), unclosed = item?.issue?.state !== "closed";
+  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
+  // Nobody works on it yet, and this is what it waits for.
+  const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure,
-    theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop: stopOf(status, number),
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits,
+    theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };
 }
 

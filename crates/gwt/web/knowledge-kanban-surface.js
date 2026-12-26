@@ -3,6 +3,7 @@ import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
+import { givenUp, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
 import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -158,7 +159,7 @@ const ISSUE_ROW_LAUNCH_NOW_STATES = new Set(["queued", "launch_failed", "agent_f
 // queue *without* starting an agent had no control at all and meant hand-editing
 // issue-monitor.json. Offered only where such a hold exists, so the button never
 // promises a change that cannot happen.
-const ISSUE_ROW_REQUEUE_STATES = new Set(["launch_failed", "agent_failed", "awaiting_measurement", "awaiting_verification"]);
+const ISSUE_ROW_REQUEUE_STATES = new Set(["launch_failed", "agent_failed", "needs_human", "awaiting_measurement", "awaiting_verification"]);
 const ISSUE_ROW_WORK_LANE_VIEWS = Object.freeze({
   closed: Object.freeze({ label: "Done", tone: "done" }),
   remote: Object.freeze({ label: "Remote", tone: "remote" }),
@@ -184,7 +185,7 @@ function issueStopReason(entry) {
 
 function issueLaunchAttemptsExhausted(entry) {
   return entry?.monitor_state === "needs_human" &&
-    /^autonomous launch attempts exhausted \(\d+\/\d+\) with an unchanging failure:/.test(String(entry?.error_message || ""));
+    givenUp(entry.error_message).tries > 0;
 }
 
 function issueLaunchRecovery(entry) {
@@ -311,22 +312,14 @@ function legacyMonitorExclusionReason(entry) {
     ? "This exclusion was reported by an older monitor. Refresh to confirm queue membership." : "";
 }
 
-function issueStartWaitLabel(wait) {
-  if (!wait?.message) return "";
-  const until = new Date(wait.until || "");
-  if (Number.isNaN(until.getTime())) return wait.message;
-  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${wait.message} Next try: ${time}.`;
-}
-
 function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
   const items = [];
   if (issueEntryStateKey(entry) === "closed" && primary.key !== "issue:closed") {
     items.push({ kind: "chip", key: "closed", label: "Closed" });
   }
   // Every gate holding a queued Issue, the ones about the Issue itself first.
-  const startWaits = Array.isArray(entry?.start_waits) ? entry.start_waits.filter((wait) => wait?.message) : [];
-  const exclusion = legacyMonitorExclusionReason(entry) || issueStartWaitLabel(startWaits[0]) ||
+  const startWaits = startWaitsOf(entry);
+  const exclusion = legacyMonitorExclusionReason(entry) || startWaitLabel(startWaits[0]) ||
     String(entry?.exclusion_reason || "").trim() ||
     (primary.key === "monitor:source_excluded" ? "Source trust review is required before automatic launches." : "");
   const stopReason = issueStopReason(entry);
@@ -345,7 +338,7 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
       : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason);
   if (reason) {
     const title = reason === exclusion && startWaits.length > 1
-      ? startWaits.map(issueStartWaitLabel).join("\n") : "";
+      ? startWaits.map(startWaitLabel).join("\n") : "";
     items.push({ kind: "reason", key: "reason", label: reason, ...(title ? { title } : {}) });
   }
   // The Issues the agent of this one works on too.
@@ -429,6 +422,7 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
     case "released":
       return { order: ["cleanup-work", "resume-work", "continue-work", "configure-issue"] };
     case "needs_human":
+      return { order: ["requeue-issue", "continue-work", "resume-work", "configure-issue", "cleanup-work"] };
     case "launching":
     case "launched":
       return { order: ["continue-work", "resume-work", "configure-issue", "cleanup-work"] };
@@ -471,7 +465,7 @@ function issueRowActionAvailable(action, { entry, work, queue, inlineWindow, sur
     case "queue-remove":
       return Boolean(Number.isFinite(entry?.queue_position));
     case "requeue-issue":
-      return ISSUE_ROW_REQUEUE_STATES.has(monitor?.state);
+      return ISSUE_ROW_REQUEUE_STATES.has(monitor?.state) && entry?.waits_for_answer !== true;
     case "configure-issue":
       return Boolean(monitor);
     case "move-up":
@@ -2576,6 +2570,7 @@ export function createKnowledgeKanbanSurface({
           issueMonitorModel.read().reviewAttention.byIssue[entry.number] ?? null, human_attention:
           issueMonitorModel.read().humanAttention.byIssue[entry.number] ?? null,
           steering_attention: issueMonitorModel.read().steeringAttention.byIssue[entry.number] ?? null,
+          waits_for_answer: waitsForAnswer(issueMonitorModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
           exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null };
         const diagnosis = live?.error_message;
@@ -3000,19 +2995,29 @@ export function createKnowledgeKanbanSurface({
           : "No agent is running for this issue." };
       }
 
+      // Everything that holds a queued task, or what comes next when nothing
+      // does (scheduler FR-072). Gates the row has no code for come first.
+      function issuePlaceWaits(entry, next) {
+        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry)?.text;
+        if (!waits.length) return [held || next];
+        const drain = issueMonitorModel.read().status?.drain ? held : "";
+        return [...new Set([drain, ...waits.map(wait => wait.code === "not_ready" && wait.detail
+          ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
+      }
+
       // Where a task that did not begin stands: its turn, why it waits, and the
       // tasks next to it in the queue.
       function issuePlaceView(windowId, { entry, queue, state }) {
         if (!queue) {
           return issueListGroupForEntry(entry, windowId) === "backlog"
-            ? { title: "Not in the queue yet", text: "The PM decides when it joins the queue. If it is urgent, add it here.", near: [] } : null;
+            ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
         }
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
         const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
         return {
           title: first ? "Next to start" : `${queue.index + 1} in line to start`,
-          text: queuedIssueWaitReason(entry)?.text
-            || (first ? "It starts as soon as a place is free." : "It starts once the tasks before it have started and a place is free."),
+          waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
+            : "It starts once the tasks before it have started and a place is free."),
           near: queued.length < 2 ? [] : queued.slice(from, from + 3).map((item, index) =>
             ({ number: item.number, title: issueDetailEntry(state, item.number)?.title || "", position: from + index + 1, current: item.number === entry.number })),
         };

@@ -137,7 +137,9 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length) return;
     drawn = number ?? loneWindow;
-    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question, answered: notes.said } : {}), ...(number ? { stop: stopFor(found) } : {}) };
+    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question, answered: notes.said } : {}),
+      // The question stands in the conversation itself; answering it is what helps.
+      ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: stopFor(found) } : {}) };
     talk.show(task);
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;

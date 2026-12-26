@@ -199,6 +199,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 
 .task-talk__launch { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .task-talk__failure,
+.task-talk__waits,
 .task-talk__question {
   display: grid;
   gap: var(--space-3);
@@ -210,7 +211,9 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   background: var(--color-surface);
 }
 .task-talk__question { border-color: var(--color-state-needs-input); }
+.task-talk__waits { gap: var(--space-1); border-color: var(--color-border); }
 .task-talk__failure h2,
+.task-talk__waits h2,
 .task-talk__question h2 { color: var(--color-text-strong); font-size: var(--type-md); font-weight: 600; }
 .task-talk__failure .wizard-button { justify-self: start; }
 .task-talk__question .need-card__body { padding: 0; }
