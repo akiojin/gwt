@@ -1690,23 +1690,33 @@ impl RecoveredOwnerLedger {
         ledger: &AuthorityFileStamp,
         worktrees: &std::collections::BTreeMap<String, PathBuf>,
     ) -> bool {
-        let mut verdicts = RECOVERED_OWNER_LEDGERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let holds = verdicts.get_mut(owner_dir).is_some_and(|recovered| {
-            let holds = recovered.ledger == *ledger
-                && recovered
-                    .publication
-                    .as_ref()
-                    .is_none_or(|(worktree, files)| {
-                        worktrees.values().any(|known| known == worktree)
-                            && files.iter().all(AuthorityFileStamp::is_current)
-                    });
-            if holds {
-                recovered.seen_at = std::time::Instant::now();
-            }
-            holds
+        let verdicts = || {
+            RECOVERED_OWNER_LEDGERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let publication = verdicts()
+            .get(owner_dir)
+            .filter(|recovered| recovered.ledger == *ledger)
+            .map(|recovered| recovered.publication.clone());
+        // Looked at without the lock: the worktree may be on a disk that does
+        // not answer, and other projects ask too.
+        let holds = publication.as_ref().is_some_and(|publication| {
+            publication.as_ref().is_none_or(|(worktree, files)| {
+                worktrees.values().any(|known| known == worktree)
+                    && files.iter().all(AuthorityFileStamp::is_current)
+            })
         });
+        let mut verdicts = verdicts();
+        let holds = holds
+            && verdicts.get_mut(owner_dir).is_some_and(|recovered| {
+                let same = recovered.ledger == *ledger
+                    && Some(&recovered.publication) == publication.as_ref();
+                if same {
+                    recovered.seen_at = std::time::Instant::now();
+                }
+                same
+            });
         if !holds {
             // The age of a ledger that is gone must not let its owner rest.
             verdicts.remove(owner_dir);
