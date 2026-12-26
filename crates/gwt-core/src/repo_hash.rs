@@ -17,6 +17,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::file_version::FileVersion;
+
 const HASH_HEX_LEN: usize = 16;
 
 /// 16-character lowercase hex SHA256 prefix identifying a repository.
@@ -398,7 +400,9 @@ fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
     if let Some(identity) = recent_layout_identity(repo_root) {
         return RepoIdentityResolution::Resolved(identity);
     }
-    let root = identity_stamp(repo_root);
+    // A folder made in the same clock tick as the last change leaves the root's
+    // time as it was, so a root that only just changed is looked through again.
+    let root = FileVersion::read(repo_root).filter(FileVersion::is_settled);
     let candidates: Vec<_> = child_bare_repositories(repo_root)
         .into_iter()
         .filter_map(|bare| repository_identity_candidate(&bare))
@@ -414,7 +418,7 @@ fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
             hash: first.hash.clone(),
             source: RepoIdentitySource::NestedBareRepository(first.path.clone()),
         };
-        if let Ok(root) = root {
+        if let Some(root) = root {
             recent_layouts().insert(
                 repo_root.to_path_buf(),
                 RecentLayout {
@@ -438,7 +442,7 @@ const LAYOUT_LOOK_STANDS: Duration = Duration::from_secs(2);
 /// The repository a layout root was found to hold.
 struct RecentLayout {
     identity: RepoIdentity,
-    root: IdentityStamp,
+    root: FileVersion,
     looked_at: Instant,
 }
 
@@ -461,12 +465,12 @@ fn recent_layout_identity(repo_root: &Path) -> Option<RepoIdentity> {
     let (identity, root) = recent_layouts()
         .get(repo_root)
         .filter(|layout| layout.looked_at.elapsed() < LAYOUT_LOOK_STANDS)
-        .map(|layout| (layout.identity.clone(), layout.root))?;
+        .map(|layout| (layout.identity.clone(), layout.root.clone()))?;
     let RepoIdentitySource::NestedBareRepository(bare) = &identity.source else {
         return None;
     };
     // Judged without the lock, as in `shared_repository_identity_candidate`.
-    (identity_stamp(repo_root).is_ok_and(|now| now == root)
+    (FileVersion::read(repo_root).is_some_and(|now| now == root)
         && has_bare_repository_layout(bare)
         && repository_identity_candidate(bare)
             .is_some_and(|candidate| candidate.hash == identity.hash))
@@ -1234,7 +1238,7 @@ fn clean_git_config_value(value: &str) -> &str {
 mod tests {
     use std::{fs, path::Path};
 
-    use crate::process::scrub_git_env;
+    use crate::{process::scrub_git_env, test_support::open_directory_for_times};
 
     use super::*;
 
@@ -1288,9 +1292,15 @@ mod tests {
             let resolution = resolve_repo_identity(root.path());
             (resolution, LAYOUT_LOOKS.with(std::cell::Cell::get))
         };
+        let change_root_at = |at: SystemTime| {
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(at))
+                .expect("root time");
+        };
         assert_eq!(resolve(), (RepoIdentityResolution::NotFound, 1));
         let first = make("first.git", "one");
         fs::create_dir(root.path().join("work")).expect("plain directory");
+        change_root_at(SystemTime::now() - Duration::from_secs(60));
         let (found, looks) = resolve();
         assert!(matches!(found, RepoIdentityResolution::Resolved(_)));
         assert_eq!(looks, 1);
@@ -1310,6 +1320,39 @@ mod tests {
         assert_ne!(resolve().0, found, "a changed origin is another identity");
         fs::remove_file(first.join("HEAD")).expect("remove");
         assert_eq!(resolve().0, RepoIdentityResolution::NotFound);
+    }
+
+    /// Two folders made within one tick of the clock leave the same time on the
+    /// root, so a look at a root that only just changed answers for itself only.
+    #[test]
+    fn a_second_repository_made_in_the_same_clock_tick_is_seen_at_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tick = SystemTime::now() + Duration::from_secs(60);
+        let make = |name: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(
+                path.join("config"),
+                format!("[remote \"origin\"]\n\turl = https://example.test/{name}\n"),
+            )
+            .expect("config");
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(tick))
+                .expect("root time");
+        };
+        make("first.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Resolved(_)
+        ));
+        make("second.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Ambiguous(_)
+        ));
     }
 
     #[test]

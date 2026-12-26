@@ -11753,7 +11753,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
     }
     let (snapshot, session) = match completion.result.as_ref().unwrap() {
         super::RemoteOwnerLaunchOutcome::Runtime(snapshot, session) => {
-            (snapshot.clone(), session.clone())
+            (snapshot.as_ref().clone(), session.clone())
         }
         _ => panic!("expected actual PM runtime"),
     };

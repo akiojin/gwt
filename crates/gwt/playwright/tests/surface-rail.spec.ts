@@ -614,6 +614,11 @@ test.describe("Surface rail", () => {
     await openAgent(page, "agent-one");
     await expect(main.locator("[data-id='agent-two']")).toHaveCount(0);
     await expect(main.locator("[data-id='pm-window']")).toHaveCount(0);
+    // The answer to opening the agent waits for its frame, but the burst below
+    // is applied at once: read after it, that answer would put the old name
+    // back. Once a later state is on screen, no earlier one is waiting.
+    await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: "Before the burst" }));
+    await expect(main.locator("[data-id='agent-one'] .title-text")).toContainText("Before the burst");
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async suspended => {

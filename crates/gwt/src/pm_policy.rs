@@ -15,6 +15,9 @@ use crate::{
     MonitorInboxState, SchedulerAgentStatus, SchedulerStatusSource,
 };
 
+pub mod theme_progress;
+pub mod waits;
+
 /// Compare the locked prior record with the proposed planning-only change.
 /// Capture only changed fields; legacy values need redaction too.
 pub(crate) fn assess_planning_change(
