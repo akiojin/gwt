@@ -850,7 +850,9 @@ Board は流れ、pane は閉じれば transcript ごと消えるためです。
 immutability / authority 由来で operation が拒否された場合（例: 完了済み
 record への `execution.reopen`、authority 不整合の `workspace.ensure`）と、
 `execution.blocked` で execution を終端させた場合（`params.reason` が
-escalation 本文になります。`params.waits_for` で種類を渡せます）。gwt が知り得ない文脈を補足し、同じ operation
+escalation 本文になります。`params.waits_for` で種類を渡せます。プロジェクトの設計の決まりが理由で
+止まる時は、`params.design_items` に、妨げになった項目の番号の一覧も渡します。
+当てはまる項目が無ければ `[]` です）。gwt が知り得ない文脈を補足し、同じ operation
 について二重に起票しないでください。
 
 blocker が解消したら、必ず明示的に escalation を閉じます（他の投稿では

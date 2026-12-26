@@ -32,7 +32,7 @@ pub struct ReviewMonth {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stopped: BTreeMap<u64, BTreeSet<String>>,
     /// The `bug` Issues that were fixed, with the items their design names. An
-    /// Issue is counted once, in the month of its first review.
+    /// Issue is counted once, in the month its fix passed the review.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defects: BTreeMap<u64, BTreeSet<String>>,
     /// How many of `defects` name an item that an earlier defect named.
@@ -225,7 +225,7 @@ mod tests {
         defect("2026-11-05T00:00:00Z", 20, &["DC-1", "DC-3"]);
         defect("2026-11-06T00:00:00Z", 21, &["DC-2"]);
         defect("2026-11-07T00:00:00Z", 22, &[]);
-        // Its next review is the same defect.
+        // More work on it is the same defect.
         defect("2026-12-01T00:00:00Z", 20, &["DC-1"]);
         defect("2026-12-02T00:00:00Z", 23, &["DC-3"]);
 

@@ -10734,6 +10734,21 @@ mod tests {
             err("execution.blocked", json!({})),
             CliParseError::MissingFlag("reason")
         ));
+        for items in [json!([]), json!(["DC-2", "UI-1"])] {
+            ok(
+                "execution.blocked",
+                json!({"reason": "the rule forbids it", "design_items": items}),
+            );
+        }
+        for items in [json!("DC-2"), json!(["AC-2"]), json!(["the rule"])] {
+            assert!(matches!(
+                err(
+                    "execution.blocked",
+                    json!({"reason": "the rule forbids it", "design_items": items})
+                ),
+                CliParseError::InvalidJson(message) if message.contains("DC-2")
+            ));
+        }
         assert!(matches!(
             ok(
                 "execution.rebind",

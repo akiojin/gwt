@@ -21820,6 +21820,9 @@ impl SchedulerState {
                     crate::design_catalog::results::record(root, &at, passed, verdict_raw)
                         .map_err(|error| error.to_string())
                         .and_then(|()| {
+                            if !passed {
+                                return Ok(());
+                            }
                             let items = crate::design_catalog::defect_items(root, issue_number)?;
                             crate::design_catalog::results::record_defect(
                                 root,
