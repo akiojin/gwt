@@ -31924,12 +31924,25 @@ mod tests {
                     ..busy.clone()
                 },
                 AgentCapacity::default(),
+                // One part is not known; the processors leave room for one
+                // worker beside the Project Manager.
+                AgentCapacity {
+                    measurement_complete: false,
+                    recommended_worker_limit: 0,
+                    constraints: vec![crate::agent_capacity::CapacityConstraint {
+                        resource: "cpu".into(),
+                        capacity: Some(2),
+                        binding: true,
+                        reason: String::new(),
+                    }],
+                    ..busy.clone()
+                },
                 busy,
             ]
             .map(|capacity| project_a.effective_max_active_agents_under(&capacity))
         };
-        assert_eq!(numbered(true), [0, 3, 2, 3, 1]);
-        assert_eq!(numbered(false), [0, 3, 2, 3, 3]);
+        assert_eq!(numbered(true), [0, 3, 2, 3, 1, 1]);
+        assert_eq!(numbered(false), [0, 3, 2, 3, 3, 3]);
     }
 
     #[test]
