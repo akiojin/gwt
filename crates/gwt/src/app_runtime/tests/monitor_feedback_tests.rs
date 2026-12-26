@@ -485,6 +485,7 @@ fn git_health_notice_is_shared_by_pm_and_monitor_until_recovery() {
     );
     let diagnostic = "Git needs attention\nCommand: git rev-parse --git-common-dir\nGit stderr: fatal: broken metadata\nRepair the Git metadata, then retry.";
     let continuation = || super::super::pm::PmWorktreeContinuation::FreshSpawn {
+        left_behind: None,
         restart_source: None,
         tab_id: "tab-a".into(),
         project_root: repo.clone(),

@@ -1,18 +1,26 @@
-//! Local models: servers with an address of their own that a tool can use in
-//! place of its maker's service (tools-and-accounts FR-015 to FR-018,
-//! runtime-environment-model FR-035).
+//! Where a tool can work in place of its maker's service: local models, which
+//! are servers with an address of their own, and other companies whose API key
+//! the person has (tools-and-accounts FR-015 to FR-018 and FR-034,
+//! runtime-environment-model FR-035). gwt starts work with either only when
+//! the person chooses it.
 //!
-//! The file keeps the address, the models and the last four characters of a
+//! The file keeps the address or the company, the models and the last four characters of a
 //! key. The key itself is only in the credential store of the OS, and no
 //! value this module returns or logs carries it.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use gwt_agent::{
-    model_connection::{form_for, ApiForm, ModelService},
-    AgentId,
+    model_connection::{self, form_for, ApiForm, LaunchSecret, ModelService, OtherCompany},
+    AgentId, LaunchConfig,
 };
-use gwt_ai::{look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook, EndpointProblem};
+use gwt_ai::{
+    list_company_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
+    EndpointProblem,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::github_apps::keys::SecretStore;
@@ -27,8 +35,13 @@ pub(crate) const ID_PREFIX: &str = "model-server-";
 pub struct ModelServer {
     pub id: String,
     pub name: String,
-    /// Without a trailing `/v1`.
+    /// Without a trailing `/v1`. Empty for a company, whose addresses gwt
+    /// knows.
+    #[serde(default)]
     pub address: String,
+    /// The [`OtherCompany`] it belongs to, `None` for a local model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
     /// The end of the saved key, to tell keys apart. `Some` means there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_end: Option<String>,
@@ -38,7 +51,8 @@ pub struct ModelServer {
     /// The models the server listed last, `None` when it lists none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
-    /// The API formats it spoke then.
+    /// The API formats it spoke then. Always empty for a company, so that a
+    /// gwt which does not know companies starts nothing with the key.
     #[serde(default)]
     pub formats: Vec<ApiFormat>,
 }
@@ -47,7 +61,51 @@ impl ModelServer {
     /// The tools that can use this server as it is. gwt translates no format
     /// into another.
     pub fn tools(&self) -> Vec<&'static str> {
-        tools_for(&self.formats)
+        match &self.company {
+            Some(_) => self.other_company().map_or_else(Vec::new, tools_of),
+            None => tools_for(&self.formats),
+        }
+    }
+
+    /// The company it belongs to, as far as this gwt knows it.
+    pub fn other_company(&self) -> Option<OtherCompany> {
+        self.company.as_deref().and_then(OtherCompany::from_id)
+    }
+
+    pub fn has_given_name(&self) -> bool {
+        self.name != self.own_name()
+    }
+
+    /// What gwt calls it until the person names it.
+    fn own_name(&self) -> String {
+        match self.other_company() {
+            Some(company) => format!(
+                "{} …{}",
+                company.name(),
+                self.key_end.as_deref().unwrap_or_default()
+            ),
+            None => host_of(&self.address),
+        }
+    }
+
+    /// Points one launch at it. The secret belongs in the environment of the
+    /// process and nowhere else.
+    pub(crate) fn connect(
+        &self,
+        config: &mut LaunchConfig,
+        key: Option<&str>,
+    ) -> std::result::Result<Option<LaunchSecret>, String> {
+        let forms: Vec<_> = self.formats.iter().map(form).collect();
+        let service = match (&self.company, self.other_company()) {
+            (_, Some(company)) => ModelService::Company(company),
+            (Some(_), None) => return Err(NotReady::NoTool.to_string()),
+            (None, None) => ModelService::Server {
+                url: &self.address,
+                forms: &forms,
+            },
+        };
+        let model = self.model.as_deref().unwrap_or_default();
+        model_connection::connect(config, &service, key, model)
     }
 
     /// Why gwt does not start work with it by itself, or `None` when it can.
@@ -60,7 +118,10 @@ impl ModelServer {
             .as_ref()
             .is_some_and(|models| !models.contains(model))
         {
-            return Some(NotReady::ModelGone);
+            return Some(match self.company {
+                Some(_) => NotReady::ModelGoneAtCompany,
+                None => NotReady::ModelGone,
+            });
         }
         self.tools().is_empty().then_some(NotReady::NoTool)
     }
@@ -72,15 +133,19 @@ pub enum NotReady {
     NoModel,
     /// The server no longer lists the chosen model. The choice stays.
     ModelGone,
+    ModelGoneAtCompany,
     NoTool,
 }
 
 impl std::fmt::Display for NotReady {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::NoModel => "Choose a model for this local model first.",
+            Self::NoModel => "Choose a model for this account first.",
             Self::ModelGone => {
                 "The server no longer lists the chosen model. Choose another one or start it there."
+            }
+            Self::ModelGoneAtCompany => {
+                "The company no longer lists the chosen model. Choose another one."
             }
             Self::NoTool => "This server does not speak an API that a tool of gwt can use.",
         })
@@ -90,17 +155,25 @@ impl std::fmt::Display for NotReady {
 /// The tools that can be started on a server which speaks one of `formats`.
 pub fn tools_for(formats: &[ApiFormat]) -> Vec<&'static str> {
     let forms: Vec<_> = formats.iter().map(form).collect();
-    let service = ModelService::Server {
+    tools_with(&ModelService::Server {
         url: "",
         forms: &forms,
-    };
+    })
+}
+
+/// The tools that can be started with a key of `company`.
+pub fn tools_of(company: OtherCompany) -> Vec<&'static str> {
+    tools_with(&ModelService::Company(company))
+}
+
+fn tools_with(service: &ModelService<'_>) -> Vec<&'static str> {
     [
         (AgentId::ClaudeCode, "claude"),
         (AgentId::Codex, "codex"),
         (AgentId::QwenCode, "qwen"),
     ]
     .into_iter()
-    .filter_map(|(tool, name)| form_for(&tool, &service).is_ok().then_some(name))
+    .filter_map(|(tool, name)| form_for(&tool, service).is_ok().then_some(name))
     .collect()
 }
 
@@ -120,29 +193,58 @@ pub enum ModelServerError {
     /// The credential store could not keep, read or remove the key.
     #[error("{0}")]
     KeyStore(String),
-    #[error("This local model is no longer registered.")]
+    #[error("This account is no longer registered.")]
     Unknown,
+    #[error("This key is already added as {0}.")]
+    Added(String),
+    #[error("This version of gwt cannot use a key of this company.")]
+    Unsupported,
     #[error("Enter a name for the model.")]
     ModelName,
-    #[error("The local models could not be saved or read: {0}")]
+    #[error("The local models and the keys of other companies could not be saved or read: {0}")]
     Io(#[from] io::Error),
 }
 
 type Result<T> = std::result::Result<T, ModelServerError>;
 
-/// What the person enters to add a server.
+/// Where the models are.
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    /// The address of a server the person typed.
+    Address(&'a str),
+    Company(OtherCompany),
+}
+
+/// What the person enters to add a server or a key of a company.
 pub struct NewModelServer<'a> {
-    pub address: &'a str,
-    /// The host of the address when it is empty.
+    pub place: Place<'a>,
+    /// gwt names it when it is empty.
     pub name: &'a str,
     /// Not needed by a server that asks for none.
     pub key: Option<&'a str>,
     pub model: Option<&'a str>,
 }
 
-/// Looks at a server without saving anything, for the choice of a model.
-pub fn look(address: &str, key: Option<&str>) -> Result<EndpointLook> {
-    Ok(look_at_endpoint(&EndpointAddress::parse(address)?, key)?)
+/// Looks at a server or a company without saving anything, for the choice of
+/// a model.
+pub fn look(place: Place<'_>, key: Option<&str>) -> Result<EndpointLook> {
+    Ok(match place {
+        Place::Address(address) => look_at_endpoint(&EndpointAddress::parse(address)?, key)?,
+        Place::Company(company) => EndpointLook {
+            models: list_company_models(&models_url(company), key.unwrap_or_default())?
+                .filter(|models| !models.is_empty()),
+            formats: Vec::new(),
+            unclear: Vec::new(),
+        },
+    })
+}
+
+fn models_url(company: OtherCompany) -> String {
+    #[cfg(test)]
+    if let Some(url) = tests::MODELS_URL.with_borrow(Clone::clone) {
+        return url;
+    }
+    company.models_url().to_owned()
 }
 
 /// Whether a key would go to another computer without encryption.
@@ -153,20 +255,35 @@ pub fn sends_in_clear(address: &str) -> bool {
 /// Saves a server that answers. Its key goes to `keys` first, so that no
 /// saved row claims a key that is not there.
 pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServer> {
-    let address = EndpointAddress::parse(new.address)?;
     let key = given(new.key);
     let model = given(new.model).map(str::to_owned);
-    let look = look_at_endpoint(&address, key)?;
-    let root = address.root().to_owned();
+    let (address, company) = match new.place {
+        Place::Address(address) => (EndpointAddress::parse(address)?.root().to_owned(), None),
+        Place::Company(company) => (String::new(), Some(company.id().to_owned())),
+    };
+    let look = look(new.place, key)?;
+    let key_end = key.map(end_of);
+    if company.is_some() {
+        for saved in list()? {
+            if saved.company == company
+                && saved.key_end == key_end
+                && key_of(keys, &saved).is_ok_and(|saved| saved.as_deref() == key)
+            {
+                return Err(ModelServerError::Added(saved.name));
+            }
+        }
+    }
     let mut server = ModelServer {
         id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
-        name: given(Some(new.name)).map_or_else(|| host_of(&root), str::to_owned),
-        address: root,
-        key_end: key.map(end_of),
+        name: String::new(),
+        address,
+        company,
+        key_end,
         model,
         models: None,
         formats: Vec::new(),
     };
+    server.name = given(Some(new.name)).map_or_else(|| server.own_name(), str::to_owned);
     take(&mut server, look);
     if let Some(key) = key {
         keys.put(&server.id, key)
@@ -192,12 +309,60 @@ pub fn list() -> Result<Vec<ModelServer>> {
     Ok(load()?.servers)
 }
 
+/// Whether work of `project` may run on `server` now. An account that is
+/// turned off starts nothing, also no earlier work. A project that uses only
+/// the accounts chosen for it sends nothing to another company
+/// (tools-and-accounts FR-021, FR-031, FR-034).
+pub(crate) fn allowed(
+    server: &ModelServer,
+    project: Option<&Path>,
+) -> std::result::Result<(), String> {
+    let store =
+        super::load().map_err(|error| format!("Could not read which accounts are on: {error}"))?;
+    if store.accounts_off.contains(&server.id) {
+        return Err("This account is turned off. Turn it on in gwt's settings to use it.".into());
+    }
+    let (Some(_), Some(root)) = (&server.company, project) else {
+        return Ok(());
+    };
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| format!("Could not read which accounts this project uses: {error}"))?;
+    if prefs.uses_same_accounts() {
+        return Ok(());
+    }
+    Err(
+        "This project uses only the accounts chosen in its settings, and this is not one of them."
+            .into(),
+    )
+}
+
+/// What a person can choose when starting work of `project` by hand: every
+/// one that is ready and may be used there.
+pub fn launch_accounts(
+    project: &Path,
+) -> io::Result<Vec<crate::launch_wizard::LaunchWizardAccount>> {
+    let servers = list().map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(servers
+        .into_iter()
+        .filter(|server| server.not_ready().is_none() && allowed(server, Some(project)).is_ok())
+        .map(|server| crate::launch_wizard::LaunchWizardAccount {
+            tools: server.tools(),
+            name: match server.company {
+                Some(_) => server.name,
+                None => format!("Local model {}", server.name),
+            },
+            model: server.model.unwrap_or_default(),
+            id: server.id,
+        })
+        .collect())
+}
+
 /// Reads the list of models and the formats again. A chosen model stays, also
 /// when the server no longer lists it.
 pub fn refresh(keys: &dyn SecretStore, id: &str) -> Result<ModelServer> {
     let server = one(id)?;
     let key = key_of(keys, &server)?;
-    let look = look(&server.address, key.as_deref())?;
+    let look = look(place_of(&server)?, key.as_deref())?;
     edit(id, |server| take(server, look))
 }
 
@@ -206,7 +371,7 @@ pub fn refresh(keys: &dyn SecretStore, id: &str) -> Result<ModelServer> {
 pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<ModelServer> {
     let server = one(id)?;
     let key = given(key);
-    let look = look(&server.address, key)?;
+    let look = look(place_of(&server)?, key)?;
     // A key that is gone from the store is what a new one replaces.
     let before = key_of(keys, &server).ok().flatten();
     match key {
@@ -216,7 +381,11 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
     }
     .map_err(ModelServerError::KeyStore)?;
     let saved = edit(id, |server| {
+        let named = server.has_given_name();
         server.key_end = key.map(end_of);
+        if !named {
+            server.name = server.own_name();
+        }
         take(server, look);
     });
     if saved.is_err() {
@@ -235,10 +404,10 @@ pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
     edit(id, |server| server.model = Some(model.to_owned()))
 }
 
-/// Names the server; an empty name is its address again.
+/// Names the server; an empty name is the one gwt gave it.
 pub fn rename(id: &str, name: &str) -> Result<ModelServer> {
     edit(id, |server| {
-        server.name = given(Some(name)).map_or_else(|| host_of(&server.address), str::to_owned);
+        server.name = given(Some(name)).map_or_else(|| server.own_name(), str::to_owned);
     })
 }
 
@@ -265,6 +434,14 @@ pub fn key_of(keys: &dyn SecretStore, server: &ModelServer) -> Result<Option<Str
             "The saved API key is no longer in this computer's credential store. Enter it again."
                 .into(),
         )),
+    }
+}
+
+fn place_of(server: &ModelServer) -> Result<Place<'_>> {
+    match (&server.company, server.other_company()) {
+        (None, _) => Ok(Place::Address(&server.address)),
+        (_, Some(company)) => Ok(Place::Company(company)),
+        (Some(_), None) => Err(ModelServerError::Unsupported),
     }
 }
 

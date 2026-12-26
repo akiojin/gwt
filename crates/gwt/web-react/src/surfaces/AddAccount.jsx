@@ -6,6 +6,8 @@ import { LaterProjects } from "./ExecutionEnvironmentForms.jsx";
 // it is used there. Every choice comes from the backend; one that is not
 // available stays visible, disabled, with its reason.
 
+// tools-and-accounts FR-034: neither is ever used without a choice.
+export const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
 const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
 
 function Makers({ choices, onPick }) {
@@ -23,12 +25,12 @@ function Makers({ choices, onPick }) {
   );
 }
 
-function Key({ label, required = true, hint }) {
+function Key({ label, required = true, hint, onChange }) {
   return (
     <>
       <label className="exec-env__field">
         <span>{label}</span>
-        <input type="password" name="key" autoComplete="off" spellCheck={false} required={required} />
+        <input type="password" name="key" autoComplete="off" spellCheck={false} required={required} onChange={onChange} />
       </label>
       <p className="exec-env__hint">{hint}</p>
     </>
@@ -36,7 +38,7 @@ function Key({ label, required = true, hint }) {
 }
 
 // What the server answered: its models, and the tools that can use it.
-export function ModelPicker({ id, models, value, onChange }) {
+export function ModelPicker({ id, models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
   return (
     <label className="exec-env__field">
       <span>Model</span>
@@ -48,7 +50,7 @@ export function ModelPicker({ id, models, value, onChange }) {
       ) : (
         <input type="text" name="model" value={value} required autoComplete="off" spellCheck={false} aria-describedby={id} onChange={event => onChange(event.target.value)} />
       )}
-      {models?.length ? null : <small id={id}>This server does not list its models. Type the name it uses.</small>}
+      {models?.length ? null : <small id={id}>{unlisted}</small>}
     </label>
   );
 }
@@ -56,6 +58,35 @@ export function ModelPicker({ id, models, value, onChange }) {
 export function ServerTools({ tools }) {
   if (!tools.length) return <p className="exec-env__reason">No tool of gwt can use this server: it speaks none of the APIs they need.</p>;
   return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
+}
+
+export const unlistedBy = service => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
+
+// The key of another company: gwt knows the address, so it asks for none.
+function CompanyFields({ company, service, look, onLook, onForgetLook }) {
+  const id = useId();
+  const [typed, setTyped] = useState(false);
+  const [model, setModel] = useState("");
+  const found = look?.found;
+  const check = event => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
+  return (
+    <>
+      <p>{`${service} bills you for what gwt uses with it, or takes it from the plan the key belongs to.`}</p>
+      <Key label={`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); onForgetLook(); }} />
+      <div className="exec-env__actions">
+        <button type="button" disabled={!typed || look?.checking} onClick={check}>{look?.checking ? "Checking…" : "Check the key"}</button>
+        <span role="status">{found?.models?.length ? `${service} accepts this key` : ""}</span>
+      </div>
+      {look?.error ? <p className="exec-env__error" role="alert">{look.error}</p> : null}
+      {found ? (
+        <>
+          <ModelPicker id={`${id}-model`} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
+          <ServerTools tools={found.tools} />
+        </>
+      ) : null}
+      <p className="exec-env__hint">{CHOSEN_ONLY}</p>
+    </>
+  );
 }
 
 function LocalFields({ look, onLook, onForgetLook }) {
@@ -66,7 +97,7 @@ function LocalFields({ look, onLook, onForgetLook }) {
   const check = event => {
     const key = event.currentTarget.closest("form").querySelector('[name="key"]').value.trim();
     setModel("");
-    onLook(address.trim(), key || null);
+    onLook({ address: address.trim(), key });
   };
   return (
     <>
@@ -108,9 +139,10 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
     if (way.kind === "sign_in") actions.onSignIn(choice.tool);
     else if (way.kind === "token") submitCopilot(form, (login, token) => actions.onSaveCopilot(null, login, token));
     else if (way.kind === "api_key") actions.onSaveApiKey(choice.tool, field("key"));
-    else if (model.look?.found) actions.onAddServer({ address: field("address"), model: field("model"), ...(field("key") && { key: field("key") }) });
+    else if (model.look?.found) actions.onAddServer({ ...(choice.company ? { company: choice.company } : { address: field("address") }), model: field("model"), ...(field("key") && { key: field("key") }) });
   };
-  const ready = way && !way.refusal && (way.kind !== "local" || Boolean(model.look?.found));
+  const looks = way?.kind === "local" || way?.kind === "company";
+  const ready = way && !way.refusal && (!looks || Boolean(model.look?.found));
   return (
     <>
       <div className="exec-env__header">
@@ -135,17 +167,19 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
                     <p>{`${way.service} bills you for what gwt uses with it.`}</p>
                     <Key label={`${way.service} API key`} hint={KEEPS_KEY} />
                   </>
+                ) : way.kind === "company" ? (
+                  <CompanyFields company={choice.company} service={way.service} look={model.look} onLook={actions.onLook} onForgetLook={actions.onForgetLook} />
                 ) : <LocalFields look={model.look} onLook={actions.onLook} onForgetLook={actions.onForgetLook} />}
           {choice.note ? <p className="exec-env__hint">{choice.note}</p> : null}
-          {way.kind === "local" ? null : <LaterProjects projects={model.laterProjects || []} />}
+          {looks ? null : <LaterProjects projects={model.laterProjects || []} />}
           {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
           <div className="exec-env__actions">
             <button type="button" onClick={() => actions.onNavigate("environments")}>Cancel</button>
-            <button type="submit" className="exec-env__primary" disabled={!ready || model.saving} aria-describedby={way.kind === "local" && !ready ? `${id}-why` : undefined}>
+            <button type="submit" className="exec-env__primary" disabled={!ready || model.saving} aria-describedby={looks && !ready ? `${id}-why` : undefined}>
               {way.kind === "sign_in" ? "Start sign-in" : model.saving ? "Adding…" : "Add"}
             </button>
           </div>
-          {way.kind === "local" && !ready ? <p className="exec-env__reason" id={`${id}-why`}>Check the connection first.</p> : null}
+          {looks && !ready ? <p className="exec-env__reason" id={`${id}-why`}>{way.kind === "local" ? "Check the connection first." : "Check the key first."}</p> : null}
         </form>
       )}
     </>
