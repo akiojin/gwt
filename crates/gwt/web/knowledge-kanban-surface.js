@@ -1392,7 +1392,11 @@ export function createKnowledgeKanbanSurface({
         const issues = (event.issue_numbers || []).map(number => `Issue #${number}`).join(", ");
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
-          state.queueFeedback = event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          state.queueFeedback = [
+            issues && (event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`),
+            ...(event.held || []).map(held => `Issue #${held.issue_number} was not added: ${
+              held.working ? `${held.machine} is working on it` : `it is in the queue of ${held.machine}`}.`),
+          ].filter(Boolean).join(" ");
           issueWindowViewModel.update(() => ({windowId}));
         }
       }

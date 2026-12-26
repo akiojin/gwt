@@ -898,7 +898,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reorder_issue_monitor_issues", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::SchedulerQueuePush { issue_numbers } => {
+        FrontendEvent::SchedulerQueuePush { issue_numbers, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_push", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }

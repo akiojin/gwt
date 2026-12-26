@@ -246,6 +246,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_elsewhere: Vec::new(),
             active_count: 1,
             drain: None,
             needs_human_count: Some(0),

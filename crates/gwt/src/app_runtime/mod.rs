@@ -1874,6 +1874,8 @@ pub(crate) enum SchedulerLaneControl {
     },
     QueuePush {
         issue_numbers: Vec<u64>,
+        /// Take them from the queue of another machine.
+        force: bool,
         now: String,
     },
     QueueRemove {
@@ -1895,6 +1897,34 @@ impl SchedulerLaneControl {
             Self::QueueRemove { .. } => "queue-remove",
             Self::QueueMove { .. } => "queue-move",
         }
+    }
+
+    /// The control without the Issues another machine has, and those Issues.
+    /// `None` when nothing is left to do. It can ask GitHub.
+    fn without_held_elsewhere(
+        &self,
+        project_root: &Path,
+    ) -> (
+        Option<Self>,
+        Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
+    ) {
+        let mut control = self.clone();
+        let Self::QueuePush {
+            issue_numbers,
+            force,
+            ..
+        } = &mut control
+        else {
+            return (Some(control), Vec::new());
+        };
+        let held =
+            gwt::scheduler::queue_places::held_before_push(project_root, issue_numbers, *force);
+        if held.is_empty() {
+            return (Some(control), held);
+        }
+        issue_numbers.retain(|number| held.iter().all(|other| other.issue_number != *number));
+        let left = !issue_numbers.is_empty();
+        (left.then_some(control), held)
     }
 
     /// The reply a queue operation owes its origin client.
@@ -1926,6 +1956,8 @@ pub(crate) struct SchedulerControlLane {
 pub(crate) struct PreparedSchedulerLaneControl {
     context: ProjectContext,
     ticket: Arc<()>,
+    /// Issues a push left out, because another machine has them.
+    held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
     pub(crate) result: Result<
         Option<Box<gwt::SchedulerState>>,
         gwt::runtime_daemon_events::SchedulerControlPublishError,
@@ -8437,17 +8469,21 @@ impl AppRuntime {
         let worker_ticket = ticket.clone();
         let fallback_timeout = self.scheduler_fallback_commit_timeout;
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Self::commit_scheduler_lane_control(
-                    &worker_context.project_root,
-                    &request.control,
-                    fallback_timeout,
-                )
+            let (held, result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let root = &worker_context.project_root;
+                let (control, held) = request.control.without_held_elsewhere(root);
+                let result = control.map_or(Ok(None), |control| {
+                    Self::commit_scheduler_lane_control(root, &control, fallback_timeout)
+                });
+                (held, result)
             }))
             .unwrap_or_else(|_| {
-                Err(
-                    gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
-                        "Issues control worker panicked".to_string(),
+                (
+                    Vec::new(),
+                    Err(
+                        gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
+                            "Issues control worker panicked".to_string(),
+                        ),
                     ),
                 )
             });
@@ -8455,6 +8491,7 @@ impl AppRuntime {
                 PreparedSchedulerLaneControl {
                     context: worker_context,
                     ticket: worker_ticket,
+                    held,
                     result,
                 },
             )));
@@ -8465,6 +8502,7 @@ impl AppRuntime {
                 .scheduler_lane_control_prepared_events(PreparedSchedulerLaneControl {
                 context,
                 ticket,
+                held: Vec::new(),
                 result: Err(
                     gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                         error,
@@ -8556,13 +8594,13 @@ impl AppRuntime {
                 .map_err(|error| gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
                     format!("Max active save outcome is uncertain: {error}; reread the current machine setting before retrying")))
             }
-            Control::QueuePush { issue_numbers, now } => {
-                Self::commit_local_scheduler_control_with_timeout(
-                    project_root,
-                    fallback_timeout,
-                    |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
-                )
-            }
+            Control::QueuePush {
+                issue_numbers, now, ..
+            } => Self::commit_local_scheduler_control_with_timeout(
+                project_root,
+                fallback_timeout,
+                |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+            ),
             Control::QueueRemove { issue_numbers, now } => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
@@ -8592,6 +8630,7 @@ impl AppRuntime {
         let PreparedSchedulerLaneControl {
             context,
             ticket,
+            held,
             result,
         } = prepared;
         let Some(lane) = self.scheduler_control_lanes.get_mut(&context.project_key) else {
@@ -8627,13 +8666,16 @@ impl AppRuntime {
                     None,
                 ),
             };
-            if let Some((operation, issue_numbers)) = request.control.queue_result() {
+            if let Some((operation, mut issue_numbers)) = request.control.queue_result() {
+                issue_numbers
+                    .retain(|number| held.iter().all(|other| other.issue_number != *number));
                 events.push(OutboundEvent::reply(
                     request.client_id.clone(),
                     BackendEvent::SchedulerQueueResult {
                         operation: operation.to_string(),
                         issue_numbers,
                         error: queue_error,
+                        held,
                     },
                 ));
             }
@@ -13895,15 +13937,18 @@ impl AppRuntime {
                     },
                 )
             }
-            FrontendEvent::SchedulerQueuePush { issue_numbers } => self
-                .enqueue_scheduler_lane_control(
-                    context,
-                    client_id,
-                    SchedulerLaneControl::QueuePush {
-                        issue_numbers,
-                        now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    },
-                ),
+            FrontendEvent::SchedulerQueuePush {
+                issue_numbers,
+                force,
+            } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueuePush {
+                    issue_numbers,
+                    force,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueRemove { issue_numbers } => self
                 .enqueue_scheduler_lane_control(
                     context,

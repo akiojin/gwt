@@ -4248,6 +4248,7 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_elsewhere: Vec::new(),
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),

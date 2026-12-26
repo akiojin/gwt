@@ -1618,6 +1618,9 @@ pub enum FrontendEvent {
     #[serde(rename = "issue_monitor_queue_push")]
     SchedulerQueuePush {
         issue_numbers: Vec<u64>,
+        /// The person was told that another machine has them and takes them.
+        #[serde(default)]
+        force: bool,
     },
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     /// A launch already running for them is not stopped.
@@ -4034,6 +4037,10 @@ pub enum BackendEvent {
         operation: String,
         issue_numbers: Vec<u64>,
         error: Option<String>,
+        /// Issues that stayed out of the queue, because another machine has
+        /// them. The same push with `force` takes them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        held: Vec<crate::scheduler::queue_places::QueuedElsewhere>,
     },
     #[serde(rename = "issue_monitor_launch_failed")]
     SchedulerLaunchFailed {
@@ -6560,6 +6567,7 @@ mod tests {
             operation: "move".into(),
             issue_numbers: vec![42],
             error: None,
+            held: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&event).expect("queue result wire shape"),
