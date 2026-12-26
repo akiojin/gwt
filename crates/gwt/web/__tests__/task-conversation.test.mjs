@@ -530,3 +530,21 @@ test("what was under way when the connection went is kept, and read again", () =
   assert.match(page.text(".task-talk__composer p")[0], /connection was lost/);
   page.close();
 });
+
+// pm-conversation-home FR-054 (AC-054).
+test("a file dropped anywhere on the task's conversation goes to its message, and not while its terminal shows", async () => {
+  const page = screen(task([agent("a")]), { upload: async () => ({ upload_id: "u-1" }) });
+  page.history("a", [words("m1", "assistant", "Half done.", 1)]);
+  const drop = node => {
+    const event = new window.Event("drop", { bubbles: true, cancelable: true });
+    event.dataTransfer = { types: ["Files"], files: [chosen("build.log")] };
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(drop(page.container.querySelector("[data-item]")), true);
+  assert.deepEqual(chips(page).map(([name]) => name), ["build.log"]);
+  page.model.actions.openTab("terminal");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(page.container.querySelector("[data-takes-files]"), null, "the terminal takes its own");
+  page.close();
+});

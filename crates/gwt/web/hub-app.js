@@ -326,6 +326,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   doc.addEventListener("keydown", event => {
     if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
   });
+  // Beside the conversation a file goes nowhere; the browser would leave gwt to open it.
+  for (const kind of ["dragover", "drop"]) {
+    doc.addEventListener(kind, event => {
+      if (event.defaultPrevented || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);

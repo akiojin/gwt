@@ -155,6 +155,7 @@ async function installHomeBackend(page: Page, backend: Backend) {
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_message_cancel") {
           state.sent.push(message);
+          for (const item of backend.all?.messages ?? []) if (item.id === message.message_id) item.cancelled = true;
           for (const project of backend.conversation) project.held = (project.held || []).filter((held: any) => held.id !== message.message_id);
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_pm_send") {
@@ -295,6 +296,52 @@ for (const width of [1440, 390]) {
     await expect.poll(() => page.evaluate(() => (window as any).__homeSent.at(-1)))
       .toMatchObject({ kind: "home_message_move", message_id: "2", project_keys: [alpha.project_key, beta.project_key] });
     await expect(timeline.locator("[data-home-candidates]")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+// SPEC pm-conversation-home FR-057 to FR-062 (AC-057, AC-058, AC-059, AC-062).
+for (const width of [1440, 390]) {
+  test(`the chat has one balloon for each thing said, and what was passed on can be taken back at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 900 });
+    const [waiting] = twoProjects.conversation[1].decisions as any[];
+    const changed = { ...waiting, id: "d-changed", target: "pm-operation:1", question: "I run five tasks at once now. Keep it?", materials: "The checks waited for each other.",
+      options: ["Keep — five at once", "Put it back — six at once"], recommendation: null, reason: null, impact: null };
+    const answered = { ...waiting, id: "d-old", question: "Use the new export format?", status: "answered", answer: { text: "1. Use it", by: "user", answered_at: minutesAgo(30) } };
+    await openHome(page, themeOf(info.project.name), { ...twoProjects,
+      conversation: [{ ...twoProjects.conversation[0], decisions: [] }, { ...twoProjects.conversation[1], decisions: [changed, { ...waiting, deferred_seq: 1 }] }],
+      all: { pm_state: "running", replying: true, before: null, waiting_total: 2, unreadable: [], error: null, messages: [
+        overallMessage("1", 40, "pm", "", { decision: { project_key: beta.project_key, name: "Beta", decision: answered } }),
+        overallMessage("2", 20, "owner", "Tidy up the output panel"),
+        overallMessage("3", 19, "owner", "And use the white photo at the top", { sent_to: [passedTo(alpha), { ...passedTo(beta), state: "unavailable" }] }),
+        overallMessage("4", 10, "pm", "Alpha took both. #42 is merged.", { source: { project_key: alpha.project_key, message_id: "m-0" } }),
+        overallMessage("5", 9, "pm", "The rest waits for Beta."),
+      ] } });
+    const home = page.locator("[data-home]"), timeline = home.locator(".gwt-home__timeline");
+    const fits = async () => { for (const node of [home, timeline, home.locator(".gwt-home__box")]) expect(await node.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true); };
+    const shot = (name: string) => page.screenshot({ path: info.outputPath(`home-balloons-${name}-${width}.png`) });
+    await expect(timeline.locator("[data-home-answered]")).toContainText("Answered: Use it");
+    await expect(timeline.locator('[data-asks="changed"] .gwt-home__chip')).toHaveText("Changed first");
+    await expect(timeline.locator("[data-put-off]")).toContainText("Fix the mapping and continue the import?");
+    await expect(timeline.getByRole("button", { name: "Open task #42" })).toBeVisible();
+    await expect(timeline.getByRole("button", { name: "Open it and pass this on" })).toBeVisible();
+    await expect(timeline.locator("[data-continued] .gwt-home__meta-name")).toHaveCount(0);
+    await fits();
+    await shot("newest");
+    const passed = timeline.locator(".gwt-home__msg--me", { hasText: "white photo" });
+    await passed.scrollIntoViewIfNeeded();
+    await passed.hover();
+    await passed.getByRole("button", { name: "Cancel message" }).click();
+    await expect(timeline.locator("[data-home-cancel-ask]")).toContainText("Alpha already has it.");
+    await fits();
+    await shot("cancel");
+    await timeline.locator("[data-home-cancel-confirm]").click();
+    await expect(passed).toContainText("Cancelled. A PM that already had it is told to stop");
+    await timeline.getByRole("button", { name: "Answer now" }).click();
+    await expect(timeline.getByRole("button", { name: "Fix and continue", exact: true })).toBeVisible();
+    await timeline.evaluate(node => { node.scrollTop = 0; });
+    await shot("oldest");
     expect(errors).toEqual([]);
   });
 }
@@ -617,8 +664,8 @@ test.describe("Home conversation with the Project Manager", () => {
     const home = page.locator("[data-home]");
     const waiting = home.locator("[data-decision-waiting]");
     await expect(waiting).toHaveCount(3);
-    await expect(waiting.first()).toHaveCSS("border-inline-start-width", "4px");
-    await expect(home.locator("[data-home-greeting]")).not.toHaveCSS("border-inline-start-width", "4px");
+    await expect(waiting.first().locator(".gwt-home__words")).toHaveCSS("border-inline-start-width", "4px");
+    await expect(home.locator("[data-home-greeting] .gwt-home__words")).not.toHaveCSS("border-inline-start-width", "4px");
     await page.setViewportSize({ width: 390, height: 844 });
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();
@@ -645,12 +692,13 @@ test.describe("Home conversation with the Project Manager", () => {
     // Issue #7742: the answer is a queue operation of the decision's project.
     expect(sent[0]).toMatchObject({ kind: "home_answer_decision", project_key: beta.project_key,
       decision_id: "d-mid", answer: "1. Fix and continue" });
-    // Settled topics sit above the open ones, with a search and the exchange.
-    const resolved = home.locator("[data-home-resolved]");
-    await expect(resolved.locator("summary")).toContainText("Fix the mapping and continue the import?");
+    // The question stays where it was asked, with the answer (FR-059).
+    const answered = home.locator("[data-home-answered]");
+    await expect(answered).toContainText("Fix the mapping and continue the import?");
+    await expect(answered).toContainText("Answered: Fix and continue");
+    await expect(answered.getByRole("button", { name: /Take back the answer/ })).toBeVisible();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("2");
-    expect(await resolved.evaluate(node => node.compareDocumentPosition(document.querySelector("[data-home-greeting]")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 
     // A free-form reply goes through the one composer, to the topic it names.
     await topics.nth(0).getByRole("button", { name: "Reply to this topic" }).click();
@@ -676,20 +724,11 @@ test.describe("Home conversation with the Project Manager", () => {
     expect(deferred).toHaveLength(3);
     expect(deferred[2]).toMatchObject({ kind: "home_defer_decision", project_key: alpha.project_key, decision_id: "d-new" });
 
-    // Resolved topics are searched by name and deleted only after a confirmation.
-    await resolved.getByRole("searchbox", { name: "Search resolved topics" }).fill("mapping");
-    await expect(resolved.locator("details")).toHaveCount(1);
-    await resolved.locator("details summary").click();
-    await resolved.getByRole("button", { name: "Delete this topic" }).click();
-    const dialog = page.getByRole("dialog", { name: "Delete this topic?" });
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(resolved.locator("details")).toHaveCount(1);
-    await resolved.getByRole("button", { name: "Delete this topic" }).click();
-    await page.getByRole("dialog", { name: "Delete this topic?" }).getByRole("button", { name: "Delete topic" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(resolved.locator("details")).toHaveCount(0);
+    // Put off, it is one line until it is wanted (FR-058).
+    await expect(topics.nth(0).locator("[data-home-option]")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("home-answered.png"), fullPage: true });
+    await topics.nth(0).getByRole("button", { name: "Answer now" }).click();
+    await expect(topics.nth(0).locator("[data-home-option]")).toHaveCount(2);
     expect(errors).toEqual([]);
   });
 
@@ -755,9 +794,9 @@ test.describe("Home conversation with the Project Manager", () => {
       async function send(body: string) {
         await draft.fill(body);
         await home.locator("[data-home-send]").click();
-        await expect(typing).toHaveText("…");
+        await expect(typing.locator(".gwt-home__dots i")).toHaveCount(3);
         await expect(typing).toBeInViewport();
-        await expect(log.locator(":scope > :last-child")).toHaveText("…");
+        await expect(log.locator(":scope > :last-child")).toHaveAttribute("data-home-replying", "");
       }
       const receipt = (ok: boolean) => page.evaluate(ok => {
         const win = window as any;
@@ -889,7 +928,7 @@ for (const width of [1440, 390]) {
       transfer.items.add(new File([new Uint8Array(bytes)], "clipboard.png", { type: "image/png" }));
       node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
     }, [...png]);
-    const list = home.getByRole("list", { name: "Draft attachments" });
+    const list = home.getByRole("list", { name: "Files to send" });
     await expect(list.getByRole("listitem")).toHaveCount(4);
     await list.getByRole("button", { name: "Remove remove.txt" }).click();
     await expect(list.getByRole("listitem")).toHaveCount(3);
@@ -899,7 +938,7 @@ for (const width of [1440, 390]) {
     await expect(sent).toContainText("Please review these attachments.");
     await expect(sent.getByText("brief.txt")).toBeVisible();
     await expect(sent.getByText("notes.txt")).toBeVisible();
-    const preview = sent.getByRole("img", { name: "clipboard.png" });
+    const preview = sent.locator('[data-picture="clipboard.png"] img');
     await expect(preview).toBeVisible();
     await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
     await expect(list).toHaveCount(0);
@@ -917,11 +956,29 @@ for (const width of [1440, 390]) {
     });
     await expect(sent).toHaveCount(0, { timeout: 10000 });
     const native = home.getByRole("list", { name: "Attachments", exact: true });
-    await expect(native.getByRole("img", { name: "clipboard.png" })).toBeVisible();
+    const picture = home.getByRole("button", { name: "See clipboard.png large" });
+    await expect(picture).toBeVisible();
     await expect(native.getByText("brief.txt")).toBeVisible();
     const screenshot = info.outputPath(`pm-attachments-${theme}-${width}.png`);
     await home.screenshot({ path: screenshot });
     await info.attach("PM chat attachments", { path: screenshot, contentType: "image/png" });
+    // FR-063 (AC-063).
+    await picture.click();
+    const viewer = page.getByRole("dialog", { name: "clipboard.png" });
+    await expect(viewer.getByRole("img")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`pm-picture-${theme}-${width}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await expect(picture).toBeFocused();
+    // A file dropped on the words goes to the box as well (FR-054, AC-054).
+    await home.locator(".gwt-home__msg").first().evaluate(node => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["Dropped"], "beside.txt", { type: "text/plain" }));
+      node.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await expect(list.getByRole("listitem")).toHaveText(/beside\.txt/);
     expect(errors).toEqual([]);
   });
 }

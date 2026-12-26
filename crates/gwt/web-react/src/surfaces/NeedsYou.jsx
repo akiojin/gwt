@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { isComposing, sendsOnEnter } from "../hosts/keys.js";
 import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -92,9 +93,8 @@ export function Answer({ card, busy, onAsk, actions }) {
         <form className="need-own" onSubmit={send}>
           <textarea rows={2} autoFocus aria-label={COPY.ownLabel} value={text} readOnly={busy} onInput={event => setText(event.currentTarget.value)}
             onKeyDown={event => {
-              if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-              if (event.key === "Escape") close();
-              else if (event.key === "Enter" && !event.shiftKey) send(event);
+              if (event.key === "Escape" && !isComposing(event)) close();
+              else if (sendsOnEnter(event)) send(event);
             }} />
           <button type="submit" className="wizard-button primary" disabled={busy || !text.trim()}>{COPY.send}</button>
           <button type="button" className="text-button" onClick={close}>{COPY.cancel}</button>

@@ -11,6 +11,7 @@ import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
 import { focusAtEnd } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
+import { useFileDrop } from "../hosts/useFileDrop.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -360,9 +361,7 @@ function Composer({ composer, actions }) {
     ? "The earlier conversation cannot be opened again. A new one starts from what was recorded for this task."
     : composer.resumes ? `${composer.name} starts again and reads this first.` : "");
   return (
-    <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}
-      onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) event.preventDefault(); }}
-      onDrop={event => { const dropped = Array.from(event.dataTransfer?.files ?? []); if (dropped.length) { event.preventDefault(); if (!blocked) actions.addFiles(dropped); } }}>
+    <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
       <ComposerFiles files={composer.files} disabled={composer.sending} actions={actions} />
       <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
         disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
@@ -390,7 +389,7 @@ function FollowUp({ followUp, actions }) {
       <textarea rows={2} aria-label="What comes next" placeholder="What comes next…" value={draft} readOnly={busy}
         onInput={event => actions.editFollowUp(event.currentTarget.value)}
         onKeyDown={event => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) submit(event);
+          if (sendsOnEnter(event)) submit(event);
         }} />
       <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()}>Add task</button>
       <p className={error ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.")}</p>
@@ -471,10 +470,12 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
+  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending;
+  const drop = useFileDrop(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
   return (
-    <section className="task-talk" ref={root} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
+    <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>

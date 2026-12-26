@@ -437,6 +437,40 @@ test('a terminal on its task\'s screen owns browser and native file drops and th
   }
 });
 
+// pm-conversation-home FR-054 (AC-054).
+test('a conversation keeps what is dropped on it, and a terminal shown in one stays the terminal\'s', async () => {
+  await attachmentLifecycleFixture(async ({ flush, sent, uploads }) => {
+    const { document, window } = globalThis;
+    const alerts = [];
+    window.alert = message => alerts.push(message);
+    const chat = document.createElement('section');
+    chat.setAttribute('data-takes-files', '');
+    chat.innerHTML = '<p>Said before</p><div class="task-talk__terminal"><div class="terminal-root" data-window-id="agent"></div><footer></footer></div>';
+    // The page keeps both in the window that draws the project's tasks.
+    const page = document.createElement('div');
+    page.className = 'workspace-window';
+    page.dataset.id = 'issues';
+    page.appendChild(chat);
+    document.body.appendChild(page);
+    const drop = (node, kind) => {
+      const event = new window.Event(kind, { bubbles: true, cancelable: true });
+      event.dataTransfer = { types: ['Files'], files: [{ name: 'input.txt', size: 4 }], dropEffect: 'copy' };
+      node.dispatchEvent(event);
+      return event;
+    };
+    let reached = 0;
+    chat.addEventListener('drop', () => { reached += 1; });
+    assert.equal(drop(chat.querySelector('p'), 'dragover').dataTransfer.dropEffect, 'copy');
+    assert.equal(drop(chat.querySelector('p'), 'drop').defaultPrevented, false, 'the conversation takes it itself');
+    assert.deepEqual([reached, uploads, sent, alerts], [1, [], [], []]);
+    drop(chat.querySelector('footer'), 'drop');
+    await flush();
+    assert.deepEqual(uploads, ['input.txt'], 'the terminal beside the words takes its own');
+    drop(document.body, 'drop');
+    assert.match(alerts[0], /on a conversation, or on the terminal/);
+  });
+});
+
 async function attachmentLifecycleFixture(run) {
   let source = await readFile(new URL('../terminal-attachments.js', import.meta.url), 'utf8');
   source = source.replace('"./attachment-upload.js"', JSON.stringify(new URL('../attachment-upload.js', import.meta.url).href));
