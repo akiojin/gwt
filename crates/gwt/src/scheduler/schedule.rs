@@ -2886,7 +2886,10 @@ mod tests {
         occupy(&root, &sessions, &roster.members[0].agent_member_id, 99);
         // A cold GUI/daemon restores the saved queue.
         let mut monitor = SchedulerState::with_prefs(
-            SchedulerConfig::default(),
+            SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            },
             load_scheduler_prefs(&path).unwrap(),
         );
         monitor

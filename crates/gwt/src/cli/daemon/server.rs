@@ -18705,15 +18705,26 @@ exit 0
             },
             "claim-a",
         );
-        monitor
+        let request = monitor
             .next_launch_request("2026-07-02T00:00:00Z")
             .expect("launch request");
+        let delivery_id = request.delivery_id.expect("delivery id");
+        assert!(monitor.claim_launch_delivery(
+            42,
+            &delivery_id,
+            "host-a",
+            1,
+            "tab-1::agent-42",
+            |_| false
+        ));
         let payload = crate::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({
                 "launch_failed": {
                     "issue_number": 42,
                     "message": "binary missing",
+                    "delivery_id": delivery_id,
+                    "materializer_id": "host-a",
                 }
             }),
             std::process::id() + 1,
@@ -19474,10 +19485,14 @@ exit 0
         monitor.record_candidate(sample_scheduler_issue(43));
         monitor.terminal_queue_push(&[42], "test", "2026-07-27T00:00:00Z");
         monitor.record_claimed(sample_scheduler_issue(42), "claim-a");
-        monitor
+        let request = monitor
             .next_launch_request("2026-08-16T00:00:00Z")
             .expect("initial launch request");
-        monitor.complete_active_launch(42, "tab-1::agent-42");
+        assert!(monitor.complete_active_launch_delivery(
+            42,
+            "tab-1::agent-42",
+            request.delivery_id.as_deref()
+        ));
         monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         assert_eq!(monitor.record_attempt(42), 1, "seed one prior attempt");
 
@@ -19926,10 +19941,14 @@ exit 0
             },
             "claim-a",
         );
-        monitor
+        let request = monitor
             .next_launch_request("2026-07-02T00:00:00Z")
             .expect("launch request");
-        monitor.complete_active_launch(42, "tab-1::agent-1");
+        assert!(monitor.complete_active_launch_delivery(
+            42,
+            "tab-1::agent-1",
+            request.delivery_id.as_deref()
+        ));
         monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         monitor.begin_review(42, 99, "abc123"); // Implementing → Reviewing
         assert!(monitor.is_autonomous_in_flight(42));
@@ -25122,7 +25141,10 @@ exit 0
         // Issue #5140: the independent poll must free an expired compatibility
         // launch even while the remote scan is still blocked.
         while status_rx.try_recv().is_ok() {}
-        let mut stalled = test_monitor(crate::SchedulerConfig::default());
+        let mut stalled = test_monitor(crate::SchedulerConfig {
+            enabled: true,
+            ..crate::SchedulerConfig::default()
+        });
         stalled.terminal_queue_push(&[42], "test", "2000-01-01T00:00:00Z");
         stalled.record_candidate(sample_scheduler_issue(42));
         stalled.set_gui_connected(true);

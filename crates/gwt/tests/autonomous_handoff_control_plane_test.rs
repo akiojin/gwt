@@ -41,7 +41,10 @@ fn verified() -> BranchProtectionStatus {
 
 fn autonomous_monitor() -> SchedulerState {
     test_monitor_with_prefs(
-        SchedulerConfig::default(),
+        SchedulerConfig {
+            enabled: true,
+            ..SchedulerConfig::default()
+        },
         SchedulerPrefs {
             autonomous_mode: true,
             ..SchedulerPrefs::default()

@@ -371,7 +371,11 @@ fn legacy_scheduler_state_without_exclusion_reason_preserves_runtime_contract() 
         .next_launch_request("2026-08-05T00:00:00Z")
         .expect("first candidate launches");
     assert_eq!(first.issue_number, 42);
-    monitor.complete_active_launch(42, "tab::agent-42");
+    assert!(monitor.complete_active_launch_delivery(
+        42,
+        "tab::agent-42",
+        first.delivery_id.as_deref()
+    ));
 
     let legacy_value = serde_json::to_value(&monitor).expect("serialize legacy state shape");
     assert!(legacy_value["inbox"]
@@ -798,7 +802,11 @@ fn agent_runtime_failure_marks_launched_issue_failed_and_persists_error() {
         .next_launch_request("2026-07-02T00:00:00Z")
         .expect("launch request");
     assert_eq!(first.issue_number, 42);
-    monitor.complete_active_launch(42, "tab::agent-42");
+    assert!(monitor.complete_active_launch_delivery(
+        42,
+        "tab::agent-42",
+        first.delivery_id.as_deref()
+    ));
 
     let failed_issue =
         monitor.record_agent_window_failed("tab::agent-42", "Stop-block hit an error");
