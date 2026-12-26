@@ -101,7 +101,7 @@ export function DeletionImpact({ impact }) {
   );
 }
 
-export function DeleteRow({ row, onDelete, onDismiss }) {
+export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   const projects = row.environment.projects || [];
   // The projects keep the tool while another sign-in of it remains.
   const listed = projects.length > 0 && !(row.account && row.name !== row.environment.name);
@@ -110,6 +110,7 @@ export function DeleteRow({ row, onDelete, onDismiss }) {
       <div className="modal-body">
         <p>{row.account ? "gwt stops using this sign-in. Environments that use the same plan are deleted too." : `The sign-in inside ${row.toolName} stays.`}</p>
         {listed ? <p>{`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
+        {onlyIn.length ? <p data-only-in>{`${onlyIn.map(project => project.title).join(", ")} ${onlyIn.length > 1 ? "use" : "uses"} only this account. The Project Manager and the tasks there stop until you choose another.`}</p> : null}
         <DeletionImpact impact={row.deleteImpact} />
       </div>
       <div className="modal-footer">
