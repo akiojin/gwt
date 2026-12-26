@@ -2437,6 +2437,9 @@ pub struct AppStateView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkAgentView {
+    /// What a blocked agent waits for, as its last `blocked` post says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
@@ -7648,6 +7651,7 @@ mod tests {
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                 }],
                 agents: vec![super::ActiveWorkAgentView {
+                    stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
                     agent_id: "codex".to_string(),

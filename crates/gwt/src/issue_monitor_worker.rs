@@ -7557,6 +7557,7 @@ pub(crate) mod tests {
             },
         );
         monitor.inbox.push(crate::IssueMonitorInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),

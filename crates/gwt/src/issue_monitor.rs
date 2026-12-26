@@ -93,6 +93,7 @@ mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod start_wait;
+mod stuck;
 mod tiers;
 pub use bundle::{
     append_issue_monitor_delivery_notes, issue_monitor_launch_delivery_notes,
@@ -3754,6 +3755,10 @@ pub struct IssueMonitorInboxItem {
     pub start_waits: Vec<IssueStartWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<IssueMonitorDependencyStatus>,
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
 }
 
 /// SPEC-3431 FR-033: the exact identity a PM-requested stop must match.
@@ -5797,6 +5802,10 @@ pub fn provider_unauthenticated_message(agent_id: &str) -> String {
 /// would dwarf the rest of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorInboxSummary {
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<IssueMonitorDependencyStatus>,
     pub issue_number: u64,
@@ -14610,6 +14619,7 @@ impl IssueMonitorState {
         }
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(IssueMonitorInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
@@ -16935,6 +16945,7 @@ impl IssueMonitorState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.stuck = item.stuck_reason();
                 item
             })
             .collect()
@@ -18014,6 +18025,7 @@ impl IssueMonitorState {
                     let (recoverable_merged, completion_reason) = self.completion_anomaly(item);
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     IssueMonitorInboxSummary {
+                        stuck: item.stuck_reason(),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
@@ -21910,6 +21922,7 @@ impl IssueMonitorState {
             MonitorInboxState::Queued
         };
         let item = IssueMonitorInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
@@ -22200,6 +22213,7 @@ impl IssueMonitorState {
                     .and_then(|item| item.exclusion_reason.clone())
             });
         let item = IssueMonitorInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
@@ -22459,6 +22473,7 @@ impl IssueMonitorState {
             None => format!("blocked by claim owned by {owner} until {expires_at}"),
         });
         self.upsert_inbox(IssueMonitorInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
@@ -33243,6 +33258,10 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![IssueMonitorInboxSummary {
+                    stuck: Some(gwt_core::stuck_reason::StuckReason::new(
+                        gwt_core::stuck_reason::StuckKind::Conflict,
+                        "Another gwt works on this task: other-agent.",
+                    )),
                     start_waits: [
                         (
                             IssueStartWaitCode::ClaimedElsewhere,

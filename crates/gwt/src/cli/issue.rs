@@ -930,7 +930,19 @@ pub(crate) fn merge_board_escalations_into_needs_human(
     for escalation in escalation_store.open() {
         for number in escalation.owner_issue_numbers() {
             if board_escalations.contains(&number) {
+                let stuck =
+                    gwt_core::stuck_reason::StuckReason::from_blocked_body(&escalation.body);
+                // The row's own state says it first; a running or queued one
+                // only waits for what its agent asked.
+                if let Some(row) = status
+                    .inbox
+                    .iter_mut()
+                    .find(|row| row.issue_number == number && row.stuck.is_none())
+                {
+                    row.stuck = Some(stuck.clone());
+                }
                 board_escalation_details.push(serde_json::json!({
+                    "stuck": stuck,
                     "issue_number": number,
                     "entry_id": escalation.entry_id,
                     "error_message": escalation.body,
@@ -9466,6 +9478,7 @@ mod tests {
         launched_window_id: Option<&str>,
     ) -> crate::issue_monitor::IssueMonitorInboxSummary {
         crate::issue_monitor::IssueMonitorInboxSummary {
+            stuck: None,
             start_waits: Vec::new(),
             needs_human_reason: None,
             dependency: None,
@@ -15579,7 +15592,7 @@ mod tests {
             gwt_core::coordination::AuthorKind::Agent,
             "Claude Code",
             gwt_core::coordination::BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -15602,6 +15615,11 @@ mod tests {
             status["needs_human"],
             serde_json::json!([2338]),
             "an agent blocked on #2338 must be findable without reading its pane: {out}"
+        );
+        assert_eq!(
+            status["needs_human_authority"]["board_escalation_details"][0]["stuck"],
+            serde_json::json!({"kind": "environment", "reason": "immutable"}),
+            "{out}"
         );
         assert_eq!(
             status.get("needs_human_count"),
@@ -15663,7 +15681,7 @@ mod tests {
                 gwt_core::coordination::AuthorKind::Agent,
                 "Codex",
                 gwt_core::coordination::BoardEntryKind::Blocked,
-                "事象: 判断待ち\n原因: scope\n依頼: 裁定\n再開条件: 裁定済み",
+                "事象: 判断待ち\n原因: scope\n依頼: 裁定\n再開条件: 裁定済み\n待ちの種類: 環境",
                 None,
                 None,
                 vec![],
@@ -16208,7 +16226,7 @@ mod tests {
                 gwt_core::coordination::AuthorKind::Agent,
                 "Claude Code",
                 gwt_core::coordination::BoardEntryKind::Blocked,
-                "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+                "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
                 None,
                 None,
                 vec![],
@@ -16330,6 +16348,7 @@ mod tests {
             needs_human_count: Some(1),
             released: Vec::new(),
             inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                stuck: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
@@ -16487,6 +16506,7 @@ mod tests {
                 needs_human_count: Some(1),
                 released: Vec::new(),
                 inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                    stuck: None,
                     start_waits: Vec::new(),
                     needs_human_reason: None,
                     dependency: None,
@@ -16671,7 +16691,7 @@ mod tests {
             gwt_core::coordination::AuthorKind::Agent,
             "Claude Code",
             gwt_core::coordination::BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -21424,6 +21444,7 @@ command = "my-agent-cli"
             needs_human_count: Some(0),
             released: Vec::new(),
             inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                stuck: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
