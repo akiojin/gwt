@@ -5043,6 +5043,16 @@ const COPY = {
   issue: (number) => `Open #${number}`,
   check: "Check whether it arrived",
   checking: "Checking…",
+  follow: "See what became of it",
+  followAgain: "Check again",
+  outcome: {
+    open: () => "It is open on GitHub. The developers have not taken it up yet.",
+    working: ({ owner }) => `The developers work on it in #${owner}.`,
+    finished: ({ owner }) => `The work in #${owner} is done and waits for a release.`,
+    released: ({ version, installed }) => `gwt ${version} has a change for it. ${installed ? "You already have that version." : "Update gwt to get it."}`,
+    closed: () => "It was closed on GitHub, and no release is recorded for it."
+  },
+  checkedAt: (time) => `Checked ${time}`,
   sendAgain: "Send again",
   reading: "Reading the report…"
 };
@@ -5127,6 +5137,17 @@ function NewReport({ state, actions, what }) {
     ] })
   ] });
 }
+function Outcome({ report, busy, actions }) {
+  const { outcome } = report;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__meta bug-report__outcome", "data-bug-outcome": outcome?.stage, role: "status", children: outcome ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: COPY.outcome[outcome.stage](outcome) }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { title: outcome.time.title, children: COPY.checkedAt(outcome.time.text) })
+    ] }) : null }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-bug-follow": true, disabled: Boolean(busy), onClick: () => actions.follow(report.id), children: busy === report.id ? COPY.checking : outcome ? COPY.followAgain : COPY.follow })
+  ] });
+}
 function Report({ report, detail, busy, actions }) {
   const open = detail?.id === report.id;
   const reason = report.reason || COPY.why[report.state];
@@ -5145,6 +5166,7 @@ function Report({ report, detail, busy, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__row-foot", children: [
       report.state !== "sent" && reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__meta", children: reason }) : null,
       report.issue_url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: report.issue_url, target: "_blank", rel: "noreferrer noopener", children: COPY.issue(report.issue_number) }) : null,
+      report.state === "sent" && report.issue_number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Outcome, { report, busy, actions }) : null,
       report.state === "uncertain" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-bug-check": true, disabled: Boolean(busy), onClick: () => actions.check(report.id), children: busy === report.id ? COPY.checking : COPY.check }) : null
     ] }),
     open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__detail", id, children: [
@@ -17208,6 +17230,10 @@ const NOTES = {
   disagreement: "Agents disagree",
   stalled: "Stuck",
   settled: "Settled",
+  agreed: "Agreed",
+  one_agent: "Said by one agent",
+  disputed: "Agents disagree",
+  replaced: "Replaced",
   finding: "Found",
   blocked: "Blocked",
   notice: "Notice"
@@ -17362,7 +17388,8 @@ function Note({ note, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at }),
         part.unsent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-unsent": "", children: part.unsent }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part }),
+      index === 0 && note.checks?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "task-talk__checks", "data-checks": "", children: note.checks.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }) : null
     ] }, index)),
     actions.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_NoteReply.NoteReply, { state: reply, onChange: (text) => setReply((current) => ({ ...current, text, error: "" })), onSend: send }) : null
   ] });
@@ -18310,6 +18337,8 @@ const ACTS = {
   change_refused: (_who, _issue, to) => `A request did not change here, although ${to} asked`,
   questions_stopped: (who) => `${who} stopped the questions`,
   questions_resumed: (who) => `${who} let the questions go on`,
+  all_questions_stopped: (who) => `${who} stopped the questions in every project`,
+  all_questions_resumed: (who) => `${who} took back the stop for every project`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };
@@ -18423,9 +18452,18 @@ function View({ view, pending, error, actions, openSharing }) {
           help: questionsHelp(view),
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             !view.board_shared && openSharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openSharing, children: "Choose whether to share them" }) : null,
-            view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
+            view.all_questions_stopped ? null : view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
           ] }),
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop the questions", checked: view.questions_stopped, disabled: !!pending, onChange: actions.stopQuestions })
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: "Stop them in every project",
+          help: "Applies to every project on this computer, also to those you add later. Your own work goes on.",
+          details: view.all_questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in any project until you turn this off, also after a restart. A project that you stopped on its own stays stopped." }) : null,
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
       questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))

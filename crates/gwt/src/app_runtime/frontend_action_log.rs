@@ -736,6 +736,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 BugReportRequest::Show { .. } => "show",
                 BugReportRequest::Resend { .. } => "resend",
                 BugReportRequest::Check { .. } => "check",
+                BugReportRequest::Follow { .. } => "follow",
             })
         }
         FrontendEvent::GetHookDoctor { repair, .. } => {

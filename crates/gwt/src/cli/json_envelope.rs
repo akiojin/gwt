@@ -3290,6 +3290,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
                     .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
             })
             .transpose()?,
+        conclusion: lookup(params, "conclusion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("conclusion: {error}")))
+            })
+            .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
@@ -8793,6 +8799,37 @@ mod tests {
                 json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
             ),
             CliParseError::InvalidJson(message) if message.starts_with("discussion:")
+        ));
+    }
+
+    #[test]
+    fn board_post_carries_a_conclusion_and_the_check_of_one() {
+        use gwt_core::coordination::{BoardConclusionAct, ConclusionCheck};
+        let act = |conclusion: serde_json::Value| {
+            let command = ok(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": conclusion}),
+            );
+            let CliCommand::Board(BoardCommand::Post(command)) = command else {
+                panic!("board.post must stay a normal post");
+            };
+            command.conclusion.expect("the conclusion is carried")
+        };
+        assert!(matches!(
+            act(json!({"type": "propose", "evidence": ["crates/a.rs:10"]})),
+            BoardConclusionAct::Propose { ref open_points, .. } if open_points.is_empty()
+        ));
+        assert!(matches!(
+            act(json!({"type": "check", "conclusion_id": "c1", "result": "cannot_check"})),
+            BoardConclusionAct::Check { ref conclusion_id, result: ConclusionCheck::CannotCheck, .. }
+                if conclusion_id == "c1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("conclusion:")
         ));
     }
 

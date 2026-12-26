@@ -48,6 +48,8 @@ pub enum Act {
     ChangeRefused,
     QuestionsStopped,
     QuestionsResumed,
+    AllQuestionsStopped,
+    AllQuestionsResumed,
     ProgressShown,
     ProgressHidden,
 }

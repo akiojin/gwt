@@ -25,6 +25,7 @@ const MARKS = { starting: "running", running: "running", waiting: "waiting", err
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
   disagreement: "Agents disagree", stalled: "Stuck", settled: "Settled",
+  agreed: "Agreed", one_agent: "Said by one agent", disputed: "Agents disagree", replaced: "Replaced",
   finding: "Found", blocked: "Blocked", notice: "Notice" };
 const STEP_KINDS = { shell: "Command", read: "Read", edit: "Change", search: "Search", web: "Web", agent: "Agent", other: "Step" };
 const STEP_STATES = { open: "Running", failed: "Failed", done: "" };
@@ -161,6 +162,7 @@ function Note({ note, actions }) {
         <div className="task-talk__reply" key={index}>
           <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} />{part.unsent ? <span data-unsent="">{part.unsent}</span> : null}</p>
           <Words message={part} />
+          {index === 0 && note.checks?.length ? <ul className="task-talk__checks" data-checks="">{note.checks.map(line => <li key={line}>{line}</li>)}</ul> : null}
         </div>
       ))}
       {actions.replyTo ? <NoteReply state={reply} onChange={text => setReply(current => ({ ...current, text, error: "" }))} onSend={send} /> : null}

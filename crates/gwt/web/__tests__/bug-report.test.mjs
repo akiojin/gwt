@@ -211,6 +211,33 @@ test("AC-9: an unknown arrival offers a check, never a second send", async () =>
   assert.match(q("[data-bug-notice]").textContent, /arrived as #9120/);
 });
 
+test("FR-017: a report that arrived says what became of it, only when asked", async () => {
+  const { open, q, asked, click, reply } = sheet();
+  await open([report()]);
+  await click(".bug-report__tabs button:last-child");
+  assert.equal(asked("follow").length, 0, "nothing is read before the press");
+  assert.equal(q("[data-bug-follow]").textContent, "See what became of it");
+  const follow = async outcome => {
+    await click("[data-bug-follow]");
+    assert.equal(q("[data-bug-follow]").disabled, true);
+    await reply(asked("follow").at(-1), { result: "finished", report_id: ID, reports: [report({ outcome: { checked_at: new Date().toISOString(), installed: false, ...outcome } })] });
+    return q("[data-bug-outcome]").textContent;
+  };
+  assert.match(await follow({ stage: "open" }), /not taken it up yet\. Checked just now/);
+  assert.equal(q("[data-bug-notice]"), null);
+  assert.equal(q("[data-bug-follow]").textContent, "Check again");
+  assert.match(await follow({ stage: "working", owner: 9200 }), /work on it in #9200/);
+  assert.match(await follow({ stage: "finished", owner: 9200 }), /#9200 is done and waits for a release/);
+  assert.match(await follow({ stage: "released", version: "9.190.0" }), /gwt 9\.190\.0 has a change for it\. Update gwt to get it/);
+  assert.match(await follow({ stage: "released", version: "9.190.0", installed: true }), /You already have that version/);
+  assert.match(await follow({ stage: "closed" }), /no release is recorded/);
+  await click("[data-bug-follow]");
+  await reply(asked("follow").at(-1), { result: "failed", reason: "gwt could not read what became of this report: offline" });
+  assert.match(q("[data-bug-notice]").textContent, /offline/);
+  assert.match(q("[data-bug-outcome]").textContent, /no release is recorded/, "what was read before stays");
+  await reply(asked("open").at(-1), { result: "opened", last_error: null, automatic: false, reports: [] });
+});
+
 test("FR-009: a lost connection never repeats a send", async () => {
   const { open, write, q, asked, click, bug, setConnection } = sheet();
   await open();

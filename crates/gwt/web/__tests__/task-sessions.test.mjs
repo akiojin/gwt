@@ -70,9 +70,21 @@ test("a task is finished once its issue is closed or its change is in", () => {
 test("agents that disagree are named as such, and as stuck once they repeat themselves", () => {
   const post = (id, minute, extra = {}) => ({ id, kind: "status", author: "Codex", body: id, related_owners: ["7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
   const open = { discussion: { type: "open_disagreement", finding_ids: ["l", "r"] } };
-  const kinds = disagreements => notesOf(7, [post("a", 1, open), post("a1", 2, { parent_id: "a" }), post("b", 3, open), post("plain", 4)], disagreements).map(({ id, kind }) => [id, kind]);
+  const kinds = disagreements => notesOf(7, [post("a", 1, open), post("a1", 2, { parent_id: "a" }), post("b", 3, open), post("plain", 4)], { disagreements }).map(({ id, kind }) => [id, kind]);
   assert.deepEqual(kinds([{ entry_id: "a", stalled: true }, { entry_id: "b", stalled: false }, { entry_id: "gone", stalled: true }]), [["a", "stalled"], ["b", "disagreement"]]);
   assert.deepEqual(kinds([]), [["a", "settled"], ["b", "settled"]]);
+});
+
+// multi-agent-discussion-mode FR-061 (AC-033).
+test("a conclusion says whether another agent confirmed it, or only one says so", () => {
+  const post = (id, minute, extra = {}) => ({ id, kind: "status", author: "Codex", body: id, related_owners: ["7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+  const entries = [post("a", 1), post("yes", 2, { parent_id: "a" }), post("b", 3), post("c", 4), post("d", 5), post("plain", 6)];
+  const said = (entry_id, state, more = {}) => ({ entry_id, state, agreed: [], differed: [], open_points: [], ...more });
+  const conclusions = [said("a", "agreed", { agreed: ["Claude Code"], open_points: ["Windows"] }), said("b", "alone"), said("c", "disputed", { differed: ["Claude Code"] }), said("d", "replaced"), said("gone", "alone")];
+  const read = more => notesOf(7, entries, { conclusions, ...more }).map(({ kind, checks }) => [kind, ...checks]);
+  assert.deepEqual(read(), [["agreed", "Checked by Claude Code", "Still open: Windows"], ["one_agent", "No other agent has confirmed it"],
+    ["disputed", "Claude Code found otherwise"], ["replaced"]]);
+  assert.equal(read({ disagreements: [{ entry_id: "yes", stalled: true }] })[0][0], "stalled", "an open disagreement is said first");
 });
 
 test("a task that could not start, or stopped part-way, says why and can be put back", () => {
@@ -194,8 +206,8 @@ test("what was put on record about a task is one line each, with its replies and
     [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
   assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
   // board-remote-discussion-sync FR-013: what GitHub does not hold yet says so.
-  const [note] = notesOf(7, [post("ask", "question", 1), post("one", "status", 2, { parent_id: "ask" }), post("two", "status", 3, { parent_id: "ask" }), post("three", "status", 4, { parent_id: "ask" })], [],
-    [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }]);
+  const [note] = notesOf(7, [post("ask", "question", 1), post("one", "status", 2, { parent_id: "ask" }), post("two", "status", 3, { parent_id: "ask" }), post("three", "status", 4, { parent_id: "ask" })],
+    { unsent: [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }] });
   assert.deepEqual([note, ...note.replies].map(part => part.unsent),
     ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
 });
