@@ -14307,7 +14307,7 @@ impl AppRuntime {
                         "requeue": { "issue_number": issue_number, "reason": reason }
                     }),
                 );
-                self.scheduler_control_result_events(
+                let mut events = self.scheduler_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14319,7 +14319,9 @@ impl AppRuntime {
                         // daemon and the CLI.
                         monitor.requeue_failed_issue(issue_number, reason, &now);
                     },
-                )
+                );
+                events.extend(self.go_on_after_sign_in_events(context, issue_number));
+                events
             }
             FrontendEvent::SchedulerConfigureIssue {
                 issue_number,

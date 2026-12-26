@@ -8117,7 +8117,7 @@ pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&s
         return prompt;
     };
     format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+        "{prompt}\n\nWhy this Issue was started again: it was returned to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
     )
 }
 
@@ -23094,6 +23094,23 @@ impl SchedulerState {
         decided_by: Option<AgentAssignmentDecider>,
         now: &str,
     ) {
+        self.enter_terminal_queue(issue_numbers, queued_by, decided_by, now);
+        // A stop ends where someone queues the task again. Its hold would keep
+        // the queued task from ever starting (FR-178).
+        for number in issue_numbers {
+            if decided_by.is_some() && self.stop_only_reason(*number).is_some() {
+                self.release_held_failure(*number, "It was stopped and is queued again. Go on from the work that is already there.", now, true);
+            }
+        }
+    }
+
+    fn enter_terminal_queue(
+        &mut self,
+        issue_numbers: &[u64],
+        queued_by: &str,
+        decided_by: Option<AgentAssignmentDecider>,
+        now: &str,
+    ) {
         for number in issue_numbers {
             self.task_stops.remove(number);
             self.terminal_queue_retirements.remove(number);
@@ -26484,6 +26501,23 @@ impl SchedulerState {
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
     fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
+        // A person put the task back while its agent was still open, as after a
+        // new sign-in. No fresh claim comes to end the release, and while it
+        // stands every load forgets this launch: its PR was never reviewed.
+        if self
+            .released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.operator_requested)
+        {
+            self.released_failures.remove(&issue_number);
+            if self.autonomous_mode
+                && self.autonomous_record(issue_number).is_some_and(|record| {
+                    record.phase == AutonomousPhase::Idle && record.acceptance_snapshot.is_some()
+                })
+            {
+                self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+            }
+        }
         self.launching_claimed_at.remove(&issue_number);
         if !self.active_launches.contains(&issue_number) {
             self.active_launches.push(issue_number);
@@ -28264,7 +28298,8 @@ impl SchedulerState {
             return SchedulerRequeueOutcome::NotHeld;
         }
 
-        self.terminal_queue_push(&[issue_number], "operator", now);
+        let decided_by = schedule::start_decider("operator");
+        self.enter_terminal_queue(&[issue_number], "operator", decided_by, now);
         let outcome = self.release_held_failure(issue_number, reason, now, true);
         // A person resumed it, so the PM's own count starts over.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
@@ -40665,6 +40700,42 @@ mod tests {
         }
     }
 
+    /// A rehearsal: the person signed in again and put the task back. Its agent
+    /// was still open and went on, but the release stood until a fresh claim,
+    /// so every load forgot the launch and the PR was never reviewed.
+    #[test]
+    fn a_task_put_back_with_its_agent_still_open_keeps_its_launch() {
+        let window = "project-a::agent-2";
+        let mut monitor = launched_cohort(&[(42, window)]);
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(
+            42,
+            crate::scheduler_gate::classify_acceptance_criteria(
+                "## Acceptance Criteria\n- [ ] AC-1: works",
+            )
+            .snapshot(),
+        );
+        assert!(monitor.try_escalate_provider_auth_notice(42, window, "claude"));
+        monitor.requeue_failed_issue(42, "operator requeue", "2026-12-26T14:29:04Z");
+        scan_queued_candidates(&mut monitor, &[issue(42)], "2026-12-26T14:29:05Z");
+        monitor.set_gui_connected(true);
+        let live = live_windows(&[window]);
+        let reconciliation = monitor.reconcile_launch_bindings(
+            "project-a",
+            &live,
+            &test_live_launch_owners(&monitor, &live),
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        );
+        assert_eq!(reconciliation.readopted, vec![42]);
+
+        let restored = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(restored.launched_window_id(42).as_deref(), Some(window));
+        assert_eq!(
+            restored.autonomous_record(42).map(|record| record.phase),
+            Some(AutonomousPhase::Implementing)
+        );
+    }
+
     #[test]
     fn issue_5248_reconcile_readopts_verified_live_owner_without_binding_ledger() {
         let window = "tab-1::agent-5248";
@@ -43034,7 +43105,8 @@ mod tests {
 
         // The issue is still open on GitHub, so every later scan sees it as a
         // candidate. It must stay held rather than returning to the queue.
-        scan_queued_candidates(&mut monitor, &[issue(42)], "2026-08-07T00:01:00Z");
+        // Nobody queues it again here; that is what ends a stop (FR-178).
+        scan_scheduler_candidates(&mut monitor, &[issue(42)], "2026-08-07T00:01:00Z");
 
         assert!(
             !monitor.queued_issue_numbers().contains(&42),
@@ -44219,7 +44291,7 @@ mod tests {
         let section = prompt
             .strip_prefix(&base)
             .expect("the requeue section is appended after the unchanged prompt");
-        assert!(section.contains("requeue reason"), "{section}");
+        assert!(section.contains("returned to the queue"), "{section}");
         assert!(
             section.contains("not part of the Issue specification"),
             "the reason must not read as Issue body: {section}"

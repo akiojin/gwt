@@ -111,8 +111,9 @@ pub fn handle_with_input(
 }
 
 /// Whether the producing Stop gates let this Session end its turn with its work
-/// open: it declared a wait, the user asked it to pause, or it was asked to save
-/// and end, which gwt can only tell an agent whose turn has ended.
+/// open: it declared a wait, the user asked it to pause, it asked something and
+/// waits for the answer, or it was asked to save and end. Answer and request
+/// reach only an agent whose turn has ended.
 pub(super) fn may_pause(
     worktree: &Path,
     current_session: Option<&str>,
@@ -124,6 +125,13 @@ pub(super) fn may_pause(
             crate::cli::action_obligation::paused_since(&root, session.trim()).is_some()
         })
         || current_session.is_some_and(crate::conversation_renewal::save_request_waits)
+        || current_session.is_some_and(|session| waits_for_an_answer(worktree, session))
+}
+
+/// An unreadable queue holds nothing open: the Stop gate then says what it said
+/// before.
+fn waits_for_an_answer(worktree: &Path, session: &str) -> bool {
+    gwt_core::decision_queue::session_waits(worktree, session.trim()).unwrap_or(false)
 }
 
 /// Temporarily release producing Stop gates for the owning Session's declared
@@ -426,6 +434,53 @@ mod tests {
         assert!(reason.contains("execution.complete"), "{reason}");
         assert!(reason.contains("execution.blocked"), "{reason}");
         assert!(reason.contains("build.complete"), "{reason}");
+    }
+
+    /// decision-queue AC-022: an agent that asked may end its turn, as its
+    /// guidance says. Before, this gate sent it back to work each time.
+    #[test]
+    fn an_agent_that_asked_may_end_its_turn_until_it_is_answered() {
+        use gwt_core::decision_queue as queue;
+        let (_home_guard, _home, dir) = delivered_worktree();
+        materialize_at_launch(
+            dir.path(),
+            ExecutionOwnerKind::Issue,
+            42,
+            "sess-1",
+            "$gwt-execute",
+            false,
+        )
+        .unwrap();
+        let stop = || handle_with_input(dir.path(), "{}", Some("sess-1"));
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
+
+        let ask = |session: &str| {
+            let text = |value: &str| Some(value.to_string());
+            queue::register(
+                dir.path(),
+                &queue::Registration {
+                    issue: Some(42),
+                    kind: text("technical"),
+                    target: text(session),
+                    question: text("Which word?"),
+                    materials: text("The task names none."),
+                    session_id: text(session),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .item
+        };
+        ask("another-session");
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
+        let asked = ask("sess-1");
+        assert!(matches!(stop(), HookOutput::Silent));
+
+        queue::answer(dir.path(), &asked.id, "bye", queue::AnsweredBy::Pm).unwrap();
+        for pending in queue::pending_deliveries(dir.path()).unwrap() {
+            queue::mark_delivered(dir.path(), &asked.id, &pending.waiter, pending.news).unwrap();
+        }
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
     }
 
     // SPEC #3590 AC-T2-1/2: waiting suspends every producing Stop path,

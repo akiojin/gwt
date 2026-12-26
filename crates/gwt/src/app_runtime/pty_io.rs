@@ -12,6 +12,7 @@ use super::{
 
 pub(super) const REMOTE_COMMAND_RECOVERY_GRACE: Duration = Duration::from_secs(10);
 const REMOTE_COMMAND_RECOVERY_INTERVAL: Duration = Duration::from_secs(1);
+const GO_ON_AFTER_SIGN_IN: &str = "[gwt] The person signed in again and put this task back in the queue. Go on where it stopped, and do not repeat what is done.";
 
 fn settle_window_lifecycle_generation(
     generations: &Arc<Mutex<std::collections::HashMap<String, u64>>>,
@@ -990,6 +991,69 @@ impl AppRuntime {
             )];
         };
         self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+    }
+
+    /// An agent whose tool was signed out stays open at its prompt, so putting
+    /// its task back starts nothing new. It is told to go on instead. Signed
+    /// out still, it says so again, and the task waits for the person again.
+    /// The Project Manager stands the same way, and no round reaches it while
+    /// it waits, so it is started on its round here, unless it is paused.
+    pub(crate) fn go_on_after_sign_in_events(
+        &mut self,
+        context: &super::ProjectContext,
+        issue_number: u64,
+    ) -> Vec<OutboundEvent> {
+        let pm_paused = {
+            use gwt::pm_registry::{load_pm_prefs, pm_prefs_path_for_repo_path};
+            load_pm_prefs(&pm_prefs_path_for_repo_path(&context.project_root))
+                .is_ok_and(|prefs| prefs.settings.paused)
+        };
+        let mut stopped = Vec::new();
+        for tab in &self.tabs {
+            if tab.project_root != context.project_root {
+                continue;
+            }
+            for window in &tab.workspace.persisted().windows {
+                let id = combined_window_id(&tab.id, &window.id);
+                let signed_out = self
+                    .window_details
+                    .get(&id)
+                    .is_some_and(|detail| detail.contains(" reauthentication required"));
+                if !signed_out {
+                    continue;
+                }
+                if window.linked_issue_number == Some(issue_number) {
+                    stopped.push((id, format!("{GO_ON_AFTER_SIGN_IN}\r")));
+                } else if !pm_paused && self.window_is_pm(&tab.project_root, &id, window) {
+                    let round = gwt::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
+                    stopped.push((id, super::pm::supervision_prompt(round)));
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for (id, text) in stopped {
+            let Some(runtime) = self
+                .runtimes
+                .get(&id)
+                .filter(|runtime| !runtime.exit_confirmed)
+            else {
+                continue;
+            };
+            let command = gwt::project_runtime::events::OwnerCommand::SendInput {
+                id: runtime.owner_pane_id.clone(),
+                incarnation: runtime.incarnation,
+                text,
+            };
+            events.extend(self.queue_remote_runtime_command(
+                &id,
+                command,
+                super::RemoteRuntimeCommandKind::Input {
+                    reply_client: None,
+                    request_id: None,
+                },
+            ));
+        }
+        events
     }
 
     pub(crate) fn pane_send_input_to_window_events(

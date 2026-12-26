@@ -884,9 +884,13 @@ pub(super) fn run_with_data<E: CliEnv>(
                 force_reason,
                 ..defaults
             };
-            let read = env
+            let mut read = env
                 .list_open_prs(&options)
                 .map_err(super::io_as_api_error)?;
+            let prefs = crate::scheduler_prefs_path_for_repo_path(env.repo_path());
+            if let Ok(prefs) = crate::load_scheduler_prefs(&prefs) {
+                name_reviewed_merges(&mut read.items, &prefs.autonomous_records);
+            }
             render_pr_inventory(out, &read);
             0
         }
@@ -1884,6 +1888,34 @@ fn parse_pr_edit_args(args: &[&String]) -> Result<PrCommand, CliParseError> {
         file,
         add_labels,
     })
+}
+
+/// A pull request whose task passed its independent review at this very commit
+/// and that GitHub would merge now, while nothing is set to merge it: name the
+/// operation that does. In a repository without a merge workflow nobody else
+/// would, and the task never ended.
+fn name_reviewed_merges(
+    items: &mut [gwt_git::PrInventoryItem],
+    records: &[crate::AutonomousIssueRecord],
+) {
+    for item in items.iter_mut().filter(|item| {
+        item.lifecycle == "MERGE-CANDIDATE"
+            && !item.is_draft
+            && !item.auto_merge_enabled
+            && item.is_cross_repository == Some(false)
+            && item.blocker.is_none()
+    }) {
+        let reviewed = records.iter().any(|record| {
+            record.phase == crate::AutonomousPhase::Delivering
+                && record.pr_number == Some(item.number)
+                && record.reviewed_sha.is_some()
+                && record.reviewed_sha == item.head_sha
+        });
+        if reviewed {
+            item.default_action = "merge: the independent review of this head passed".to_string();
+            item.default_action_operation = Some("pr.auto_merge.enable".to_string());
+        }
+    }
 }
 
 pub(super) fn render_pr_inventory(out: &mut String, read: &gwt_git::PrInventoryRead) {
@@ -5290,6 +5322,56 @@ fn main() -> ExitCode {
         assert_eq!(row["unresolved_review_threads"], 0);
         assert_eq!(row["coderabbit_review_complete"], true);
         assert_eq!(row["ready_to_promote_blocker"], "behind_base");
+    }
+
+    /// SPEC pm-self-completion-operations FR-017: only a PR whose passed review
+    /// is of this head, and that nothing else merges, names the operation.
+    #[test]
+    fn a_reviewed_pull_request_that_nobody_merges_names_the_merge() {
+        let item = |change: fn(&mut gwt_git::PrInventoryItem)| {
+            let mut item = seeded_inventory_item();
+            item.number = 7;
+            item.lifecycle = "MERGE-CANDIDATE".into();
+            item.default_action = "propose merge".into();
+            item.default_action_operation = None;
+            item.is_draft = false;
+            item.auto_merge_enabled = false;
+            item.is_cross_repository = Some(false);
+            item.blocker = None;
+            item.head_sha = Some("abc".into());
+            change(&mut item);
+            item
+        };
+        let record: crate::AutonomousIssueRecord = serde_json::from_value(serde_json::json!({
+            "issue_number": 2, "phase": "delivering", "pr_number": 7, "reviewed_sha": "abc"
+        }))
+        .unwrap();
+        let mut items = [
+            item(|_| {}),
+            item(|item| item.head_sha = Some("newer".into())),
+            item(|item| item.auto_merge_enabled = true),
+            item(|item| item.is_draft = true),
+            item(|item| item.is_cross_repository = Some(true)),
+            item(|item| item.lifecycle = "CI-RED".into()),
+        ];
+        super::name_reviewed_merges(&mut items, std::slice::from_ref(&record));
+        let named: Vec<_> = items
+            .iter()
+            .map(|item| item.default_action_operation.as_deref())
+            .collect();
+        assert_eq!(
+            named,
+            [Some("pr.auto_merge.enable"), None, None, None, None, None]
+        );
+        assert!(items[0].default_action.starts_with("merge:"));
+
+        let reviewing = crate::AutonomousIssueRecord {
+            phase: crate::AutonomousPhase::Reviewing,
+            ..record
+        };
+        let mut items = [item(|_| {})];
+        super::name_reviewed_merges(&mut items, &[reviewing]);
+        assert_eq!(items[0].default_action, "propose merge");
     }
 
     /// An unmeasured fact is absent, never rendered as a zero.

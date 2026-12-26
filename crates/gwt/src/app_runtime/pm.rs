@@ -387,6 +387,14 @@ pub(super) fn pm_has_standing_durable_work(project_root: &Path) -> bool {
     }
 }
 
+/// What a round of the Project Manager starts with, beside its first sentence.
+pub(super) fn supervision_prompt(instruction: &str) -> String {
+    format!(
+        "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+         {PM_CYCLE_REPORTING_CLAUSE}\r",
+    )
+}
+
 /// An actively-looping PM picks new events up in its own next cycle, and a PM
 /// a human just prompted is busy with that conversation — the wake is only
 /// for a loop quiet on both clocks (parked on the budget cap, or dead after a
@@ -2422,10 +2430,7 @@ impl AppRuntime {
             window_id,
             unconfirmed: false,
             idle_notifications: Default::default(),
-            prompt: format!(
-                "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
-                 {PM_CYCLE_REPORTING_CLAUSE}\r",
-            ),
+            prompt: supervision_prompt(&instruction),
         })
     }
 

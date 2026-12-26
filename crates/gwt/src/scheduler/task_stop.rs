@@ -431,6 +431,31 @@ mod tests {
         assert!(monitor.prefs().task_stops.is_empty());
     }
 
+    /// AC-186: "Put it back in the queue" starts it again; a stop that only gwt
+    /// queues over stays.
+    #[test]
+    fn a_stopped_task_that_someone_queues_again_can_start() {
+        let mut monitor = working_on(42);
+        let target = target(&monitor, 42);
+        monitor.stop_only(&target, STOPPED_WITHOUT_REASON, NOW);
+        monitor.autonomous_record_mut(42).phase = AutonomousPhase::NeedsHuman;
+        monitor.terminal_queue_push(&[42], "auto-refill", NOW);
+        assert!(monitor.stop_only_reason(42).is_some());
+
+        let mut other = reopened(&monitor);
+        monitor.terminal_queue_push(&[42], "operator", NOW);
+        other.rebase_daemon_driver_prefs(&monitor.prefs());
+        for monitor in [&monitor, &other, &reopened(&monitor)] {
+            assert!(monitor.task_stop_views().is_empty());
+            assert!(!monitor.failed_issues.contains_key(&42));
+            assert_ne!(
+                monitor.autonomous_record(42).map(|record| record.phase),
+                Some(AutonomousPhase::NeedsHuman)
+            );
+        }
+        assert_eq!(monitor.prefs().requeue_audit.len(), 1);
+    }
+
     /// AC-183: back in front of the queue with its attempts, and not held.
     #[test]
     fn a_task_stopped_to_the_front_waits_first_and_is_not_held() {
