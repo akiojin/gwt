@@ -392,6 +392,7 @@ mod tests {
                     met: *met,
                     evidence: format!("evidence {index}"),
                     owner_approval: None,
+                    measured_by: None,
                     delivery: Some(ProvenDelivery {
                         pr_number: 1,
                         reviewed_sha: "a".repeat(40),

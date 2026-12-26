@@ -7967,6 +7967,27 @@ fn run_issue_settle<E: CliEnv>(
             }
             None => None,
         };
+        let measured_by = judgment
+            .measured_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|who| !who.is_empty());
+        if measured_by.is_none()
+            && judgment.met
+            && judgment.handed_to.is_none()
+            && crate::scheduler_gate::criterion_proof(&text)
+                == crate::scheduler_gate::CriterionProof::Measurement
+        {
+            return Ok(write_issue_edit_refusal(
+                out,
+                number,
+                &format!(
+                    "criterion {} is proven by a measurement, and nobody is named who took it. Have it measured, then repeat with measured_by (the session, machine or role that measured, no personal name: the record goes to the Issue) and what was measured in evidence.",
+                    judgment.id
+                ),
+            ));
+        }
+        let measured_by = measured_by.map(str::to_string);
         if let Some(target) = judgment.handed_to {
             if let Err(refusal) = check_hand_over(env, &project_root, &current, &judgment, target) {
                 return Ok(write_issue_edit_refusal(
@@ -7982,6 +8003,7 @@ fn run_issue_settle<E: CliEnv>(
             met: judgment.met,
             evidence: judgment.evidence.trim().to_string(),
             owner_approval,
+            measured_by,
             delivery: None,
             handed_to: judgment.handed_to,
         });
@@ -11762,6 +11784,7 @@ mod tests {
                         met: true,
                         evidence: "see the PR".into(),
                         owner_approval: None,
+                        measured_by: Some("host-a".into()),
                         handed_to: *handed_to,
                     })
                     .collect(),
@@ -11823,6 +11846,44 @@ mod tests {
             "{:?}",
             issue.comments
         );
+    }
+
+    /// issue-completion-settlement FR-012 / AC-009.
+    #[test]
+    fn issue_settle_asks_who_measured_and_records_it() {
+        let (_tmp, _home, _pm, mut env) =
+            settle_env("## Acceptance Criteria\n- [x] AC-1: under 1 s on a Mac (measurement)\n");
+        let settle = |env: &mut crate::cli::TestEnv, met: bool, measured_by: Option<&str>| {
+            let mut out = String::new();
+            let criteria = vec![CriterionJudgment {
+                id: "AC-1".into(),
+                met,
+                evidence: "0.8 s over 10 runs".into(),
+                owner_approval: None,
+                measured_by: measured_by.map(Into::into),
+                handed_to: None,
+            }];
+            let command = IssueCommand::Settle {
+                number: 7,
+                criteria,
+                confirm_delivered: true,
+            };
+            let code = run(env, command, &mut out).expect("settle");
+            (code, out)
+        };
+        for nobody in [None, Some(" ")] {
+            let (code, out) = settle(&mut env, true, nobody);
+            assert_eq!(code, 1);
+            assert!(out.contains("measured_by"), "{out}");
+        }
+        assert!(fetched(&env, 7).comments.is_empty(), "nothing was written");
+        assert_eq!(settle(&mut env, false, None).0, 0, "not met needs no one");
+
+        assert_eq!(settle(&mut env, true, Some("session on host-a")).0, 0);
+        let issue = fetched(&env, 7);
+        assert_eq!(issue.state, IssueState::Closed);
+        let comment = &issue.comments.last().unwrap().body;
+        assert!(comment.contains("測定者: session on host-a"), "{comment}");
     }
 
     /// issue-completion-settlement FR-010 / FR-014, AC-007 / AC-011: a
@@ -11957,6 +12018,7 @@ mod tests {
                             met: *met,
                             evidence: "PR #9 / CI".into(),
                             owner_approval: None,
+                            measured_by: Some("host-a".into()),
                             handed_to: None,
                         })
                         .collect(),
