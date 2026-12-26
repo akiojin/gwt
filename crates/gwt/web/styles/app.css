@@ -2370,11 +2370,12 @@ body {
   display: none;
 }
 
+/* The title of a section, the same on every screen (mock v4 ".sec-h h2"). */
 .settings-card-title {
   margin: 0 0 var(--space-2);
-  color: var(--color-text-muted);
+  color: var(--color-text-strong);
   font-family: var(--font-body);
-  font-size: var(--type-xs);
+  font-size: var(--type-sm);
   font-weight: 600;
 }
 
@@ -6097,9 +6098,9 @@ body.route-body {
 
 .gwt-hub__section-title {
   margin: 0 0 var(--space-2);
-  color: var(--color-text-muted);
+  color: var(--color-text-strong);
   font-family: var(--font-body);
-  font-size: var(--type-caption);
+  font-size: var(--type-sm);
   font-weight: 600;
 }
 
@@ -8079,7 +8080,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates :is(button, a, h1):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .gwt-updates :is(h1, h2, h3, p, ul) { margin: 0; }
 .gwt-updates h1 { font: var(--font-section-heading); }
-.gwt-updates h2 { font-size: var(--type-md); font-weight: 600; }
+.gwt-updates h2 { color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .gwt-updates a { color: var(--color-link); }
 .gwt-updates__page { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: 920px; padding: var(--space-6) var(--space-10) var(--space-16); }
 .gwt-updates__meta { color: var(--color-text-muted); font-size: var(--type-xs); }
@@ -8244,7 +8245,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen :where(h1, h2, h3, h4, p, ul, pre) { margin: 0; }
 .repo-screen ul { padding: 0; list-style: none; }
 .repo-screen h1 { font: var(--font-section-heading); }
-.repo-screen h2 { font-size: 14px; font-weight: 600; color: var(--color-text-strong); }
+.repo-screen h2 { font-size: var(--type-sm); font-weight: 600; color: var(--color-text-strong); }
 .repo-screen :is(h3, h4) { font-size: 13px; font-weight: 600; color: var(--color-text-strong); }
 .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 30px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
 .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .repo-screen__primary):hover:enabled { background: var(--color-surface-elevated); }
