@@ -12112,15 +12112,25 @@ impl AppRuntime {
 
     /// GitHub and the receipts are read off the event loop (SPEC
     /// bug-report-sheet); every request gets exactly one answer.
+    /// The way back to a page of this project, or to one that shows none.
+    pub(crate) fn proxy_for(&self, context: Option<&ProjectContext>) -> AppEventProxy {
+        context.map_or_else(
+            || self.proxy.clone(),
+            |context| self.proxy.for_project(context.clone()),
+        )
+    }
+
     fn spawn_bug_report(
         &self,
-        context: &ProjectContext,
+        context: Option<&ProjectContext>,
         client_id: ClientId,
         request_id: u64,
         request: gwt::cli::user_report::BugReportRequest,
     ) -> Vec<OutboundEvent> {
-        let proxy = self.proxy.for_project(context.clone());
-        let project_root = context.project_root.clone();
+        let proxy = self.proxy_for(context);
+        let project_root = context.map_or_else(gwt_core::paths::gwt_home, |context| {
+            context.project_root.clone()
+        });
         let worker_client = client_id.clone();
         let Err(error) = self.blocking_tasks.try_spawn(move || {
             let reply = gwt::cli::user_report::answer(&project_root, request);
@@ -12707,15 +12717,25 @@ impl AppRuntime {
                     self.update_settings_event(None),
                 )]
             }
-            FrontendEvent::BugReport { request_id, .. } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::BugReport {
-                    request_id,
-                    reply: gwt::cli::user_report::BugReportReply::Failed {
-                        reason: "Open a project to report a gwt bug.".into(),
-                    },
-                },
-            )],
+            // Without a project, the reports are kept beside gwt's own data.
+            FrontendEvent::BugReport {
+                request_id,
+                request,
+            } => self.spawn_bug_report(None, client_id, request_id, request),
+            FrontendEvent::OpenReleaseNotes { id, focus_version } => {
+                self.release_notes_events(client_id, id, focus_version)
+            }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(None, client_id, request_id, request),
+            FrontendEvent::NativeNotificationPermission { ask } => {
+                self.native_notification_permission_events(None, &client_id, ask);
+                Vec::new()
+            }
             FrontendEvent::GetHookDoctor { request_id, .. }
             | FrontendEvent::UpdateUserHooks { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -13012,7 +13032,7 @@ impl AppRuntime {
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
-            } => self.standing_instructions_events(context, client_id, request_id, request),
+            } => self.standing_instructions_events(Some(context), client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
@@ -13086,7 +13106,7 @@ impl AppRuntime {
                 Vec::new()
             }
             FrontendEvent::NativeNotificationPermission { ask } => {
-                self.native_notification_permission_events(context, &client_id, ask);
+                self.native_notification_permission_events(Some(context), &client_id, ask);
                 Vec::new()
             }
             FrontendEvent::FrontendReady => {
@@ -14463,7 +14483,7 @@ impl AppRuntime {
             FrontendEvent::BugReport {
                 request_id,
                 request,
-            } => self.spawn_bug_report(context, client_id, request_id, request),
+            } => self.spawn_bug_report(Some(context), client_id, request_id, request),
             FrontendEvent::UpdateUserHooks { request_id, change } => {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }
@@ -15345,7 +15365,10 @@ impl AppRuntime {
         events
     }
 
-    pub(super) fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
+    pub(super) fn project_autonomy_view(
+        &self,
+        context: &ProjectContext,
+    ) -> Option<gwt::ProjectAutonomyView> {
         let state = self.project_state(context)?;
         let cached = state
             .scheduler_status_cache

@@ -106,6 +106,8 @@ export function createUpdateCtaController({
   // Called when the backend staged, put off or discarded a release, so an
   // open updates screen can read the staged release again.
   onStagedChange = () => {},
+  // False where the page marks an update in another place.
+  showNotice = true,
   // Shows gwt's own log. Without one, the file opens where gwt runs.
   showLog = null,
   // The task in one window of any open project, as the navigation lists it.
@@ -396,6 +398,7 @@ export function createUpdateCtaController({
   }
 
   function paintCta(props) {
+    if (!showNotice) return null;
     const shell = ensureUpdateShell(ctaMountParent());
     if (shell !== ctaShell) {
       ctaIsland?.unmount();

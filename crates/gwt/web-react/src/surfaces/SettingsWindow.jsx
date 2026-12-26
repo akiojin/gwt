@@ -25,10 +25,10 @@ const GROUPS = [
     </>],
     ["work", "Tasks", SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
-    ["environment", "Environment variables", ({ active, project, actions, mounts }) => <>
+    ["environment", "Environment variables", ({ active, project, actions, mounts }) => (!mounts.environmentSets ? <Help>Open a project to see and change the sets.</Help> : <>
       {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
       <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />
-    </>],
+    </>)],
     ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
     ["system", "Phone & system", SettingsSystem],
@@ -63,7 +63,8 @@ function Heading({ screen, project, actions }) {
 
 // The settings of this computer, or those of the open project. Every panel is
 // there from the start; the section that is open shows.
-export function SettingsWindow({ windowId, project, surfaceOwner, section: sections, stores, actions, ...shared }) {
+export function SettingsWindow({ windowId, project, machineOnly, surfaceOwner, section: sections, stores, actions, ...shared }) {
+  const groups = machineOnly ? GROUPS.filter(group => group.screen === "machine") : GROUPS;
   const { target, screen, focus } = useStoreSelector(sections, selectState);
   const pm = useStoreSelector(stores.pmStatus, selectState).kind;
   const root = useRef(null), scroller = useRef(null), panel = useRef(null), tab = useRef(null);
@@ -76,7 +77,7 @@ export function SettingsWindow({ windowId, project, surfaceOwner, section: secti
       <Heading screen={screen} project={project} actions={actions} />
       <div className="settings-layout">
         <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
-          {GROUPS.map(({ scope, screen: place, label, sections: entries }) => (
+          {groups.map(({ scope, screen: place, label, sections: entries }) => (
             <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
               {label ? <span className="settings-label">{label}</span> : null}
               {entries.map(([id, text]) => (
@@ -88,7 +89,7 @@ export function SettingsWindow({ windowId, project, surfaceOwner, section: secti
           ))}
         </nav>
         <div ref={scroller} className="settings-body" data-system-settings-content="">
-          {GROUPS.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => (
+          {groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => (
             <section key={id} ref={id === target ? panel : undefined} id={panelId(id)} role="tabpanel" aria-labelledby={tabId(id)} data-settings-panel={id}
               className={`settings-panel${id === "issues" ? " settings-issues-panel" : ""}${id === target ? "" : " hidden"}`}>
               <Section id={`${panelId(id)}-content`} windowId={windowId} active={id === target} project={project} stores={stores} actions={actions} {...shared} />

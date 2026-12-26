@@ -237,7 +237,11 @@ impl AppRuntime {
 
     /// Why the PM of this project does not answer, when it is not its quota.
     /// The reason of a refused start is read with the conversation.
-    pub(super) fn pm_hold(&self, root: &Path, window: Option<&str>) -> Option<gwt::pm_hold::PmHold> {
+    pub(super) fn pm_hold(
+        &self,
+        root: &Path,
+        window: Option<&str>,
+    ) -> Option<gwt::pm_hold::PmHold> {
         use gwt::pm_hold::{self, PmHold};
         let Some(window) = window else {
             let starting = self

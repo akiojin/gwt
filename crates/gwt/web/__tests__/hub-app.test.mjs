@@ -144,31 +144,69 @@ test("an address opens the view it names", () => {
 
 test("a screen that needs a project says so when none is open", () => {
   const { app, document, sockets, assigned } = fixture();
-  const entry = id => document.querySelector(`[data-destination="${id}"]`);
   const said = () => document.querySelector("[data-hub-needs-project]");
   sockets[0].open();
   sockets[0].deliver(hubState([], []));
-  for (const id of ["settings", "updates", "bug"]) {
-    assert.equal(entry(id).getAttribute("aria-disabled"), "true", id);
-    assert.match(entry(id).getAttribute("title"), /Open a project/, id);
-  }
-  assert.equal(entry("environments").hasAttribute("aria-disabled"), false);
-  // The shortcuts and the bell's "Notification settings" have no such mark.
   assert.equal(said().hidden, true);
-  for (const [open, words] of [[app.openSettings, /gwt settings are shown/], [() => app.openInProject("updates"), /gwt updates/], [() => app.openInProject("bug"), /report about gwt/], [() => app.runCommand("open-logs"), /This screen belongs to a project/]]) {
-    open();
-    assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-    assert.match(said().textContent, /^Open a project first\./);
-    assert.match(said().textContent, words);
-  }
+  app.runCommand("open-logs");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+  assert.match(said().textContent, /^Open a project first\. This screen belongs to a project/);
   app.showView("home");
   assert.equal(said().hidden, true, "it goes with the screen it was said on");
-  app.openSettings();
+  app.runCommand("open-logs");
   sockets[0].deliver(hubState([projectA]));
   assert.equal(said().hidden, true);
-  assert.equal(entry("settings").hasAttribute("aria-disabled"), false);
   app.openSettings();
   assert.deepEqual(assigned, [`/p/${projectA.project_key}?view=settings`]);
+});
+
+const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+// project-list-screen FR-011.
+test("gwt's settings, its updates and a report about it open with no project", async () => {
+  const { app, document, sockets, assigned } = fixture();
+  const entry = id => document.querySelector(`[data-destination="${id}"]`);
+  const view = () => document.querySelector("[data-hub]").dataset.hubView;
+  const sent = kind => sockets[0].sent.filter(message => message.kind === kind);
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  for (const id of ["settings", "updates", "bug"]) assert.equal(entry(id).hasAttribute("aria-disabled"), false, id);
+  entry("settings").click();
+  await settle();
+  assert.equal(view(), "settings");
+  const settings = document.querySelector(".settings-root");
+  assert.match(settings.querySelector("h2").textContent, /gwt settings/);
+  assert.deepEqual([...settings.querySelectorAll("[data-settings-tab]")].map(tab => tab.dataset.settingsTab),
+    ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"], "nothing of a project");
+  assert.equal(settings.querySelector('[data-action="open-logs"]'), null, "Logs belong to a project");
+  sockets[0].deliver({ kind: "machine_settings", open_screen: "home", settings_directory: "/home/me/.gwt", worktree_cleanup: "off" });
+  await settle();
+  assert.match(settings.textContent, /\/home\/me\/\.gwt/);
+  settings.querySelector('[data-settings-tab="pm"]').click();
+  await settle();
+  const asked = sent("load_pm_overview").at(-1);
+  sockets[0].deliver({ kind: "pm_overview", request_id: asked.request_id, overall_on: true, overall: { project_key: "o", name: "Overall PM", state: "running" }, projects: [] });
+  await settle();
+  assert.ok(settings.querySelector('[data-pm-row="overall"]'), JSON.stringify(sockets[0].sent.map(({ kind }) => kind)));
+  settings.querySelector('[data-settings-tab="environment"]').click();
+  await settle();
+  assert.match(settings.querySelector('[data-settings-panel="environment"]').textContent, /Open a project to see and change the sets/);
+
+  sockets[0].deliver({ kind: "update_state", state: "available", latest: "9.10.0", asset_url: "x" });
+  entry("updates").click();
+  await settle();
+  assert.equal(view(), "updates");
+  assert.equal(document.querySelector(".settings-root"), null);
+  const [notes] = sent("open_release_notes");
+  sockets[0].deliver({ kind: "release_notes_payload", id: notes.id, current_version: "9.9.9", entries: [{ version: "9.9.9", date: "2026-12-26", sections: [{ title: "Fixes", body_tree: [] }] }] });
+  await settle();
+  assert.match(document.querySelector("[data-updates-status]").textContent, /9\.10\.0/);
+  assert.equal(document.querySelector("#update-cta"), null, "the navigation marks it; no second notice");
+
+  entry("bug").click();
+  await settle();
+  assert.equal(view(), "updates", "the sheet opens over the screen");
+  assert.equal(sent("bug_report")[0].action, "open");
+  assert.deepEqual(assigned, []);
 });
 
 test("empty catalog states are explicit", () => {

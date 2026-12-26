@@ -36,7 +36,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
     {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
       {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
-    {error || result?.outcome === "failure" ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
+    {onOpenLog && (error || result?.outcome === "failure") ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
       onClick={onOpenLog}>Open update log</button> : null}
     <Help>{drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}${blocking.length ? "" : " · waiting for quiet observations"}` : "No update pending"}</Help>
     {drain ? <ul className="settings-help" aria-label="Update blockers">
@@ -136,7 +136,7 @@ function SetupChecks({ store, actions }) {
       <Help data-setup-part="github" className={`settings-help${github.attention ? " settings-row-attention" : ""}`}>{github.text}</Help>
       <code className="settings-value" data-setup-part="github-command" hidden={!github.command}>{github.command || ""}</code>
     </>}>
-      <SettingsButton data-setup-part="github-terminal" hidden={!github.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+      <SettingsButton data-setup-part="github-terminal" hidden={!github.command || !actions.openTerminal} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
       <SettingsButton data-setup-part="check" aria-label="Check what gwt uses again" disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? "Checking…" : "Check again"}</SettingsButton>
     </SettingsRow>
@@ -149,7 +149,7 @@ function SetupChecks({ store, actions }) {
       <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
       <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
     </>}>
-      <SettingsButton data-setup-part="python-terminal" hidden={!python.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+      <SettingsButton data-setup-part="python-terminal" hidden={!python.command || !actions.openTerminal} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
     </SettingsRow> : null}
     <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
   </div>;

@@ -169,9 +169,7 @@ fn home_says_why_it_did_not_start_and_starts_it_again() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
-    let start = |request: u64, new: bool| {
-        serde_json::json!({"kind": "start_overall_pm", "request_id": request, "new_conversation": new})
-    };
+    let start = |request: u64, new: bool| serde_json::json!({"kind": "start_overall_pm", "request_id": request, "new_conversation": new});
     let refused = hub(&mut runtime, start(1, false));
     assert_eq!(refused[0]["kind"], "overall_pm_start");
     assert!(refused[0]["error"].as_str().unwrap().contains("off"));

@@ -448,9 +448,7 @@ impl AppRuntime {
         let (pm_state, window) = self.overall_pm_now()?;
         let status = window.as_deref().and_then(|id| self.window_status(id));
         let pm_limit = window.as_deref().and_then(|id| self.window_quota_wait(id));
-        let root = self
-            .overall_pm_tab()
-            .map(|tab| tab.project_root.clone());
+        let root = self.overall_pm_tab().map(|tab| tab.project_root.clone());
         let pm_hold = match &root {
             Some(root) if pm_limit.is_none() => self.pm_hold(root, window.as_deref()),
             _ => None,
@@ -688,7 +686,9 @@ impl HomeRequest {
         view.pm_limit = self.pm_limit;
         view.pm_hold = self.pm_hold;
         if let (Some(hold), Some(root)) = (&mut view.pm_hold, &self.root) {
-            let prefs = gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(root));
+            let prefs = gwt::pm_registry::load_pm_prefs(
+                &gwt::pm_registry::pm_prefs_path_for_repo_path(root),
+            );
             hold.explain(prefs.ok().and_then(|prefs| prefs.start_block));
         }
         for project in projects {

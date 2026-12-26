@@ -190,6 +190,8 @@ root_js_modules! {
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
     // gwt's GitHub App. app.js imports it.
+    // gwt's settings, updates and bug report with no project open.
+    "hub-machine-screens.js" => "createHubMachineScreens",
     "github-apps.js" => "createGithubApps",
     "supported-agents.js" => "createSupportedAgents",
     "qr-code.js" => "qrPath",

@@ -2601,6 +2601,17 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeMessageCancel { .. }
             | FrontendEvent::LoadToday { .. }
             | FrontendEvent::StartOverallPm { .. }
+            // gwt's settings, its updates and a report about gwt need no project.
+            | FrontendEvent::LoadPmOverview { .. }
+            | FrontendEvent::StandingInstructions { .. }
+            | FrontendEvent::NativeNotificationPermission { .. }
+            | FrontendEvent::GetUpdateSettings
+            | FrontendEvent::SetAutoApplyUpdates { .. }
+            | FrontendEvent::SetUpdateHours { .. }
+            | FrontendEvent::GetUpdateRestartImpact { .. }
+            | FrontendEvent::ApplyUpdateWhenIdle
+            | FrontendEvent::OpenReleaseNotes { .. }
+            | FrontendEvent::BugReport { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -3887,6 +3898,20 @@ mod tests {
                 .expect("Supported Agents is a global read-only Settings request");
         assert!(hub_frontend_event_allowed(&supported_agents));
         assert!(hub_frontend_event_allowed(&FrontendEvent::ApplyUpdateStart));
+        // gwt's settings, its updates and a report about gwt need no project.
+        for message in [
+            r#"{"kind":"get_update_settings"}"#,
+            r#"{"kind":"set_auto_apply_updates","enabled":true}"#,
+            r#"{"kind":"open_release_notes","id":"notes-1"}"#,
+            r#"{"kind":"load_pm_overview","request_id":1}"#,
+            r#"{"kind":"standing_instructions","request_id":1,"action":"status"}"#,
+            r#"{"kind":"native_notification_permission","ask":false}"#,
+            r#"{"kind":"bug_report","request_id":1,"action":"open"}"#,
+            r#"{"kind":"start_overall_pm","request_id":1}"#,
+        ] {
+            let event: FrontendEvent = serde_json::from_str(message).expect(message);
+            assert!(hub_frontend_event_allowed(&event), "{message}");
+        }
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::OpenProjectDialog
         ));
