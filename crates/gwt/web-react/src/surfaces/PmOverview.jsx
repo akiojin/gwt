@@ -1,0 +1,38 @@
+// Settings > PM: every Project Manager of this computer (settings-and-profiles FR-039).
+import { Help, SettingsRow } from "../components/SettingsRow.jsx";
+import { SettingsButton } from "../components/SettingsControls.jsx";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+const selectState = state => state;
+
+function Condition({ row }) {
+  return <p className="settings-status" data-kind={row.state === "blocked" ? "error" : undefined} data-pm-state={row.state}>{row.text}</p>;
+}
+
+function Project({ row, own, actions }) {
+  const fix = row.state === "blocked" && !own;
+  return <SettingsRow title={row.name} data-pm-row={row.project_key} details={<Condition row={row} />}>
+    {fix ? <SettingsButton onClick={() => actions.fix(row.project_key)} aria-label={`Fix the PM of ${row.name}`}>Fix</SettingsButton> : null}
+    <SettingsButton onClick={() => actions.chat(row.project_key)} aria-label={`Open the chat with the PM of ${row.name}`}>Open chat</SettingsButton>
+  </SettingsRow>;
+}
+
+export function PmOverview({ store, projectKey, open }) {
+  const { view, error } = useStoreSelector(store, selectState);
+  return <div data-pm-overview="">
+    <h3 className="settings-card-title">Project Managers</h3>
+    <div className="settings-card">
+      {error ? <Help role="alert">{error}</Help> : null}
+      {!view && !error ? <Help role="status">Reading how they are…</Help> : null}
+      {view ? <>
+        <SettingsRow title="Overall PM" data-pm-row="overall"
+          help="You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back."
+          details={view.overall ? <Condition row={view.overall} />
+            : <p className="settings-status" data-pm-state="off">Not in use on this computer. Each project has a PM of its own.</p>}>
+          {view.overall ? <SettingsButton onClick={() => open.home()}>Open Home</SettingsButton> : null}
+        </SettingsRow>
+        {view.projects.map(row => <Project key={row.project_key} row={row} own={row.project_key === projectKey} actions={open} />)}
+      </> : null}
+    </div>
+  </div>;
+}

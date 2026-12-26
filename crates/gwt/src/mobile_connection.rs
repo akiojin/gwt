@@ -36,6 +36,8 @@ const MAX_PENDING_PAIRINGS: usize = 8;
 const MAX_CHALLENGES: usize = 64;
 const MAX_CHALLENGES_PER_DEVICE: usize = 4;
 const MAX_DEVICES: usize = 64;
+/// A phone that changes networks may still have its last connections open.
+const MAX_CONNECTIONS_PER_DEVICE: usize = 4;
 const MAX_SNAPSHOT_BYTES: u64 = 128 * 1024;
 
 /// Non-secret identity of the Host and its trusted HTTPS coordinator origin.
@@ -402,6 +404,15 @@ impl MobileConnection {
                 session.device_id.clone(),
                 Arc::downgrade(&native_revocation),
             ));
+            // The newest stay.
+            let earlier = connections
+                .iter()
+                .rev()
+                .filter(|(device, _)| *device == session.device_id)
+                .skip(MAX_CONNECTIONS_PER_DEVICE);
+            for connection in earlier.filter_map(|(_, connection)| connection.upgrade()) {
+                connection.revoke();
+            }
         } else {
             native_revocation.revoke();
         }
@@ -441,6 +452,13 @@ impl MobileConnection {
             authority.reconnects.remove(&peer.connection_id);
         }
         challenge
+    }
+
+    /// The challenge never left this PC: another may take its place.
+    pub(crate) fn drop_challenge(&self, challenge_id: &str) {
+        if let Ok(mut authority) = self.authorization.write() {
+            authority.challenges.remove(challenge_id);
+        }
     }
 
     /// Extend the session by one more proof of the device key. Its device,
@@ -628,6 +646,8 @@ pub struct MobileInputRequest {
     sequence: u64,
     window_id: String,
     data: String,
+    /// Held until the request is done with, whatever its outcome.
+    place: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl std::fmt::Debug for MobileInputRequest {
@@ -654,7 +674,14 @@ impl MobileInputRequest {
             sequence,
             window_id,
             data,
+            place: None,
         }
+    }
+
+    /// Occupy one of the session's places for as long as this request lives.
+    pub(crate) fn with_place(mut self, place: tokio::sync::OwnedSemaphorePermit) -> Self {
+        self.place = Some(place);
+        self
     }
 
     pub fn client_id(&self) -> &str {
@@ -1997,13 +2024,22 @@ fn validate_identity(name: &str, public_key: &[u8]) -> Result<(), AuthorizationE
     // off-curve points can never authenticate, even if a PC approved their shape.
     if name.trim().is_empty()
         || name.chars().count() > 64
-        || name.chars().any(char::is_control)
+        || name.chars().any(|c| c.is_control() || reorders_text(c))
         || public_key.len() != 65
         || public_key[0] != 4
     {
         return Err(AuthorizationError::InvalidDevice);
     }
     Ok(())
+}
+
+/// Marks that make the text around them read in another order. They are part
+/// of no phone's name.
+fn reorders_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn deadline(now: u64, ttl: u64) -> Result<u64, AuthorizationError> {
@@ -2087,6 +2123,62 @@ mod tests {
             .unwrap();
         auth.authenticate_peer_bound(&challenge.id, peer, signature.as_ref(), NOW)
             .unwrap()
+    }
+
+    #[test]
+    fn a_phone_keeps_its_newest_connections() {
+        let (mut auth, peer) = bound_authority();
+        let (first_key, other_key) = (key(), key());
+        let device = paired(&mut auth, &first_key);
+        let other = paired(&mut auth, &other_key);
+        let auth = Arc::new(RwLock::new(auth));
+        let connect = |device: &DeviceRecord, key: &EcdsaKeyPair| {
+            let peer =
+                PeerBinding::new(peer.host.clone(), Uuid::new_v4(), [1; 32], [2; 32]).unwrap();
+            let session = peer_session(&mut auth.write().unwrap(), &peer, device, key);
+            (MobileConnection::new(auth.clone(), session), peer)
+        };
+        let reads = |(connection, peer): &(MobileConnection, PeerBinding)| {
+            connection.with_authorized_read(&project(), peer, || NOW, || Ok(()))
+        };
+        let elsewhere = connect(&other, &other_key);
+        let open: Vec<_> = (0..=MAX_CONNECTIONS_PER_DEVICE)
+            .map(|_| connect(&device, &first_key))
+            .collect();
+        assert_eq!(reads(&open[0]), Err(AuthorizationError::Revoked));
+        for connection in open[1..].iter().chain([&elsewhere]) {
+            assert_eq!(reads(connection), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_phones_name_is_plain_text() {
+        let (mut auth, _) = bound_authority();
+        for (name, taken) in [("Ákos の iPhone 👩‍💻", true), ("a\u{202e}b", false)] {
+            let asked = auth.request_pairing(name, key().public_key().as_ref(), project(), NOW);
+            assert_eq!(asked.is_ok(), taken, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_challenge_that_was_not_sent_leaves_room_for_the_next() {
+        let (mut auth, peer) = bound_authority();
+        let key = key();
+        let device = paired(&mut auth, &key);
+        let session = peer_session(&mut auth, &peer, &device, &key);
+        let connection = MobileConnection::new(Arc::new(RwLock::new(auth)), session);
+        for _ in 0..=MAX_CHALLENGES_PER_DEVICE {
+            let challenge = connection.challenge_renewal(&peer, NOW).unwrap();
+            connection.drop_challenge(&challenge.id);
+        }
+        // Those that were sent still count until they expire.
+        for _ in 0..MAX_CHALLENGES_PER_DEVICE {
+            connection.challenge_renewal(&peer, NOW).unwrap();
+        }
+        assert_eq!(
+            connection.challenge_renewal(&peer, NOW).unwrap_err(),
+            AuthorizationError::Capacity
+        );
     }
 
     #[test]

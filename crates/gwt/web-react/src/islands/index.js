@@ -2,7 +2,9 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
@@ -11,20 +13,21 @@ import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
+import { ProjectMemory } from "../surfaces/ProjectMemory.jsx";
 import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
-import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
+import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalParts.jsx";
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
-export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -49,6 +52,7 @@ import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs,
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueWindow } from "../surfaces/IssueWindow.jsx";
 import { NewIssue } from "../surfaces/NewIssue.jsx";
+import { Guide } from "../surfaces/Guide.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
@@ -89,12 +93,14 @@ const islands = Object.freeze({
   "notification-settings": NotificationSettings,
   "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
+  "project-memory": ProjectMemory,
   "project-scripts": ProjectScripts,
   "settings-window": SettingsWindow,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-window": IssueWindow,
   "new-issue": NewIssue,
+  guide: Guide,
   "hotkey-reference": HotkeyReference,
   "workspace-window": WorkspaceWindow,
   "footer-info": FooterInfo,
@@ -146,6 +152,8 @@ const islands = Object.freeze({
   "developer-mode": DeveloperMode,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
+  "pm-overview": PmOverview,
+  "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
   "workspace-resume-picker": WorkspaceResumePicker,

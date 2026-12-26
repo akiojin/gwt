@@ -42,7 +42,7 @@ pub use locale::{
 };
 pub use notifications_config::{NotificationsConfig, QuietHours};
 pub use profile::{Profile, ProfilesConfig};
-pub use settings::{PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
+pub use settings::{OpenScreen, PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
 pub use task_sharing_config::TaskSharingConfig;
 pub use team_config::TeamConfig;
 pub use usage_config::UsageConfig;
