@@ -726,6 +726,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         .to_string(),
     );
     out.clear();
+    let shown = shown_sha256(&mut env, 7, "spec");
     assert_eq!(
         run(
             &mut env,
@@ -734,7 +735,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 section: "spec".to_string(),
                 file: Some("replace.json".to_string()),
                 replace: true,
-                expected_sha256: Some(shown_sha256(&mut env, 7, "spec")),
+                expected_sha256: Some(shown),
             },
             &mut out,
         )
@@ -850,13 +851,14 @@ fn issue_8630_spec_edit_is_independent_of_launch_admission() {
     );
 
     let mut out = String::new();
+    let shown = shown_sha256(&mut env, 9, "spec");
     let code = run(
         &mut env,
         IssueCommand::SpecEditSectionBody {
             number: 9,
             section: "spec".to_string(),
             body: "# SPEC: Guarded\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
-            expected_sha256: Some(shown_sha256(&mut env, 9, "spec")),
+            expected_sha256: Some(shown),
         },
         &mut out,
     )
