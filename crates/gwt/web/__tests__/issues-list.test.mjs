@@ -502,8 +502,39 @@ const reread = (page, detail) => {
   page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
     detail: { number: 6, title: "Issue 6", state: "open", labels: [], related_works: [], sections: [], ...detail } });
 };
+const described = body => ({ sections: [{ ...markdown(body), title: "Description" }] });
 
 for (const forced of [false, true]) {
+  test(`an edit whose answer is lost with the connection can be sent again (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await edited(t);
+    const { surface } = page;
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    connection(true);
+    page.action("edit-issue-body").click();
+    const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+    typeInto(field(), "My words");
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(field().disabled, true);
+    connection(false);
+    assert.equal(field().disabled, false);
+    assert.equal(shownIn(field()), "My words");
+    assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /connection to gwt was lost/);
+    connection(true);
+    reread(page, described("Body"));
+    assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Loading detail/);
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(page.request().change.previous, "Body");
+
+    // Lost again, but this time GitHub had taken it.
+    connection(false);
+    connection(true);
+    reread(page, described("My words"));
+    assert.equal(field(), null);
+  });
+
   test(`a task opened as the connection is replaced does not stay on Loading detail (${forced ? "page repaired" : "reconnected"})`, async t => {
     const page = await mount();
     t.after(page.close);
@@ -537,6 +568,19 @@ for (const forced of [false, true]) {
     assert.equal(selects().length, 3, "a task that was read is not read again");
   });
 }
+
+test("AC-046: a close whose answer is lost stops the agents once the task is seen closed", async t => {
+  const page = await edited(t, { windows: [agent("run", 6)] });
+  page.surface.handleKnowledgeTransportChange(true);
+  page.action("close-issue").click();
+  page.action("close-issue-not-needed").click();
+  page.surface.handleKnowledgeTransportChange(false);
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  assert.deepEqual(stops(), []);
+  page.surface.handleKnowledgeTransportChange(true);
+  reread(page, { state: "closed" });
+  assert.deepEqual(stops(), ["run"]);
+});
 
 test("AC-046: two issues closed one after the other each stop their agent or say why not", async t => {
   const page = await mount({ windows: [agent("six", 6), agent("seven", 7), agent("eight", 8)] });

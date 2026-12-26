@@ -986,7 +986,7 @@ test("first project connection reads saved Works settings without a Settings hos
 
 test("close choices, Task mutations and view receipts belong to their exact live connection and never queue", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key }); context.connectSocket();
-  for (const kind of ['preview_close_project', 'confirm_close_project', 'cancel_close_project', 'project_view_ready', 'restart_wedged_owner', 'cancel_pm_request_task', 'reopen_pm_request_task']) {
+  for (const kind of ['preview_close_project', 'confirm_close_project', 'cancel_close_project', 'project_view_ready', 'restart_wedged_owner', 'cancel_pm_request_task', 'reopen_pm_request_task', 'edit_issue']) {
     assert.equal(context.send({ kind }), 'unavailable');
   }
   assert.deepEqual(context.pendingMessages, []);

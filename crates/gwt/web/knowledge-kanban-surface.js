@@ -2033,7 +2033,14 @@ export function createKnowledgeKanbanSurface({
             state.loadInterrupted = true;
             clearKnowledgeLoadRecoveryTimer(state);
           }
-          if (disconnected && state.detailLoading) state.detailInterrupted = true;
+          if (disconnected) {
+            const lost = [...state.issueEdits.values()].filter(edit => edit.requestId);
+            for (const edit of lost) {
+              failIssueEdit(edit, "The connection to gwt was lost before it answered. Once it is back, check whether the change is in before you try again.");
+            }
+            state.detailInterrupted ||= state.detailLoading || lost.some(edit => edit.number === state.selectedNumber);
+            if (lost.length > 0) renderKnowledgeDetailOnly(windowId, state);
+          }
           if (online && !recoverSnapshots && state.detailInterrupted && workspaceWindowById(windowId)) {
             dispatchKnowledgeDetailRequest(windowId, state.kind, state.selectedNumber);
           }
@@ -2698,6 +2705,10 @@ export function createKnowledgeKanbanSurface({
         }
       } });
 
+      const issueDescription = detail => String((detail.sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
+      // Trailing blanks and the kind of line end are no change.
+      const asShown = text => text.replace(/\r\n/g, "\n").trimEnd();
+
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
         state.issueEdits.set(number, { number, field, stopWindows, requestId: null, error: "" });
         dispatchKnowledgeDetailRequest(windowId, "issue", number, { issueChange: change });
@@ -2706,6 +2717,20 @@ export function createKnowledgeKanbanSurface({
       function failIssueEdit(edit, message) {
         edit.requestId = null;
         edit.error = message;
+        edit.unread = true;
+      }
+
+      // The task was read again after a change failed. GitHub may have taken it
+      // even though the answer never came.
+      function reviewFailedEdit(state) {
+        const { detail } = state, edit = state.issueEdits.get(detail?.number);
+        if (!edit?.unread) return null;
+        edit.unread = false;
+        const { number, field } = edit, draft = String(issueDraft(state, field, number));
+        const taken = field === "title" ? detail.title === draft.trim()
+          : field === "body" ? asShown(issueDescription(detail)) === asShown(draft)
+            : field === "close" && detail.state?.toLowerCase() === "closed";
+        return taken ? settleIssueEdit(state, edit, detail) : null;
       }
 
       // GitHub took the change: drop its draft and carry the new title and
@@ -3011,7 +3036,7 @@ export function createKnowledgeKanbanSurface({
         const draftOf = field => issueDraft(state(), field, number());
         const redraw = () => renderKnowledgeDetailOnly(windowId, state());
         const submit = (field, change, stop) => submitIssueEdit(windowId, state(), number(), field, change, stop);
-        const description = () => String((detail().sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
+        const description = () => issueDescription(detail());
         const cancel = field => {
           setIssueDraft(state(), field, number(), undefined);
           if (state().issueEdits.get(number())?.field === field) state().issueEdits.delete(number());
@@ -3055,7 +3080,7 @@ export function createKnowledgeKanbanSurface({
           saveDescription() {
             const body = draftOf("body"), previous = description();
             if (!body.trim() || issueEditPending(state(), number())) return;
-            if (body.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) cancel("body");
+            if (asShown(body) === asShown(previous)) cancel("body");
             else submit("body", { kind: "body", body, previous });
           },
           saveStartNote() {
@@ -3801,6 +3826,7 @@ export function createKnowledgeKanbanSurface({
           renderCompletion();
           return;
         }
+        let settled = null;
         const answered = (errorReceipt || detailReceipt)?.request_id;
         const edit = answered && [...state.issueEdits.values()].find(({ requestId }) => requestId === answered);
         if (edit && errorReceipt) {
@@ -3916,6 +3942,8 @@ export function createKnowledgeKanbanSurface({
             finishKnowledgeLoad(state, event.id, event.knowledge_kind);
           }
           state.detailLoading = false;
+          settled = edit ? null : reviewFailedEdit(state);
+          for (const id of settled || []) send({ kind: "stop_window", id });
         }
         if (searchReceipt) {
           const event = searchReceipt;
@@ -3966,7 +3994,7 @@ export function createKnowledgeKanbanSurface({
         }
         if (detailReceipt) {
           // A new title or a closed Issue changes its row as well.
-          if (edit) renderKnowledgeBridge(windowId);
+          if (edit || settled) renderKnowledgeBridge(windowId);
           renderKnowledgeSelection(windowId, state, previousNumber);
           return;
         }
