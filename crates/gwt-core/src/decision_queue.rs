@@ -28,6 +28,8 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 const SHOWN_WITHDRAWN: usize = 20;
 /// The latest answers a snapshot carries.
 const SHOWN_ANSWERED: usize = 20;
+/// The target of a card that asks whether a report may be sent in public.
+pub const FEEDBACK_TARGET_PREFIX: &str = "feedback:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,6 +156,17 @@ pub struct DecisionAnswer {
     pub answered_at: UtcTimestamp,
 }
 
+/// How a card ended before the user opened it again (FR-028, FR-029). Nothing
+/// that was said is lost: the card only waits once more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierEnd {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<DecisionAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<Withdrawal>,
+    pub reopened_at: UtcTimestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub waiter: Waiter,
@@ -194,6 +207,9 @@ pub struct DecisionItem {
     pub answer: Option<DecisionAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<Withdrawal>,
+    /// The ends the user took back, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierEnd>,
     #[serde(default)]
     pub merged_into: Option<String>,
     /// Set by "decide later": deferred decisions keep waiting at the tail.
@@ -259,6 +275,32 @@ impl DecisionItem {
     fn waits_for_user(&self) -> bool {
         self.status == DecisionStatus::Open && self.kind.reaches_user()
     }
+
+    /// Since when it waits this time.
+    fn waiting_since(&self) -> UtcTimestamp {
+        self.earlier
+            .last()
+            .map_or(self.created_at, |end| end.reopened_at)
+    }
+
+    /// Which news of this card a delivery carries. Every end and every
+    /// reopening is news of its own, so none is taken for one already told.
+    fn news(&self) -> usize {
+        self.earlier.len() * 2 + usize::from(self.status != DecisionStatus::Open)
+    }
+
+    /// The user's own answer, unless gwt or the PM acts on it once and for
+    /// all: an approval, a yes to starting work, or a report sent in public.
+    fn answer_can_be_taken_back(&self) -> bool {
+        self.status == DecisionStatus::Answered
+            && self.kind.reaches_user()
+            && self.confirms.is_none()
+            && !self.target.starts_with(FEEDBACK_TARGET_PREFIX)
+            && self
+                .answer
+                .as_ref()
+                .is_some_and(|answer| answer.by != AnsweredBy::Pm)
+    }
 }
 
 /// What an agent submits. Every field the kind needs must be present.
@@ -310,12 +352,17 @@ pub struct AnsweredDecision {
     pub issue: Option<u64>,
     pub question: String,
     pub answer: DecisionAnswer,
+    /// Whether [`reopen`] still takes this answer back.
+    #[serde(default)]
+    pub can_take_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingDelivery {
     pub decision_id: String,
     pub waiter: Waiter,
+    /// Tells this news of the card from an earlier or a later one.
+    pub news: usize,
     pub message: String,
 }
 
@@ -447,6 +494,7 @@ fn new_item(
         status: DecisionStatus::Open,
         answer: None,
         withdrawal: None,
+        earlier: Vec::new(),
         merged_into: None,
         deferred_seq: None,
         created_at: UtcTimestamp::now(),
@@ -1040,7 +1088,71 @@ pub fn withdraw(
             ));
         }
         let item = &mut queue.items[index];
+        if item.earlier.iter().any(|end| {
+            end.withdrawal
+                .as_ref()
+                .is_some_and(|before| before.gone == gone && before.subject == subject)
+        }) {
+            return invalid(format!(
+                "the user took decision {id} up again after it was withdrawn for this; it waits for their answer"
+            ));
+        }
         item.withdraw(gone, subject, reason);
+        item.tell_waiters();
+        Ok((item.clone(), true))
+    })
+}
+
+/// The user takes back an own answer, or decides after all what the PM took
+/// back (FR-028, FR-029). The card waits again under the same id, and whoever
+/// went on without it is told to wait. Only gwt's own screens call this.
+pub fn reopen(repo_path: &Path, id: &str) -> Result<DecisionItem> {
+    update(repo_path, |queue| {
+        let Some(index) = queue.items.iter().position(|item| item.id == id) else {
+            return invalid("This question is not in the list any more.");
+        };
+        let item = &queue.items[index];
+        match item.status {
+            DecisionStatus::Open => return invalid("This question already waits for you."),
+            DecisionStatus::Withdrawn if item.kind.reaches_user() && item.confirms.is_none() => {}
+            DecisionStatus::Answered if item.answer_can_be_taken_back() => {}
+            DecisionStatus::Answered if item.kind.reaches_user() => {
+                return invalid(
+                    "This answer allowed one step, so it cannot be taken back here. Tell the PM what should change.",
+                )
+            }
+            _ => return invalid("This question is not yours to take up again. Tell the PM."),
+        }
+        let replacement = item
+            .withdrawal
+            .as_ref()
+            .filter(|withdrawal| withdrawal.gone == GonePremise::Replaced)
+            .map(|withdrawal| withdrawal.subject.as_str());
+        let key = target_key(&item.target);
+        if queue.items.iter().any(|other| {
+            other.status == DecisionStatus::Open
+                && other.id != id
+                && (replacement == Some(other.id.as_str())
+                    || (other.issue == item.issue
+                        && other.kind == item.kind
+                        && target_key(&other.target) == key))
+        }) {
+            return invalid("A newer question asks this now. Answer that one.");
+        }
+        let item = &mut queue.items[index];
+        let end = EarlierEnd {
+            answer: item.answer.take(),
+            withdrawal: item.withdrawal.take(),
+            reopened_at: UtcTimestamp::now(),
+        };
+        // The PM took it back and its waiters went on, so the PM hears the
+        // answer too and sees to what it changes.
+        if end.withdrawal.is_some() {
+            add_waiter(item, Waiter::Pm);
+        }
+        item.earlier.push(end);
+        item.status = DecisionStatus::Open;
+        item.deferred_seq = None;
         item.tell_waiters();
         Ok((item.clone(), true))
     })
@@ -1072,12 +1184,35 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
             withdrawal.reason,
         );
     }
+    let before = item.earlier.last();
+    if let (DecisionStatus::Open, Some(end)) = (item.status, before) {
+        let what = match (&end.answer, &end.withdrawal) {
+            (Some(answer), _) => format!(
+                "The user took back the answer \"{}\". Do not act on it any more.",
+                answer.text
+            ),
+            _ => "The user decides this after all, although it was withdrawn.".to_string(),
+        };
+        return format!(
+            "[gwt decision queue] {what}\n\
+             Decision {} ({}).\n\
+             Question: {}\n\
+             It waits for the user again. Stop at a safe point, say on the Board what you already did because of it, and wait: the new answer comes here.",
+            item.id, item.target, item.question
+        );
+    }
     let answer = item.answer.as_ref();
     let text = answer
         .map(|answer| answer.text.as_str())
         .unwrap_or_default();
+    // Said again, because the message that took the earlier one back may not
+    // have been read yet.
+    let instead = before
+        .and_then(|end| end.answer.as_ref())
+        .map(|before| format!(" (instead of the earlier answer \"{}\")", before.text))
+        .unwrap_or_default();
     if *waiter == Waiter::Pm {
-        return format!("Answer to \"{}\": {text}", item.question);
+        return format!("Answer to \"{}\": {text}{instead}", item.question);
     }
     let by = match answer.map(|answer| answer.by) {
         Some(AnsweredBy::Pm) => "the PM",
@@ -1092,24 +1227,19 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
         "[gwt decision queue] The decision you were waiting for was answered by {by}.\n\
          Decision {} ({issue}{}).\n\
          Question: {}\n\
-         Answer: {text}\n\
+         Answer: {text}{instead}\n\
          Continue the work with this answer.",
         item.id, item.target, item.question
     )
 }
 
-/// Answers and withdrawals that have not reached their waiter yet.
+/// Answers, withdrawals and reopenings that have not reached their waiter yet.
 pub fn pending_deliveries(repo_path: &Path) -> Result<Vec<PendingDelivery>> {
     let queue = read_queue(&queue_path(repo_path))?;
     Ok(queue
         .items
         .iter()
-        .filter(|item| {
-            matches!(
-                item.status,
-                DecisionStatus::Answered | DecisionStatus::Withdrawn
-            )
-        })
+        .filter(|item| item.status != DecisionStatus::Merged)
         .flat_map(|item| {
             item.deliveries
                 .iter()
@@ -1117,19 +1247,22 @@ pub fn pending_deliveries(repo_path: &Path) -> Result<Vec<PendingDelivery>> {
                 .map(|delivery| PendingDelivery {
                     decision_id: item.id.clone(),
                     waiter: delivery.waiter.clone(),
+                    news: item.news(),
                     message: delivery_message(item, &delivery.waiter),
                 })
         })
         .collect())
 }
 
-pub fn mark_delivered(repo_path: &Path, id: &str, waiter: &Waiter) -> Result<()> {
+/// Record that one waiter has `news`. A card that moved on meanwhile keeps
+/// its newer message pending.
+pub fn mark_delivered(repo_path: &Path, id: &str, waiter: &Waiter, news: usize) -> Result<()> {
     update(repo_path, |queue| {
         let mut changed = false;
         for delivery in queue
             .items
             .iter_mut()
-            .filter(|item| item.id == id)
+            .filter(|item| item.id == id && item.news() == news)
             .flat_map(|item| item.deliveries.iter_mut())
             .filter(|delivery| delivery.waiter == *waiter && delivery.delivered_at.is_none())
         {
@@ -1152,7 +1285,7 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
     fresh.sort_by_key(|(index, item)| {
         (
             item.deferred_seq.unwrap_or(0),
-            std::cmp::Reverse((item.created_at, *index)),
+            std::cmp::Reverse((item.waiting_since(), *index)),
         )
     });
     let items: Vec<DecisionItem> = fresh.into_iter().map(|(_, item)| item.clone()).collect();
@@ -1190,6 +1323,7 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
                 issue: item.issue,
                 question: item.question.clone(),
                 answer: said.clone(),
+                can_take_back: item.answer_can_be_taken_back(),
             })
             .collect(),
     }
@@ -1272,6 +1406,8 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
         let mut changed = false;
         for item in queue.items.iter_mut().filter(|item| {
             item.status == DecisionStatus::Open
+                // The user decides it after all, whatever became of the report.
+                && item.earlier.iter().all(|end| end.withdrawal.is_none())
                 && item
                     .source_report_id
                     .as_deref()
@@ -1496,6 +1632,136 @@ mod tests {
         assert_eq!(list(&repo, Some(7742), false).unwrap().len(), 3);
     }
 
+    fn shown(repo: &Path, id: &str) -> DecisionItem {
+        list(repo, None, true)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == id)
+            .unwrap()
+    }
+
+    /// FR-028: a card whose answer the user takes back waits again, first in
+    /// the queue, and every waiter hears that the answer no longer holds.
+    #[test]
+    fn an_answer_taken_back_waits_again_and_its_waiters_are_told() {
+        let (_home, _guard, repo) = scoped();
+        let register = |target: &str| {
+            register(&repo, &registration(7742, "product", target, "s1"))
+                .unwrap()
+                .item
+        };
+        let item = register("storage");
+        defer(&repo, &item.id).unwrap();
+        assert!(reopen(&repo, &item.id).is_err(), "it already waits");
+        answer(&repo, &item.id, "1. Keep JSON", AnsweredBy::User).unwrap();
+        let first = pending_deliveries(&repo).unwrap().remove(0);
+        register("index");
+
+        assert!(snapshot(&repo).unwrap().answered[0].can_take_back);
+        reopen(&repo, &item.id).unwrap();
+
+        let now = snapshot(&repo).unwrap();
+        assert_eq!((now.waiting_count, now.answered.len()), (2, 0));
+        assert_eq!(now.items[0].id, item.id);
+        assert_eq!(
+            now.items[0].earlier[0].answer.as_ref().unwrap().text,
+            "1. Keep JSON"
+        );
+        let told = pending_deliveries(&repo).unwrap();
+        assert_eq!(told.len(), 1);
+        assert!(told[0]
+            .message
+            .contains("took back the answer \"1. Keep JSON\""));
+        // The first message was still on its way: its receipt says nothing
+        // about this one.
+        assert_ne!(first.news, told[0].news);
+        mark_delivered(&repo, &item.id, &first.waiter, first.news).unwrap();
+        assert_eq!(pending_deliveries(&repo).unwrap(), told);
+
+        answer(&repo, &item.id, "2. Move to SQLite", AnsweredBy::User).unwrap();
+        let told = pending_deliveries(&repo).unwrap();
+        assert_eq!(told.len(), 1);
+        assert!(told[0]
+            .message
+            .contains("2. Move to SQLite (instead of the earlier answer \"1. Keep JSON\")"));
+    }
+
+    /// FR-028: what an answer allowed once is not taken back here, and neither
+    /// is a card another one asks by now.
+    #[test]
+    fn an_answer_that_was_acted_on_or_asked_anew_is_not_taken_back() {
+        let (_home, _guard, repo) = scoped();
+        let allowed =
+            register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why")
+                .unwrap();
+        answer(&repo, &allowed.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
+        let report = register_owner_decision(
+            &repo,
+            &OwnerDecision {
+                target: &format!("{FEEDBACK_TARGET_PREFIX}1"),
+                question: "Send it?",
+                materials: "all of it",
+                options: &["Send", "Keep"],
+                reason: "public",
+            },
+            false,
+        )
+        .unwrap();
+        answer(&repo, &report.id, "1. Send", AnsweredBy::User).unwrap();
+        let technical = register(&repo, &registration(1, "technical", "index", "s1"))
+            .unwrap()
+            .item;
+        answer(&repo, &technical.id, "B-tree", AnsweredBy::Pm).unwrap();
+        for id in [&allowed.id, &report.id, &technical.id] {
+            assert!(reopen(&repo, id).is_err());
+        }
+        assert!(snapshot(&repo)
+            .unwrap()
+            .answered
+            .iter()
+            .all(|answered| !answered.can_take_back));
+
+        let asked = registration(1, "product", "storage", "s1");
+        let old = register(&repo, &asked).unwrap().item;
+        answer(&repo, &old.id, "Keep JSON", AnsweredBy::User).unwrap();
+        register(&repo, &asked).unwrap();
+        let error = reopen(&repo, &old.id).unwrap_err().to_string();
+        assert!(error.contains("A newer question asks this now"), "{error}");
+        assert_eq!(shown(&repo, &old.id).status, DecisionStatus::Answered);
+    }
+
+    /// FR-029: the user decides what the PM took back. The PM cannot take it
+    /// back again for the same reason, and hears the answer.
+    #[test]
+    fn a_withdrawn_card_the_user_takes_up_waits_for_the_answer() {
+        let (_home, _guard, repo) = scoped();
+        let item = register(&repo, &registration(1, "product", "storage", "s1"))
+            .unwrap()
+            .item;
+        let gone = GonePremise::PrMerged;
+        withdraw(&repo, &item.id, gone, "#12", "Merged without it").unwrap();
+
+        let open = reopen(&repo, &item.id).unwrap();
+
+        assert_eq!(open.withdrawal, None);
+        assert_eq!(
+            open.earlier[0].withdrawal.as_ref().unwrap().reason,
+            "Merged without it"
+        );
+        let now = snapshot(&repo).unwrap();
+        assert_eq!((now.waiting_count, now.withdrawn.len()), (1, 0));
+        let told = pending_deliveries(&repo).unwrap();
+        assert_eq!(told.len(), 2, "the session that went on, and the PM");
+        assert!(told
+            .iter()
+            .all(|told| told.message.contains("decides this after all")));
+        let error = withdraw(&repo, &item.id, gone, "#12", "Again")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("waits for their answer"), "{error}");
+        withdraw(&repo, &item.id, GonePremise::IssueClosed, "#1", "Done").unwrap();
+    }
+
     #[test]
     fn answer_creates_a_pending_delivery_for_every_waiter_until_delivered() {
         let (_home, _guard, repo) = scoped();
@@ -1514,7 +1780,7 @@ mod tests {
         assert!(pending[0].message.contains("1. Keep JSON"));
         assert!(pending[0].message.contains("answered by the user"));
         assert!(pending[0].message.contains("Issue #7742"));
-        mark_delivered(&repo, &item.id, &pending[0].waiter).unwrap();
+        mark_delivered(&repo, &item.id, &pending[0].waiter, pending[0].news).unwrap();
         let remaining = pending_deliveries(&repo).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(
@@ -1663,7 +1929,7 @@ mod tests {
             assert!(delivery.message.contains("was withdrawn, not answered"));
             assert!(delivery.message.contains("PR #9"));
             assert!(delivery.message.contains("Merged as it was"));
-            mark_delivered(&repo, &delivery.decision_id, &delivery.waiter).unwrap();
+            mark_delivered(&repo, &delivery.decision_id, &delivery.waiter, delivery.news).unwrap();
         }
         assert!(pending_deliveries(&repo).unwrap().is_empty());
         // It is closed: neither an answer nor a second withdrawal follows.

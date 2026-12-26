@@ -55,7 +55,7 @@ import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
-import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { HomeScreen } from "../surfaces/HomeScreen.jsx";
 import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
 import { FooterInfo } from "../surfaces/FooterInfo.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
@@ -129,7 +129,7 @@ const islands = Object.freeze({
   "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "project-execution-environments": ProjectExecutionEnvironments,
-  "home-conversation": HomePlaces,
+  "home-conversation": HomeScreen,
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
