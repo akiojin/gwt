@@ -1,6 +1,7 @@
 import { IssueAction, IssueMenu } from "../components/IssueActions.jsx";
 import { explainedProps } from "../components/explained.js";
 import { BorrowedTerminal } from "../hosts/TerminalHost.jsx";
+import { StopTask } from "./IssueDetail.jsx";
 
 // "Terminals side by side": every issue an agent works on, as its header over
 // the terminal that takes input. The window decides which issues are shown and
@@ -26,6 +27,7 @@ function Pair({ pair, current, actions }) {
           <IssueMenu number={number} actions={pair.overflow} onRun={run} />
         </div>
       </div>
+      <StopTask stop={pair.stop} number={number} onStop={options => actions.stop(number, options)} onClose={actions.closeStop} />
       <div className="issue-split-output" title={output}>{output}</div>
       {/* One place takes input. An agent with a window of its own shows only its state here. */}
       {terminal

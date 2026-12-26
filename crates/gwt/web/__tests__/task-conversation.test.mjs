@@ -68,6 +68,7 @@ test("“…” stands from what a person sent until the agent says something (p
   const again = screen(task([agent("a")]));
   again.history("a", asked);
   assert.equal(again.container.querySelector("[data-typing]").getAttribute("aria-label"), "Agent a is answering");
+  assert.equal(again.container.querySelectorAll('[data-typing] [aria-hidden="true"] i').length, 3, "moving dots, which a screen reader skips");
   again.model.show(task([agent("a", { state: "waiting", stateLabel: "Waiting" })]));
   assert.equal(again.container.querySelector("[data-typing]"), null, "one that waits for the person answers nothing");
   again.close();
@@ -230,6 +231,8 @@ test("a terminal can be copied from, given files and sent the keys a phone lacks
   page.click("[data-action=attach-files]");
   for (const key of page.container.querySelectorAll('[aria-label="Keys"] button')) key.dispatchEvent(new window.Event("click", { bubbles: true }));
   assert.deepEqual(done, [["copyOutput", "w-a"], ["attachFiles", "w-a"], ...["\u001b", "\t", "\u001b[A", "\u001b[B", "\u0003"].map(data => ["sendKey", "w-a", data])]);
+
+  assert.equal(page.container.querySelector("[data-action=paste-text]"), null, "no Paste where the browser keeps the clipboard to itself");
 
   // What an ended agent left can only be copied.
   page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
@@ -528,5 +531,59 @@ test("what was under way when the connection went is kept, and read again", () =
   assert.equal(reads(), 3, "a read that got no reply does not stand in the way");
   assert.equal(page.model.store.read().composer.draft, "Go on");
   assert.match(page.text(".task-talk__composer p")[0], /connection was lost/);
+  page.close();
+});
+
+// pm-conversation-home FR-054 (AC-055).
+test("a file dropped anywhere on the task's conversation goes to its message, and not while its terminal shows", async () => {
+  const page = screen(task([agent("a")]), { upload: async () => ({ upload_id: "u-1" }) });
+  page.history("a", [words("m1", "assistant", "Half done.", 1)]);
+  const drop = node => {
+    const event = new window.Event("drop", { bubbles: true, cancelable: true });
+    event.dataTransfer = { types: ["Files"], files: [chosen("build.log")] };
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(drop(page.container.querySelector("[data-item]")), true);
+  assert.deepEqual(chips(page).map(([name]) => name), ["build.log"]);
+  page.model.actions.openTab("terminal");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(page.container.querySelector("[data-takes-files]"), null, "the terminal takes its own");
+  page.close();
+});
+
+test("a question stands above the terminal, and is answered there when no conversation can be read", () => {
+  const question = { id: "d1", question: "Which tab comes first?", lead: "", balance: [], facts: [], options: [{ value: "Issue", label: "Issue", effect: "" }, { value: "Logs", label: "Logs", effect: "" }] };
+  const answers = [];
+  const page = screen(task([agent("a", { tool: "Grok Build" })], { question }), { onAnswer: (asked, answer) => answers.push([asked.id, answer]) });
+  page.history("a", [], { conversation: { availability: "unsupported" } });
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "terminal");
+  assert.match(page.text("[data-question]")[0], /Which tab comes first\?/);
+  page.click('[data-home-option="1"]');
+  assert.deepEqual(answers, [["d1", "2. Logs"]]);
+  page.close();
+
+  const readable = screen(task([agent("a")], { question }));
+  readable.history("a", [words("m1", "assistant", "Done.", 1)]);
+  readable.click('[data-view="terminal"]');
+  assert.match(readable.text("[data-question]")[0], /Which tab comes first\?/);
+  assert.equal(readable.container.querySelector("[data-home-option]"), null, "it is answered in one place");
+  readable.click('[data-action="answer-in-conversation"]');
+  assert.equal(readable.container.querySelector("[data-task]").dataset.tab, "conversation");
+  assert.ok(readable.container.querySelector('[data-question] [data-home-option="1"]'));
+  readable.close();
+});
+
+test("a running agent's terminal takes a paste, and says how text is selected in it", () => {
+  const pasted = [], page = screen(task([agent("a")]), { terminalActions: { copyOutput() {}, attachFiles() {}, pasteText: id => pasted.push(id), selectKey: "Shift" } });
+  page.history("a", [words("m1", "assistant", "Done.", 1)]);
+  page.click('[data-view="terminal"]');
+  assert.deepEqual(page.text(".task-talk__tools > *"), ["Hold Shift to select text", "Copy", "Paste", "Attach"]);
+  page.click("[data-action=paste-text]");
+  assert.deepEqual(pasted, ["w-a"]);
+  page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
+  page.history("a", [], { running: false });
+  page.history("a", [], { running: false, output: "b2s=" });
+  assert.deepEqual(page.text(".task-talk__tools > *"), ["Copy"], "nothing can be pasted into what an ended agent left");
   page.close();
 });

@@ -69,7 +69,7 @@ test("AC-1: a theme shows its issues, one opens that issue, and Back leaves the 
   assert.match(root.textContent, /This theme is a GitHub Issue: #7/);
   assert.equal(root.querySelector("a[href='https://github.com/o/r/issues/7']").textContent, "Open on GitHub");
   assert.match(root.textContent, /Rebuild every screen\./);
-  assert.match(root.textContent, /3 tasks under it · 1 completed/);
+  assert.match(root.textContent, /3 tasks under it · 1 completed · 2 left/);
   assert.match(root.textContent, /In progress/);
   assert.equal(root.querySelector("[role=progressbar]").getAttribute("aria-valuenow"), "1");
   const issues = [...root.querySelectorAll("[data-theme-issues] [data-theme-issue]")];

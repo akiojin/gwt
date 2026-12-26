@@ -36,6 +36,7 @@ pub mod pane_health;
 pub mod paths;
 pub mod per_key;
 pub mod pm_authorization;
+pub mod pm_change;
 pub mod pm_peer;
 pub mod pm_report;
 pub mod pm_request_tasks;

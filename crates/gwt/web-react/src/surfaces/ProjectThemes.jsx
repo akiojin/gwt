@@ -21,7 +21,7 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed`,
+  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed · ${Math.max(0, total - completed)} left`,
   back: "Tasks",
   kind: total => `Theme · ${plural(total, "task")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
