@@ -13835,6 +13835,11 @@ impl AppRuntime {
                         monitor
                             .set_enabled_with_effect_revocation(enabled)
                             .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                        monitor.note_person_switch(
+                            Some(enabled),
+                            None,
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                        );
                         Ok(())
                     },
                 )
@@ -13868,6 +13873,11 @@ impl AppRuntime {
                         monitor
                             .set_autonomous_mode_with_effect_revocation(enabled)
                             .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                        monitor.note_person_switch(
+                            None,
+                            Some(enabled),
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                        );
                         Ok(())
                     },
                 )
@@ -14930,6 +14940,11 @@ impl AppRuntime {
                     monitor
                         .begin_project_drain()
                         .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                    monitor.note_person_switch(
+                        Some(false),
+                        None,
+                        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                    );
                     Ok(())
                 },
             ));
