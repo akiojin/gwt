@@ -21,6 +21,9 @@ const LEDGER_FILE: &str = "ledger.jsonl";
 #[serde(default)]
 pub struct SyncState {
     pub visibility: Option<String>,
+    /// The repository turned public after posts went to a place that was not.
+    /// Only the person's word clears it while the repository stays public.
+    pub became_public: bool,
     /// Configured name and resolved id; asked again when the setting changes.
     pub category: Option<(String, String)>,
     /// Past every Discussion that was ever listed, ours or not.

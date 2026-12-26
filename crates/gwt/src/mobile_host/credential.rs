@@ -185,7 +185,7 @@ pub fn import_host_credential(
         expected_binding,
         expected_project,
         clock,
-        std::fs::File::sync_all,
+        crate::mobile_coordinator::storage::sync_directory,
     )
 }
 
@@ -276,7 +276,7 @@ fn import_with_sync(
     Ok(ImportedHostCredential { identity, path })
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(test, not(any(unix, windows))))]
 #[test]
 fn credential_loading_refuses_unsupported_private_storage() {
     let binding = HostBinding::new(
