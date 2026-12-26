@@ -8,7 +8,7 @@
 use super::{
     github::MobileApp,
     link::{LinkSetup, LinkStatus, Pairing},
-    DeviceSummary, MobileHost,
+    DeviceSummary, MobileHost, Stopped,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
@@ -82,6 +82,8 @@ pub struct PanelView {
     /// False while this gwt has no registered GitHub App.
     pub available: bool,
     pub enabled: bool,
+    /// Why gwt itself cut every phone off.
+    pub stopped: Option<Stopped>,
     /// The address to open on the phone.
     pub page: Option<String>,
     pub pairing: Pairing,
@@ -133,20 +135,26 @@ impl MobileHost {
                 }
             }
             PanelAction::Approve { request_id } => {
-                self.approve_phone(&request_id, context.now)
-                    .map_err(words)?;
+                let approved = self.approve_phone(&request_id, context.now);
+                // The view says what stopped and why.
+                if self.stopped().is_none() {
+                    approved.map_err(words)?;
+                }
             }
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
             PanelAction::Revoke { device_id } => {
-                self.revoke_device(device_id)
-                    .map_err(|error| error.to_string())?;
+                let revoked = self.revoke_device(device_id);
+                if self.stopped().is_none() {
+                    revoked.map_err(|error| error.to_string())?;
+                }
             }
         }
         Ok(PanelView {
             available: context.app.is_some(),
             enabled: self.link().is_some(),
+            stopped: self.stopped().cloned(),
             page: context.app.as_ref().map(|app| app.page_origin.clone()),
             pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
             link: self.link().map(|link| link.status()).unwrap_or_default(),

@@ -295,7 +295,7 @@ impl Link {
                 key
             }
         };
-        let stored = match read_optional(&directory.join(LINK_FILE))? {
+        let mut stored = match read_optional(&directory.join(LINK_FILE))? {
             Some(bytes) => {
                 let mut stored: Stored =
                     serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidSettings)?;
@@ -324,10 +324,25 @@ impl Link {
         if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
             return Err(LinkError::InvalidSettings);
         }
-        let authorization = Arc::new(RwLock::new(
+        let authorization =
             MobileAuthorization::load_bound(&directory.join("devices.json"), &binding)
-                .map_err(StoreError::Io)?,
-        ));
+                .map_err(StoreError::Io)?;
+        // An access that ended while this file could not be written.
+        let ended: Vec<_> = authorization
+            .devices()
+            .into_iter()
+            .filter(|device| device.is_revoked())
+            .map(|device| device.id().to_owned())
+            .collect();
+        let (dropped, kept) = stored.phones.into_iter().partition(|phone| {
+            phone
+                .device_id
+                .as_ref()
+                .is_some_and(|device| ended.contains(device))
+        });
+        stored.phones = kept;
+        stored.withdrawn.extend(withdraw(dropped));
+        let authorization = Arc::new(RwLock::new(authorization));
         let (commands, inbox) = mpsc::channel(COMMANDS);
         let link = Arc::new(Self {
             setup,

@@ -88,6 +88,26 @@ function Pairing({ pairing, page, qr, now, actions }) {
   }
 }
 
+const UNSAVED = {
+  ended_access: "gwt could not save that you ended a phone’s access, so it cut off every phone.",
+  allowed_phone: "gwt could not save the phone you allowed, so it cut off every phone.",
+};
+
+/// gwt turned itself off, because a restart would go back to the saved phones.
+function Stopped({ stopped: { unsaved, cause }, actions }) {
+  return <>
+    <div className="phone-problem" role="alert">
+      <p>{UNSAVED[unsaved]}</p>
+      <p>{cause}</p>
+    </div>
+    <Row title="Connect from your phone" help={unsaved === "ended_access"
+      ? "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again."
+      : "Stopped. Turn it on again and add the phone once more."}>
+      <Press primary onClick={actions.turnOn}>Turn on again</Press>
+    </Row>
+  </>;
+}
+
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const devices = view.devices.filter(device => !device.revoked);
@@ -122,6 +142,7 @@ export function PhoneConnection({ store, actions }) {
     {error && <p className="phone-problem" role="alert">{error}</p>}
     {!view ? !error && <Help>Loading…</Help>
       : !view.available ? <Row title="Connect from your phone" help="Not available in this version of gwt yet." />
+      : view.stopped ? <Stopped stopped={view.stopped} actions={actions} />
       : !view.enabled ? <Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
         </Row>

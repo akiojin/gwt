@@ -141,6 +141,28 @@ test("shows gwt's reason and keeps the last state when something fails", async (
   assert.match(screen.container.textContent, /Add a phone/);
 });
 
+test("says why gwt cut every phone off, and offers to turn it on again", async () => {
+  const screen = setUp(state());
+  await screen.open();
+  const cause = "No space left on device (os error 28)";
+  screen.answer(state({ enabled: false, stopped: { unsaved: "ended_access", cause } }));
+  await screen.press("Show QR code");
+  const text = () => screen.container.textContent;
+  assert.match(text(), /could not save that you ended a phone’s access/);
+  assert.ok(text().includes(cause));
+  assert.match(text(), /If you quit gwt before that, the phone is allowed again/);
+  assert.doesNotMatch(text(), /Allowed phones|Off\./);
+  screen.refuse("could not persist mobile device authorization: " + cause);
+  await screen.press("Turn on again");
+  assert.match(text(), /could not persist/);
+  assert.ok(text().includes("Turn on again"), "it can be tried once more");
+  screen.refuse(null);
+  screen.answer(state({ stopped: null }));
+  await screen.press("Turn on again");
+  assert.deepEqual(screen.asked.at(-1), { action: "enable" });
+  assert.match(text(), /Allowed phones/);
+});
+
 test("draws codes of the known size and refuses a text that does not fit", () => {
   // 230 characters: version 9 (53 modules a side) at level L.
   const rows = qrModules("x".repeat(230));

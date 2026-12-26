@@ -417,6 +417,19 @@ impl Pc {
     /// Turn phone connections off and on again.
     pub async fn turn_off_and_on(&self) {
         self.panel(json!({"action": "disable"})).unwrap();
+        self.turn_on().await;
+    }
+
+    /// Make the PC's private storage refuse every write, or accept it again.
+    pub fn refuse_writes(&self, refuse: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let lock = self.home.path().join(".gwt/mobile/host/registry.lock");
+        let mode = if refuse { 0o644 } else { 0o600 };
+        std::fs::set_permissions(lock, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Turn phone connections on, once the ones before have closed.
+    pub async fn turn_on(&self) {
         for _ in 0..50 {
             if self.panel(json!({"action": "enable"})).is_ok() {
                 return;
