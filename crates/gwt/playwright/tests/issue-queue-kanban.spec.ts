@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { chooseInViewsMenu } from "./_helpers/tasks-screen";
+import { openSettingsTab } from "./_helpers/settings";
 
 // #4499: real Chromium and checkout assets, deterministic protocol projections.
 // This suite proves the queue UI contract, not a real agent launch.
@@ -698,7 +699,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await expect(settings).toBeVisible();
-  await settings.locator('[data-settings-tab="issues"]').click();
+  await openSettingsTab(settings, "issues");
   await expect(settingsTool).toHaveAttribute("aria-current", "page");
   await expect(settings.locator(".issue-bridge-root, .tasks-screen, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
@@ -713,7 +714,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await capture("execution-settings");
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
   await expect(settings.getByRole("tablist", { name: "Settings sections" })).toBeVisible();
-  await expect(settings.locator(".settings-tabs")).toContainText("Project settings");
+  await expect(settings.locator(".settings-toolbar")).toContainText("Project settings");
   for (const name of ["Max active", "Max active mode", "Apply Max active"]) {
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
   }
@@ -730,7 +731,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(search).toHaveValue("First");
   await expect(settings).toBeHidden();
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
-  await settings.locator('[data-settings-tab="issues"]').click();
+  await openSettingsTab(settings, "issues");
   await expect(controls).not.toContainText(/labels/i);
   const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
   await autonomous.focus();
@@ -745,7 +746,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
-  await settings.locator('[data-settings-tab="issues"]').click();
+  await openSettingsTab(settings, "issues");
   await autonomous.scrollIntoViewIfNeeded();
   await expect(autonomous).toBeInViewport({ ratio: 1 });
   const settingsWidth = await settings.locator(".settings-body").evaluate(element => ({

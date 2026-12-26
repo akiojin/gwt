@@ -11,6 +11,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { chooseInViewsMenu, chooseTaskAction } from "./_helpers/tasks-screen";
+import { openSettingsTab } from "./_helpers/settings";
 
 test("Issue #6211: repository labels never widen a row, and settings offer none", async ({ page }, info) => {
   const errors: string[] = [];
@@ -58,7 +59,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
     await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
-    await settings.getByRole("tab", { name: "System", exact: true }).click();
+    await openSettingsTab(settings, "system");
     await expect(settings).toBeVisible();
     const auditCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     if (activation === "click") await monitor.click();

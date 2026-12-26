@@ -2,7 +2,9 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
@@ -11,6 +13,7 @@ import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
+import { ProjectMemory } from "../surfaces/ProjectMemory.jsx";
 import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
@@ -89,6 +92,7 @@ const islands = Object.freeze({
   "notification-settings": NotificationSettings,
   "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
+  "project-memory": ProjectMemory,
   "project-scripts": ProjectScripts,
   "settings-window": SettingsWindow,
   "search-window": SearchWindow,
@@ -146,6 +150,8 @@ const islands = Object.freeze({
   "developer-mode": DeveloperMode,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
+  "pm-overview": PmOverview,
+  "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
   "workspace-resume-picker": WorkspaceResumePicker,

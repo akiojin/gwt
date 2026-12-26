@@ -20,6 +20,7 @@ import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openPmTerminal } from "./_helpers/pm-settings";
+import { openSettingsTab } from "./_helpers/settings";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
 type RosterMember = { agent_member_id: string; agent_id: string; name: string; pm_eligible: boolean;
@@ -816,7 +817,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
-      await settings.locator('[data-settings-tab="general"]').click();
+      await openSettingsTab(settings, "general");
       await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
       await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
