@@ -105,6 +105,39 @@ fn read_until(pane: &mut Pane, reader: &mut dyn Read, text: &str) {
     }
 }
 
+/// A launch that was given up is reported as failed, and another one may take
+/// its place, so the agent it still starts must not work unseen.
+#[test]
+fn a_seat_that_starts_after_its_launch_was_given_up_is_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let pid = dir.path().join("pid");
+    let mut late = launch(dir.path(), None);
+    let mut args = vec![
+        "-c".to_string(),
+        "until [ -e \"$0\" ]; do sleep 0.05; done; exec \"$@\"".to_string(),
+        gate.display().to_string(),
+        late.program.display().to_string(),
+    ];
+    args.append(&mut late.args);
+    late.args = args;
+    late.program = "/bin/sh".into();
+    let script = format!("echo $$ > '{}'; exec sleep 600", pid.display());
+    let given_up =
+        SeatHostConnection::launch_within(&late, shell(&script), Duration::from_millis(200));
+    assert!(given_up.is_err());
+
+    std::fs::write(&gate, "").unwrap();
+    let mut child = None;
+    wait_until("the seat starts", || {
+        child = std::fs::read_to_string(&pid)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        child.is_some()
+    });
+    wait_until("the seat is ended", || !is_running(child.unwrap()));
+}
+
 #[test]
 fn a_hosted_seat_behaves_like_a_local_pty() {
     let dir = tempfile::tempdir().unwrap();

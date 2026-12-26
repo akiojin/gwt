@@ -88,6 +88,16 @@ impl ExitCell {
 impl SeatHostConnection {
     /// Start a host for a new seat and attach to it.
     pub fn launch(launch: &SeatHostLaunch, config: SpawnConfig) -> Result<Self, SeatHostError> {
+        Self::launch_within(launch, config, LAUNCH_TIMEOUT)
+    }
+
+    /// [`Self::launch`] with the time the host has to answer.
+    #[doc(hidden)]
+    pub fn launch_within(
+        launch: &SeatHostLaunch,
+        config: SpawnConfig,
+        timeout: Duration,
+    ) -> Result<Self, SeatHostError> {
         let unavailable = |error: String| SeatHostError::Unavailable(error);
         let socket =
             gwt_core::daemon::resolve_daemon_socket_path(&launch.dir.join(SeatRecord::FILE_NAME))
@@ -144,6 +154,10 @@ impl SeatHostConnection {
             .map_err(|error| unavailable(format!("send seat launch request: {error}")))?;
         drop(stdin);
         // The pipe has no read timeout. A helper keeps the caller bounded.
+        // Set by whichever comes first: the reply, or the caller giving up. A
+        // seat that starts after that has nobody to see it, so it is ended.
+        let settled = Arc::new(AtomicBool::new(false));
+        let answered = Arc::clone(&settled);
         let (sender, receiver) = std::sync::mpsc::channel();
         thread::spawn(move || {
             let reply = BufReader::new(stdout).lines().find_map(|line| match line {
@@ -152,11 +166,21 @@ impl SeatHostConnection {
                     .map(|reply| Ok(reply.to_string())),
                 Err(error) => Some(Err(error)),
             });
-            let _ = sender.send(reply.transpose());
+            if !answered.swap(true, Ordering::SeqCst) {
+                let _ = sender.send(reply.transpose());
+            } else if let Some(Ok(line)) = reply {
+                if let Ok(LaunchReply::Ready { child_pid, .. }) = serde_json::from_str(&line) {
+                    drop(ProcessGroup::attach(child_pid));
+                }
+            }
         });
-        let line = receiver
-            .recv_timeout(LAUNCH_TIMEOUT)
-            .map_err(|_| SeatHostError::Failed("seat host did not report its start".into()))?
+        let line = match receiver.recv_timeout(timeout) {
+            Ok(line) => Some(line),
+            Err(_) if settled.swap(true, Ordering::SeqCst) => receiver.recv().ok(),
+            Err(_) => None,
+        };
+        let line = line
+            .ok_or_else(|| SeatHostError::Failed("seat host did not report its start".into()))?
             .map_err(|error| SeatHostError::Failed(format!("read seat host start: {error}")))?;
         let Some(line) = line else {
             return Err(unavailable("seat host ended before its start".into()));
