@@ -48,6 +48,20 @@ pub struct DeviceSummary {
     pub revoked: bool,
 }
 
+fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
+    authority
+        .devices()
+        .into_iter()
+        .map(|device| DeviceSummary {
+            device_id: device.id().to_owned(),
+            name: device.name().to_owned(),
+            project: device.project().to_owned(),
+            expires_at: device.expires_at(),
+            revoked: device.is_revoked(),
+        })
+        .collect()
+}
+
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
 /// be cloned. Trusted PC/transport adapters must use this same authority;
 /// obtaining it neither enables access nor authenticates a registration.
@@ -156,17 +170,28 @@ impl MobileHost {
             .authorization
             .read()
             .map_err(|_| AuthorizationError::Unavailable)?;
-        Ok(authority
-            .devices()
-            .into_iter()
-            .map(|device| DeviceSummary {
-                device_id: device.id().to_owned(),
-                name: device.name().to_owned(),
-                project: device.project().to_owned(),
-                expires_at: device.expires_at(),
-                revoked: device.is_revoked(),
-            })
-            .collect())
+        Ok(summaries(&authority))
+    }
+
+    /// The phones and their mailboxes while phone connections are off. `None`
+    /// when they were never on, or their files are not to be had now.
+    fn link_while_off(
+        &mut self,
+        home: &std::path::Path,
+        setup: impl FnOnce() -> Option<link::LinkSetup>,
+    ) -> Option<Arc<link::Link>> {
+        if self.link.is_some() || self.device_store.is_some() || self.has_registration() {
+            return None;
+        }
+        if let Some(link) = self.closing.upgrade() {
+            return Some(link);
+        }
+        let opened = link::was_used(home)
+            .then(setup)
+            .flatten()
+            .and_then(|setup| link::Link::open(home, setup).ok())?;
+        self.closing = Arc::downgrade(&opened.link);
+        Some(opened.link)
     }
 
     /// Trusted PC only. Keep the revocation even if the private store fails.

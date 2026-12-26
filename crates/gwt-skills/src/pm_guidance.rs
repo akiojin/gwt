@@ -959,10 +959,18 @@ the previous status or acting on open work.
   person and the Issue, never an agent. An entry without `work` means that the
   person does not show how far they are, not that nothing happens. Issues under
   `not_fresh` are shown as this machine last saw them: say so.
-- `hand_overs` in the same reply are Issues one person keeps for another. When
-  one is offered `to` this person, say so and ask; to take it, start the Issue
+- `hand_overs` in the same reply are Issues one person keeps for another. An
+  offer ends after 24 hours and nothing else tells this person of it. So read
+  `pm.team_work` on PM startup and then once an hour, not in every resident
+  cycle: it asks GitHub about each Issue that somebody holds. When
+  `to_this_person` is true and `declined` is false, tell this person once who
+  offers which Issue, and until when it is kept for them, and ask whether they
+  take it. When `to_this_person` is null, first check with them that `to` is
+  their account. To take it, start the Issue
   the usual way from its `branch`, and to refuse it, call `pm.team_work.change`
-  with `issue` and `action:{kind:"decline"}`. To offer work, only when the
+  with `issue` and `action:{kind:"decline"}`. Do either only on their word.
+  When an offer of this person reads `declined`, tell them once that the Issue
+  is open to everyone again. To offer work, only when the
   person asks: stop the agent with `scheduler.stop`, push the branch, then
   use `action:{kind:"hand_over",to:"<GitHub account>",branch:"<branch>"}`.
   `withdraw` takes it back. Never guess the account.
@@ -1877,6 +1885,28 @@ same profile to try again.
   after the release is new evidence and stands. Do not wait for the
   reset or switch the whole fleet's profile to work around a hold you
   can release by name.
+- A hold that is true can still end early. When one forms, call
+  `provider.reset.proposals` once for it: a local read that asks no provider.
+  `check_free_reset` for `codex` means that a free reset credit, when the
+  account has one, may lift the limit now. Tell the user once until when
+  Codex is at its limit and that it is not known yet whether they have a
+  credit. Offer to check with the [choice-first question format](#choice-first-questions),
+  and say what each choice does: using a credit spends it, resets the limits of
+  the whole Codex account, and never buys anything; waiting costs nothing.
+- Only when they choose to check, call `provider.reset` with
+  `provider:"codex"` and the `window_id` of a Codex window on this machine, as
+  `pane.list` gives it. First tell the user that gwt opens a confirmation on
+  the computer it runs on, and that nothing is used until they press the
+  button there. No choice in the conversation, standing instruction or
+  autonomous mode replaces that press. The call waits for it, so run it as a
+  background task and go on with the cycle.
+- `status:"completed"` has already released the hold: tell the user that Codex
+  works again, and never call `scheduler.quota_hold.clear` for it. On
+  `status:"failed"` the hold stays: tell the user the `reason`, wait for the
+  reset or use another provider, and try again only when they ask.
+- `switch_provider` for `claude` means that there is no free reset. More Claude
+  usage is paid: gwt never switches it on, so do not offer it. Use
+  `scheduler.failover` for the work that should not wait.
 
 ### Stop during blocked authority recovery
 
@@ -3028,15 +3058,17 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
+  `project.mark.set {mark}`,
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
-  `settings.machine.set {terminal_shell?, projects_folder?,
+  `settings.machine.set {terminal_shell?, projects_folder?, open_screen?,
   measurement_enabled?, measurement_retention_days?}`, `settings.notifications.set {settings}`,
-  `update.download {version}`, `update.apply_when_idle {version}`.
+  `update.download {version}`, `update.apply_when_idle {version}`,
+  `update.hours.set {hours: "any"|"night"}`.
   - The first call changes nothing, puts a card in Decide and returns
     `confirmation_required`. Tell the user what waits there and continue
     other work. After they approve it, repeat the call with the same params;
@@ -5278,6 +5310,40 @@ mod tests {
             "the prohibition itself must stay in the contract"
         );
         assert!(body().contains("Use `pm.operation.execute` for the authorized close"));
+    }
+
+    /// provider-rate-limit-reset FR-003, FR-005 to FR-007: the PM offers a free
+    /// reset, and only the person's press on this computer spends it.
+    #[test]
+    fn contract_offers_a_free_codex_reset_and_leaves_the_press_to_the_person() {
+        let body = body().split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "`provider.reset.proposals` once for it",
+            "never buys anything",
+            "Only when they choose to check, call `provider.reset`",
+            "nothing is used until they press the button there",
+            "autonomous mode replaces that press",
+            "never call `scheduler.quota_hold.clear` for it",
+            "try again only when they ask",
+            "More Claude usage is paid: gwt never switches it on",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// team-work-on-github FR-030: an offer ends after a day, so the PM looks
+    /// for one by itself, and only the person takes or refuses it.
+    #[test]
+    fn contract_looks_for_work_offered_to_this_person() {
+        let body = body().split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "read `pm.team_work` on PM startup and then once an hour",
+            "When `to_this_person` is true and `declined` is false",
+            "until when it is kept for them",
+            "Do either only on their word",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
     }
 
     /// Issue #3868 AC-9 / AC-10 / AC-11: quota exhaustion is reported as an

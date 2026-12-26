@@ -8,13 +8,13 @@
 use super::{
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
-    link::{LinkSetup, LinkStatus, Pairing},
+    link::{Link, LinkSetup, LinkStatus, Pairing},
     DeviceSummary, MobileHost, Stopped,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use uuid::Uuid;
 
 /// gwt's registered GitHub App: client ID, slug, and the origin of the page the
@@ -152,25 +152,41 @@ impl MobileHost {
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
-            PanelAction::Revoke { device_id } => {
-                let revoked = self.revoke_device(device_id);
-                if self.stopped().is_none() {
-                    revoked.map_err(|error| error.to_string())?;
+            PanelAction::Revoke { device_id } => match self.while_off(context) {
+                Some(link) => link
+                    .revoke_while_off(&device_id.to_string())
+                    .map_err(words)?,
+                None => {
+                    let revoked = self.revoke_device(device_id);
+                    if self.stopped().is_none() {
+                        revoked.map_err(|error| error.to_string())?;
+                    }
                 }
-            }
+            },
         }
+        // Off, the phones stay listed, so that their access can be ended.
+        let off = self.while_off(context);
+        if let Some(link) = &off {
+            link.tidy_while_off(context.launcher);
+        }
+        let link = self.link().or(off.as_ref());
         Ok(PanelView {
             available: context.app.is_some(),
             enabled: self.link().is_some(),
             stopped: self.stopped().cloned(),
             page: context.app.as_ref().map(|app| app.page_origin.clone()),
             pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
-            link: self.link().map(|link| link.status()).unwrap_or_default(),
-            devices: if self.link().is_some() {
-                self.device_summaries().map_err(|error| error.to_string())?
-            } else {
-                Vec::new()
+            link: link.map(|link| link.status()).unwrap_or_default(),
+            devices: match link {
+                Some(link) => link.device_summaries().map_err(words)?,
+                None => Vec::new(),
             },
+        })
+    }
+
+    fn while_off(&mut self, context: &PanelContext<'_>) -> Option<Arc<Link>> {
+        self.link_while_off(context.home, || {
+            context.app.clone().map(|app| (context.setup)(app))
         })
     }
 }

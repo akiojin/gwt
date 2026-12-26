@@ -23,7 +23,7 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
   let next = first;
   let refusal = null;
   const timers = [];
-  const page = {
+  const page = Object.assign(new EventTarget(), {
     fetch: async (url, init) => {
       asked.push(JSON.parse(init.body));
       assert.equal(url, "/internal/mobile/panel");
@@ -34,13 +34,14 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
     setTimeout: act => timers.push(act),
     clearTimeout: () => timers.splice(0),
     navigator: { clipboard: { writeText: async text => asked.push(text) } },
-  };
+  });
   const container = document.getElementById("panel");
   const phone = createPhoneConnection({ window: page, project: () => project });
   let release;
   const settle = () => new Promise(resolve => setTimeout(resolve, 5));
   return {
     window,
+    page,
     asked,
     timers,
     container,
@@ -115,6 +116,35 @@ test("asks before allowing a phone, with the number both screens show", async ()
   assert.match(screen.container.textContent, /012 345/);
   await screen.press("Allow");
   assert.deepEqual(screen.asked.at(-1), { action: "approve", request_id: "r1" });
+});
+
+test("withdraws the code when the tab is closed", async () => {
+  const code = `gwt1:${JSON.stringify(["owner/gwt-mobile-link", 1, 2, "key"])}`;
+  const screen = setUp(state({ pairing: { stage: "scan", code, expires_at: soon() } }));
+  await screen.open();
+  screen.page.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual(screen.asked.at(-1), { action: "cancel_pairing" });
+});
+
+test("says where to answer once the phone is being allowed", async () => {
+  const waiting = { stage: "waiting", request_id: "r1", name: "iPhone", check_code: "012345", expires_at: soon() };
+  const screen = setUp(state({ pairing: { ...waiting, asking: false, problem: "no display" } }));
+  await screen.open();
+  assert.equal(screen.container.querySelector("[role=alert]").textContent, "no display");
+  screen.answer(state({ pairing: { ...waiting, asking: true, problem: null } }));
+  await screen.press("Allow");
+  assert.match(screen.container.textContent, /window gwt opened/);
+  assert.ok(![...screen.container.querySelectorAll("button")].some(node => node.textContent === "Allow"));
+});
+
+test("lists the phones while turned off, so that their access can be ended", async () => {
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const screen = setUp(state({ enabled: false, devices: [device] }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Allowed phones \(1\)/);
+  await screen.press("End access");
+  await screen.press("End access");
+  assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "d1" });
 });
 
 test("ends one phone's access after a second press", async () => {
