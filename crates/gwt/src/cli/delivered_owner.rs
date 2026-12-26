@@ -126,9 +126,8 @@ impl SourceSurface {
 pub fn probe_source_surface(worktree: &Path) -> SourceSurface {
     let Some(base) = crate::cli::verify_derivation::integration_merge_base(worktree) else {
         return SourceSurface::Unprovable {
-            reason:
-                "no integration merge-base (origin/develop, origin/main, origin/HEAD) is readable"
-                    .to_string(),
+            reason: "no merge-base with origin/develop or the default branch is readable"
+                .to_string(),
         };
     };
     match crate::cli::verify_derivation::changed_source_paths_since(worktree, &base) {

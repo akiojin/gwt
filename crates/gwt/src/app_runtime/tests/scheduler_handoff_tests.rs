@@ -5461,12 +5461,14 @@ fn app_runtime_monitor_launch_preflight_refuses_unauthenticated_provider() {
             .handle_monitor_preflight_rejected(completion),
     );
     let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("read rejected delivery");
+    assert!(prefs.pending_launch_deliveries.is_empty());
     assert!(
-        prefs
-            .failed_issues
-            .iter()
-            .any(|failed| failed.issue_number == 3165),
-        "prepared rejection must claim the exact delivery before recording its failure"
+        prefs.failed_issues.is_empty()
+            && prefs
+                .autonomous_records
+                .iter()
+                .any(|record| record.issue_number == 3165 && record.retry_not_before.is_some()),
+        "a signed-out tool makes the Issue wait; it is not a failed try (scheduler FR-046)"
     );
     let message = events
         .iter()
