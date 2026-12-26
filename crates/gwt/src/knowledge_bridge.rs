@@ -1204,10 +1204,13 @@ fn is_exact_search_match(entry: &IssueSummary, query: &str) -> bool {
     if entry.title.to_lowercase() == query_lower {
         return true;
     }
-    entry
-        .labels
-        .iter()
-        .any(|label| label.to_lowercase() == query_lower)
+    // A label matches many Issues. The closed ones only ever grow in number and
+    // would push the open ones out of the limited result (FR-435).
+    entry.state == IssueState::Open
+        && entry
+            .labels
+            .iter()
+            .any(|label| label.to_lowercase() == query_lower)
 }
 
 fn distance_to_match_score(distance: f64) -> u8 {
@@ -3042,6 +3045,20 @@ exit 1\n",
             view.detail.is_none(),
             "search must not generate preview detail"
         );
+    }
+
+    /// FR-435: a label names many Issues, and the closed ones only grow in
+    /// number. They must not take the places of the open ones.
+    #[test]
+    fn a_label_search_is_not_filled_up_by_closed_issues() {
+        let row = |number, state| {
+            IssueSummary::from(&issue_snapshot(number, "Title", "Body", &["bug"], state))
+        };
+        let (open, closed) = (row(1, IssueState::Open), row(2, IssueState::Closed));
+        assert!(is_exact_search_match(&open, "Bug"));
+        assert!(!is_exact_search_match(&closed, "bug"));
+        assert!(is_exact_search_match(&closed, "#2"));
+        assert!(is_exact_search_match(&closed, "title"));
     }
 
     #[test]

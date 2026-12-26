@@ -2193,10 +2193,7 @@ pub fn issue_title_from_cache(project_root: &Path, issue_number: u64) -> Option<
     // detached fallback) so managed roots read the same cache as execution
     // owner-kind detection and title sync.
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
-    let entry =
-        gwt_github::Cache::new(cache_root).load_entry(gwt_github::IssueNumber(issue_number))?;
-    let title = entry.snapshot.title.trim();
-    (!title.is_empty()).then(|| title.to_string())
+    crate::issue_cache::load_issue_title_from_cache(&cache_root, issue_number)
 }
 
 fn linked_issue_number_for_branch(

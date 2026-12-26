@@ -5073,11 +5073,18 @@ pub fn load_cached_issue_monitor_candidates(
         return Ok(Vec::new());
     }
     let cache = Cache::new(cache_root.to_path_buf());
+    let notes = cache.list_summaries().map_err(|error| error.to_string())?;
     let mut issues = cache
         .list_entries()
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(cached_issue_monitor_candidate)
+        .chain(
+            notes
+                .iter()
+                .filter(|summary| summary.released)
+                .map(|summary| closed_issue_monitor_candidate(summary)),
+        )
         .collect::<Vec<_>>();
     issues.sort_by_key(|issue| issue.number);
     Ok(issues)
@@ -5089,9 +5096,31 @@ pub fn load_cached_issue_monitor_candidate(
     cache_root: &Path,
     issue_number: u64,
 ) -> Option<IssueMonitorIssue> {
-    Cache::new(cache_root.to_path_buf())
-        .load_entry(IssueNumber(issue_number))
-        .map(cached_issue_monitor_candidate)
+    let cache = Cache::new(cache_root.to_path_buf());
+    let number = IssueNumber(issue_number);
+    match cache.load_entry(number) {
+        Some(entry) => Some(cached_issue_monitor_candidate(entry)),
+        None => cache
+            .load_summary(number)
+            .filter(|summary| summary.released)
+            .map(|summary| closed_issue_monitor_candidate(&summary)),
+    }
+}
+
+/// What a closed Issue still says once only its note is cached (SPEC
+/// semantic-search-infrastructure FR-448): that it is closed, and its links.
+fn closed_issue_monitor_candidate(note: &gwt_github::IssueSummary) -> IssueMonitorIssue {
+    IssueMonitorIssue {
+        author_login: None,
+        readiness: IssueMonitorReadiness::NotApplicable,
+        number: note.number,
+        title: note.title.clone(),
+        labels: note.labels.clone(),
+        state: IssueMonitorIssueState::Closed,
+        body: (!note.body.is_empty()).then(|| note.body.clone()),
+        url: None,
+        updated_at: Some(note.updated_at.clone()),
+    }
 }
 
 /// Resolve continuity from the existing cached owner contract without a fetch.
