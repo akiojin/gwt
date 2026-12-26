@@ -166,13 +166,10 @@ mod tests {
     use super::*;
 
     fn record(level: &str, second: u32, message: &str) -> Vec<u8> {
-        format!(
+        let line = format!(
             r#"{{"timestamp":"2026-12-26T00:00:{second:02}Z","level":"{level}","fields":{{"message":"{message}"}},"target":"t"}}"#
-        )
-        .into_bytes()
-        .into_iter()
-        .chain([b'\n'])
-        .collect()
+        );
+        (line + "\n").into_bytes()
     }
 
     fn lines(batch: &mut Batch, now: Instant) -> Vec<serde_json::Value> {
