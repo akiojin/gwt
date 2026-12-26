@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 mod dedicated_pm;
 mod final_storage;
-use crate::issue_monitor::closed_history;
+use crate::scheduler::closed_history;
 pub use dedicated_pm::{ensure_pm_for_launch, prepare_agent_storage};
 mod initial_setup;
 use initial_setup::{add_dedicated_pm, dedicated_member};
@@ -30,7 +30,7 @@ pub use pm_repair::{
 
 use crate::{
     agent_names::{AgentAssignmentRole, AgentMember, AgentRoster, AgentRosterAction},
-    IssueMonitorLaunchProfile, IssueMonitorPrefs,
+    SchedulerLaunchProfile, SchedulerPrefs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ impl<'de> Deserialize<'de> for RetiredPermissions {
 }
 
 impl AgentProfileCore {
-    fn from_profile(profile: &IssueMonitorLaunchProfile) -> Self {
+    fn from_profile(profile: &SchedulerLaunchProfile) -> Self {
         Self {
             agent_id: profile.agent_id.clone(),
             model: profile.model.clone(),
@@ -83,7 +83,7 @@ impl AgentProfileCore {
         }
     }
 
-    pub(crate) fn apply(&self, profile: &mut IssueMonitorLaunchProfile) {
+    pub(crate) fn apply(&self, profile: &mut SchedulerLaunchProfile) {
         profile.agent_id.clone_from(&self.agent_id);
         profile.model.clone_from(&self.model);
         profile.reasoning.clone_from(&self.reasoning);
@@ -449,7 +449,7 @@ struct Generations {
 struct ProvenMirror {
     json: String,
     sha256: String,
-    prefs: IssueMonitorPrefs,
+    prefs: SchedulerPrefs,
 }
 
 #[cfg(not(test))]
@@ -482,7 +482,7 @@ fn mirror_fingerprint(key: &str, json: &str) -> String {
     .unwrap_or_else(|| fingerprint(json))
 }
 
-fn decode_mirror(key: &str, json: &str, sha256: String) -> io::Result<IssueMonitorPrefs> {
+fn decode_mirror(key: &str, json: &str, sha256: String) -> io::Result<SchedulerPrefs> {
     if let Some(prefs) = with_generations(|generations| {
         generations
             .mirrors
@@ -1038,7 +1038,7 @@ fn load_proving(mirrors: Mirrors<'_>) -> io::Result<Option<Registry>> {
 /// Decoding a mirror costs time in proportion to its project's record (Issue
 /// #7550), so the reader that asked for the proof takes its result instead of
 /// decoding the same bytes again.
-type Proven = BTreeMap<String, IssueMonitorPrefs>;
+type Proven = BTreeMap<String, SchedulerPrefs>;
 
 #[derive(Deserialize)]
 struct StorageSchema {
@@ -1256,7 +1256,7 @@ fn save_proving(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<()> {
         let content = serde_json::to_vec_pretty(&registry).map_err(io::Error::other)?;
         #[cfg(test)]
         record_io(|io| io.registry_writes += 1);
-        crate::issue_monitor::durable_atomic_write(&path(), &content)?;
+        crate::scheduler::durable_atomic_write(&path(), &content)?;
     }
     clear_unconfirmed()
 }
@@ -1433,14 +1433,14 @@ fn save_split(registry: &Registry) -> io::Result<()> {
             let content = serde_json::to_vec_pretty(&source.rosterless_snapshots)
                 .map_err(io::Error::other)?;
             if fs::read(&path).ok().as_deref() != Some(content.as_slice()) {
-                crate::issue_monitor::durable_atomic_write(&path, &content)?;
+                crate::scheduler::durable_atomic_write(&path, &content)?;
             }
         }
     }
     if core_changed {
         #[cfg(test)]
         record_io(|io| io.registry_writes += 1);
-        crate::issue_monitor::durable_atomic_write(&path(), &encode(&core)?)?;
+        crate::scheduler::durable_atomic_write(&path(), &encode(&core)?)?;
     }
     Ok(())
 }
@@ -1463,7 +1463,7 @@ pub fn migrate_to_split_storage() -> io::Result<bool> {
         return Ok(false);
     }
     confirm_durable()?;
-    crate::issue_monitor::durable_atomic_write(&schema3_backup_path(), original.as_bytes())?;
+    crate::scheduler::durable_atomic_write(&schema3_backup_path(), original.as_bytes())?;
     registry.store.split = true;
     save(&registry)?;
     Ok(true)
@@ -1499,7 +1499,7 @@ pub fn migrate_to_project_records() -> io::Result<bool> {
         ));
     }
     confirm_durable()?;
-    crate::issue_monitor::durable_atomic_write(&schema4_backup_path(), original.as_bytes())?;
+    crate::scheduler::durable_atomic_write(&schema4_backup_path(), original.as_bytes())?;
     registry.store.project_records = true;
     move_history_to_projects(&mut registry);
     save(&registry)?;
@@ -1622,7 +1622,7 @@ pub fn restore_schema3() -> io::Result<RegistryStatus> {
     fs::write(unconfirmed_path(), b"")?;
     // One commit point: before rename schema 4 remains authoritative; after
     // rename both old and new readers see the complete schema 3 generation.
-    crate::issue_monitor::durable_atomic_write(&path(), &content)?;
+    crate::scheduler::durable_atomic_write(&path(), &content)?;
     clear_unconfirmed()?;
     status(None)
 }
@@ -2002,7 +2002,7 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
     Ok(proven)
 }
 
-fn decode(raw: Option<&str>) -> io::Result<IssueMonitorPrefs> {
+fn decode(raw: Option<&str>) -> io::Result<SchedulerPrefs> {
     #[cfg(test)]
     if raw.is_some() {
         record_io(|io| io.mirror_decodes += 1);
@@ -2018,7 +2018,7 @@ fn decode(raw: Option<&str>) -> io::Result<IssueMonitorPrefs> {
                 error,
             )
         }),
-        None => Ok(IssueMonitorPrefs::default()),
+        None => Ok(SchedulerPrefs::default()),
     }
 }
 
@@ -2077,7 +2077,7 @@ fn is_replaceable_candidate(
     registry: &Registry,
     source_key: &str,
     source: &Source,
-    prefs: &IssueMonitorPrefs,
+    prefs: &SchedulerPrefs,
     member: &AgentMember,
     project_key: &str,
 ) -> io::Result<bool> {
@@ -2108,13 +2108,13 @@ pub(crate) fn mutate_pm_selection(
     project_key: &ProjectKey,
     action: AgentRosterAction,
     expected_revision: Option<u64>,
-) -> io::Result<IssueMonitorPrefs> {
+) -> io::Result<SchedulerPrefs> {
     let held = match try_mutate_pm_selection(project_key, action.clone(), expected_revision) {
         Err(error) => error.downcast::<HeldByLaunchCandidates>()?,
         saved => return saved,
     };
     for source_key in &held.projects {
-        crate::try_mutate_issue_monitor_prefs(&prefs_path(source_key)?, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path(source_key)?, |prefs| {
             prefs
                 .release_launch_candidate(&held.member_id)
                 .then_some(())
@@ -2129,7 +2129,7 @@ fn try_mutate_pm_selection(
     project_key: &ProjectKey,
     action: AgentRosterAction,
     expected_revision: Option<u64>,
-) -> io::Result<IssueMonitorPrefs> {
+) -> io::Result<SchedulerPrefs> {
     let key = project_key.to_string();
     let adding = matches!(action, AgentRosterAction::Add { .. });
     let source_path = prefs_path(&key)?;
@@ -4343,7 +4343,7 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
                 gwt_agent::resolve_agent_id(request.agent_id.as_deref().unwrap_or(&core.agent_id))
                     .ok_or_else(|| invalid("Unknown Agent tool"))?;
             if let gwt_agent::AgentId::Custom(id) = &agent {
-                crate::issue_monitor::custom_coding_agent_definition(id)
+                crate::scheduler::custom_coding_agent_definition(id)
                     .ok_or_else(|| invalid("Choose a known coding tool when editing an Agent"))?;
             }
             let model = normalize(&request.model);
@@ -4549,7 +4549,7 @@ impl SessionMemberSnapshot {
         })
     }
 
-    pub fn project_snapshot(&self, key: &ProjectKey) -> io::Result<IssueMonitorPrefs> {
+    pub fn project_snapshot(&self, key: &ProjectKey) -> io::Result<SchedulerPrefs> {
         let registry = self
             .registry
             .as_ref()
@@ -4764,7 +4764,7 @@ pub enum SessionMember {
     Unrecorded,
 }
 
-fn bind_project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonitorPrefs) {
+fn bind_project_profiles(registry: &Registry, key: &str, prefs: &mut SchedulerPrefs) {
     let local_roster = project_roster(registry, key);
     let mut profiles = prefs.launch_profile_pool();
     for profile in &mut profiles {
@@ -4794,7 +4794,7 @@ fn bind_project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonito
     prefs.set_launch_profile_pool(profiles);
 }
 
-fn project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonitorPrefs) {
+fn project_profiles(registry: &Registry, key: &str, prefs: &mut SchedulerPrefs) {
     bind_project_profiles(registry, key, prefs);
     let mut profiles = prefs.launch_profile_pool();
     for profile in &mut profiles {
@@ -4809,11 +4809,7 @@ fn project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonitorPref
     prefs.set_launch_profile_pool(profiles);
 }
 
-fn project_identity(
-    registry: &Registry,
-    key: &str,
-    prefs: &mut IssueMonitorPrefs,
-) -> io::Result<()> {
+fn project_identity(registry: &Registry, key: &str, prefs: &mut SchedulerPrefs) -> io::Result<()> {
     // Every persisted project pin is qualified by this exact source store.
     for entry in &mut prefs.agent_issue_schedule.reservations {
         entry.agent_member_id = resolve(registry, key, &entry.agent_member_id)?;
@@ -4838,7 +4834,7 @@ fn project_identity(
     Ok(())
 }
 
-fn project(registry: &Registry, key: &str, raw: Option<&str>) -> io::Result<IssueMonitorPrefs> {
+fn project(registry: &Registry, key: &str, raw: Option<&str>) -> io::Result<SchedulerPrefs> {
     project_decoded(registry, key, decode(raw)?)
 }
 
@@ -4846,12 +4842,12 @@ fn project(registry: &Registry, key: &str, raw: Option<&str>) -> io::Result<Issu
 fn project_decoded(
     registry: &Registry,
     key: &str,
-    mut prefs: IssueMonitorPrefs,
-) -> io::Result<IssueMonitorPrefs> {
+    mut prefs: SchedulerPrefs,
+) -> io::Result<SchedulerPrefs> {
     project_identity(registry, key, &mut prefs)?;
     prefs.agent_roster = project_roster(registry, key);
     if let Some(roster) = &mut prefs.agent_roster {
-        crate::issue_monitor::ProjectCrew::mark(roster, key);
+        crate::scheduler::ProjectCrew::mark(roster, key);
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
@@ -4868,9 +4864,9 @@ fn project_decoded(
 ///
 /// `history` says where the closed Issue history goes (Issue #7575).
 fn mirror_json(
-    prefs: &IssueMonitorPrefs,
+    prefs: &SchedulerPrefs,
     original: Option<&str>,
-    decoded: Option<&IssueMonitorPrefs>,
+    decoded: Option<&SchedulerPrefs>,
     history: ClosedHistoryPlace<'_>,
 ) -> io::Result<String> {
     let mut mirror = prefs.clone();
@@ -4893,7 +4889,7 @@ fn mirror_json(
     }
     mirror.set_launch_profile_pool(profiles);
     let fields_of =
-        |prefs: &IssueMonitorPrefs| -> io::Result<serde_json::Map<String, serde_json::Value>> {
+        |prefs: &SchedulerPrefs| -> io::Result<serde_json::Map<String, serde_json::Value>> {
             match serde_json::to_value(prefs).map_err(io::Error::other)? {
                 serde_json::Value::Object(object) => Ok(object),
                 _ => Err(invalid("Project preferences must be an object")),
@@ -4911,7 +4907,7 @@ fn mirror_json(
                     io::Error::other(error)
                 }
             })?;
-        let mut known = fields_of(&IssueMonitorPrefs::default())?;
+        let mut known = fields_of(&SchedulerPrefs::default())?;
         let mut decoded = match decoded {
             Some(decoded) => decoded.clone(),
             None => decode(Some(original))?,
@@ -5031,7 +5027,7 @@ fn enrolled_projects() -> io::Result<Vec<String>> {
 
 fn rewrite_closed_history(key: &str, beside_record: bool) -> io::Result<bool> {
     let path = prefs_path(key)?;
-    crate::issue_monitor::with_issue_monitor_prefs_lock(&path, |registry| {
+    crate::scheduler::with_scheduler_prefs_lock(&path, |registry| {
         registry.rewrite_closed_history(&path, beside_record)
     })
 }
@@ -5039,7 +5035,7 @@ fn rewrite_closed_history(key: &str, beside_record: bool) -> io::Result<bool> {
 fn source_from(
     registry: &Registry,
     key: &str,
-    prefs: &IssueMonitorPrefs,
+    prefs: &SchedulerPrefs,
     original: Option<&str>,
     aliases: BTreeMap<String, String>,
 ) -> io::Result<Source> {
@@ -5113,7 +5109,7 @@ fn publish_verified(source: &Source, path: &Path) -> io::Result<()> {
     record_io(|io| io.mirror_publishes += 1);
     // The schema1 recovery writer must not be able to restore an old schema1
     // floor after the canonical schema2 file is damaged.
-    crate::issue_monitor::durable_atomic_write_siblings(
+    crate::scheduler::durable_atomic_write_siblings(
         path,
         &path.with_extension("committed.json"),
         source.after_json.as_bytes(),
@@ -5131,7 +5127,7 @@ fn keep_pre_retention_mirror(path: &Path, committed: &str) -> io::Result<()> {
     if kept.try_exists()? {
         return Ok(());
     }
-    crate::issue_monitor::durable_atomic_write(&kept, committed.as_bytes())
+    crate::scheduler::durable_atomic_write(&kept, committed.as_bytes())
 }
 
 fn quarantine(path: &Path, contents: &str) -> io::Result<()> {
@@ -5140,7 +5136,7 @@ fn quarantine(path: &Path, contents: &str) -> io::Result<()> {
         path.file_name().expect("prefs file").to_string_lossy(),
         uuid::Uuid::new_v4()
     ));
-    crate::issue_monitor::durable_atomic_write(&destination, contents.as_bytes())
+    crate::scheduler::durable_atomic_write(&destination, contents.as_bytes())
 }
 
 #[cfg(test)]
@@ -5169,7 +5165,7 @@ static PROVEN_READS: Mutex<ProvenReads> = Mutex::new(ProvenReads(Vec::new()));
 
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
-pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
+pub(crate) fn read_project(path: &Path) -> io::Result<Option<SchedulerPrefs>> {
     read_project_with_cache(path, &PROVEN_READS)
 }
 
@@ -5177,7 +5173,7 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
 /// find nothing to do before its mutation: the mirror and recovery floor are
 /// the committed generation and no write awaits its durability confirmation.
 /// Anything else, including an error, is left to that transaction.
-pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
+pub(crate) fn read_settled_project(path: &Path) -> Option<SchedulerPrefs> {
     let key = source_key(path)?;
     let (prefs, settled) = read_project_generation(path, &PROVEN_READS).ok()??;
     let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
@@ -5192,7 +5188,7 @@ struct ProvenProjectRead {
     path: PathBuf,
     generation: (String, Option<String>),
     mirror: String,
-    prefs: IssueMonitorPrefs,
+    prefs: SchedulerPrefs,
 }
 
 /// Proven reads, least recently used first.
@@ -5219,7 +5215,7 @@ impl ProvenReads {
 fn read_project_with_cache(
     path: &Path,
     cache: &Mutex<ProvenReads>,
-) -> io::Result<Option<IssueMonitorPrefs>> {
+) -> io::Result<Option<SchedulerPrefs>> {
     Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
 }
 
@@ -5227,7 +5223,7 @@ fn read_project_with_cache(
 fn read_project_generation(
     path: &Path,
     cache: &Mutex<ProvenReads>,
-) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
+) -> io::Result<Option<(SchedulerPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
@@ -5352,10 +5348,7 @@ fn read_project_generation(
     }
 }
 
-pub fn member_profile(
-    prefs: &IssueMonitorPrefs,
-    member_id: &str,
-) -> Option<IssueMonitorLaunchProfile> {
+pub fn member_profile(prefs: &SchedulerPrefs, member_id: &str) -> Option<SchedulerLaunchProfile> {
     if let Some(profile) = prefs
         .launch_profile_pool()
         .into_iter()
@@ -5368,7 +5361,7 @@ pub fn member_profile(
         .launch_profile_pool()
         .into_iter()
         .next()
-        .unwrap_or_else(|| IssueMonitorLaunchProfile {
+        .unwrap_or_else(|| SchedulerLaunchProfile {
             agent_id: core.agent_id.clone(),
             agent_member_id: None,
             model: None,
@@ -5400,9 +5393,9 @@ pub(crate) struct RegistryWrite {
     core_lock: Option<NamedFileLock>,
     registry: Option<Registry>,
     key: Option<String>,
-    before: Option<IssueMonitorPrefs>,
+    before: Option<SchedulerPrefs>,
     /// The committed mirror as decoded, so it is decoded once per generation.
-    committed: Option<IssueMonitorPrefs>,
+    committed: Option<SchedulerPrefs>,
     /// Both mirror files hold the committed generation, proven under these locks.
     mirrors_current: bool,
     /// Where the next commit keeps the closed history. `None`: where it is.
@@ -5526,14 +5519,14 @@ impl RegistryWrite {
     }
 
     /// The committed generation as its readers see it.
-    fn project_committed(&self, registry: &Registry, key: &str) -> io::Result<IssueMonitorPrefs> {
+    fn project_committed(&self, registry: &Registry, key: &str) -> io::Result<SchedulerPrefs> {
         match &self.committed {
             Some(committed) => project_decoded(registry, key, committed.clone()),
             None => project(registry, key, Some(&registry.sources[key].after_json)),
         }
     }
 
-    pub(crate) fn load(&mut self, path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
+    pub(crate) fn load(&mut self, path: &Path) -> io::Result<Option<SchedulerPrefs>> {
         let (Some(registry), Some(key)) = (&self.registry, &self.key) else {
             return Ok(None);
         };
@@ -5546,9 +5539,9 @@ impl RegistryWrite {
     pub(crate) fn commit(
         &mut self,
         path: &Path,
-        prefs: &IssueMonitorPrefs,
+        prefs: &SchedulerPrefs,
         mutation: bool,
-    ) -> io::Result<Option<IssueMonitorPrefs>> {
+    ) -> io::Result<Option<SchedulerPrefs>> {
         let (Some(registry), Some(key)) = (&self.registry, &self.key) else {
             return Ok(None);
         };
@@ -5607,7 +5600,7 @@ impl RegistryWrite {
         }
         candidate.agent_roster = project_roster(&next, key);
         if let Some(roster) = &mut candidate.agent_roster {
-            crate::issue_monitor::ProjectCrew::mark(roster, key);
+            crate::scheduler::ProjectCrew::mark(roster, key);
             candidate.max_active_agents = roster.enabled_count();
         }
         project_profiles(&next, key, &mut candidate);
@@ -6108,7 +6101,7 @@ fn activate_prepared(registry: &mut Registry) -> io::Result<()> {
 /// Roster operations and owner/CLI mutation preflights establish shared ownership.
 /// Ordinary preference queries remain read-only.
 pub fn ensure_active_for_project(root: &Path) -> io::Result<()> {
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let Some(key) = source_key(&path) else {
         return Ok(());
     };
@@ -6119,7 +6112,7 @@ pub fn ensure_active_for_project(root: &Path) -> io::Result<()> {
 /// Real Monitor sources and observed implementation seeds retain their fences.
 pub(crate) fn ensure_active_for_owner(root: &Path) -> io::Result<()> {
     let key = gwt_core::paths::project_scope_hash(root);
-    let current = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let current = crate::scheduler_prefs_path_for_repo_path(root);
     if current.try_exists()?
         || current.with_extension("committed.json").try_exists()?
         || load()?.is_some_and(|registry| registry.sources.contains_key(key.as_str()))
@@ -6620,9 +6613,9 @@ pub fn reconcile(request: &RegistryReconcileRequest) -> io::Result<RegistryStatu
 
 /// Fill a project's prefs to the record size Issue #7550 measured (1.3 MB).
 #[cfg(test)]
-pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
+pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut SchedulerPrefs) {
     prefs.closure_records = (0..2_237u64)
-        .map(|issue| crate::issue_monitor::IssueClosureRecord {
+        .map(|issue| crate::scheduler::IssueClosureRecord {
             issue_number: 10_000 + issue,
             generation: 3,
             state: Default::default(),
@@ -6633,7 +6626,7 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
         .collect();
     prefs.claim_diagnostics = (0..377u64)
         .map(|issue| {
-            let diagnostics = crate::issue_monitor::IssueMonitorClaimDiagnostics {
+            let diagnostics = crate::scheduler::SchedulerClaimDiagnostics {
                 claim_id: Some(format!(
                     "gwt-queue:{issue}:b47249f5-bb49-4252-a319-5eebc718ab61"
                 )),
@@ -6647,7 +6640,7 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
         })
         .collect();
     prefs.claim_identities = (0..471u64)
-        .map(|issue| crate::issue_monitor::IssueMonitorClaimIdentity {
+        .map(|issue| crate::scheduler::SchedulerClaimIdentity {
             issue_number: 20_000 + issue,
             claim_id: format!("gwt-queue:{issue}:b47249f5-bb49-4252-a319-5eebc718ab61"),
             owner: "ccs-win-125:operator:50212".into(),
@@ -7210,7 +7203,7 @@ mod tests {
         let session_bytes = fs::read(&session_path).unwrap();
         let pm_prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
-        let monitor_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let monitor_path = crate::scheduler_prefs_path_for_repo_path(&root);
         assert!(
             !monitor_path.exists(),
             "PM identity import must not invent a Monitor source"
@@ -7346,7 +7339,7 @@ mod tests {
             Some(registry.roster.as_ref().unwrap().revision),
         )
         .unwrap();
-        let write_candidate = |registry: &mut Registry, profile: IssueMonitorLaunchProfile| {
+        let write_candidate = |registry: &mut Registry, profile: SchedulerLaunchProfile| {
             let mut prefs = decode(Some(&registry.sources[&source_key].after_json)).unwrap();
             prefs.set_launch_profile_pool(vec![profile]);
             let before = registry.sources[&source_key].clone();
@@ -7363,7 +7356,7 @@ mod tests {
             save(registry).unwrap();
             publish(&registry.sources[&source_key], &source_path).unwrap();
         };
-        let provider_only: IssueMonitorLaunchProfile =
+        let provider_only: SchedulerLaunchProfile =
             serde_json::from_value(serde_json::json!({"agent_id":"codex"})).unwrap();
         write_candidate(&mut load().unwrap().unwrap(), provider_only.clone());
         let selected = crate::agent_names::mutate_project_roster(
@@ -7497,7 +7490,7 @@ mod tests {
         assert!(gwt_agent::session_ledger::load_sessions_shared(&sessions)
             .unwrap()
             .is_empty());
-        assert!(!crate::issue_monitor_prefs_path_for_repo_path(&root).exists());
+        assert!(!crate::scheduler_prefs_path_for_repo_path(&root).exists());
         assert!(reserve_new_pm_member_from_draft(
             &root,
             &sessions,
@@ -7551,8 +7544,8 @@ mod tests {
         );
         let defaults_root = home.path().join("pm-with-agent-defaults");
         fs::create_dir_all(&defaults_root).unwrap();
-        crate::try_mutate_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&defaults_root),
+        crate::try_mutate_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&defaults_root),
             |prefs| {
                 prefs.set_launch_profile_pool(vec![serde_json::from_value(serde_json::json!({
                     "agent_id":"codex", "model":"gpt-6-astra", "reasoning":"high", "codex_speed":"ultrafast"
@@ -7699,7 +7692,7 @@ mod tests {
         crate::agent_names::read_project_roster(&b, &sessions).unwrap();
         crate::machine_agent_settings::set(
             Some(1),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-11-10T00:00:00Z",
         )
         .unwrap();
@@ -7876,7 +7869,7 @@ mod tests {
         ensure_active_for_project(&root).unwrap();
         let unrelated = gwt_core::paths::gwt_home().join("unrelated-migration-project");
         fs::create_dir_all(&unrelated).unwrap();
-        let unrelated_prefs = crate::issue_monitor_prefs_path_for_repo_path(&unrelated);
+        let unrelated_prefs = crate::scheduler_prefs_path_for_repo_path(&unrelated);
         fs::create_dir_all(unrelated_prefs.parent().unwrap()).unwrap();
         fs::write(&unrelated_prefs, b"{").unwrap();
         assert!(ensure_current_pm_identity(&root, &sessions).unwrap());
@@ -7900,9 +7893,9 @@ mod tests {
     fn source() -> (PathBuf, PathBuf, String) {
         let root = gwt_core::paths::gwt_home().join("repo");
         fs::create_dir_all(&root).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
         prefs["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
             "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
@@ -7919,7 +7912,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (root, prefs_path, raw) = source();
         let mut legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let mut primary = IssueMonitorLaunchProfile::for_tool("codex");
+        let mut primary = SchedulerLaunchProfile::for_tool("codex");
         primary.agent_member_id = Some("a4263a32-14e9-4bb0-ab78-ec3d4816e811".into());
         legacy["launch_profile"] = serde_json::to_value(primary).unwrap();
         legacy["agent_roster"]["members"]
@@ -7941,7 +7934,7 @@ mod tests {
         assert_eq!(roster.members.len(), 2);
         let aspen = &roster.members[1];
         assert_eq!(aspen.name, "Aspen");
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(prefs.launch_profile_pool().len(), 1);
         assert!(prefs
             .registered_launch_profiles_for_issue(42)
@@ -8024,7 +8017,7 @@ mod tests {
             bytes,
             "read-only migration does not rewrite durable state"
         );
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             prefs.priority_order = vec![42];
             Ok(())
         })
@@ -8103,7 +8096,7 @@ mod tests {
             },
         );
         save(&registry).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&mirror, |prefs| {
+        crate::try_mutate_scheduler_prefs(&mirror, |prefs| {
             prefs.set_launch_profile_pool(vec![serde_json::from_value(serde_json::json!({
                 "agent_id":"codex", "agent_member_id":other.agent_member_id,
                 "model":"newer-other-core"
@@ -8180,7 +8173,7 @@ mod tests {
             retained_core.runtime_target,
             Some(gwt_agent::LaunchRuntimeTarget::Docker)
         );
-        let carried = AgentProfileCore::from_profile(&IssueMonitorLaunchProfile::from(
+        let carried = AgentProfileCore::from_profile(&SchedulerLaunchProfile::from(
             &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode).build(),
         ))
         .retaining_overrides(Some(&retained_core));
@@ -8270,11 +8263,11 @@ mod tests {
         );
         let late_root = home.path().join("late-project");
         fs::create_dir_all(&late_root).unwrap();
-        let late_path = crate::issue_monitor_prefs_path_for_repo_path(&late_root);
+        let late_path = crate::scheduler_prefs_path_for_repo_path(&late_root);
         fs::create_dir_all(late_path.parent().unwrap()).unwrap();
         fs::write(
             &late_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         assert!(set_member_tuning(&request)
@@ -8401,7 +8394,7 @@ mod tests {
             fs::read(sessions.join(format!("{}.toml", session.id))).unwrap(),
             session_bytes
         );
-        assert!(!crate::issue_monitor_prefs_path_for_repo_path(&root).exists());
+        assert!(!crate::scheduler_prefs_path_for_repo_path(&root).exists());
         let core_snapshot = SessionMemberSnapshot::load().unwrap();
         let tuning = crate::agent_names::MemberTuning {
             member_id: member.agent_member_id.clone(),
@@ -8418,7 +8411,7 @@ mod tests {
             set_member_tuning(&tuning).error.is_none(),
             "PM-only registries need no Monitor source to tune a legitimate member"
         );
-        assert!(!crate::issue_monitor_prefs_path_for_repo_path(&root).exists());
+        assert!(!crate::scheduler_prefs_path_for_repo_path(&root).exists());
         let bytes = fs::read(&prefs_path).unwrap();
         assert!(crate::pm_registry::set_selected_pm_profile(
             &root,
@@ -8447,7 +8440,7 @@ mod tests {
 
     #[test]
     fn project_only_commits_do_not_invalidate_global_configuration_observations() {
-        use crate::project_runtime::installation::IssueMonitorPrefsStamp;
+        use crate::project_runtime::installation::SchedulerPrefsStamp;
 
         let _lock = crate::env_test_lock()
             .lock()
@@ -8457,24 +8450,24 @@ mod tests {
         let (root, a_path, _) = source();
         let absent_root = home.path().join("project-without-mirror");
         fs::create_dir_all(&absent_root).unwrap();
-        let absent_path = crate::issue_monitor_prefs_path_for_repo_path(&absent_root);
-        let before_active = IssueMonitorPrefsStamp::read(&absent_path).unwrap();
+        let absent_path = crate::scheduler_prefs_path_for_repo_path(&absent_root);
+        let before_active = SchedulerPrefsStamp::read(&absent_path).unwrap();
         assert!(before_active.is_none());
-        assert!(IssueMonitorPrefsStamp::matches_current(
+        assert!(SchedulerPrefsStamp::matches_current(
             before_active.as_ref(),
             &absent_path
         ));
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         fs::write(
             &b_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         ensure_active_for_project(&root).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             let id = prefs.agent_roster.as_ref().unwrap().members[0]
                 .agent_member_id
                 .clone();
@@ -8485,27 +8478,27 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let before = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        let stamp = IssueMonitorPrefsStamp::read(&a_path).unwrap();
+        let before = crate::load_scheduler_prefs(&a_path).unwrap();
+        let stamp = SchedulerPrefsStamp::read(&a_path).unwrap();
         let mirror = fs::read(&a_path).unwrap();
-        let absent_stamp = IssueMonitorPrefsStamp::read(&absent_path).unwrap();
+        let absent_stamp = SchedulerPrefsStamp::read(&absent_path).unwrap();
         assert!(
             absent_stamp.is_some(),
             "Active shared settings must be retained without a project mirror"
         );
-        assert!(IssueMonitorPrefsStamp::matches_current(
+        assert!(SchedulerPrefsStamp::matches_current(
             absent_stamp.as_ref(),
             &absent_path
         ));
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(before_active.as_ref(), &absent_path),
+            !SchedulerPrefsStamp::matches_current(before_active.as_ref(), &absent_path),
             "registry activation must stale an absent legacy snapshot"
         );
         let b_key = source_key(&b_path).unwrap();
         let durable_generation = load().unwrap().unwrap().sources[&b_key]
             .transaction_id
             .clone();
-        crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(77);
             prefs.pending_launch_deliveries.push(serde_json::from_value(serde_json::json!({
                 "delivery_id": "launch:runtime-reservation", "issue_number": 78,
@@ -8517,7 +8510,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let after = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let after = crate::load_scheduler_prefs(&a_path).unwrap();
         assert_eq!(
             after.config_token(),
             before.config_token(),
@@ -8533,14 +8526,14 @@ mod tests {
             "the project commit generation still changes for exact replay and recovery CAS"
         );
         assert!(
-            IssueMonitorPrefsStamp::matches_current(stamp.as_ref(), &a_path),
+            SchedulerPrefsStamp::matches_current(stamp.as_ref(), &a_path),
             "another project's runtime reservation must not stale launch settings"
         );
         assert!(
-            IssueMonitorPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
+            SchedulerPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
             "runtime commits must preserve the shared-settings absence snapshot"
         );
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             let mut profiles = prefs.launch_profile_pool();
             profiles[0].model = Some("changed-core".into());
             prefs.set_launch_profile_pool(profiles);
@@ -8548,7 +8541,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
+            crate::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .launch_profile_pool()[0]
                 .model
@@ -8561,15 +8554,15 @@ mod tests {
             "shared core edits leave the execution mirror unchanged"
         );
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(stamp.as_ref(), &a_path),
+            !SchedulerPrefsStamp::matches_current(stamp.as_ref(), &a_path),
             "a shared saved-core change must stale prepared launch settings"
         );
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
+            !SchedulerPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
             "a core edit must stale a missing-mirror snapshot"
         );
-        let absent_stamp = IssueMonitorPrefsStamp::read(&absent_path).unwrap();
-        let stamp = IssueMonitorPrefsStamp::read(&a_path).unwrap();
+        let absent_stamp = SchedulerPrefsStamp::read(&absent_path).unwrap();
+        let stamp = SchedulerPrefsStamp::read(&a_path).unwrap();
         let id = after.agent_roster.as_ref().unwrap().members[0]
             .agent_member_id
             .clone();
@@ -8584,37 +8577,35 @@ mod tests {
         )
         .unwrap();
         assert_ne!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .config_token(),
+            crate::load_scheduler_prefs(&a_path).unwrap().config_token(),
             before.config_token(),
             "an actual global edit must invalidate the observation"
         );
         assert_eq!(fs::read(&a_path).unwrap(), mirror);
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(stamp.as_ref(), &a_path),
+            !SchedulerPrefsStamp::matches_current(stamp.as_ref(), &a_path),
             "a shared roster edit must stale prepared launch settings"
         );
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
+            !SchedulerPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
             "a roster edit must stale a missing-mirror snapshot"
         );
-        let absent_stamp = IssueMonitorPrefsStamp::read(&absent_path).unwrap();
-        let settings_before_mirror = crate::load_issue_monitor_prefs(&a_path)
+        let absent_stamp = SchedulerPrefsStamp::read(&absent_path).unwrap();
+        let settings_before_mirror = crate::load_scheduler_prefs(&a_path)
             .unwrap()
             .agent_registry_revision;
         assert!(!absent_path.exists());
         ensure_active_for_project(&absent_root).unwrap();
         assert!(absent_path.exists());
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
+            crate::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .agent_registry_revision,
             settings_before_mirror,
             "enrolling the empty mirror must not change shared settings"
         );
         assert!(
-            !IssueMonitorPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
+            !SchedulerPrefsStamp::matches_current(absent_stamp.as_ref(), &absent_path),
             "a new project mirror must stale the captured absence"
         );
     }
@@ -8796,8 +8787,7 @@ mod tests {
 
         // A session started for this agent runs at its speed.
         let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-                .unwrap();
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root)).unwrap();
         let mut candidate = member_profile(&prefs, &birch).unwrap();
         assert_eq!(candidate.agent_id, "codex");
         crate::agent_names::apply_speed(&prefs, None, &mut candidate);
@@ -9111,7 +9101,7 @@ mod tests {
         )
         .unwrap_err();
         let candidates = || -> Vec<Option<String>> {
-            crate::load_issue_monitor_prefs(&a_path)
+            crate::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .launch_profile_pool()
                 .into_iter()
@@ -9188,22 +9178,21 @@ mod tests {
         fs::write(&a_path, serde_json::to_vec(&a).unwrap()).unwrap();
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         fs::write(
             &b_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         ensure_active_for_project(&root).unwrap();
-        let b = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let b = crate::load_scheduler_prefs(&b_path).unwrap();
         let id = &b.agent_roster.as_ref().unwrap().members[0].agent_member_id;
         let omitted =
             serde_json::from_value(serde_json::json!({"agent_id":"codex", "agent_member_id":id}))
                 .unwrap();
         let request =
-            crate::issue_monitor::IssueMonitorProfilesSetRequest::capture(&b, vec![omitted])
-                .unwrap();
+            crate::scheduler::SchedulerProfilesSetRequest::capture(&b, vec![omitted]).unwrap();
         let (selected, _) = request.resolve(&b).unwrap();
         assert_eq!(
             selected[0].model.as_deref(),
@@ -9224,8 +9213,7 @@ mod tests {
         }))
         .unwrap();
         let request =
-            crate::issue_monitor::IssueMonitorProfilesSetRequest::capture(&b, vec![explicit])
-                .unwrap();
+            crate::scheduler::SchedulerProfilesSetRequest::capture(&b, vec![explicit]).unwrap();
         let (cleared, _) = request.resolve(&b).unwrap();
         assert_eq!(cleared[0].model, None);
         assert_eq!(cleared[0].reasoning, None);
@@ -9262,7 +9250,7 @@ mod tests {
         ]);
         fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
         ensure_active_for_project(&root).unwrap();
-        let projected = crate::load_issue_monitor_prefs(&path).unwrap();
+        let projected = crate::load_scheduler_prefs(&path).unwrap();
         let members = &projected.agent_roster.as_ref().unwrap().members;
         assert_eq!(
             members
@@ -9305,7 +9293,7 @@ mod tests {
         }]);
         fs::write(&path, serde_json::to_vec_pretty(&prefs).unwrap()).unwrap();
         ensure_active_for_project(&root).unwrap();
-        let observed = crate::load_issue_monitor_prefs(&path).unwrap();
+        let observed = crate::load_scheduler_prefs(&path).unwrap();
         let profile = &observed.launch_profile_pool()[0];
         assert_eq!(
             profile.model.as_deref(),
@@ -9320,20 +9308,20 @@ mod tests {
         let _empty_home = ScopedGwtHome::set(empty_home.path());
         let empty_root = empty_home.path().join("rosterless");
         fs::create_dir_all(&empty_root).unwrap();
-        let empty_path = crate::issue_monitor_prefs_path_for_repo_path(&empty_root);
+        let empty_path = crate::scheduler_prefs_path_for_repo_path(&empty_root);
         fs::create_dir_all(empty_path.parent().unwrap()).unwrap();
-        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
         prefs["launch_profiles"] = serde_json::json!([{"agent_id":"codex", "model":"first-person-model", "reasoning":"high", "fast_mode":true}]);
         fs::write(&empty_path, serde_json::to_vec(&prefs).unwrap()).unwrap();
         ensure_active_for_project(&empty_root).unwrap();
-        let unbound = crate::load_issue_monitor_prefs(&empty_path).unwrap();
+        let unbound = crate::load_scheduler_prefs(&empty_path).unwrap();
         assert_eq!(
             unbound.launch_profile_pool()[0].model.as_deref(),
             Some("first-person-model")
         );
         crate::agent_names::read_project_roster(&empty_root, &gwt_core::paths::gwt_sessions_dir())
             .unwrap();
-        let bound = crate::load_issue_monitor_prefs(&empty_path).unwrap();
+        let bound = crate::load_scheduler_prefs(&empty_path).unwrap();
         assert!(bound.launch_profile_pool()[0].agent_member_id.is_some());
         assert_eq!(
             bound.launch_profile_pool()[0].model.as_deref(),
@@ -9354,28 +9342,25 @@ mod tests {
         let registry_path = super::path();
         let marker = registry_path.with_extension("parent-sync-fail-once");
         let mut failure = None;
-        assert!(
-            crate::try_mutate_issue_monitor_prefs(&project_path, |prefs| {
-                // Inject after acquisition so the first failure is the real commit rename.
-                fs::write(&marker, b"fail once")?;
-                failure = Some(ScopedEnvOverride::set(
-                    "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
-                    &registry_path,
-                ));
-                prefs.agent_roster.as_mut().unwrap().members[0].name = "Committed Cedar".into();
-                Ok(())
-            })
-            .is_err()
-        );
+        assert!(crate::try_mutate_scheduler_prefs(&project_path, |prefs| {
+            // Inject after acquisition so the first failure is the real commit rename.
+            fs::write(&marker, b"fail once")?;
+            failure = Some(ScopedEnvOverride::set(
+                "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
+                &registry_path,
+            ));
+            prefs.agent_roster.as_mut().unwrap().members[0].name = "Committed Cedar".into();
+            Ok(())
+        })
+        .is_err());
         let committed = fs::read(&registry_path).unwrap();
         fs::write(&marker, b"fail confirmation once").unwrap();
         assert!(
-            crate::try_mutate_issue_monitor_prefs(&project_path, |_| Ok(())).is_err(),
+            crate::try_mutate_scheduler_prefs(&project_path, |_| Ok(())).is_err(),
             "a retry cannot ACK an unchanged logical value before confirming registry durability"
         );
         assert_eq!(fs::read(&registry_path).unwrap(), committed);
-        let (replayed, ()) =
-            crate::try_mutate_issue_monitor_prefs(&project_path, |_| Ok(())).unwrap();
+        let (replayed, ()) = crate::try_mutate_scheduler_prefs(&project_path, |_| Ok(())).unwrap();
         assert_eq!(
             replayed.agent_roster.unwrap().members[0].name,
             "Committed Cedar"
@@ -9404,7 +9389,7 @@ mod tests {
             status_json["projects"][0]["floor_conflict"], true,
             "status must expose the unknown recovery floor instead of silently replacing it"
         );
-        assert!(crate::load_issue_monitor_prefs(&path).is_err());
+        assert!(crate::load_scheduler_prefs(&path).is_err());
         assert!(crate::agent_names::read_project_roster(
             &root,
             &gwt_core::paths::gwt_sessions_dir()
@@ -9497,9 +9482,9 @@ mod tests {
         let a_committed = fs::read(&a_path).unwrap();
         let b_root = home.path().join("late-project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
-        let source_bytes = serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap();
+        let source_bytes = serde_json::to_vec(&SchedulerPrefs::default()).unwrap();
         fs::write(&b_path, &source_bytes).unwrap();
         let b_floor = b_path.with_extension("committed.json");
         fs::write(&b_floor, source_bytes).unwrap();
@@ -9569,14 +9554,12 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (a_root, a_path, _) = source();
         ensure_active_for_project(&a_root).unwrap();
-        let a_token = crate::load_issue_monitor_prefs(&a_path)
-            .unwrap()
-            .config_token();
+        let a_token = crate::load_scheduler_prefs(&a_path).unwrap().config_token();
         let b_root = home.path().join("late-project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
-        let original = serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap();
+        let original = serde_json::to_vec(&SchedulerPrefs::default()).unwrap();
         fs::write(&b_path, &original).unwrap();
         let before = fs::read(super::path()).unwrap();
         let mut called = false;
@@ -9584,7 +9567,7 @@ mod tests {
             &gwt_core::paths::gwt_sessions_dir(),
             "late-enrollment-guard",
             |_| {
-                let result = crate::try_mutate_issue_monitor_prefs(&b_path, |_| {
+                let result = crate::try_mutate_scheduler_prefs(&b_path, |_| {
                     called = true;
                     Ok(())
                 });
@@ -9599,7 +9582,7 @@ mod tests {
         assert!(!called);
         assert_eq!(fs::read(super::path()).unwrap(), before);
         assert_eq!(fs::read(&b_path).unwrap(), original);
-        let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.enabled = true;
             Ok(())
         })
@@ -9615,9 +9598,7 @@ mod tests {
             fs::read(b_path.with_extension("committed.json")).unwrap()
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .config_token(),
+            crate::load_scheduler_prefs(&a_path).unwrap().config_token(),
             a_token,
             "enrolling a rosterless project does not edit global people or their saved core"
         );
@@ -9636,7 +9617,7 @@ mod tests {
         let (a_root, a_path, a_raw) = source();
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         let mut b: serde_json::Value = serde_json::from_str(&a_raw).unwrap();
         b["agent_roster"]["members"][0]["agent_member_id"] =
@@ -9702,7 +9683,7 @@ mod tests {
             .previous_snapshots
             .iter()
             .any(|snapshot| snapshot.preferences_json == unfenced_before));
-        assert!(crate::load_issue_monitor_prefs(unfenced)
+        assert!(crate::load_scheduler_prefs(unfenced)
             .unwrap()
             .agent_roster
             .unwrap()
@@ -9743,7 +9724,7 @@ mod tests {
         assert!(!serde_json::to_string(&observed)
             .unwrap()
             .contains("unrecognized execution mirror"));
-        assert!(crate::load_issue_monitor_prefs(&path).is_err());
+        assert!(crate::load_scheduler_prefs(&path).is_err());
         assert!(crate::agent_names::read_project_roster(
             &root,
             &gwt_core::paths::gwt_sessions_dir()
@@ -9778,7 +9759,7 @@ mod tests {
                 .contains("registry-quarantine")
                 && fs::read_to_string(path).unwrap() == changed_unknown
         }));
-        assert!(crate::load_issue_monitor_prefs(&path).is_ok());
+        assert!(crate::load_scheduler_prefs(&path).is_ok());
     }
 
     #[test]
@@ -9791,7 +9772,7 @@ mod tests {
         let (a_root, a_path, a_raw) = source();
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         let old_id = "a4263a32-14e9-4bb0-ab78-ec3d4816e811";
         let mut originals = Vec::new();
@@ -9814,8 +9795,8 @@ mod tests {
         );
         assert_ne!(a_id, old_id);
         assert_ne!(b_id, old_id);
-        let a = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        let b = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let a = crate::load_scheduler_prefs(&a_path).unwrap();
+        let b = crate::load_scheduler_prefs(&b_path).unwrap();
         assert_eq!(a.agent_roster, b.agent_roster);
         let members = &a.agent_roster.as_ref().unwrap().members;
         assert_eq!(members.len(), 2);
@@ -9846,13 +9827,13 @@ mod tests {
         let (root, path, _) = source();
         ensure_active_for_project(&root).unwrap();
         crate::machine_agent_settings::ensure_migrated().unwrap();
-        let expected = crate::load_issue_monitor_prefs(&path).unwrap();
+        let expected = crate::load_scheduler_prefs(&path).unwrap();
         let count = Rc::new(Cell::new(0));
         let observed = Rc::clone(&count);
         set_unlocked_read_observer_for_test(Some(Rc::new(move || {
             observed.set(observed.get() + 1)
         })));
-        let result = crate::issue_monitor::load_issue_monitor_prefs_for_running_version(&path);
+        let result = crate::scheduler::load_scheduler_prefs_for_running_version(&path);
         set_unlocked_read_observer_for_test(None);
         assert_eq!(result.unwrap(), expected);
         assert_eq!(count.get(), 1);
@@ -9897,7 +9878,7 @@ mod tests {
             };
             let root = gwt_core::paths::gwt_home().join(name);
             fs::create_dir_all(&root).unwrap();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, &raw).unwrap();
             fs::write(path.with_extension("committed.json"), &raw).unwrap();
@@ -9913,7 +9894,7 @@ mod tests {
         assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
 
         let changed = &paths[1];
-        crate::try_mutate_issue_monitor_prefs(changed, |prefs| {
+        crate::try_mutate_scheduler_prefs(changed, |prefs| {
             prefs.merged_issues.push(8121);
             Ok(())
         })
@@ -9932,7 +9913,7 @@ mod tests {
                 path: path(index),
                 generation: (String::new(), None),
                 mirror: String::new(),
-                prefs: IssueMonitorPrefs::default(),
+                prefs: SchedulerPrefs::default(),
             });
         };
         for index in 0..PROVEN_PROJECT_READS {
@@ -9954,7 +9935,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (root, path, _) = source();
         ensure_active_for_project(&root).unwrap();
-        let before = crate::load_issue_monitor_prefs(&path).unwrap();
+        let before = crate::load_scheduler_prefs(&path).unwrap();
         let before_revision = status(None).unwrap().registry_revision;
         let committed = std::rc::Rc::new(std::cell::Cell::new(0));
         let committed_by_observer = committed.clone();
@@ -9966,7 +9947,7 @@ mod tests {
                     .into_iter()
                     .enumerate()
                 {
-                    crate::try_mutate_issue_monitor_prefs(&writer_path, |prefs| {
+                    crate::try_mutate_scheduler_prefs(&writer_path, |prefs| {
                         prefs.agent_roster.as_mut().unwrap().members[0].name = name.into();
                         prefs.merged_issues.push(index as u64 + 100);
                         Ok(())
@@ -9976,7 +9957,7 @@ mod tests {
                 }
             }));
         });
-        let after = crate::load_issue_monitor_prefs(&path).unwrap();
+        let after = crate::load_scheduler_prefs(&path).unwrap();
         assert_eq!(committed.get(), 2);
         assert_eq!(status(None).unwrap().registry_revision, before_revision + 2);
         assert_eq!(
@@ -10008,7 +9989,7 @@ mod tests {
         assert!(crate::machine_agent_settings::load().unwrap().is_none());
         ensure_active_for_project(&root).unwrap();
         let policy = crate::machine_agent_settings::ensure_migrated().unwrap();
-        assert_eq!(policy.mode, crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+        assert_eq!(policy.mode, crate::scheduler::SchedulerMaxActiveMode::Manual,
             "the shared ownership fence must preserve legacy machine policy before schema2 excludes legacy discovery");
         assert_eq!(policy.manual_limit, Some(5));
         assert_eq!(
@@ -10024,18 +10005,15 @@ mod tests {
                 ["schema_version"],
             2
         );
-        let before = crate::load_issue_monitor_prefs(&source_path).unwrap();
-        let disabled = crate::issue_monitor::disable_issue_monitor_during_recovery(
+        let before = crate::load_scheduler_prefs(&source_path).unwrap();
+        let disabled = crate::scheduler::disable_scheduler_during_recovery(
             &source_path,
             Some(&before.config_token()),
             || true,
         )
         .expect("OFF recovery must commit through the active registry");
         assert!(!disabled.enabled);
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&source_path).unwrap(),
-            disabled
-        );
+        assert_eq!(crate::load_scheduler_prefs(&source_path).unwrap(), disabled);
     }
     #[test]
     fn sparse_selection_fences_the_saved_core_outside_its_project_pool() {
@@ -10052,35 +10030,34 @@ mod tests {
         fs::write(&a_path, serde_json::to_vec(&a).unwrap()).unwrap();
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         fs::write(
             &b_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         ensure_active_for_project(&root).unwrap();
-        let observed = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let observed = crate::load_scheduler_prefs(&b_path).unwrap();
         assert!(observed.launch_profile_pool().is_empty());
         let id = &observed.agent_roster.as_ref().unwrap().members[0].agent_member_id;
         let patch =
             serde_json::from_value(serde_json::json!({"agent_id":"codex","agent_member_id":id}))
                 .unwrap();
         let request =
-            crate::issue_monitor::IssueMonitorProfilesSetRequest::capture(&observed, vec![patch])
-                .unwrap();
-        crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+            crate::scheduler::SchedulerProfilesSetRequest::capture(&observed, vec![patch]).unwrap();
+        crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(77);
             Ok(())
         })
         .unwrap();
         assert!(
             request
-                .resolve(&crate::load_issue_monitor_prefs(&b_path).unwrap())
+                .resolve(&crate::load_scheduler_prefs(&b_path).unwrap())
                 .is_ok(),
             "project runtime changes do not invalidate a saved-core observation"
         );
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             let mut profiles = prefs.launch_profile_pool();
             profiles[0].model = Some("new-global-core".into());
             profiles[0].codex_speed = gwt_agent::CodexSpeed::Ultrafast;
@@ -10088,7 +10065,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let latest = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let latest = crate::load_scheduler_prefs(&b_path).unwrap();
         assert_eq!(latest.launch_profile_pool(), observed.launch_profile_pool());
         let core = SessionMemberSnapshot::load()
             .unwrap()
@@ -10119,25 +10096,25 @@ mod tests {
         fs::write(&a_path, serde_json::to_vec(&a).unwrap()).unwrap();
         let b_root = home.path().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         fs::write(
             &b_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         ensure_active_for_project(&root).unwrap();
-        let before_a = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let before_a = crate::load_scheduler_prefs(&a_path).unwrap();
         let a_bytes = fs::read(&a_path).unwrap();
         let person = before_a.launch_profile_pool()[0]
             .agent_member_id
             .clone()
             .unwrap();
-        assert!(crate::load_issue_monitor_prefs(&b_path)
+        assert!(crate::load_scheduler_prefs(&b_path)
             .unwrap()
             .launch_profile_pool()
             .is_empty());
-        let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             let profile = serde_json::from_value(serde_json::json!({
                 "agent_id":"codex", "model":"new-global-core", "skip_permissions":true
             }))
@@ -10151,9 +10128,9 @@ mod tests {
             "a successful canonical writer must not discard its requested model while binding the person");
         assert_eq!(profile.agent_member_id.as_ref(), Some(&person));
         assert!(profile.skip_permissions);
-        let b = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let b = crate::load_scheduler_prefs(&b_path).unwrap();
         assert_eq!(b.launch_profile_pool(), saved.launch_profile_pool());
-        let after_a = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let after_a = crate::load_scheduler_prefs(&a_path).unwrap();
         assert_eq!(
             after_a.launch_profile_pool()[0].model.as_deref(),
             Some("new-global-core")
@@ -11003,11 +10980,11 @@ mod tests {
         let (root, a_path, _) = source();
         let b_root = gwt_core::paths::gwt_home().join("project-b");
         fs::create_dir_all(&b_root).unwrap();
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         fs::write(
             &b_path,
-            serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
         )
         .unwrap();
         ensure_active_for_project(&root).unwrap();
@@ -11041,7 +11018,7 @@ mod tests {
         let (a_path, a_key, _, b_key) = two_active_sources();
         let registry = fs::read(super::path()).unwrap();
         take_registry_io_for_test();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         let io = take_registry_io_for_test();
         assert_eq!(
             (
@@ -11070,7 +11047,7 @@ mod tests {
         let (a_path, _, b_path, b_key) = two_active_sources();
         let b_mirror = fs::read(&b_path).unwrap();
         take_registry_io_for_test();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -11088,9 +11065,7 @@ mod tests {
         assert!(!io.validated_payloads.contains(&b_key), "{io:?}");
         assert_eq!(fs::read(&b_path).unwrap(), b_mirror);
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7486]
         );
         // The untouched project still passes the complete validation.
@@ -11108,7 +11083,7 @@ mod tests {
         let floor_path = a_path.with_extension("committed.json");
         let (mirror_before, floor_before) =
             (fs::read(&a_path).unwrap(), fs::read(&floor_path).unwrap());
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -11119,14 +11094,12 @@ mod tests {
         fs::write(&a_path, &mirror_before).unwrap();
         fs::write(&floor_path, &floor_before).unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7486],
             "a reader observes the committed generation, not the stale mirror"
         );
         take_registry_io_for_test();
-        let (replayed, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        let (replayed, ()) = crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         let io = take_registry_io_for_test();
         assert_eq!(replayed.merged_issues, [7486]);
         assert_eq!((io.registry_writes, io.mirror_publishes), (0, 1), "{io:?}");
@@ -11134,7 +11107,7 @@ mod tests {
         assert_eq!(fs::read(&floor_path).unwrap(), committed);
         // A half-published mirror (canonical current, floor stale) is completed too.
         fs::write(&floor_path, &floor_before).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(fs::read(&floor_path).unwrap(), committed);
     }
 
@@ -11148,8 +11121,8 @@ mod tests {
         let (a_path, _, b_path, b_key) = two_active_sources();
         tamper_committed_mirror(&b_key);
         let b_mirror = fs::read(&b_path).unwrap();
-        assert!(crate::load_issue_monitor_prefs(&b_path).is_err());
-        assert!(crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        assert!(crate::load_scheduler_prefs(&b_path).is_err());
+        assert!(crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
@@ -11157,12 +11130,12 @@ mod tests {
         assert_eq!(fs::read(&b_path).unwrap(), b_mirror);
         assert!(load().is_err(), "the complete registry read stays closed");
         // The damage is carried byte-for-byte, never repaired, by another project's commit.
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
         .unwrap();
-        assert!(crate::load_issue_monitor_prefs(&b_path).is_err());
+        assert!(crate::load_scheduler_prefs(&b_path).is_err());
         assert!(load().is_err());
         assert_eq!(fs::read(&b_path).unwrap(), b_mirror);
     }
@@ -11209,7 +11182,7 @@ mod tests {
         .unwrap();
         assert!(sampled.pm_projects.contains_key(other));
         assert!(read_project(&prefs).unwrap().is_some());
-        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
             Ok(())
         })
@@ -11251,7 +11224,7 @@ mod tests {
         for key in keys {
             fs::remove_file(record_path(key)).unwrap();
         }
-        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
             Ok(())
         })
@@ -11395,7 +11368,7 @@ mod tests {
                 .settings
                 .paused
         );
-        crate::try_mutate_issue_monitor_prefs(&a, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a, |prefs| {
             prefs.merged_issues.push(8576);
             Ok(())
         })
@@ -11409,7 +11382,7 @@ mod tests {
         crate::pm_registry::mutate_pm_prefs(&project, |prefs| prefs.settings.paused = false)
             .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            crate::load_scheduler_prefs(&a).unwrap().merged_issues,
             [8576]
         );
         let saved = pm.with_extension("schema5-backup.json");
@@ -11418,7 +11391,7 @@ mod tests {
         fs::remove_file(&saved).unwrap();
         assert!(restore_schema5().is_err());
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            crate::load_scheduler_prefs(&a).unwrap().merged_issues,
             [8576]
         );
         fs::write(saved, prefs).unwrap();
@@ -11476,7 +11449,7 @@ mod tests {
     }
 
     fn rename_first_member(path: &Path, name: &str) {
-        crate::try_mutate_issue_monitor_prefs(path, |prefs| {
+        crate::try_mutate_scheduler_prefs(path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].name = name.into();
             Ok(())
         })
@@ -11484,7 +11457,7 @@ mod tests {
     }
 
     fn first_member_name(path: &Path) -> String {
-        crate::load_issue_monitor_prefs(path)
+        crate::load_scheduler_prefs(path)
             .unwrap()
             .agent_roster
             .unwrap()
@@ -11501,15 +11474,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, a_key, b_path, b_key) = two_active_sources();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
         .unwrap();
         let schema3 = fs::read(super::path()).unwrap();
         let before = (
-            crate::load_issue_monitor_prefs(&a_path).unwrap(),
-            crate::load_issue_monitor_prefs(&b_path).unwrap(),
+            crate::load_scheduler_prefs(&a_path).unwrap(),
+            crate::load_scheduler_prefs(&b_path).unwrap(),
             status(None).unwrap(),
         );
         let mirrors = (fs::read(&a_path).unwrap(), fs::read(&b_path).unwrap());
@@ -11542,8 +11515,8 @@ mod tests {
             assert!(record_path(key).exists());
         }
         let after = (
-            crate::load_issue_monitor_prefs(&a_path).unwrap(),
-            crate::load_issue_monitor_prefs(&b_path).unwrap(),
+            crate::load_scheduler_prefs(&a_path).unwrap(),
+            crate::load_scheduler_prefs(&b_path).unwrap(),
             status(None).unwrap(),
         );
         assert_eq!(after.0, before.0);
@@ -11578,8 +11551,8 @@ mod tests {
         fs::copy(schema3_backup_path(), super::path()).unwrap();
         fs::remove_dir_all(records_dir()).unwrap();
         assert_eq!(storage_schema(), 3);
-        assert_eq!(crate::load_issue_monitor_prefs(&a_path).unwrap(), before.0);
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        assert_eq!(crate::load_scheduler_prefs(&a_path).unwrap(), before.0);
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
@@ -11598,12 +11571,12 @@ mod tests {
         let backup = fs::read(schema3_backup_path()).unwrap();
         rename_first_member(&a_path, "Current Cedar");
         let pending_mirror = fs::read(&a_path).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7531);
             Ok(())
         })
         .unwrap();
-        crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -11612,8 +11585,8 @@ mod tests {
         fs::write(&a_path, &pending_mirror).unwrap();
         fs::write(a_path.with_extension("committed.json"), &pending_mirror).unwrap();
         let mut expected = (
-            crate::load_issue_monitor_prefs(&a_path).unwrap(),
-            crate::load_issue_monitor_prefs(&b_path).unwrap(),
+            crate::load_scheduler_prefs(&a_path).unwrap(),
+            crate::load_scheduler_prefs(&b_path).unwrap(),
             status(None).unwrap(),
         );
         for row in &mut expected.2.projects {
@@ -11635,14 +11608,8 @@ mod tests {
         assert_eq!(fs::read(&a_path).unwrap(), pending_mirror);
         assert_eq!(fs::read(schema3_backup_path()).unwrap(), backup);
         fs::remove_dir_all(records_dir()).unwrap();
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path).unwrap(),
-            expected.0
-        );
-        assert_eq!(
-            crate::load_issue_monitor_prefs(&b_path).unwrap(),
-            expected.1
-        );
+        assert_eq!(crate::load_scheduler_prefs(&a_path).unwrap(), expected.0);
+        assert_eq!(crate::load_scheduler_prefs(&b_path).unwrap(), expected.1);
         assert_eq!(status(None).unwrap(), expected.2);
         let restored = fs::read(super::path()).unwrap();
         restore_schema3().unwrap();
@@ -11651,15 +11618,13 @@ mod tests {
             restored,
             "retry is a no-op"
         );
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
         .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7531, 1]
         );
         assert_eq!(storage_schema(), 3);
@@ -11675,7 +11640,7 @@ mod tests {
         let (a_path, a_key, _, _) = two_split_sources();
         let core = fs::read(super::path()).unwrap();
         let record = fs::read(record_path(&a_key)).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let prefs = crate::load_scheduler_prefs(&a_path).unwrap();
         let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             super::path(),
@@ -11689,7 +11654,7 @@ mod tests {
             serde_json::from_slice::<Registry>(&core).is_err(),
             "old readers fail closed"
         );
-        assert_eq!(crate::load_issue_monitor_prefs(&a_path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&a_path).unwrap(), prefs);
         drop(failure);
         restore_schema3().unwrap();
         assert_eq!(storage_schema(), 3);
@@ -11706,7 +11671,7 @@ mod tests {
         drop(failure);
         restore_schema3().unwrap();
         assert!(!unconfirmed_path().exists());
-        assert_eq!(crate::load_issue_monitor_prefs(&a_path).unwrap(), prefs);
+        assert_eq!(crate::load_scheduler_prefs(&a_path).unwrap(), prefs);
     }
 
     #[test]
@@ -11786,7 +11751,7 @@ mod tests {
         assert_eq!(fs::read(super::path()).unwrap(), core);
         fs::remove_file(runtime_path).unwrap();
         restore_schema3().unwrap();
-        assert!(crate::load_issue_monitor_prefs(&a_path).is_ok());
+        assert!(crate::load_scheduler_prefs(&a_path).is_ok());
     }
 
     #[test]
@@ -11803,7 +11768,7 @@ mod tests {
         fs::write(super::path(), &schema3).unwrap();
         assert_eq!(storage_schema(), 3);
         let stale_record = fs::read(record_path(&a_key)).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -11816,9 +11781,7 @@ mod tests {
             "the next start migrates again"
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7486],
             "a record left by the interrupted attempt never replaces a later commit"
         );
@@ -11900,11 +11863,11 @@ mod tests {
         for index in 1..13 {
             let other = gwt_core::paths::gwt_home().join(format!("project-{index}"));
             fs::create_dir_all(&other).unwrap();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&other);
+            let path = crate::scheduler_prefs_path_for_repo_path(&other);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(
                 &path,
-                serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+                serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
             )
             .unwrap();
             roots.push(other);
@@ -11928,7 +11891,7 @@ mod tests {
                                 gwt_core::operation_deadline::now()
                                     + std::time::Duration::from_secs(30),
                             );
-                        let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+                        let path = crate::scheduler_prefs_path_for_repo_path(root);
                         crate::agent_names::reserve_project_member(
                             root,
                             &gwt_core::paths::gwt_sessions_dir(),
@@ -11940,7 +11903,7 @@ mod tests {
                         )
                         .map_err(io::Error::other)?;
                         for round in 0..5 {
-                            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                            crate::try_mutate_scheduler_prefs(&path, |prefs| {
                                 prefs.merged_issues.push(round);
                                 Ok(())
                             })?;
@@ -12021,7 +11984,7 @@ mod tests {
         assert_eq!(record["schema_version"], 1);
         assert!(record["pending"].is_null());
         assert!(record["record"].get("agents").is_none());
-        assert!(crate::load_issue_monitor_prefs(&a_path).is_ok());
+        assert!(crate::load_scheduler_prefs(&a_path).is_ok());
         assert!(
             migrate_to_project_records().unwrap(),
             "the next start moves it again"
@@ -12043,7 +12006,7 @@ mod tests {
         fs::remove_file(record_path(&b_key)).unwrap();
 
         take_registry_io_for_test();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         let io = take_registry_io_for_test();
         assert_eq!(
             (
@@ -12056,7 +12019,7 @@ mod tests {
             "{io:?}"
         );
 
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -12075,18 +12038,16 @@ mod tests {
         assert!(!io.validated_payloads.contains(&b_key), "{io:?}");
         assert_eq!(fs::read(super::path()).unwrap(), core);
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7486]
         );
 
         // The project whose record is missing is closed; so is every complete read.
-        assert!(crate::load_issue_monitor_prefs(&b_path).is_err());
-        assert!(crate::try_mutate_issue_monitor_prefs(&b_path, |_| Ok(())).is_err());
+        assert!(crate::load_scheduler_prefs(&b_path).is_err());
+        assert!(crate::try_mutate_scheduler_prefs(&b_path, |_| Ok(())).is_err());
         assert!(load().is_err());
         fs::write(record_path(&b_key), b_record).unwrap();
-        assert!(crate::load_issue_monitor_prefs(&b_path).is_ok());
+        assert!(crate::load_scheduler_prefs(&b_path).is_ok());
         assert_eq!(status(None).unwrap().registry_revision, revision);
     }
 
@@ -12107,7 +12068,7 @@ mod tests {
         let revision = status(None).unwrap().registry_revision;
 
         take_registry_io_for_test();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].name = "Committed Cedar".into();
             prefs.merged_issues.push(7486);
             Ok(())
@@ -12132,26 +12093,24 @@ mod tests {
         fs::write(&a_path, &before.1).unwrap();
         fs::write(&floor_path, &before.2).unwrap();
         assert_eq!(first_member_name(&a_path), "Cedar");
-        assert!(crate::load_issue_monitor_prefs(&a_path)
+        assert!(crate::load_scheduler_prefs(&a_path)
             .unwrap()
             .merged_issues
             .is_empty());
         take_registry_io_for_test();
-        let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        let (prefs, ()) = crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert!(prefs.merged_issues.is_empty());
         assert_eq!(take_registry_io_for_test().mirror_publishes, 0);
         assert_eq!(fs::read(&a_path).unwrap(), before.1);
         // The abandoned pending record never surfaces through a later commit.
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
         .unwrap();
         assert_eq!(first_member_name(&a_path), "Cedar");
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [1]
         );
         assert!(load().is_ok());
@@ -12162,7 +12121,7 @@ mod tests {
         fs::write(&a_path, &before.1).unwrap();
         fs::write(&floor_path, &before.2).unwrap();
         assert_eq!(first_member_name(&a_path), "Committed Cedar");
-        let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        let (prefs, ()) = crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(prefs.merged_issues, [7486]);
         assert_eq!(fs::read(&a_path).unwrap(), committed.1);
         assert_eq!(fs::read(&floor_path).unwrap(), committed.1);
@@ -12179,7 +12138,7 @@ mod tests {
         let registry_path = super::path();
         let marker = registry_path.with_extension("parent-sync-fail-once");
         let mut failure = None;
-        assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        assert!(crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             fs::write(&marker, b"fail once")?;
             failure = Some(ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
@@ -12190,15 +12149,15 @@ mod tests {
         })
         .is_err());
         fs::write(&marker, b"fail confirmation once").unwrap();
-        assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).is_err());
+        assert!(crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).is_err());
         take_registry_io_for_test();
-        let (replayed, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        let (replayed, ()) = crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 1);
         assert_eq!(
             replayed.agent_roster.unwrap().members[0].name,
             "Committed Cedar"
         );
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 0);
         drop(failure);
     }
@@ -12215,11 +12174,11 @@ mod tests {
         let a_mirror = fs::read(&a_path).unwrap();
         let closed = |reason: &str| {
             assert!(
-                crate::load_issue_monitor_prefs(&a_path).is_err(),
+                crate::load_scheduler_prefs(&a_path).is_err(),
                 "{reason}: read"
             );
             assert!(
-                crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+                crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
                     prefs.merged_issues.push(1);
                     Ok(())
                 })
@@ -12229,7 +12188,7 @@ mod tests {
             assert!(load().is_err(), "{reason}: complete read");
             assert_eq!(fs::read(&a_path).unwrap(), a_mirror, "{reason}: mirror");
             assert!(
-                crate::load_issue_monitor_prefs(&b_path).is_ok(),
+                crate::load_scheduler_prefs(&b_path).is_ok(),
                 "{reason}: the other project stays open"
             );
         };
@@ -12251,7 +12210,7 @@ mod tests {
         closed("torn record");
 
         fs::write(record_path(&a_key), &a_record).unwrap();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
@@ -12283,15 +12242,15 @@ mod tests {
         // A helper CLI of this version works on the schema 3 file in place:
         // commits, core changes and a late enrollment all leave it readable.
         rename_first_member(&a_path, "Renamed Cedar");
-        crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(7486);
             Ok(())
         })
         .unwrap();
         let late = gwt_core::paths::gwt_home().join("late-project");
         fs::create_dir_all(&late).unwrap();
-        crate::try_mutate_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&late),
+        crate::try_mutate_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&late),
             |prefs| {
                 prefs.merged_issues.push(1);
                 Ok(())
@@ -12328,8 +12287,8 @@ mod tests {
         let (a_path, _, b_path, _) = two_split_sources();
         let late = gwt_core::paths::gwt_home().join("late-project");
         fs::create_dir_all(&late).unwrap();
-        let late_path = crate::issue_monitor_prefs_path_for_repo_path(&late);
-        crate::try_mutate_issue_monitor_prefs(&late_path, |prefs| {
+        let late_path = crate::scheduler_prefs_path_for_repo_path(&late);
+        crate::try_mutate_scheduler_prefs(&late_path, |prefs| {
             prefs.merged_issues.push(0);
             Ok(())
         })
@@ -12345,12 +12304,12 @@ mod tests {
                 scope.spawn(move || {
                     let _home = ScopedGwtHome::set(home);
                     for issue in 1..=20 {
-                        crate::try_mutate_issue_monitor_prefs(path, |prefs| {
+                        crate::try_mutate_scheduler_prefs(path, |prefs| {
                             prefs.merged_issues.push(issue);
                             Ok(())
                         })
                         .unwrap();
-                        crate::load_issue_monitor_prefs(path).unwrap();
+                        crate::load_scheduler_prefs(path).unwrap();
                     }
                 });
             }
@@ -12362,7 +12321,7 @@ mod tests {
             });
         });
         for path in &paths {
-            let prefs = crate::load_issue_monitor_prefs(path).unwrap();
+            let prefs = crate::load_scheduler_prefs(path).unwrap();
             assert_eq!(
                 prefs
                     .merged_issues
@@ -12427,7 +12386,7 @@ mod tests {
                         let _home = ScopedGwtHome::set(&home);
                         // Ample: a transaction that still queued would spend all of it.
                         let _deadline = within(5_000);
-                        crate::try_mutate_issue_monitor_prefs(&other, |prefs| {
+                        crate::try_mutate_scheduler_prefs(&other, |prefs| {
                             prefs.merged_issues.push(7);
                             Ok(())
                         })
@@ -12468,7 +12427,7 @@ mod tests {
                 });
             }));
         });
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
@@ -12478,7 +12437,7 @@ mod tests {
             assert_eq!(first_member_name(path), "Interleaved Cedar");
         }
         for (path, issue) in [(&a_path, 1), (&b_path, 7)] {
-            assert!(crate::load_issue_monitor_prefs(path)
+            assert!(crate::load_scheduler_prefs(path)
                 .unwrap()
                 .merged_issues
                 .contains(&issue));
@@ -12521,7 +12480,7 @@ mod tests {
                     .unwrap()
             })
         };
-        let transaction = || crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).map(drop);
+        let transaction = || crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).map(drop);
         let shared_writer = || lock().map(drop);
         {
             let _both = lock().unwrap();
@@ -12564,7 +12523,7 @@ mod tests {
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &record,
             );
-            assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            assert!(crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
                 prefs.merged_issues.push(7486);
                 Ok(())
             })
@@ -12572,20 +12531,18 @@ mod tests {
         }
         assert!(marker.exists());
         assert_eq!(fs::read(&a_path).unwrap(), mirror_before);
-        crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(7);
             Ok(())
         })
         .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
-                .unwrap()
-                .merged_issues,
+            crate::load_scheduler_prefs(&a_path).unwrap().merged_issues,
             [7486],
             "the visible record is the committed generation"
         );
         take_registry_io_for_test();
-        let (replayed, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        let (replayed, ()) = crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         let io = take_registry_io_for_test();
         assert_eq!(replayed.merged_issues, [7486]);
         assert_eq!(
@@ -12624,14 +12581,14 @@ mod tests {
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &record,
             );
-            assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).is_err());
+            assert!(crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).is_err());
             assert!(marker.exists());
         }
         take_registry_io_for_test();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 1);
         assert!(!marker.exists());
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
@@ -12659,7 +12616,7 @@ mod tests {
 
         let error = load().unwrap_err().to_string();
         assert!(error.contains("Update gwt"), "{error}");
-        let error = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        let error = crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(1);
             Ok(())
         })
@@ -12720,7 +12677,7 @@ mod tests {
 
     /// One saving writer per project, all started together, as the daemons of
     /// one GUI start. Prints each transaction's whole elapsed time, which is
-    /// what `ISSUE_MONITOR_PREFS_BUDGET` (250 ms) bounds.
+    /// what `SCHEDULER_PREFS_BUDGET` (250 ms) bounds.
     /// `cargo test -p gwt --lib --release measure_concurrent_projects_prefs_transaction_ms -- --ignored --nocapture`
     #[test]
     #[ignore = "measurement, not an assertion"]
@@ -12735,11 +12692,11 @@ mod tests {
         for index in 0..6 {
             let root = gwt_core::paths::gwt_home().join(format!("project-{index}"));
             fs::create_dir_all(&root).unwrap();
-            paths.push(crate::issue_monitor_prefs_path_for_repo_path(&root));
+            paths.push(crate::scheduler_prefs_path_for_repo_path(&root));
         }
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in &paths {
-            crate::try_mutate_issue_monitor_prefs(path, |prefs| {
+            crate::try_mutate_scheduler_prefs(path, |prefs| {
                 prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
@@ -12758,7 +12715,7 @@ mod tests {
                         (0..20)
                             .map(|issue| {
                                 let began = std::time::Instant::now();
-                                crate::try_mutate_issue_monitor_prefs(path, |prefs| {
+                                crate::try_mutate_scheduler_prefs(path, |prefs| {
                                     prefs.merged_issues.push(issue);
                                     Ok(())
                                 })
@@ -12797,7 +12754,7 @@ mod tests {
         }
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in [&a_path, &b_path] {
-            crate::try_mutate_issue_monitor_prefs(path, |prefs| {
+            crate::try_mutate_scheduler_prefs(path, |prefs| {
                 prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
@@ -12810,14 +12767,14 @@ mod tests {
         let mut unchanged = Vec::new();
         let mut committed = Vec::new();
         for index in 0..40 {
-            crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
-            unchanged.push(crate::issue_monitor::prefs_lock_held_ms_for_test());
-            crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
+            unchanged.push(crate::scheduler::prefs_lock_held_ms_for_test());
+            crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
                 prefs.merged_issues.push(index);
                 Ok(())
             })
             .unwrap();
-            committed.push(crate::issue_monitor::prefs_lock_held_ms_for_test());
+            committed.push(crate::scheduler::prefs_lock_held_ms_for_test());
         }
         println!(
             "registry={}B mirror={}B unchanged(median,p90)={:?}ms commit(median,p90)={:?}ms",
@@ -12851,7 +12808,7 @@ mod tests {
             first.sources[&a_key].after_json
         );
 
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(8121);
             Ok(())
         })
@@ -12882,17 +12839,17 @@ mod tests {
         let (a_path, ..) = two_split_sources();
         take_registry_io_for_test();
 
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7550);
             Ok(())
         })
         .unwrap();
         assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
-        crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+        crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
-        let saved = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let saved = crate::load_scheduler_prefs(&a_path).unwrap();
         assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
         assert_eq!(saved.merged_issues, vec![7550]);
     }
@@ -12908,15 +12865,15 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, ..) = two_split_sources();
         let kept = pre_retention_mirror_path(&a_path);
-        let closed = |issue_number| crate::issue_monitor::IssueClosureRecord {
+        let closed = |issue_number| crate::scheduler::IssueClosureRecord {
             issue_number,
             generation: 1,
-            state: crate::issue_monitor::IssueClosureState::Closed,
+            state: crate::scheduler::IssueClosureState::Closed,
             evidence: Default::default(),
             issue_updated_at: None,
             reopened_after_close: false,
         };
-        let identity = |issue_number| crate::issue_monitor::IssueMonitorClaimIdentity {
+        let identity = |issue_number| crate::scheduler::SchedulerClaimIdentity {
             issue_number,
             claim_id: format!("gwt-queue:{issue_number}:claim"),
             owner: "host:user:1".into(),
@@ -12936,7 +12893,7 @@ mod tests {
         save(&registry).unwrap();
         publish_verified(&registry.sources[&key], &a_path).unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
+            crate::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .claim_identities,
             vec![identity(1), identity(2)],
@@ -12944,7 +12901,7 @@ mod tests {
         );
         assert!(!kept.exists());
 
-        let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.merged_issues.push(7550);
             Ok(())
         })
@@ -12955,14 +12912,14 @@ mod tests {
 
         // A writer that puts a retired entry back saves without it, and the
         // kept mirror stays the first generation.
-        let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.claim_identities.insert(0, identity(1));
             Ok(())
         })
         .unwrap();
         assert_eq!(saved.claim_identities, vec![identity(2)]);
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a_path)
+            crate::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .claim_identities,
             vec![identity(2)]
@@ -12973,7 +12930,7 @@ mod tests {
     /// The mirror encoder as it was before Issue #7550, kept as the oracle for
     /// the bytes a project commits.
     fn mirror_json_before_7550(
-        prefs: &IssueMonitorPrefs,
+        prefs: &SchedulerPrefs,
         original: Option<&str>,
     ) -> io::Result<String> {
         let mut mirror = prefs.clone();
@@ -13000,7 +12957,7 @@ mod tests {
             .as_object_mut()
             .ok_or_else(|| invalid("Project preferences must be an object"))?;
         let mut known =
-            serde_json::to_value(IssueMonitorPrefs::default()).map_err(io::Error::other)?;
+            serde_json::to_value(SchedulerPrefs::default()).map_err(io::Error::other)?;
         if let Some(original) = original {
             let before = serde_json::to_value(decode(Some(original))?).map_err(io::Error::other)?;
             known
@@ -13032,7 +12989,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, ..) = two_split_sources();
-        let (projected, ()) = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        let (projected, ()) = crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             fill_heavy_prefs_for_test(prefs);
             Ok(())
         })
@@ -13056,7 +13013,7 @@ mod tests {
         let mut compared = 0;
         for original in [None, Some(committed.as_str()), Some(foreign.as_str())] {
             let decoded = original.map(|original| decode(Some(original)).unwrap());
-            for prefs in [&projected, &changed, &IssueMonitorPrefs::default()] {
+            for prefs in [&projected, &changed, &SchedulerPrefs::default()] {
                 let expected = mirror_json_before_7550(prefs, original).unwrap();
                 assert_eq!(
                     mirror_json(prefs, original, None, ClosedHistoryPlace::InRecord).unwrap(),
@@ -13108,7 +13065,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, a_key, ..) = two_split_sources();
-        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
             fill_heavy_prefs_for_test(prefs);
             Ok(())
         })
@@ -13121,13 +13078,13 @@ mod tests {
         let (mut read, mut unchanged, mut saved) = (Vec::new(), Vec::new(), Vec::new());
         for index in 0..40 {
             let began = std::time::Instant::now();
-            crate::load_issue_monitor_prefs(&a_path).unwrap();
+            crate::load_scheduler_prefs(&a_path).unwrap();
             read.push(ms(began));
             let began = std::time::Instant::now();
-            crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
+            crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
             unchanged.push(ms(began));
             let began = std::time::Instant::now();
-            crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            crate::try_mutate_scheduler_prefs(&a_path, |prefs| {
                 prefs.merged_issues.push(index);
                 Ok(())
             })

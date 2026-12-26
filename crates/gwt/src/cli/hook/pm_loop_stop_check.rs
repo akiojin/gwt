@@ -520,7 +520,7 @@ fn handle_at(
         return HookOutput::Silent;
     };
     let prefs_path = project_state.join("issue-monitor.json");
-    let monitor_prefs = crate::load_issue_monitor_prefs(&prefs_path).ok();
+    let monitor_prefs = crate::load_scheduler_prefs(&prefs_path).ok();
     let monitor_enabled = monitor_prefs
         .as_ref()
         .map(|prefs| prefs.enabled)
@@ -537,10 +537,8 @@ fn handle_at(
     let (has_unconsumed_observations, snapshot_fingerprint) = monitor_prefs
         .as_ref()
         .map(|prefs| {
-            let monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             let status = monitor.agent_status();
             let unconsumed = !status.active_launches.is_empty()
                 || !status.needs_human.is_empty()
@@ -765,7 +763,7 @@ fn handle_at(
 /// SPEC #4093 FR-008 (Issue #3879): what a PM cycle can act on, reduced to a
 /// fingerprint. Two cycles with the same fingerprint saw the same launches,
 /// escalations, holds, queue, and inbox states, so the second learned nothing.
-fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> String {
+fn pm_cycle_snapshot_fingerprint(status: &crate::SchedulerAgentStatus) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("queue={}", status.queue.len()));
     lines.push(format!("active={:?}", status.active_launches));
@@ -1101,11 +1099,11 @@ mod tests {
             .expect("project dir")
             .join("project-state");
         std::fs::create_dir_all(&project_state).expect("project state");
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &project_state.join("issue-monitor.json"),
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("monitor prefs");
@@ -1174,16 +1172,16 @@ mod tests {
             },
         )
         .expect("seed PM registration");
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             enabled: true,
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         };
         let prefs_path = worktree
             .parent()
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
         (env_lock, home, repo, worktree)
     }
 
@@ -2415,9 +2413,9 @@ mod tests {
             .and_then(Path::parent)
             .expect("dir")
             .join("project-state/issue-monitor.json");
-        let mut prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+        let mut prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
         prefs.enabled = false;
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save");
         assert_eq!(
             handle_at(
                 &worktree,
@@ -2545,16 +2543,16 @@ mod tests {
         assert_eq!(state.last_continued_at, None);
     }
 
-    fn fixture_issue(number: u64) -> crate::IssueMonitorIssue {
-        crate::IssueMonitorIssue {
+    fn fixture_issue(number: u64) -> crate::SchedulerIssue {
+        crate::SchedulerIssue {
             author_login: None,
             number,
             title: format!("Issue {number}"),
             labels: vec!["auto-merge".to_string()],
-            state: crate::IssueMonitorIssueState::Open,
+            state: crate::SchedulerIssueState::Open,
             body: None,
             url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             updated_at: None,
         }
     }
@@ -2574,17 +2572,17 @@ mod tests {
             .join("issue-monitor.json");
 
         // A running launch is durable, unconsumed supervision work.
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
         );
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             &[fixture_issue(42)],
             "2026-08-10T00:00:00Z",
         );
         monitor.complete_active_launch(42, "tab-1::agent-1");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
 
         // Far past the cap: with a live launch and a snapshot that changes
         // every cycle (a new queued Issue), the loop must keep driving.
@@ -2593,16 +2591,16 @@ mod tests {
             let now = format!("2026-08-10T01:{minute:02}:00Z");
             // A new escalation arrives every cycle, so the snapshot the PM
             // looks at is never the one it saw last time.
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
             );
             monitor.escalate_to_needs_human(
                 100 + cycle,
                 crate::NeedsHumanKind::UserChoiceRequired,
                 "a decision only the user can make",
             );
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
             assert!(
                 matches!(
                     handle_at(&worktree, &now, false, Some(FIXTURE_PM_SESSION)),
@@ -2633,17 +2631,17 @@ mod tests {
             .parent()
             .expect("project state dir")
             .join("issue-monitor.json");
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
         );
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             &[fixture_issue(42)],
             "2026-08-10T00:00:00Z",
         );
         monitor.complete_active_launch(42, "tab-1::agent-1");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
 
         let first = handle_at(
             &worktree,

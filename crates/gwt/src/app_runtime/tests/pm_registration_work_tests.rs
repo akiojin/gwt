@@ -448,10 +448,9 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
     session
         .save(&runtime.sessions_dir)
         .expect("save stale PM link");
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        |prefs| prefs.merged_issues.push(5286),
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.merged_issues.push(5286)
+    })
     .unwrap();
     assert_eq!(
         gwt::project_runtime::installation::restore_saved_session_work_terminality(
@@ -1090,7 +1089,7 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
     let (level, message) = events
         .iter()
         .find_map(|outbound| match &outbound.event {
-            BackendEvent::IssueMonitorToast { level, message, .. } => {
+            BackendEvent::SchedulerToast { level, message, .. } => {
                 Some((level.clone(), message.clone()))
             }
             _ => None,

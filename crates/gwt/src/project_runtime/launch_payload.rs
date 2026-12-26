@@ -318,25 +318,30 @@ impl WorkspaceResumeContext {
 pub struct LaunchFeedbackContext {
     pub client_id: String,
     pub title: String,
-    pub issue_monitor_issue_number: Option<u64>,
-    pub issue_monitor_delivery_id: Option<String>,
-    pub issue_monitor_project_root: Option<PathBuf>,
-    pub issue_monitor_session_mode: Option<gwt_agent::SessionMode>,
+    #[serde(rename = "issue_monitor_issue_number")]
+    pub scheduler_issue_number: Option<u64>,
+    #[serde(rename = "issue_monitor_delivery_id")]
+    pub scheduler_delivery_id: Option<String>,
+    #[serde(rename = "issue_monitor_project_root")]
+    pub scheduler_project_root: Option<PathBuf>,
+    #[serde(rename = "issue_monitor_session_mode")]
+    pub scheduler_session_mode: Option<gwt_agent::SessionMode>,
     /// Write-ahead answered handoff carried by a native Resume. Only the
     /// provider's UserPromptSubmit receipt may mark it delivered.
     #[serde(skip)]
-    pub issue_monitor_autonomous_handoff: Option<crate::AutonomousHandoffDeliveryAttempt>,
+    pub scheduler_autonomous_handoff: Option<crate::AutonomousHandoffDeliveryAttempt>,
     /// Set immediately before the provider process spawn call. Failures while
     /// false are definitely pre-submit and keep the bounded retry ladder;
     /// failures while true have an ambiguous provider outcome.
     #[serde(skip)]
-    pub issue_monitor_autonomous_submit_started: bool,
+    pub scheduler_autonomous_submit_started: bool,
     /// SPEC #3200 Option A / Issue #4041: the independent review agent is
     /// subordinate to the implementing launch. Its window must never be
     /// ACKed as the Issue's launch: that rebinds `launched_issues` to the
     /// review window, drops the implementation claim, and takes an active
     /// slot while the implementation window is still running.
-    pub issue_monitor_review_dispatch: bool,
+    #[serde(rename = "issue_monitor_review_dispatch")]
+    pub scheduler_review_dispatch: bool,
     /// The GUI retains the original request while the fresh review is pending.
     #[serde(skip)]
     pub pending_review_dispatch: Option<std::sync::Arc<crate::AutonomousReviewDispatch>>,
@@ -346,11 +351,11 @@ impl LaunchFeedbackContext {
     /// The Issue whose Monitor launch this window materializes. `None` for a
     /// review dispatch, whose window observes the Issue without owning its
     /// launch binding (Issue #4041).
-    pub fn issue_monitor_launch_binding_issue_number(&self) -> Option<u64> {
-        if self.issue_monitor_review_dispatch {
+    pub fn scheduler_launch_binding_issue_number(&self) -> Option<u64> {
+        if self.scheduler_review_dispatch {
             None
         } else {
-            self.issue_monitor_issue_number
+            self.scheduler_issue_number
         }
     }
 }

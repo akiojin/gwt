@@ -250,9 +250,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("stop_task", "issue")
             .target(format!("#{issue_number}"))
             .mode(match how {
-                gwt::issue_monitor::TaskStopHow::AfterSave => "after_save",
-                gwt::issue_monitor::TaskStopHow::Now => "now",
-                gwt::issue_monitor::TaskStopHow::Keep => "keep",
+                gwt::scheduler::TaskStopHow::AfterSave => "after_save",
+                gwt::scheduler::TaskStopHow::Now => "now",
+                gwt::scheduler::TaskStopHow::Keep => "keep",
             }),
         FrontendEvent::RestartWindow { id } => {
             FrontendUserActionLog::new("restart_window", "window").window(id)
@@ -851,7 +851,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("reopen_decision", "pm")
             .window(id)
             .target(decision_id),
-        FrontendEvent::SetIssueMonitorEnabled { enabled } => {
+        FrontendEvent::SetSchedulerEnabled { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_enabled", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
@@ -866,7 +866,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "stop"
             })
         }
-        FrontendEvent::SetIssueMonitorAutonomousMode { enabled } => {
+        FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
@@ -877,11 +877,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "off"
             })
         }
-        FrontendEvent::IssueMonitorProfilesSet { profiles, .. } => {
+        FrontendEvent::SchedulerProfilesSet { profiles, .. } => {
             FrontendUserActionLog::new("issue_monitor_profiles_set", "issue_monitor")
                 .target(profiles.len().to_string())
         }
-        FrontendEvent::SetIssueMonitorMaxActiveAgents { max_active_agents } => {
+        FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => {
             FrontendUserActionLog::new("set_issue_monitor_max_active_agents", "issue_monitor")
                 .target(
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
@@ -894,26 +894,26 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "cached"
             })
         }
-        FrontendEvent::ReorderIssueMonitorIssues { issue_numbers } => {
+        FrontendEvent::ReorderSchedulerIssues { issue_numbers } => {
             FrontendUserActionLog::new("reorder_issue_monitor_issues", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueuePush { issue_numbers } => {
+        FrontendEvent::SchedulerQueuePush { issue_numbers } => {
             FrontendUserActionLog::new("issue_monitor_queue_push", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueueRemove { issue_numbers } => {
+        FrontendEvent::SchedulerQueueRemove { issue_numbers } => {
             FrontendUserActionLog::new("issue_monitor_queue_remove", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueueMove { issue_number, .. } => {
+        FrontendEvent::SchedulerQueueMove { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_move", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::OpenIssueMonitor => {
+        FrontendEvent::OpenScheduler => {
             FrontendUserActionLog::new("open_issue_monitor", "issue_monitor")
         }
-        FrontendEvent::ListIssueMonitor => {
+        FrontendEvent::ListScheduler => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
         }
         FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
@@ -921,21 +921,21 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .mode(if *launch { "launch" } else { "register" })
                 .count(title.len())
         }
-        FrontendEvent::IssueMonitorLaunchNow { issue_number, .. } => {
+        FrontendEvent::SchedulerLaunchNow { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")
                 .target(issue_number.to_string())
         }
         // Issue #3628 (AC-3): an operator recovery that changes launch
         // eligibility is exactly the kind of deliberate action worth a record.
-        FrontendEvent::IssueMonitorRequeue { issue_number } => {
+        FrontendEvent::SchedulerRequeue { issue_number } => {
             FrontendUserActionLog::new("issue_monitor_requeue", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::IssueMonitorConfigureIssue { issue_number, .. } => {
+        FrontendEvent::SchedulerConfigureIssue { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_configure_issue", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::IssueMonitorConfigureProfile => {
+        FrontendEvent::SchedulerConfigureProfile => {
             FrontendUserActionLog::new("issue_monitor_configure_profile", "issue_monitor")
         }
         // SPEC-3431 FR-018: the PM launcher is a deliberate user action worth
@@ -976,7 +976,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::NativeNotificationPermission { .. }
         | FrontendEvent::StartupFirstFrame { .. }
         | FrontendEvent::StartupTerminalReady { .. }
-        | FrontendEvent::AgentIssueMonitorScanNow { .. }
+        | FrontendEvent::AgentSchedulerScanNow { .. }
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
@@ -992,7 +992,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
-        | FrontendEvent::GetIssueMonitorProfiles
+        | FrontendEvent::GetSchedulerProfiles
         | FrontendEvent::GetExecutionEnvironments
         | FrontendEvent::AddPoolAccount { .. }
         | FrontendEvent::SignInPoolAccount { .. }

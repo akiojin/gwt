@@ -477,7 +477,7 @@ fn windows_ci_runs_the_real_resolver_pty_and_caller_regression_targets() {
 }
 
 #[test]
-fn windows_ci_runs_issue_monitor_launch_now_control_path_contracts() {
+fn windows_ci_runs_scheduler_launch_now_control_path_contracts() {
     let workflow_path = repo_root().join(".github/workflows/test.yml");
     let workflow = fs::read_to_string(&workflow_path)
         .unwrap_or_else(|error| panic!("read {}: {error}", workflow_path.display()));
@@ -488,14 +488,14 @@ fn windows_ci_runs_issue_monitor_launch_now_control_path_contracts() {
             "node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::windows_launch_now_ -- --test-threads=1",
             "node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::immediate_scan_delivery_never_claims_an_unacknowledged_schedule -- --exact --test-threads=1",
             "node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::pane_websocket_request_carries_the_agent_capability_in_authorization -- --exact --test-threads=1",
-            "node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::issue_monitor_scan_client_ -- --test-threads=1",
+            "node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::scheduler_scan_client_ -- --test-threads=1",
         ]),
         ("test-windows-rust", &[
             "node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt embedded_server::tests::authenticated_monitor_scan_routes_scope_guard_and_result_only_to_origin_socket -- --exact --test-threads=1",
             "node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_pm_scan_now_ -- --test-threads=1",
             "node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_scan_now_ -- --test-threads=1",
-            "node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests issue_monitor_protocol_test::frontend_issue_monitor_events_use_snake_case_wire_shape -- --exact --test-threads=1",
-            "node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests issue_monitor_protocol_test::agent_issue_monitor_scan_ -- --test-threads=1",
+            "node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::frontend_scheduler_events_use_snake_case_wire_shape -- --exact --test-threads=1",
+            "node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::agent_scheduler_scan_ -- --test-threads=1",
         ]),
     ];
     for (job_name, commands) in slices {
@@ -560,7 +560,7 @@ fn windows_multi_command_test_steps_use_a_fail_fast_shell() {
         if step_name == "Run Issues scheduled driver contracts" {
             let run = step["run"].as_str().expect("scheduled driver commands");
             assert!(
-                run.lines().any(|line| line.trim() == "node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::issue_monitor_claim_tests::app_runtime_full_issue_monitor_scan_migrates_legacy_git_failure_and_persists_marker -- --exact --test-threads=1"),
+                run.lines().any(|line| line.trim() == "node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::scheduler_claim_tests::app_runtime_full_scheduler_scan_migrates_legacy_git_failure_and_persists_marker -- --exact --test-threads=1"),
                 "Windows CI must exercise the non-Unix initial Auto-capacity admission regression"
             );
         }

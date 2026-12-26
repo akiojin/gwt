@@ -427,7 +427,7 @@ fn project_store(project_root: &Path, scope: &RuntimeScope, gwt_home: &Path) -> 
     })
 }
 
-fn issue_monitor_event(project_root: &Path, scope: &RuntimeScope, gwt_home: &Path) -> Value {
+fn scheduler_event(project_root: &Path, scope: &RuntimeScope, gwt_home: &Path) -> Value {
     json!({
         "source_pid": 424_242,
         "event": "status",
@@ -484,13 +484,13 @@ fn explicit_project_root_selects_only_the_target_daemon_and_preserves_event_iden
         &fixture.gwt_home,
         &fixture.caller,
         "caller",
-        issue_monitor_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
+        scheduler_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
     );
     let target = FakeDaemon::start(
         &fixture.gwt_home,
         &fixture.target,
         "target",
-        issue_monitor_event(&fixture.target, &target_scope, &fixture.gwt_home),
+        scheduler_event(&fixture.target, &target_scope, &fixture.gwt_home),
     );
 
     let output = run_envelope(
@@ -541,13 +541,13 @@ fn omitted_project_root_keeps_the_caller_cwd_authority() {
         &fixture.gwt_home,
         &fixture.caller,
         "caller",
-        issue_monitor_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
+        scheduler_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
     );
     let target = FakeDaemon::start(
         &fixture.gwt_home,
         &fixture.target,
         "target",
-        issue_monitor_event(&fixture.target, &target_scope, &fixture.gwt_home),
+        scheduler_event(&fixture.target, &target_scope, &fixture.gwt_home),
     );
 
     let output = run_envelope(&mut fixture.gwtd(), &subscribe_envelope(None));
@@ -585,7 +585,7 @@ fn invalid_explicit_project_root_fails_without_contacting_the_cwd_daemon() {
         &fixture.gwt_home,
         &fixture.caller,
         "caller",
-        issue_monitor_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
+        scheduler_event(&fixture.caller, &caller_scope, &fixture.gwt_home),
     );
     let missing = fixture.target.join("missing");
     let file = fixture.target.join("not-a-directory");
