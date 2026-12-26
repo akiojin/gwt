@@ -2293,6 +2293,24 @@ impl AppRuntime {
         )
     }
 
+    /// A start from the Branches screen. Its list can name a branch that a
+    /// later fetch found gone (repository-browser-window FR-097).
+    pub(crate) fn open_branches_screen_launch_wizard(
+        &mut self,
+        context: &super::ProjectContext,
+        client_id: &str,
+        branch_name: &str,
+        linked_issue_number: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        if gwt::repository_screen::is_gone(&context.project_root, branch_name) {
+            return launch_agent_open_error(
+                client_id,
+                gwt::repository_screen::branch_is_gone(branch_name),
+            );
+        }
+        self.open_active_work_launch_wizard(context, client_id, branch_name, linked_issue_number)
+    }
+
     pub(crate) fn open_active_work_launch_wizard(
         &mut self,
         context: &super::ProjectContext,
