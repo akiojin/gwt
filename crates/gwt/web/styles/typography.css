@@ -161,3 +161,10 @@
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum", "zero", "ss02";
 }
+
+/* What a plain element looks like when no part says otherwise. The browser's
+   own values (700, 13/16 of the size, a blue of its own) are not on the scale. */
+:where(b, strong, th, h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+:where(small) { font-size: var(--type-xs); }
+:where(code, kbd, samp, pre) { font-family: var(--font-mono); font-size: 1em; }
+:where(a) { color: var(--color-link); }
