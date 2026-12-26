@@ -9,6 +9,7 @@ description = "Git operations library for gwt"
 publish = false
 
 [dependencies]
+dunce.workspace = true
 gwt-core = { path = "../gwt-core" }
 semver.workspace = true
 serde.workspace = true
