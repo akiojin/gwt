@@ -3935,6 +3935,7 @@ summary.profile-group-title:focus-visible {
 .logs-export__contents { margin-top: var(--space-2); }
 .logs-export__contents summary { cursor: pointer; color: var(--color-text-muted); }
 .logs-export__contents pre { max-height: 40vh; margin: var(--space-2) 0 0; overflow: auto; }
+.logs-more-toggle { display: none; }
 .logs-search-input {
   flex: 1 1 200px;
   min-width: 0;
@@ -4069,6 +4070,11 @@ summary.profile-group-title:focus-visible {
   .logs-export :is(.wizard-button, .text-button, summary),
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
+  /* The records come first: source and level stay, the rest opens with "More". */
+  .logs-more-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 56px; min-height: 44px; }
+  .logs-scope { flex: 1 1 0; }
+  .logs-filter-bar[data-more="false"] .logs-extra { display: none; }
+  .logs-filter-bar[data-more="false"] .logs-tools { display: contents; }
   /* On a short phone the controls would take the whole screen: the messages
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }

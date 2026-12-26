@@ -9761,24 +9761,39 @@ function LogsWindow({
   onReportBug,
   messagesError
 }) {
+  const [more, setMore] = (0, import_react.useState)(false);
+  const filtering = Boolean(processKind || query || otherProject);
+  const moreOpen = more || filtering;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", "data-more": moreOpen, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
       scope === "project" && projects.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "select",
         {
-          className: "logs-project-select settings-select",
+          className: "logs-project-select logs-extra settings-select",
           "aria-label": "Project",
           value: otherProject,
           onChange: (event) => onProject(event.target.value),
           children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: project.current ? "" : project.key, children: project.name }, project.key))
         }
       ) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          className: "text-button logs-more-toggle",
+          type: "button",
+          "aria-expanded": moreOpen,
+          disabled: filtering,
+          "aria-label": moreOpen ? "Less log controls" : "More log controls",
+          onClick: () => setMore((open) => !open),
+          children: moreOpen ? "Less" : "More"
+        }
+      ),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "level", label: "Level", options: LEVELS, value: severity, counts: levelCounts, onChange: onSeverity }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "select",
         {
-          className: "logs-process-kind-select settings-select",
+          className: "logs-process-kind-select logs-extra settings-select",
           "aria-label": "Process",
           value: processKind,
           onChange: (event) => onProcessKind(event.target.value),
@@ -9791,7 +9806,7 @@ function LogsWindow({
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "input",
         {
-          className: "logs-search-input",
+          className: "logs-search-input logs-extra",
           type: "search",
           value: query,
           "aria-label": "Filter by text",
@@ -9810,9 +9825,9 @@ function LogsWindow({
             children: unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
-        onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button logs-extra", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
+        onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
       ] })
     ] }),
     exported ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Exported, { exported, onClose: onCloseExport }) : null,
