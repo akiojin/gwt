@@ -350,6 +350,71 @@ impl DecisionRequest {
     }
 }
 
+/// Write one answer to the queue and tell the client that asked. Blocking.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decide(
+    proxy: super::AppEventProxy,
+    root: std::path::PathBuf,
+    reply_client: ClientId,
+    id: String,
+    request_id: u64,
+    task_decision: String,
+    request: DecisionRequest,
+) {
+    let action = request.action();
+    use gwt_core::decision_queue as queue;
+    let outcome = match &request {
+        DecisionRequest::Answer(text) => {
+            queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
+        }
+        DecisionRequest::Defer => queue::defer(&root, &task_decision),
+        DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
+    };
+    let question = outcome.as_ref().ok().map(|item| item.question.clone());
+    let error = outcome.err().map(|error| error.to_string());
+    if error.is_none() && request != DecisionRequest::Defer {
+        // Before the PM hears of it, so that what it starts can start.
+        if matches!(request, DecisionRequest::Answer(_)) {
+            if let Err(error) = gwt::take_start_answers(&root) {
+                tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+            }
+        }
+        if let Ok(deliveries) = queue::pending_deliveries(&root) {
+            proxy.send(UserEvent::DecisionAnswersPending {
+                project_root: root.clone(),
+                deliveries,
+            });
+        }
+    }
+    proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+        &reply_client,
+        BackendEvent::DecisionResult {
+            id,
+            request_id,
+            decision_id: task_decision,
+            action: action.to_owned(),
+            ok: error.is_none(),
+            error,
+            decisions: gwt::pm_current::load_decisions(&root),
+        },
+    )]));
+    // After the answer is on its way: a busy record must not hold it.
+    let said = match &request {
+        DecisionRequest::Answer(text) => Some(text.as_str()),
+        DecisionRequest::Reopen => Some("The user took this up again. It waits for a new answer."),
+        DecisionRequest::Defer => None,
+    };
+    if let (Some(question), Some(text), true) = (question, said, gwt::overall_pm::enabled()) {
+        if let Err(error) = gwt::overall_pm::conversation::note_decision(
+            &gwt::overall_pm::project_key(&root),
+            &question,
+            text,
+        ) {
+            tracing::warn!(%error, "the overall PM was not told of an answered decision");
+        }
+    }
+}
+
 /// Put an ended question back, unless the work it was about is over: then
 /// nobody waits for a new answer, and the PM is the one to tell.
 fn reopen_decision(
@@ -568,61 +633,15 @@ impl AppRuntime {
         let id = reply_id.to_owned();
         let task_decision = decision_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            use gwt_core::decision_queue as queue;
-            let outcome = match &request {
-                DecisionRequest::Answer(text) => {
-                    queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
-                }
-                DecisionRequest::Defer => queue::defer(&root, &task_decision),
-                DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
-            };
-            let question = outcome.as_ref().ok().map(|item| item.question.clone());
-            let error = outcome.err().map(|error| error.to_string());
-            if error.is_none() && request != DecisionRequest::Defer {
-                // Before the PM hears of it, so that what it starts can start.
-                if matches!(request, DecisionRequest::Answer(_)) {
-                    if let Err(error) = gwt::take_start_answers(&root) {
-                        tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
-                    }
-                }
-                if let Ok(deliveries) = queue::pending_deliveries(&root) {
-                    proxy.send(UserEvent::DecisionAnswersPending {
-                        project_root: root.clone(),
-                        deliveries,
-                    });
-                }
-            }
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &reply_client,
-                BackendEvent::DecisionResult {
-                    id,
-                    request_id,
-                    decision_id: task_decision,
-                    action: action.to_owned(),
-                    ok: error.is_none(),
-                    error,
-                    decisions: gwt::pm_current::load_decisions(&root),
-                },
-            )]));
-            // After the answer is on its way: a busy record must not hold it.
-            let said = match &request {
-                DecisionRequest::Answer(text) => Some(text.as_str()),
-                DecisionRequest::Reopen => {
-                    Some("The user took this up again. It waits for a new answer.")
-                }
-                DecisionRequest::Defer => None,
-            };
-            if let (Some(question), Some(text), true) =
-                (question, said, gwt::overall_pm::enabled())
-            {
-                if let Err(error) = gwt::overall_pm::conversation::note_decision(
-                    &gwt::overall_pm::project_key(&root),
-                    &question,
-                    text,
-                ) {
-                    tracing::warn!(%error, "the overall PM was not told of an answered decision");
-                }
-            }
+            decide(
+                proxy,
+                root,
+                reply_client,
+                id,
+                request_id,
+                task_decision,
+                request,
+            )
         });
         match spawn {
             Ok(()) => Vec::new(),
@@ -708,7 +727,7 @@ impl AppRuntime {
                 Waiter::Session { session_id } => Some(session_id.clone()),
                 Waiter::Pm => self.pm_session_for_root(project_root).cloned(),
             };
-            let window_id = session_id.and_then(|session_id| {
+            let window_of = |waits: &dyn Fn(&str) -> bool| {
                 self.tabs
                     .iter()
                     .filter(|tab| tab.project_root == project_root)
@@ -717,9 +736,18 @@ impl AppRuntime {
                             .persisted()
                             .windows
                             .iter()
-                            .find(|window| window.session_id.as_deref() == Some(&session_id))
+                            .find(|window| window.session_id.as_deref().is_some_and(waits))
                             .map(|window| combined_window_id(&tab.id, &window.id))
                     })
+            };
+            // A restart, a resume or a change of account gave the conversation
+            // that waits another session.
+            let window_id = session_id.and_then(|session_id| {
+                window_of(&|id| id == session_id).or_else(|| {
+                    window_of(&|id| {
+                        gwt_agent::session_continues(&self.sessions_dir, id, &session_id)
+                    })
+                })
             });
             let Some(window_id) = window_id else {
                 continue;

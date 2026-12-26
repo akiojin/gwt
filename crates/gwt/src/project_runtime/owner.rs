@@ -1530,6 +1530,7 @@ pub(crate) struct OwnerState {
     pub(crate) project_key: String,
     pub(crate) runtimes: HashMap<String, WindowRuntime>,
     project_stop_operation: Option<String>,
+    policy_store: std::sync::OnceLock<gwt_core::project_execution_policy::PolicyStore>,
     pub(crate) clients: ClientHub,
     pub(crate) issuer: AgentCapabilityIssuer,
     pub(crate) host_instance_id: String,
@@ -1627,6 +1628,7 @@ impl OwnerState {
             project_key,
             runtimes: HashMap::new(),
             project_stop_operation: None,
+            policy_store: Default::default(),
             clients,
             issuer,
             host_instance_id,
@@ -3934,9 +3936,16 @@ impl OwnerState {
         Ok(json!({"receipt":status.operation_outcome,"status":status}))
     }
 
+    /// The policy of the project this owner stands for.
+    fn project_policy(&self) -> std::io::Result<gwt_core::project_execution_policy::Policy> {
+        self.policy_store
+            .get_or_init(|| gwt_core::project_execution_policy::PolicyStore::of(&self.root))
+            .load()
+    }
+
     fn reconcile_project_execution_stop(&mut self) {
         use gwt_core::project_execution_policy::{self as store, Choice, EffectState};
-        let Ok(policy) = store::load(&self.root) else {
+        let Ok(policy) = self.project_policy() else {
             return;
         };
         if policy.choice != Some(Choice::Stop) {
@@ -3999,8 +4008,8 @@ impl OwnerState {
     }
 
     fn has_unfinished_project_continue(&self) -> bool {
-        use gwt_core::project_execution_policy::{self as store, Choice};
-        let Ok(policy) = store::load(&self.root) else {
+        use gwt_core::project_execution_policy::Choice;
+        let Ok(policy) = self.project_policy() else {
             // Unknown policy cannot grant admission or imply consent to stop
             // physical work and producers which were already admitted.
             return !self.runtimes.is_empty()
@@ -10185,7 +10194,15 @@ impl OwnerState {
                 .as_mut()
                 .unwrap();
             agent.readiness_deadline = None;
-            self.runtimes.get_mut(&fence.id).unwrap().detail = None;
+            let runtime = self.runtimes.get_mut(&fence.id).unwrap();
+            // The page was told that the agent had not reported its start.
+            let reported_late = runtime.detail.take().is_some_and(|detail| {
+                detail.starts_with(crate::scheduler::SESSION_START_READINESS_PENDING_PREFIX)
+            });
+            if reported_late {
+                let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+                self.publish_status(fence.id.clone(), incarnation, status, None, false);
+            }
             let agent = self
                 .runtimes
                 .get_mut(&fence.id)
@@ -11407,17 +11424,20 @@ impl OwnerState {
                 self.runtime_hook(event, Some(grant));
             }
             TransportEvent::WorkspaceProjectionChanged { project_root } => {
-                if gwt_core::paths::resolve_project_scope(&project_root)
-                    .hash
-                    .as_str()
-                    == self.project_key
-                {
+                if self.is_own_project(&project_root) {
                     let _ = self.events.send(OwnerEvent::Invalidated);
                 }
             }
             event => self.pending_transport.push_back(event),
         }
     }
+    /// Hooks of the working seats name this root many times a minute, and this
+    /// owner already stands for it.
+    fn is_own_project(&self, root: &std::path::Path) -> bool {
+        root == self.root
+            || gwt_core::paths::resolve_project_scope(root).hash.as_str() == self.project_key
+    }
+
     fn runtime_hook(
         &mut self,
         mut event: crate::RuntimeHookEvent,
@@ -11432,12 +11452,11 @@ impl OwnerState {
         if self.stopping {
             return;
         }
-        if event.project_root.as_deref().is_some_and(|root| {
-            gwt_core::paths::resolve_project_scope(std::path::Path::new(root))
-                .hash
-                .as_str()
-                != self.project_key
-        }) {
+        if event
+            .project_root
+            .as_deref()
+            .is_some_and(|root| !self.is_own_project(std::path::Path::new(root)))
+        {
             return;
         }
         let session_start = event.source_event.as_deref() == Some("SessionStart");
@@ -14750,6 +14769,7 @@ fn owner_fixture(
         project_key: "0123456789abcdef".into(),
         runtimes: HashMap::new(),
         project_stop_operation: None,
+        policy_store: Default::default(),
         clients: ClientHub::default(),
         issuer: AgentCapabilityIssuer::new(
             "http://127.0.0.1/hook".into(),
@@ -18030,6 +18050,7 @@ mod tests {
             project_key: "0123456789abcdef".into(),
             runtimes: HashMap::from([("pane".into(), runtime)]),
             project_stop_operation: None,
+            policy_store: Default::default(),
             clients: ClientHub::default(),
             issuer: AgentCapabilityIssuer::new(
                 "http://127.0.0.1/hook".into(),

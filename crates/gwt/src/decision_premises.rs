@@ -94,6 +94,8 @@ mod tests {
                 options: vec!["Yes".into(), "No".into()],
                 recommendation: Some("Yes".into()),
                 reason: Some("They were asked for.".into()),
+                against: Some("They may be long.".into()),
+                unknowns: Some("None".into()),
                 session_id: Some("session-1".into()),
                 ..Default::default()
             },
@@ -150,7 +152,15 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let id = question(&repo, 42);
         cache(&repo, 42, "closed");
-        queue::withdraw(&repo, &id, GonePremise::IssueClosed, "#42", "It is done.").unwrap();
+        queue::withdraw(
+            &repo,
+            &id,
+            GonePremise::IssueClosed,
+            "#42",
+            "It is done.",
+            queue::AnsweredBy::Pm,
+        )
+        .unwrap();
         queue::reopen(&repo, &id).unwrap();
         assert!(gone(&repo, &[]).is_empty());
     }

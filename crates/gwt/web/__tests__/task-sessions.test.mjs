@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { notesOf, taskOf } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
-function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {} } = {}) {
-  return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
+  return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches, not_resumed } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
     activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
 }
 const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
@@ -17,6 +17,17 @@ test("the agents working on a task are its agents, whoever else has a window", (
     "an agent goes by its tool, and a reviewer says so");
   assert.equal(task.title, "Tidy the panel");
   assert.equal(task.failure, null);
+});
+
+test("a tool goes by its name, and one that never reported its start says what may be wrong", () => {
+  const given = sources({ windows: [window("a", { agent_id: "grok" })] });
+  const said = detail => { given.catalog.startDetails = { a: detail }; return taskOf(7, { ...given, toolName: id => ({ grok: "Grok Build" })[id] }).sessions[0]; };
+  assert.deepEqual([said(undefined).name, said(undefined).unheard], ["Grok Build", null]);
+  const start = "SessionStart readiness pending: still waiting for an authenticated SessionStart after 330s: …";
+  assert.equal(said(`${start} SessionStart hook config: /w/.claude/settings.local.json missing. the agent may not have discovered its SessionStart hook works.lock contention observed: no; …`).unheard.cause, "settings");
+  assert.equal(said(`${start} works.lock contention observed: yes; SessionStart may be waiting for Work intake`).unheard.cause, "busy");
+  assert.equal(said(`${start} works.lock contention observed: no; other SessionStart delays remain undetermined`).unheard.cause, "unknown");
+  assert.equal(said("Working on the tests").unheard, null);
 });
 
 test("an ended agent makes room for the one at work, and stays when nobody is", () => {
@@ -96,6 +107,28 @@ test("a queued task names everything it waits for, until an agent is at work", (
   assert.deepEqual(waits([window("a")]), []);
 });
 
+test("a stuck task says what it waits for, unless an agent works or something else already says it", () => {
+  const item = { state: "blocked_by_dependency", issue: { state: "open" }, stuck: { kind: "dependency", reason: "Waits until #5 is done." } };
+  const said = [{ agents: [{ session_id: "s-a", stuck: { kind: "decision", reason: "Which format?" } }] }];
+  const stuck = ({ windows = [], works = [], inbox = { 7: item }, status } = {}) => taskOf(7, { ...sources({ windows, inbox }), works, status }).stuck;
+  assert.deepEqual(stuck(), { kind: "dependency", label: "Waits for another task", reason: "Waits until #5 is done." });
+  const agent = state => stuck({ windows: [window("a", { status: state })], works: said });
+  assert.deepEqual(["running", "idle"].map(state => agent(state)?.label ?? null), [null, "Waits for a decision"], "an agent that works again waits for nothing");
+  assert.equal(stuck({ windows: [window("a", { status: "stopped" })], works: said, inbox: {} }).reason, "Which format?");
+  assert.equal(stuck({ status: { task_stops: [{ issue_number: 7, state: "stopped", by: "person" }] } }), null, "the stop says so itself");
+  assert.equal(stuck({ inbox: { 7: { ...item, state: "needs_human", error_message: "x" } } }), null, "a task that was given up has its own way back");
+  assert.equal(stuck({ inbox: { 7: { ...item, issue: { state: "closed" } } } }), null);
+  assert.equal(stuck({ inbox: { 7: { state: "queued", issue: { state: "open" } } } }), null);
+});
+
+test("a task that was started again after a stop says nothing more of the stop", () => {
+  const at = "2026-12-25T01:00:00Z", status = { task_stops: [{ issue_number: 7, state: "stopped", by: "person", at }] };
+  const stop = (state, minutes) => taskOf(7, { ...sources({ windows: [window("a", { status: state, runtime_started_at_ms: Date.parse(at) + minutes * 60_000 })] }), status }).stop;
+  assert.match(stop("stopped", -5).line, /^You stopped this task/);
+  assert.match(stop("running", -5).line, /^You stopped this task/, "the terminal is still closing");
+  assert.equal(stop("running", 1), null);
+});
+
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
@@ -109,12 +142,41 @@ test("a session says what it used and what keeps its work open", () => {
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
     ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
+  const filled = { ...given, works: [{ ...given.works[0], progress_summary: "- Claude Code is running", next_action: "Check Board for latest updates" }] };
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, [], "what gwt fills in is not what the agent said");
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
   const standIn = by => Object.fromEntries(taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: by } } })).sessions[0].facts).Model;
   assert.equal(standIn({ model: "sol", substituted_for: "astra" }), "sol (instead of astra)");
   assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
+});
+
+test("an agent says why its check waits, since when, and how the last one ended", () => {
+  const said = verification => {
+    const [session] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification }] })).sessions;
+    return [Object.fromEntries(session.facts).Verification, Object.fromEntries(session.open).Checks];
+  };
+  const waiting_since = "2020-01-02T03:04:00Z", at = /2020-01-0\d \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
+  assert.match(fact, new RegExp(`^Waiting for its turn since ${at.source}$`));
+  assert.match(open, new RegExp(`^Waits for its turn since ${at.source}: every check slot of this computer is taken\\. It waits up to 5 minutes\\.$`));
+  assert.deepEqual(said({ state: "waiting" }), ["Waiting for its turn", "Waits for its turn."], "a wait that just began has no reason yet");
+  assert.match(said({ state: "deferred", waiting_since, wait_reason: "worktree_claim", limit_seconds: 60 })[1],
+    /^Its turn did not come within 1 minute, waiting since .*: another check runs in the same folder\. It has to run again\.$/);
+  assert.deepEqual(said({ state: "running", since: waiting_since }), ["Running", undefined]);
+  assert.match(said({ state: "passed", since: waiting_since })[0], new RegExp(`^Passed at ${at.source}$`));
+  assert.equal(said({ state: "passed" })[1], undefined, "a passed check keeps nothing open");
+  assert.equal(said({ state: "failed" })[1], "Failed.");
+  assert.equal(said({ state: "outdated" })[1], "The code changed while it ran, so it has to run again.");
+  assert.deepEqual(said({ state: "something_new" }), [undefined, undefined]);
+  assert.deepEqual(said(undefined), [undefined, undefined], "it never ran one");
+});
+
+test("an agent that did not go on when gwt was opened again says why, until it runs", () => {
+  const not_resumed = [{ session_id: "s-a", reason: "place_missing", message: "The folder this agent worked in no longer exists.", at: "2026-12-26T00:00:00Z" }];
+  const reason = status => taskOf(7, sources({ windows: [window("a", { status })], not_resumed, haltDetails: { a: "Stopped." } })).sessions[0].reason;
+  assert.equal(reason("stopped"), "It did not go on when gwt was opened again. The folder this agent worked in no longer exists.");
+  assert.equal(reason("running"), "Stopped.", "an agent at work has gone on");
 });
 
 test("another project's agents and activity are left out", () => {
@@ -131,4 +193,9 @@ test("what was put on record about a task is one line each, with its replies and
   assert.deepEqual(notes.map(note => [note.id, note.kind, note.replies.map(reply => reply.text)]),
     [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
   assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
+  // board-remote-discussion-sync FR-013: what GitHub does not hold yet says so.
+  const [note] = notesOf(7, [post("ask", "question", 1), post("one", "status", 2, { parent_id: "ask" }), post("two", "status", 3, { parent_id: "ask" }), post("three", "status", 4, { parent_id: "ask" })], [],
+    [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }]);
+  assert.deepEqual([note, ...note.replies].map(part => part.unsent),
+    ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
 });

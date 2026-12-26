@@ -19,7 +19,7 @@ test("the title bar offers no second pane and one pane fills the surface area", 
   assert.equal(document.getElementById("canvas-stage"), null);
 });
 
-async function fixture() {
+async function fixture(options = {}) {
   const { createUiStateStore } = await import("../ui-state-store.js");
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
@@ -73,6 +73,7 @@ async function fixture() {
     getElement: (id) => elements.get(id),
     openSurface: (surface) => opened.push(surface),
     onChange: () => {},
+    ...options,
     onLayout: () => {},
   });
   for (const element of elements.values()) controller.park(element);
@@ -197,6 +198,20 @@ test("a missing surface requests the existing launcher once and mounts the arriv
   windows.push({ id: "settings", preset: "settings" });
   controller.sync();
   assert.equal(controller.containsWindow("settings"), true);
+});
+
+// Each load of `?view=issues` used to add one more window that nobody saw.
+test("no window is asked for before the project's windows are known", async () => {
+  const { controller, model, windows, opened, flush } = await fixture({ isRead: catalog => catalog.version > 0 });
+  const known = windows.splice(0);
+  controller.show("issues");
+  assert.deepEqual(opened, []);
+  windows.push(...known);
+  model.update(() => ({ catalog: { version: 1 } }));
+  flush();
+  assert.deepEqual(opened, [], "it is there");
+  assert.equal(controller.activeWindowId(), "issues");
+  controller.dispose();
 });
 
 test("Issues and Settings select their canonical views, not legacy windows sharing a rail category", async () => {

@@ -172,7 +172,7 @@ test("AC-8/AC-11: the history tells who wrote each report and explains the autom
   assert.match(q('[data-report="c"]').textContent, /GitHub refused the token/);
   assert.match(q(".bug-report__automatic").textContent, /without asking you.*Anyone can read them/);
   assert.match(q("[data-bug-automatic]").textContent, /is on/);
-  for (const [surface, place] of [["settings-surface.js", /reportsNote: AUTOMATIC_REPORTS_NOTE/], ["knowledge-kanban-surface.js", /reportNote: .*AUTOMATIC_REPORTS_NOTE/]]) {
+  for (const [surface, place] of [["settings-surface.js", /reportsNote: AUTOMATIC_REPORTS_NOTE/], ["knowledge-kanban-surface.js", /reportNote: .*AUTOMATIC_REPORTS_NOTE/], ["open-project.js", /note: .*AUTOMATIC_REPORTS_NOTE/]]) {
     const source = readFileSync(new URL(`../${surface}`, import.meta.url), "utf8");
     assert.match(source, place, `${surface} says it on its screen`);
   }
@@ -228,4 +228,20 @@ test("FR-009: a lost connection never repeats a send", async () => {
   assert.equal(asked("open").length, 2, "the history is read again");
   const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   assert.match(app, /message\.kind === "bug_report" \|\|/, "a report never enters the reconnect queue");
+});
+
+test("a sheet opened before the connection reads the history once it is there", async () => {
+  const { bug, q, asked, reply, setConnection } = sheet({ receipt: "unavailable" });
+  bug.open();
+  await settle();
+  assert.match(q("[data-bug-notice]").textContent, /not connected/);
+  setConnection(undefined);
+  bug.reconnect();
+  await settle();
+  assert.equal(q("[data-bug-notice]")?.textContent ?? "", "");
+  await reply(asked("open").at(-1), { result: "opened", last_error: null, automatic: false, reports: [] });
+  const count = asked("open").length;
+  bug.reconnect();
+  await settle();
+  assert.equal(asked("open").length, count, "nothing is asked twice");
 });

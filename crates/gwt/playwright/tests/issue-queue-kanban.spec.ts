@@ -63,7 +63,7 @@ const pmStatus = (page: Page, paused: boolean) => ({ kind: "pm_status", project_
 const reportPm = (page: Page, paused: boolean) => page.evaluate(event => (window as any).__queueEvent(event), pmStatus(page, paused));
 const row = (page: Page, number: number) => page.locator(`.knowledge-row[data-issue-number="${number}"]`);
 const messages = (page: Page) => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
-  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move"].includes(message.kind)));
+  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "issue_monitor_queue_adopt"].includes(message.kind)));
 
 async function openTask(page: Page, number: number) {
   const detail = page.locator(".knowledge-detail-pane");
@@ -122,12 +122,6 @@ test.describe("Tasks touch navigation", () => {
 
       await row(page, 1).locator(".knowledge-row-select").tap();
       await expect(detail).toContainText("Description for #1");
-      for (const view of ["output", "issue"]) {
-        const tab = detail.locator(`[data-issue-detail-view="${view}"]`);
-        expect((await tab.boundingBox())!.height, `${view} tab at ${width}px`).toBeGreaterThanOrEqual(44);
-        await tab.tap();
-        await expect(tab).toHaveAttribute("aria-pressed", "true");
-      }
       expect(await fits(), "the page does not scroll sideways").toBe(true);
       await detail.locator('[data-action="close-issue-preview"]').tap();
       await expect(detail).toBeHidden();
@@ -257,8 +251,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(inGroup(page, "done", 42)).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
-  await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
-  await expect(page.locator(".knowledge-detail-pane .issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
+  await expect(page.locator(".knowledge-detail-pane .issue-place")).toContainText(/start/);
   await expect(inGroup(page, "error", 43)).toBeVisible();
 });
 
@@ -476,7 +469,7 @@ test("Issue #5401 preserves focused controls across state changes and identical 
   await expect(inGroup(page, "queued", 1)).toBeVisible();
   await expect(select).toBeFocused();
   const detail = await openTask(page, 2);
-  const detailTab = detail.getByRole("button", { name: "Issue", exact: true });
+  const detailTab = detail.locator('[data-action="close-issue-preview"]');
   await detailTab.focus();
   await page.evaluate(() => (window as any).__queueEntries(undefined));
   await expect(detailTab).toBeFocused();
@@ -543,7 +536,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   const failure = root.locator('[data-action="monitor-diagnostics"]');
   for (const [extra, text, failed] of [
     [{ enabled: false, state: "disabled", active_count: 0 }, "Off", false],
-    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 0 queued · 0 of 2 active", false],
+    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 2 queued · 0 of 2 active", false], // the tasks in line on this computer count too
     [{ enabled: true, state: "active", active_count: 1, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 1 of 2 active", false],
     [{ enabled: true, state: "active", active_count: 2, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 2 of 2 active", false],
     [{ enabled: true, state: "error", active_count: 0, last_error: "Fixture current failure" }, "Error · 2 queued · 0 of 2 active", true],
@@ -556,7 +549,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
   await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
-  await expect(strip).toHaveText("Idle · 0 queued · 0 of 2 active");
+  await expect(strip).toHaveText("Idle · 2 queued · 0 of 2 active");
   await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');
@@ -668,13 +661,13 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await expect(settings).toBeVisible();
   const controls = settings.locator("[data-settings-issues-controls]");
   const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
-  const state = project.locator("[data-project-autonomy-state]");
+  const state = project.locator("[data-project-autonomy-state]"), run = project.getByRole("switch", { name: "Run automatically", exact: true });
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await page.evaluate(event => { (window as any).__queueStatus({ enabled: true, active_count: 1 }); (window as any).__queueEvent(event); }, pm(false));
   await expect(state).toHaveText("Running");
 
   const dialog = page.getByRole("dialog", { name: "Stop this project?" });
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("New assignments and the Project Manager patrol stop now");
   await expect(dialog).toContainText("Until then, Keep running takes the stop back");
@@ -685,7 +678,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([]);
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await dialog.getByRole("button", { name: "Stop project" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: false }]);
@@ -698,7 +691,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
   await page.evaluate(() => (window as any).__queueStatus({ enabled: false, active_count: 0 }));
   await expect(state).toHaveText("Stopped");
-  await project.getByRole("button", { name: "Start" }).click();
+  await run.click();
   await expect(dialog).toHaveCount(0);
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
 });
@@ -750,7 +743,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   for (const name of ["Max active", "Max active mode", "Apply Max active"]) {
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
   }
-  await expect(controls.getByLabel("Autonomous", { exact: true })).toBeVisible();
+  await expect(controls.getByLabel("Work without asking", { exact: true })).toBeVisible();
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
   await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
@@ -765,7 +758,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await openSettingsTab(settings, "issues");
   await expect(controls).not.toContainText(/labels/i);
-  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
+  const autonomous = controls.getByRole("switch", { name: "Work without asking", exact: true });
   await autonomous.focus();
   await confirm(page, [3, 4]);
   await expect(autonomous).toBeFocused();
@@ -809,13 +802,14 @@ test("pending SessionStart diagnosis clears when late readiness arrives", async 
   const diagnosis = "SessionStart readiness pending: hooks.json missing; check hook discovery and works.lock contention";
   await page.evaluate(diagnosis => (window as any).__queueInbox([
     {issue:{number:5},state:"launching",error_message:diagnosis}]), diagnosis);
-  await expect(row(page,5)).toContainText(diagnosis);
+  await expect(row(page,5)).toContainText("It has not told gwt yet that it started.");
+  await expect(row(page,5)).not.toContainText("hooks.json");
   await expect(inGroup(page, "active", 5)).toBeVisible();
   const pendingScreenshot = test.info().outputPath("readiness-pending.png");
   await page.screenshot({path:pendingScreenshot});
   await test.info().attach("readiness-pending", {path:pendingScreenshot,contentType:"image/png"});
   await page.evaluate(() => (window as any).__queueInbox([{issue:{number:5},state:"launched"}]));
-  await expect(row(page,5)).not.toContainText("SessionStart readiness pending:");
+  await expect(row(page,5)).not.toContainText("has not told gwt");
   await expect(inGroup(page, "active", 5)).toBeVisible();
 });
 
@@ -834,7 +828,7 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await expect(inGroup(page, "queued", 5)).toBeVisible();
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
-  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "An Issues request failed.", details: diagnosis });
+  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "Something gwt did for the tasks failed. Open the details to see what went wrong.", details: diagnosis });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toContainText(diagnosis);
 });
@@ -1069,6 +1063,34 @@ test("a task the scheduler skipped says why, and its Issue takes the place of th
   await expect(row(page, 3)).toBeVisible();
 });
 
+test("a task that is not ready says what a person can do (scheduler FR-100)", async ({ page }, info) => {
+  const link = "https://github.com/example/project/settings/branches";
+  for (const [code, message, action] of [
+    ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-criteria"],
+    ["branch_protection", "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.", "open-branch-settings"],
+  ]) {
+    await confirm(page, [3]);
+    await page.evaluate(([code, message, link]) => (window as any).__queueInbox([{ issue: { number: 3 }, state: "not_ready",
+      exclusion_reason: "the gate's own words", start_waits: [{ code, message, ...(code === "branch_protection" ? { link } : {}) }] }]), [code, message, link]);
+    const detail = await openTask(page, 3);
+    const place = detail.locator(".issue-place");
+    await expect(place).toContainText(message);
+    await expect(place).not.toContainText("the gate's own words");
+    await expect(place.locator(`[data-action="${action}"]`)).toBeVisible();
+    if (code === "branch_protection") await expect(place.locator("a")).toHaveAttribute("href", link);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(place.locator(`[data-action="${action}"]`)).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      const path = info.outputPath(`task-not-ready-${code}-${width}.png`);
+      await page.screenshot({ path });
+      await info.attach(`task-not-ready-${code}-${width}`, { path, contentType: "image/png" });
+    }
+    await page.setViewportSize({ width: 1600, height: 1100 });
+    await detail.locator('[data-action="close-issue-preview"]').click();
+  }
+});
+
 test("T-7a: the states of a task explain themselves with keyboard focus and hover", async ({ page }) => {
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
   const controlMessages = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
@@ -1106,8 +1128,7 @@ test("T-7a: the states of a task explain themselves with keyboard focus and hove
   expect(await controlMessages()).toEqual(before);
 
   await openTask(page, 5);
-  await page.getByRole("button", { name: "Output", exact: true }).click();
-  for (const selector of [".issue-preview .knowledge-monitor-chip", ".issue-split-pair .knowledge-row-badge"]) {
+  for (const selector of [".issue-detail-status .knowledge-row-badge", ".issue-split-pair .knowledge-row-badge"]) {
     if (selector.startsWith(".issue-split")) await openView(page, '[data-issue-view="split"]');
     const state = page.locator(selector);
     await state.focus();
@@ -1388,6 +1409,29 @@ test("Run automatically stops and starts the project from the Tasks screen", asy
   await expect.poll(async () => (await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
 });
 
+// SPEC issue-window-sole-work-surface FR-070 / FR-071 (AC-068).
+for (const width of [1440, 390]) {
+  test(`a task outside the queue has one way in, and says task at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => {
+      const fixture = window as any;
+      fixture.__queueSetEntries([1, 2, 3].map(number => ({ number, title: `Report ${number}`, state: "open", labels: [], related_work_refs: [] })));
+      fixture.__queueConfirm([1, 2], {});
+    });
+    const detail = page.locator(".knowledge-detail-pane");
+    await openTaskIssue(page.locator(".surface-knowledge"), 3);
+    await expect(detail.locator('[data-action="queue-push"]')).toHaveCount(1);
+    await expect(detail.getByRole("button", { name: "Add to queue task #3", exact: true })).toBeVisible();
+    await expect(detail.locator('[data-operation="priority"]')).toContainText("Not in the launch queue");
+    await expect(detail.locator('[data-operation="priority"] button')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`task-one-add-to-queue-${width}.png`) });
+    await detail.getByRole("button", { name: "‹ Tasks" }).click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 2);
+    await expect(detail.locator('[data-action="move-to-top"]')).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath(`task-one-move-to-top-${width}.png`) });
+  });
+}
+
 // SPEC issue-window-sole-work-surface FR-051 / FR-052.
 test("an issue is renamed, commented on and closed from its detail at every width", async ({ page }, info) => {
   const now = Date.now();
@@ -1400,8 +1444,8 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await page.mouse.move(1590, 1090);
   const detail = page.locator(".knowledge-detail-pane");
   await openTaskIssue(page.locator(".surface-knowledge"), 3);
-  await detail.getByRole("button", { name: "Rename Issue #3" }).click();
-  await detail.getByLabel("Title of Issue #3").fill("Export the report as CSV");
+  await detail.getByRole("button", { name: "Rename task #3" }).click();
+  await detail.getByLabel("Title of task #3").fill("Export the report as CSV");
   await detail.getByRole("button", { name: "Save", exact: true }).click();
   await expect(detail.locator(".issue-detail-title")).toHaveText("Export the report as CSV");
   await expect(row(page, 3)).toContainText("Export the report as CSV");
@@ -1410,10 +1454,10 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await expect(comments).toHaveCount(2);
   await expect(comments.nth(0)).toContainText("mona");
   await expect(comments.nth(1)).not.toHaveAttribute("open", "");
-  await detail.getByLabel("Comment on Issue #3").fill("CSV is fine.");
+  await detail.getByLabel("Comment on task #3").fill("CSV is fine.");
   await detail.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(comments).toHaveCount(3);
-  await expect(detail.getByLabel("Comment on Issue #3")).toHaveValue("");
+  await expect(detail.getByLabel("Comment on task #3")).toHaveValue("");
 
   await detail.getByRole("button", { name: "Close issue", exact: true }).click();
   await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
@@ -1451,18 +1495,15 @@ test("selected tasks are moved from the bar", async ({ page }) => {
   await expect(row(page, 2).getByRole("checkbox")).not.toBeChecked();
 });
 
-test("opening a task keeps issue body, acceptance and provenance beside switchable output", async ({page}) => {
+test("opening a task keeps issue body, acceptance and provenance in the place of the list", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
   for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {
     await openTaskIssue(page.locator(".surface-knowledge"), number);
-    await expect(page.getByRole("button",{name:"Issue",exact:true})).toHaveAttribute("aria-pressed","true");
     await expect(detail.getByText(`Description for #${number}`, {exact:true})).toBeVisible();
     await detail.locator(".knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
     await expect(detail.getByText(`AC-${number}: expected behavior`, {exact:true})).toBeVisible();
     await expect(detail.locator(".issue-detail-provenance")).toHaveText(`Queued by: ${source}`);
   }
-  await page.getByRole("button",{name:"Output",exact:true}).click();
-  await expect(detail.locator(".issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
   await expect(page.locator(".tasks-screen"), "the list waits behind it").toBeHidden();
 });
 
@@ -1493,7 +1534,7 @@ test("Issue #7645 shows delayed theme progress and edits issue subtasks", async 
   await expect(progress).toHaveAttribute("aria-valuemax", "1");
 });
 
-test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body and Output", async ({page}) => {
+test("T-F2: tier raise is per-Issue, server-confirmed and retained beside the body", async ({page}) => {
   const facts = { issue_number: 3, tier_count: 3, next_minimum_tier: 0,
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
   await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [facts] });
@@ -1506,7 +1547,7 @@ test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body a
   await expect(detail.locator(".issue-detail-provenance")).toHaveText("Queued by: Operator");
   await detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
   await expect(detail).toContainText("AC-3: expected behavior");
-  await tiers.getByRole("button", {name:"Raise one tier for Issue #3", exact:true}).click();
+  await tiers.getByRole("button", {name:"Raise one tier for task #3", exact:true}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((m:any) => m.kind === "set_issue_monitor_tier"))).toEqual([
     { kind: "set_issue_monitor_tier", issue_number: 3, tier: 2, expected_config_token: "observed-config" },
   ]);
@@ -1517,16 +1558,13 @@ test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body a
   await expect(detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"})).toHaveJSProperty("open", true);
   await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
   await expect(tiers).toContainText("Highest configured tier");
-  await page.getByRole("button", {name:"Output",exact:true}).click();
-  await expect(tiers).toContainText("Next tier 2");
-  await expect(detail).toContainText("Waiting in queue");
   await confirm(page, [3, 4], { tier_facts: [{...facts, next_launch:undefined,
     next_launch_unavailable_reason:"Every provider is held"}] });
   await expect(tiers).toContainText("Every provider is held");
   await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
 });
 
-test("T-F2: exact running profile stays distinct from the next override in both preview tabs", async ({page}) => {
+test("T-F2: exact running profile stays distinct from the next override", async ({page}) => {
   await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [{ issue_number:5, tier_count:3,
     next_launch:{tier:1,agent_id:"claude",model:"sonnet",reasoning:"medium"},
     confirmed_launch:{tier:0,window_id:"tab-queue::agent-5",delivery_id:"delivery-5",
@@ -1534,13 +1572,9 @@ test("T-F2: exact running profile stays distinct from the next override in both 
   }] });
   await openTaskIssue(page.locator(".surface-knowledge"), 5);
   const tiers = page.locator(".issue-detail-tier");
-  for (const name of ["Issue", "Output"]) {
-    await page.getByRole("button", {name,exact:true}).click();
-    await expect(tiers).toContainText("Running tier 0 · codex / gpt-6-luna / low");
-    await expect(tiers).toContainText("Next tier 1 · claude / sonnet / medium");
-    await expect(tiers).toContainText("A running agent keeps its current profile");
-  }
-  await page.getByRole("button", {name:"Issue",exact:true}).click();
+  await expect(tiers).toContainText("Running tier 0 · codex / gpt-6-luna / low");
+  await expect(tiers).toContainText("Next tier 1 · claude / sonnet / medium");
+  await expect(tiers).toContainText("A running agent keeps its current profile");
   await page.screenshot({path:test.info().outputPath(`issue-4499-tier-actual-${test.info().project.name.includes("light") ? "light" : "dark"}.png`)});
   await page.evaluate(() => (window as any).__queueActivity([]));
   await expect(tiers).not.toContainText("Running tier");
@@ -1561,16 +1595,16 @@ test("the urgent mark and PM demotion preserve assignment provenance", async ({p
   ]});
   await expect.poll(() => group(page, "queued").evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3", "4", "1"]);
   await expect(row(page, 4).locator('[data-key="queue-priority"]')).toHaveCount(0);
-  for (const [number, label, actor, time] of [
-    [3, "Urgent", "alice", "2026-10-03T01:00:00Z"],
-    [1, "Normal · PM demoted", "pm-session", "2026-10-03T02:00:00Z"],
+  for (const [number, label, actor] of [
+    [3, "Urgent", "alice"],
+    [1, "Normal · PM demoted", "pm-session"],
   ] as const) {
     const card = row(page, number);
     const priority = card.locator('[data-key="queue-priority"]');
     await expect(priority).toHaveText(label);
     await openTaskIssue(page.locator(".surface-knowledge"), number);
     await expect(page.locator(".issue-detail-priority")).toHaveText(`Priority: ${label}`);
-    await expect(page.locator(".issue-detail-priority-assignment")).toHaveText(`Priority assigned by: ${actor} · Assigned at: ${time}`);
+    await expect(page.locator(".issue-detail-priority-assignment")).toContainText(`Set by ${actor} · `);
   }
 });
 
@@ -1580,7 +1614,7 @@ test("bulk moves and reorder wait for confirmation, rejected changes retain card
   await expect(inGroup(page, "backlog", 1)).toHaveCount(1);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"push",issue_numbers:[1,2],error:null}));
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1, Issue #2: added to the queue.");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #1, Task #2: added to the queue.");
   await confirm(page,[3,4,1,2]);
   await expect(group(page, "queued")).toHaveCount(4);
   await expect(row(page,2)).not.toHaveAttribute("draggable");
@@ -1594,15 +1628,55 @@ test("bulk moves and reorder wait for confirmation, rejected changes retain card
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"remove",issue_numbers:[2],error:null}));
   await confirm(page,[3,4,1]);
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: removed from the queue.");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #2: removed from the queue.");
   await expect(inGroup(page, "backlog", 2)).toHaveCount(1);
   await moveSelected(page,"Add to queue",2);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"push",issue_numbers:[2],error:"Queue change rejected: queue is unavailable"}));
   await expect(inGroup(page, "backlog", 2)).toHaveCount(1);
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: Queue change rejected: queue is unavailable");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #2: Queue change rejected: queue is unavailable");
   await confirm(page,[3,4,1]);
   await expect(page.locator(".issue-queue-feedback")).toContainText("queue is unavailable");
+});
+
+// issue-auto-improve-monitor FR-256.
+test("a task in the queue of another computer is added here only when asked again", async ({ page }) => {
+  await moveSelected(page,"Add to queue",1,2);
+  await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",operation:"push",issue_numbers:[1,2],
+    error:"not added.",held:[{issue_number:1,machine:"studio-with-a-long-name.local",until:"2026-12-26T15:00:00Z",working:false},
+      {issue_number:2,machine:"laptop",until:"2026-12-26T10:00:00Z",working:true}]}));
+  await expect(page.locator(".issue-queue-feedback"))
+    .toHaveText("Not added. Issue #1 is in the queue of studio-with-a-long-name.local. laptop is working on Issue #2.");
+  const anyway = page.getByRole("button",{name:"Add here anyway",exact:true});
+  for (const [width,height] of [[1440,900],[390,844]] as const) {
+    await page.setViewportSize({width,height});
+    await expect(anyway).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const path = test.info().outputPath(`queue-held-elsewhere-${width}.png`);
+    await page.screenshot({path});
+    await test.info().attach(`queue-held-elsewhere-${width}`,{path,contentType:"image/png"});
+  }
+  await anyway.click();
+  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_push",issue_numbers:[1],force:true});
+  await expect(anyway).toHaveCount(0);
+});
+
+// issue-auto-improve-monitor FR-167.
+test("tasks queued under an earlier computer name are moved here on request", async ({ page }) => {
+  await page.evaluate(() => (window as any).__queueStatus({ terminal_queue: [], queue_len: 0,
+    queued_under_other_names: [{ name: "old-mac-with-a-long-name", issue_numbers: [1, 2, 3] }] }));
+  const note = page.locator('[data-other-name="old-mac-with-a-long-name"]');
+  await expect(note).toContainText("3 tasks are queued under another computer name");
+  for (const [width,height] of [[1440,900],[390,844]] as const) {
+    await page.setViewportSize({width,height});
+    await expect(note).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const path = test.info().outputPath(`queue-other-name-${width}.png`);
+    await page.screenshot({path});
+    await test.info().attach(`queue-other-name-${width}`,{path,contentType:"image/png"});
+  }
+  await note.getByRole("button",{name:"Move them to this computer",exact:true}).click();
+  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_adopt",terminal:"old-mac-with-a-long-name"});
 });
 
 test("Issue #4499 hold labels preserve queue controls while source exclusions explain triage", async ({ page }) => {

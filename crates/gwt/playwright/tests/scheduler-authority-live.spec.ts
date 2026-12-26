@@ -32,7 +32,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
   test.skip(!BASE || process.env.GWT_PLAYWRIGHT_ISSUE_5694 !== "1", "requires issue-5694-browser-check.ps1 isolation");
   test.setTimeout(150_000);
 
-  test("a registered PM enables monitoring and Autonomous, then disables both on the same lane", async ({ page }, info) => {
+  test("a registered PM enables monitoring and Work without asking, then disables both on the same lane", async ({ page }, info) => {
     await withLiveGwtBackendLock(BASE, info, async () => {
       expect(await realpath(CHECK_HOME)).not.toBe(await realpath(homedir()));
       const fixture = JSON.parse(await readFile(join(CHECK_HOME, "issue-5694-isolated.json"), "utf8"));
@@ -93,8 +93,8 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
       // project stop/start reports assignment; the PM patrol stays unpaused.
       expect(await panel.getByRole("checkbox", { name: "Monitoring", exact: true }).count()).toBe(0);
       const monitoring = panel.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-state]');
-      const autonomous = panel.getByRole("checkbox", { name: "Autonomous", exact: true });
-      await expect(monitoring).toHaveText("Partly running");
+      const autonomous = panel.getByRole("checkbox", { name: "Work without asking", exact: true });
+      await expect(monitoring).toHaveText("Only the PM runs");
       await expect(autonomous).not.toBeChecked();
 
       try {
@@ -120,7 +120,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
           update_drain: { version: "999.0.0" } });
         expect(cli("issue.monitor.status")).toMatchObject({ enabled: false, autonomous_mode: false, active_launches: [] });
         await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
-        await expect(monitoring).toHaveText("Partly running");
+        await expect(monitoring).toHaveText("Only the PM runs");
         await expect(autonomous).not.toBeChecked();
         await expect(page.locator('.workspace-window[data-preset="codex"], .workspace-window[data-preset="claude"]')).toHaveCount(0);
         expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);

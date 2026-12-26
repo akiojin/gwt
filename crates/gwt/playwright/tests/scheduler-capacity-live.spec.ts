@@ -133,7 +133,7 @@ test.describe("Issues machine capacity (live backend)", () => {
           const text = document.querySelector('.notification-center__item[data-error-key="issue-monitor:capacity"]')?.textContent ?? "";
           if (!current) return false;
           const expected = [
-            `${current.recommended_worker_limit} monitor workers`,
+            `${current.recommended_worker_limit} agents for tasks`,
             `${current.recommended_implementation_count} implementation agents`,
             `${current.recommended_total_count} total including PM`,
             `Machine live: ${current.machine_live_agents}`,
@@ -229,7 +229,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       const diagnostic = details.locator(".notification-center__details-content");
       const failure = surface.locator('[data-action="monitor-diagnostics"]');
       await showLimit();
-      await expect(summary).toHaveText("Capacity pending · Details");
+      await expect(summary).toHaveText("Measuring the limit · Details");
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(surface).not.toContainText(/inventory_complete|own_pm|\/Users\//);
       await expect(surface.locator(".knowledge-monitor-capacity-warning, .knowledge-monitor-capacity")).toHaveCount(0);
@@ -260,7 +260,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await summary.press("Enter");
       await expect(drawer).toBeVisible();
       await expect(notice).toBeFocused();
-      await expect(notice.locator(".notification-center__message")).toHaveText("Capacity pending. Manual limit 5; no action needed.");
+      await expect(notice.locator(".notification-center__message")).toHaveText("Measuring how many agents this computer can run. Your limit of 5 stays; no action needed.");
       await expect(diagnostic).toBeHidden();
       await notice.getByRole("button", { name: "Show details" }).click();
       await expect(diagnostic).toBeVisible();
@@ -274,7 +274,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await apply({ ...status, max_active_agents: 6, max_active_agents_override: 6 });
       await expect(notice).toHaveCount(1);
       expect(await retained!.evaluate(element => element.isConnected)).toBe(true);
-      await expect(notice.locator(".notification-center__message")).toContainText("Manual limit 6");
+      await expect(notice.locator(".notification-center__message")).toContainText("Your limit of 6 stays");
       await expect(notice.locator(".notification-center__count")).toHaveCount(0);
       await page.locator("#op-notifications-button").click();
       const bell = page.getByRole("button", { name: "Notifications", exact: true });
@@ -303,7 +303,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await showLimit();
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(notice).toHaveAttribute("data-level", "info");
-      await expect(notice.locator(".notification-center__message")).toContainText("Auto limit 5 retained");
+      await expect(notice.locator(".notification-center__message")).toContainText("The automatic limit of 5 stays");
       await summary.click();
       await expect(drawer).toBeVisible();
       await testInfo.attach(`capacity-retained-${testInfo.project.name}`, {

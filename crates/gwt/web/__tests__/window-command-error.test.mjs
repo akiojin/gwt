@@ -19,12 +19,24 @@ test("resize failures explain the stale size and how to refresh it", () => {
   assert.equal(presentation.details, RAW);
 });
 
-test("input failures say the input was not delivered and to enter it again", () => {
+test("input failures say that the input did not arrive and where to write instead", () => {
   const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "input", message: RAW });
   assert.equal(presentation.title, "Input failed");
-  assert.match(presentation.message, /was not delivered/);
-  assert.match(presentation.message, /enter it again/);
+  assert.match(presentation.message, /did not reach the window/);
+  assert.match(presentation.message, /conversation of its task/);
   assert.equal(presentation.details, RAW);
+});
+
+// Issue #9048: typing into a window that still starts is no failure, and
+// reopening the window would not help.
+test("input while a window starts asks to type again later, not to reopen", () => {
+  const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "input_while_starting", message: RAW });
+  assert.equal(presentation.title, "Still starting");
+  assert.match(presentation.message, /was not delivered/);
+  assert.match(presentation.message, /once it has started/);
+  assert.doesNotMatch(presentation.message, /[Rr]eopen/);
+  assert.equal(presentation.passing, true);
+  assert.equal(windowCommandErrorPresentation({ id: "agent-1", operation: "input" }).passing, false);
 });
 
 test("stop failures warn the window may still be running and offer a retry", () => {

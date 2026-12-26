@@ -202,11 +202,17 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       },
     };
   }
+  // gwt keeps slots of its own for the work of agents. One that never worked in
+  // this project is nobody to read about (work-slots FR-027).
+  function everWorked(member, planned) {
+    return holdsPmRole(member) || !!liveWork(member) || !!member.assignment?.session_id || !!member.history?.length
+      || !!member.active_assignments?.length || member.issue_count > 0 || !!member.last_issue_number || planned.has(member.member_id);
+  }
   function memberRow(member) {
     const current = liveWork(member), target = workTarget(current);
     const unavailable = member.assignment?.session_id && activityModel.read().count === null;
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
-    const purpose = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "Waiting for the next issue";
+    const purpose = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "No task now";
     return {
       // A new run of the member's work is another row: a control that was
       // about to be pressed never opens the work that followed.
@@ -214,7 +220,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
       purpose,
       state: current ? `Working${current.issue_number ? ` on #${current.issue_number}` : ""}`
-        : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Waiting",
+        : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Not working",
       onWork: current ? () => openCurrent(member.member_id, target) : null,
       summaries: (member.active_assignments || []).filter(summary => summary.project_key === rosterModel.read().project_key),
       currentSession: current?.session_id,
@@ -233,7 +239,9 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const roster = rosterModel.read(), activity = activityModel.read(), catalog = windowCatalogModel.read().catalog;
     const schedule = scheduleState();
     if (submittedSnapshot && (schedule.error || schedule.snapshot !== submittedSnapshot)) submittedSnapshot = null;
-    const members = roster.members || [];
+    const planned = new Set((schedule.snapshot?.members || []).filter(plan => plan.issues?.length).map(plan => plan.agent_member_id));
+    const everyone = roster.members || [];
+    const members = everyone.filter(member => everWorked(member, planned));
     if (rosterReady(roster) && !members.some(member => member.member_id === selectedId)) {
       setSelectedMember(members[0]?.member_id || null);
     }
@@ -267,9 +275,9 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     if (island) island.update(view);
     else island = mountIsland("agent-history", element, view);
     const assignBlockedReason = schedule.pending || submittedSnapshot ? "Updating plans. Wait before assigning." : undefined;
-    historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision
+    historyPlansStore.update(state => state.members === everyone && state.schedule === schedule && state.rosterRevision === roster.revision
       && state.assignBlockedReason === assignBlockedReason && state.projectName === roster.project_name && state.repository === roster.repository ? state
-      : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason,
+      : { members: everyone, pmMemberIds: everyone.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason,
         projectName: roster.project_name, repository: roster.repository });
     renderedRoster = roster; renderedActivity = activityPresentation(activity); renderedCatalog = catalog; renderedSchedule = schedule; renderedSwitch = switchState();
   }

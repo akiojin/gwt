@@ -198,6 +198,7 @@ impl LaunchWizardState {
         }
 
         let mut config = builder.build();
+        config.execution_account_id = self.chosen_account().map(|account| account.id.clone());
         if long_initial_prompt {
             config.pending_initial_prompt = config.args.pop();
         } else if !initial_prompt.is_empty() {
@@ -890,6 +891,79 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "--settings" && pair[1].ends_with("claude-settings-fast.json")));
+    }
+
+    /// tools-and-accounts FR-035 and AC-038.
+    #[test]
+    fn an_account_gwt_never_picks_is_used_only_when_it_is_chosen() {
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+        );
+        let choose = |state: &mut LaunchWizardState, id: &str| {
+            state.apply(LaunchWizardAction::SetAccount {
+                account_id: id.to_string(),
+            });
+        };
+        let agent = |state: &mut LaunchWizardState, id: &str| {
+            state.apply(LaunchWizardAction::SetAgent {
+                agent_id: id.to_string(),
+            });
+        };
+        agent(&mut state, "claude");
+        assert!(state.view().account_options.is_empty(), "there is none");
+        state.set_accounts(vec![LaunchWizardAccount {
+            id: "model-server-1".into(),
+            name: "Z.ai …1234".into(),
+            model: "glm-5.4".into(),
+            tools: vec!["claude"],
+        }]);
+        let view = state.view();
+        assert_eq!(
+            view.account_options
+                .iter()
+                .map(|option| option.value.as_str())
+                .collect::<Vec<_>>(),
+            ["", "model-server-1"]
+        );
+        assert_eq!(
+            (view.selected_account.as_str(), view.account_model),
+            ("", None)
+        );
+        let config = state.build_launch_config().unwrap();
+        assert_eq!(config.execution_account_id, None);
+
+        choose(&mut state, "model-server-1");
+        let view = state.view();
+        assert_eq!(view.account_model.as_deref(), Some("glm-5.4"));
+        for (label, value) in [("Account", "Z.ai …1234"), ("Model", "glm-5.4")] {
+            assert!(view
+                .launch_summary
+                .iter()
+                .any(|item| item.label == label && item.value == value));
+        }
+        let started = |state: &LaunchWizardState| {
+            let config = state.build_launch_config().unwrap();
+            config.execution_account_id
+        };
+        assert_eq!(started(&state).as_deref(), Some("model-server-1"));
+        // The launch itself says that it cannot be used in Docker.
+        state.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        assert_eq!(started(&state).as_deref(), Some("model-server-1"));
+        state.runtime_target = gwt_agent::LaunchRuntimeTarget::Host;
+
+        // Another tool cannot use it, and a session that goes on stays where
+        // it was.
+        agent(&mut state, "codex");
+        assert!(state.view().account_options.is_empty());
+        assert_eq!(started(&state), None);
+        agent(&mut state, "claude");
+        choose(&mut state, "gone");
+        assert_eq!(started(&state), None);
+        choose(&mut state, "model-server-1");
+        state.mode = "continue".into();
+        assert_eq!(started(&state), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 id: gwt-cli
 title: GWT CLI — dual-mode binary、gwt hook、GitHub workflow parity
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -177,6 +177,7 @@ supersedes_issues:
 - **FR-108**: `gwtd search` は `--specs` / `--issues` / `--files` / `--files-docs` / `--memory` / `--board` / `--discussions` の scope flag、`--match-mode semantic|all_terms`、`--n-results <N>`、`--json` を受理し、scope flag 未指定時は GUI と同一の既定 scope merge で検索しなければならない。
 - **FR-109**: 未知 verb のエラー経路は exit 2、stderr へ usage + did-you-mean（編集距離ベースの既知 verb 候補）を出力し、stdout には何も出力してはならない。
 - **FR-110**: 検索系 5 skill（.claude / .codex 両系統）の正本手順は `gwtd search` とし、Python runner 直接呼び出しは「`gwtd search` が unknown command を返す旧 binary 向け fallback」として明示しなければならない。
+- **FR-111**: `project_root` を受ける操作は、その値が今いる所と別のリポジトリを指す時、GitHub の読み書きと課題の手元の写しも、そのプロジェクトのものを使う。今いる所のリポジトリへ、代わりに問い合わせたり書いたりしない。指されたプロジェクトに使える GitHub のリポジトリが無い時は、理由つきの失敗にする。同じリポジトリの別の worktree や下のフォルダーを指す時は、何も変わらない。操作を始めた席の場所と権限の判定は変えない（Issue #5909）。
 
 ### #4309 amendment: read-only GitHub CLI（2026-09-14）
 
@@ -323,6 +324,7 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 - **AC-108**: each read category passes and is accounted; each mutation category is denied with visible recovery guidance; executable variants agree; long polling remains denied; generated files contain the new guidance（原典 #4309 amendment Acceptance scenarios）。
 - **AC-109**: deny a tool for an Issue outside NeedsHuman while another Issue is parked; no false park assertion appears. Deny for the actual parked owner; its state is accurately reported. Trigger identity denial; the recovery fields remain visible and no stop instruction appears. A pending question handoff must not assert a completed park（原典 #4488 amendment Acceptance）。
 - **AC-110**: all six commands work in scratchpad/temp children (including quoted paths); a temporary root, traversal or symlink escape, and arbitrary external targets are denied; the refusal shows usable temp recovery（原典 #4319 amendment Acceptance scenarios）。
+- **AC-111**: 別のリポジトリを `project_root` に書くと、GitHub への問い合わせはそのリポジトリだけに届く。origin が無いプロジェクトや、無いフォルダーを書くと、GitHub へは 1 件も届かず、理由が返る（FR-111）。
 
 ## 非機能要件
 
@@ -343,3 +345,4 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 - v1（2026-12-04、#8148）：Issue #1942 から転記。原典はコメント格納型（2026-11-14 再投稿）。FR-029 の argv 形式と現行 JSON-envelope 方針の乖離を差異注記として記録し、原文どおり転記した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1942 のコメント 6871073395・6871073636）と箇条単位で照合した。要約だった受け入れ基準 3 件（AC-029・AC-030・AC-034）の文面を原典のシナリオ全文へ差し替え、転記されていなかった受け入れシナリオ 74 件（US-1〜US-12 の 56 件、US-14 の 7 件と 2026-05-20 Amendment の新シナリオ 1・シナリオ 3'、US-15 の 6 件、#4309／#4488／#4319 amendment の各 1 件）を AC-037〜AC-110 として原文で追加した。「Edge Cases（原典）」の 2 項目は原典に無かったため原典の 12 項目へ置き換え、対象外に落ちていた項目（#4488 の index repair、#3693 の PM-only restrictions と Host bridge failure の修復）を追記した。
 - v3 r1（2026-12-26、#8149）：意味変更。読むだけの `gh` を止める受け入れ基準に、FR-4309-1 への置き換えを明記した。文面は変えていない。
+- v4 r1（2026-12-26、#5909）：意味変更。`project_root` で別のプロジェクトを指した時、GitHub の読み書きもそのプロジェクトのものを使う（FR-111、AC-111）。
