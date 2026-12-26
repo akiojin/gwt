@@ -759,7 +759,7 @@ fn browser_pane_close_reports_pending_send_outcomes_once() {
     for client in ["first", "second"] {
         runtime.pane_send_input_to_window_events(client.into(), &id, client, None);
     }
-    runtime.queue_window_close_finalizer(&id, None, None, false, None, None);
+    runtime.queue_window_close_finalizer(&id, None, None, false, None, None, Default::default());
     let AppEventProxy::Stub(events) = &runtime.proxy else {
         panic!("event sink");
     };
