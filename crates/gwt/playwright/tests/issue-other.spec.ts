@@ -94,7 +94,7 @@ test("Work projection snapshots and patches update Other while retaining session
   } }));
   await expect(page.locator("#op-strip-waiting")).toHaveText("7");
   const other = page.locator("details.issue-other-group");
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   await row(page, "other-paused").click();
   await page.evaluate(() => {
     const fixture = window as any;
@@ -172,7 +172,7 @@ test("Work projection snapshots and patches update Other while retaining session
 test("Status bridge shares canonical Issue state with the bottom strip", async ({ page }, info) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   const search = page.locator(".knowledge-search");
   await search.focus();
   const otherNode = await other.elementHandle();
@@ -389,7 +389,7 @@ test("Other holds only work without a task, and steps aside for a search", async
   await expect(row(page, "other-paused")).toBeHidden();
   await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAccessibleName("Tasks");
   await expect(page.locator(".workspace-window.surface-work")).toHaveCount(0);
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "linked-visible")).toHaveCount(0);
   await expect(row(page, "linked-uncached")).toHaveCount(0);
@@ -429,7 +429,7 @@ test("Other disclosure survives a cache refresh between pointerdown and pointeru
   await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-action="refresh-knowledge"]');
   await expect.poll(() => page.evaluate(() => (window as any).__otherPendingRefresh)).toBe(true);
   const other = page.locator("details.issue-other-group");
-  const summary = other.locator("summary");
+  const summary = other.locator(".issue-other-summary");
   await summary.scrollIntoViewIfNeeded();
   await other.evaluate(node => { (window as any).__otherBeforeRefresh = node; });
   const bounds = await summary.boundingBox();
@@ -695,7 +695,7 @@ async function installBackend(page: Page, preset: string) {
 test("news of a work keeps the row, the focus, what was opened and the place in the list", async ({ page }) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   await row(page, "other-paused").click();
   await expect(row(page, "other-paused")).toHaveAttribute("aria-selected", "true");
   const search = page.locator(".knowledge-search");
