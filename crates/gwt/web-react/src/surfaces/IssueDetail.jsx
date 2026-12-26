@@ -426,8 +426,8 @@ export function IssueDetail({ view, actions }) {
 function Pane({ view, actions }) {
   if (view.hidden) return null;
   return <>
-    {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
     {view.tab && <Tabs tab={view.tab} begun={view.begun} actions={actions} />}
+    {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
     {view.output && <>
       {view.output.tiers && <Tiers tiers={view.output.tiers} actions={actions} />}
       <Output output={view.output} actions={actions} />
