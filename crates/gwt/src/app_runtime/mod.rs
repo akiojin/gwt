@@ -1296,6 +1296,7 @@ pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
+pub(crate) mod waiting_decisions;
 mod window;
 mod wizard;
 pub(crate) use startup::StartupAutoResumeAdmissionPrepared;
@@ -2547,6 +2548,7 @@ pub struct AppRuntime {
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
     pub(crate) decision_answer_sequence: u64,
+    pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
     /// Theme names by Issue, as last read, for the work list on Home.
@@ -5693,6 +5695,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            waiting_decisions: Default::default(),
             overall_pm: Default::default(),
             known_themes: Default::default(),
             decision_answer_sequence: 0,
@@ -14877,7 +14880,7 @@ impl AppRuntime {
                 })
             })
             .collect();
-        TraySnapshot::new(open, recent)
+        TraySnapshot::new(open, recent, self.waiting_decisions.now)
     }
 
     /// A reopened project has a new ProjectContext generation even when its key is unchanged.
