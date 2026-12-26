@@ -34,11 +34,14 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod person_pause;
 mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
+pub use person_pause::{PersonPause, PersonPauseReading};
+pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::PersonStops;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
@@ -4004,6 +4007,7 @@ pub struct SchedulerExecutionObservation {
     pub held_holder_session_id: Option<String>,
     /// Exact predecessor whose child exited while its GUI host may still live.
     pub exited_holder_session_id: Option<String>,
+    pub person_pause: PersonPauseReading,
 }
 
 /// Issue #4084 AC-1: one idle window and its classification.
@@ -7013,6 +7017,9 @@ pub struct AutonomousIssueRecord {
     /// criteria of each. Their ids are in `review_criteria`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundle_reviews: Vec<BundledReview>,
+    /// managed-hooks-v2 FR-156: the person paused this task in its terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_pause: Option<PersonPause>,
     /// SPEC #3200 T-043/FR-029: earliest RFC3339 time the issue may relaunch
     /// after a transient retry was scheduled (bounded backoff). `None` ⇒ ready.
     #[serde(default)]
@@ -7986,6 +7993,7 @@ impl AutonomousIssueRecord {
             criteria_change: None,
             review_criteria: None,
             bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -12157,6 +12165,8 @@ impl SchedulerState {
             // Issue #3844 AC-1/AC-3: a declared wait is not a stall while its
             // cap holds; past the cap the heartbeat rule below applies again.
             .filter(|record| !autonomous_wait_in_force(record, now))
+            // The person knows that a paused agent does nothing.
+            .filter(|record| record.person_pause.is_none())
             // Issue #3944 AC-2: a steering request re-arms the window, so a live
             // but silent agent is flagged once per timeout, not on every scan.
             .filter(|record| {
@@ -23212,6 +23222,13 @@ impl SchedulerState {
     ) {
         for number in issue_numbers {
             self.task_stops.remove(number);
+            // Somebody wants it to go on. gwt's own return of a lost agent
+            // does not say that.
+            if queued_by != "monitor" {
+                if let Some(record) = self.autonomous_records.get_mut(number) {
+                    record.person_pause = None;
+                }
+            }
             self.terminal_queue_retirements.remove(number);
             // Someone chose it now, whatever its labels are.
             for review in [
@@ -31196,7 +31213,9 @@ impl SchedulerState {
                 !idle
                     .issue_number
                     .and_then(|number| self.autonomous_records.get(&number))
-                    .is_some_and(|record| autonomous_wait_in_force(record, now))
+                    .is_some_and(|record| {
+                        record.person_pause.is_some() || autonomous_wait_in_force(record, now)
+                    })
             })
             .collect::<Vec<_>>();
         let count = stuck.len();
@@ -35890,6 +35909,7 @@ mod tests {
             criteria_change: None,
             review_criteria: None,
             bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36029,6 +36049,7 @@ mod tests {
             criteria_change: None,
             review_criteria: None,
             bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36114,6 +36135,7 @@ mod tests {
                 criteria_change: None,
                 review_criteria: None,
                 bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -36199,6 +36221,7 @@ mod tests {
             criteria_change: None,
             review_criteria: None,
             bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36273,6 +36296,7 @@ mod tests {
             criteria_change: None,
             review_criteria: None,
             bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -63518,6 +63542,7 @@ mod tests {
                     dead_holder_hosts: Default::default(),
                     held_holder_session_id: None,
                     exited_holder_session_id: None,
+                    person_pause: Default::default(),
                 },
             )]);
             for now in [IDLE_NOW, "2026-09-07T04:01:00Z"] {
@@ -63585,6 +63610,7 @@ mod tests {
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
                     },
                 )
             })
@@ -63747,6 +63773,7 @@ mod tests {
                 dead_holder_hosts: Default::default(),
                 held_holder_session_id: None,
                 exited_holder_session_id: None,
+                person_pause: Default::default(),
             },
         )]);
         monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, Vec::new()));

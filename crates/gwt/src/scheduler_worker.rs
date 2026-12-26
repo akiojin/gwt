@@ -1529,6 +1529,7 @@ fn project_execution_observations(
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
                     },
                 );
             }
@@ -1673,9 +1674,23 @@ fn project_execution_observations(
             } else {
                 Default::default()
             };
+            // What a running agent was told last. Its hooks keep it beside the
+            // execution record, so this is one small file for each launch.
+            let person_pause = match (worktree, diagnosis.holder_session_id.as_deref()) {
+                (Some(worktree), Some(session)) if process_held => {
+                    match crate::cli::action_obligation::paused_since(worktree, session) {
+                        Some(since) => crate::scheduler::PersonPauseReading::PausedSince(
+                            since.to_rfc3339_seconds(),
+                        ),
+                        None => crate::scheduler::PersonPauseReading::GoesOn,
+                    }
+                }
+                _ => crate::scheduler::PersonPauseReading::Unknown,
+            };
             (
                 *issue_number,
                 crate::scheduler::SchedulerExecutionObservation {
+                    person_pause,
                     settlement,
                     reaped_at: diagnosis.reaped_at,
                     process_held,
@@ -2127,6 +2142,7 @@ pub fn reconcile_scheduler_windows_with_observations(
     terminal: crate::SchedulerIdleReconciliation,
 ) -> crate::SchedulerIdleReconciliation {
     apply_process_holds(monitor, settlements);
+    monitor.observe_person_pauses(settlements, now);
     monitor.reconcile_observed_launch_bindings(live_launch_owners, observed_at, now);
     monitor.reconcile_cancelled_claim_phases(settlements, observed_at, now);
     monitor.recover_stuck_autonomous(now);
@@ -2136,6 +2152,7 @@ pub fn reconcile_scheduler_windows_with_observations(
     outcome.released.extend(terminal.released);
     outcome.requeued.extend(terminal.requeued);
     outcome.idle_windows.extend(terminal.idle_windows);
+    monitor.stop_paused_tasks_without_agent(now);
     if !outcome.released.is_empty() || !outcome.rebound.is_empty() {
         tracing::info!(
             released = ?outcome.released,
@@ -4728,6 +4745,9 @@ fn advance_one_autonomous_issue(
                     record.phase != crate::AutonomousPhase::Idle || record.pr_number == Some(*pr)
                 });
             if let Some(pr) = pr {
+                if monitor.hold_paused_pull_request(issue_number, pr) {
+                    return Ok(());
+                }
                 // Issue #4117 AC-1/AC-2: admission before the readbacks. A PR
                 // whose review window is already live, or a full `max_active`,
                 // keeps the record Implementing so the next scan retries; the
@@ -4898,6 +4918,12 @@ fn advance_one_autonomous_issue(
             }
         }
         crate::AutonomousPhase::Reviewing => {
+            if record
+                .pr_number
+                .is_some_and(|pr| monitor.hold_paused_pull_request(issue_number, pr))
+            {
+                return Ok(());
+            }
             // Issue #6877: gate inputs cannot use remote evidence until both
             // local review fields arrive. Keep rejecting verdicts eligible.
             if record.reviewed_sha.is_none() || record.review_passed.is_none() {
@@ -5110,7 +5136,7 @@ fn advance_one_autonomous_issue(
                         ),
                     );
                 }
-            } else {
+            } else if !monitor.hold_paused_pull_request(issue_number, pr) {
                 // Issue #4726 AC-2/AC-3: GitHub will not merge a closed,
                 // conflicting or behind PR, and nothing else would ever end
                 // this watch — leave Delivering and release the slot. A failed
@@ -12906,6 +12932,71 @@ esac
             record.steering.as_ref().unwrap().reason,
             crate::scheduler_gate::REVIEWER_AGREED_STEERING
         );
+
+        // managed-hooks-v2 AS-0707r-136: the person paused the task in its
+        // terminal. The open gate delivers nothing, the auto-merge the
+        // repository may have turned on is called off once, and the same
+        // verdict delivers it when the task goes on.
+        let read = |reading: crate::scheduler::PersonPauseReading| {
+            std::collections::BTreeMap::from([(
+                42,
+                crate::scheduler::SchedulerExecutionObservation {
+                    settlement: SchedulerExecutionSettlement::Unknown,
+                    reaped_at: None,
+                    process_held: true,
+                    process_hold_proven: true,
+                    holder_host_dead: false,
+                    dead_holder_hosts: Default::default(),
+                    held_holder_session_id: None,
+                    exited_holder_session_id: None,
+                    person_pause: reading,
+                },
+            )])
+        };
+        let now = "2026-11-23T09:00:00Z";
+        let paused = read(crate::scheduler::PersonPauseReading::PausedSince(
+            now.into(),
+        ));
+        for delivering in [false, true] {
+            let mut monitor = reviewed.clone();
+            if delivering {
+                monitor.begin_delivering(42);
+            }
+            monitor.observe_person_pauses(&paused, now);
+            scan(&mut monitor);
+            scan(&mut monitor);
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, crate::AutonomousPhase::Reviewing);
+            assert_eq!(record.review_passed, Some(true));
+            assert!(
+                matches!(
+                    monitor.pending_effects(),
+                    [crate::PendingSchedulerEffect {
+                        payload: crate::SchedulerEffectPayload::DisarmAutoMerge {
+                            issue_number: 42,
+                            pr_number: 7,
+                            ..
+                        },
+                        ..
+                    }]
+                ),
+                "{:?}",
+                monitor.pending_effects()
+            );
+            monitor.observe_person_pauses(&read(crate::scheduler::PersonPauseReading::GoesOn), now);
+            scan(&mut monitor);
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+            assert!(
+                record
+                    .steering
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .contains("Turn auto-merge on again"),
+                "gwt called it off, so the PM is told"
+            );
+        }
     }
 
     /// Issue #8912: a scan that did not read the Issue's criteria says nothing
