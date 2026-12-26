@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -62,6 +62,16 @@ function workOf(sessionId, works) {
 function progressOf(sessionId, works) {
   const { row } = workOf(sessionId, works);
   return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
+}
+// What it said it waits for. An agent that works again waits for nothing.
+const BUSY = new Set(["starting", "running"]);
+function agentStuck(sessions, works) {
+  for (const { id } of sessions) {
+    const { row, child } = workOf(id, works);
+    const own = [child, row].flatMap(work => work?.agents || []).find(agent => agent.session_id === id && agent.stuck);
+    if (own) return stuckView(own.stuck);
+  }
+  return null;
 }
 // What can be done about it, in the order gwt offers it. An operation without
 // words here says nothing to a person.
@@ -165,8 +175,11 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
   // Nobody works on it yet, and this is what it waits for.
   const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits,
+  const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
+  // A stop, a failure and a task that was given up say so themselves.
+  const stuck = busy || !unclosed || failure || held || stop ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
     theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };
 }
@@ -182,7 +195,12 @@ export const questionFrom = queued => {
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
-export function notesOf(number, entries, disagreements = []) {
+// A post that GitHub does not hold yet, while the Board is shared there
+// (board-remote-discussion-sync FR-013).
+const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
+
+export function notesOf(number, entries, disagreements = [], unsent = []) {
+  const waiting = new Map(unsent.map(post => [post.entry_id, UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
@@ -203,7 +221,7 @@ export function notesOf(number, entries, disagreements = []) {
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
   const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
-  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree });
+  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
   return [...threads].map(([id, posts]) => {
     const root = byId.get(id), end = closed.get(id);
     const replies = posts.filter(entry => entry.id !== id);

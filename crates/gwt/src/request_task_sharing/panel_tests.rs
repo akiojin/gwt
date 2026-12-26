@@ -40,6 +40,22 @@ fn the_switches_are_saved_and_github_is_asked_only_for_the_whole_state() {
     let on = ask(root, Request::StopQuestions { stopped: false }, untouched());
     assert!(!on.questions_stopped);
     assert_eq!(on.error, None);
+    let mut acts: Vec<_> = on
+        .record
+        .iter()
+        .map(|entry| (entry.act, entry.role))
+        .collect();
+    acts.reverse();
+    let by_person = |act| (act, record::Role::Person);
+    assert_eq!(
+        acts,
+        [
+            Act::ProgressShown,
+            Act::QuestionsStopped,
+            Act::QuestionsResumed
+        ]
+        .map(by_person)
+    );
 }
 
 #[test]

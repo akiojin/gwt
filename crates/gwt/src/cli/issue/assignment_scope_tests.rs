@@ -276,6 +276,55 @@ fn an_area_changes_only_its_own_assignment_field() {
     assert_eq!(project.records(), legacy);
 }
 
+/// The paths of an area have one owner each, stay when a later write names
+/// none, and may nest.
+#[test]
+fn area_paths_have_one_owner_and_stay_until_named_again() {
+    let project = Project::new();
+    let set = |reservation: &str, paths: Value| {
+        project.call(
+            "scope-pm",
+            "scheduler.assignment.set_scope",
+            json!({"reservation_id": reservation, "areas": [], "paths": paths, "shared": []}),
+        )
+    };
+    set("first", json!(["./web/", "docs"])).unwrap();
+    assert_eq!(
+        row(&project.read(), "first")["paths"],
+        json!(["web", "docs"])
+    );
+
+    let read = project.read();
+    for paths in [
+        json!(["web"]),
+        json!(["../x"]),
+        json!(["/etc"]),
+        json!(["src/*.rs"]),
+        json!(["."]),
+    ] {
+        let refused = set("second", paths.clone()).unwrap_err();
+        assert!(!refused.is_empty(), "{paths}");
+        assert_eq!(project.read(), read, "{paths}");
+    }
+    let taken = project
+        .set(
+            "second",
+            json!([]),
+            json!([{"kind": "file", "path": "web"}]),
+        )
+        .unwrap_err();
+    assert!(taken.contains("web"), "{taken}");
+    set("second", json!(["web/cli"])).unwrap();
+
+    project.set("first", json!(["GUI"]), json!([])).unwrap();
+    assert_eq!(
+        row(&project.read(), "first")["paths"],
+        json!(["web", "docs"])
+    );
+    set("first", json!([])).unwrap();
+    assert_eq!(row(&project.read(), "first")["paths"], json!([]));
+}
+
 /// AC-4: nobody needs an area to start, and an area stops nobody.
 #[test]
 fn members_without_an_area_start_and_keep_working() {

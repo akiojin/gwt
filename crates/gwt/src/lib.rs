@@ -65,6 +65,7 @@ pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;
+pub mod log_export;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod machine_memory_guard;
@@ -294,12 +295,13 @@ pub use protocol::{
     LocalAgentActivityView, LogMessageView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
     PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
-    ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView, SidePmState,
-    SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UiTraceEntry, UiTracePayload,
-    WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
-    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
-    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
-    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
+    ProjectFolderState, ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary,
+    SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
+    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
+    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
+    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
+    WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,

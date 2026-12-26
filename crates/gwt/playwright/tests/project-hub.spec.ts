@@ -651,6 +651,45 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a Project whose folder is away says why and what to do next", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    const view = page.locator("[data-route-not-found]");
+    const open = async (state: string, detail?: string) => {
+      await page.goto(`${ORIGIN_URL}p/${projectA.project_key}`);
+      await expect(page.locator("#close-project-button")).toBeAttached();
+      await page.evaluate(({ key, folder }) => {
+        const socket = (window as any).__gwtRouteSockets.find((socket: any) => socket.projectKey === key && socket.readyState === 1);
+        socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ kind: "project_not_found", project_key: key, folder }) }));
+      }, { key: projectA.project_key, folder: { title: "shop", path: "/Volumes/Work/projects/a-shop-with-a-rather-long-folder-name", state, detail } });
+      await expect(view).toBeVisible();
+      await expect(page).toHaveTitle("gwt — shop did not open");
+      await expect(view.locator(".route-not-found__path")).toHaveCount(state === "superseded" ? 0 : 1);
+    };
+
+    for (const [state, reason] of [["gone", "moved, renamed or deleted"], ["unreachable", "does not seem to be connected"],
+      ["no_access", "does not let gwt read"], ["failed", "What went wrong: the workspace is broken"], ["superseded", "asked to open another project"]]) {
+      await open(state, state === "failed" ? "the workspace is broken" : undefined);
+      await expect(view).toContainText(reason);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await page.screenshot({ path: testInfo.outputPath(`project-folder-${state}-${width}-${theme}.png`) });
+      }
+    }
+
+    await open("gone");
+    await expect(view.getByRole("link", { name: "Open its folder…" })).toHaveAttribute("href", "/?action=open-folder");
+    await view.getByRole("button", { name: "Look again" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#close-project-button")).toBeAttached();
+    await expect(view).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("an unknown Project hash shows the path-free not-found view", async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);

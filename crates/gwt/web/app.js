@@ -23,6 +23,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
+        projectSessionUrlPath,
       } from "/frontend-route.js";
       import { createStartupMetrics } from "/startup-metrics.js";
 
@@ -1211,11 +1212,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // Issue #4538 AC-1: the route's hash resolved to no open or Recent
       // Project. Show the path-free not-found view and stop reconnecting.
-      const projectRouteNotFoundModel = createUiStateStore(false);
+      const projectRouteNotFoundModel = createUiStateStore(null);
       projectRouteNotFoundModel.subscribe(missing => missing, missing => {
-        if (missing) showProjectRouteNotFound();
+        if (missing) showProjectRouteNotFound(missing);
       });
-      function showProjectRouteNotFound() {
+      function showProjectRouteNotFound({ folder = null, movedTo = null }) {
         routeProjectMissing = true;
         connectionOverlay.dispose();
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -1226,7 +1227,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           try { connection?.close(); } catch { /* already closed */ }
         }
         socketInputHandoff = null;
-        renderRouteNotFound(document);
+        // The project opened under another address: this page goes on there.
+        if (movedTo) window.location.replace(`${projectUrlPath(movedTo)}${window.location.search}`);
+        else renderRouteNotFound(document, folder);
       }
 
       function resyncSocketSurfaces() {
@@ -3706,7 +3709,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openLastingNotice: state => notificationCenter.open({ state }),
         openHome: () => window.location.assign(HUB_URL_PATH),
-        openPmChat: () => openSurface("chat"),
+        openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
@@ -3750,8 +3753,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusOrSpawnPreset,
         projectWindowContextById,
-        openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        openIssue: (number, projectKey) => projectKey
+          ? window.location.assign(projectSessionUrlPath(projectKey, { issue: number }))
+          : runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         reportBug: () => bugReport.open(),
+        projects: appChrome.side,
         copyText: text => writeClipboardText(text),
       });
 
@@ -3961,6 +3967,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const { status, statusObserved } = schedulerModel.read();
         return {
           projectTitle: activeProjectTab()?.title || "",
+          pmKind: pmLauncherModel.read().projectStatus?.kind,
           onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
           autonomy: statusObserved ? {
             monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
@@ -4869,7 +4876,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             noticeChanges.update(() => ({ ...event }));
             break;
           case "project_not_found": {
-            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
+            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => ({ folder: event.folder, movedTo: event.moved_to }));
             break;
           }
           case "project_owner_health": {
@@ -5087,6 +5094,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "log_entries":
           case "log_messages":
+          case "logs_export":
           case "log_entry_appended":
           case "log_stream_gap":
             applyLogsReceiveEvent(event);
@@ -5407,6 +5415,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
+      pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });

@@ -2,12 +2,13 @@
 // Imports the small theme/hotkey modules and assembles the project bar
 // theme toggle, the hotkey reference and the state of the status strip.
 
-import { monitorPresentation } from "./project-page-metadata.js";
+import { decisionWaitsView, monitorPresentation } from "./project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "./theme-manager.js";
 import { createHotkeyManager } from "./hotkey.js";
 import { mountIsland, setDocumentTheme } from "./react/islands.js";
 import { installShortcuts } from "./shortcuts.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "./theme-toggle.js";
+import { formatElapsed } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 export function initOperatorShell(deps = {}) {
@@ -103,7 +104,7 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
   const set = change => store.update(state => ({ ...state, ...change }));
   let sort = RUNTIME_HEALTH_DEFAULT_SORT, snapshot = null, owner = null;
   const drawHealth = () => { if (snapshot) set({ health: runtimeHealthView(snapshot, sort) }); };
-  const island = mountIsland("status-strip", container, { store, view, onFocusWindow,
+  const island = mountIsland("status-strip", container, { store, view, onFocusWindow, formatElapsed,
     onOpenAutoRun: () => runCommand(doc, "open-issue-monitor"),
     onSort: mode => { sort = mode; drawHealth(); },
     onAskRestart: () => owner?.ask(), onCancelRestart: () => owner?.cancel(), onConfirmRestart: () => owner?.confirm() });
@@ -157,11 +158,12 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   const detail = projectStatus?.detail;
   const needsHuman = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   const waiting = attention || needsHuman;
+  const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
-    state: view.state, value: view.value, alert: view.alert, needsHuman,
-    label: [`Open Issues: ${view.value}`, detail, waiting].filter(Boolean).join(". "),
+    state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
+    label: [`Open Issues: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
     // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
-    title: ["Open Issues", view.title, detail, waiting, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "),
+    title: ["Open Issues", view.title, detail, waiting, waits?.text, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "),
   };
 }
 

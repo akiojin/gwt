@@ -451,7 +451,7 @@ test("the task of a window is found in any open project", () => {
   assert.equal(chrome.taskInWindow("tab::gone"), null);
 });
 
-// SPEC team-work-on-github FR-030 (AC-018).
+// SPEC team-work-on-github FR-034 (AC-023).
 test("the mark of a shared project stands beside its name and opens Team", async () => {
   const { document, chrome, calls } = projectPage();
   chrome.setProject({ name: "gwt" });

@@ -291,6 +291,18 @@ test("a task that could not start stands on the same screen, with its reason and
   page.close();
 });
 
+test("a stuck task says what it waits for under the conversation, unless a question says it", () => {
+  const stuck = { kind: "decision", label: "Waits for a decision", reason: "Keep the old files?" };
+  const page = screen(task([], { stuck }));
+  const said = (extra = {}) => { page.model.show(task([], extra)); return page.text("[data-stuck]"); };
+  assert.deepEqual(page.text("[data-stuck]"), ["StuckWaits for a decisionKeep the old files?"]);
+  assert.equal(page.container.textContent.includes("No agent has worked"), false);
+  assert.deepEqual(said({ stuck: { kind: null, label: "", reason: "Written before kinds." } }), ["StuckWritten before kinds."]);
+  assert.deepEqual(said(), []);
+  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], busy: false } }), []);
+  page.close();
+});
+
 test("a reply for the task shown before changes nothing", () => {
   const page = screen(task([agent("a")]));
   const asked = page.last("load_session_history");

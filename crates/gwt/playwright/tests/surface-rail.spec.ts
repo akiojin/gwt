@@ -122,6 +122,12 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
     await page.locator("#op-strip-needs-human").evaluate(node => {
       node.removeAttribute("hidden");
@@ -328,7 +334,7 @@ test.describe("Surface rail", () => {
     });
   }
 
-  // SPEC team-work-on-github FR-030 (AC-018).
+  // SPEC team-work-on-github FR-034 (AC-023).
   for (const width of [1440, 390]) {
     test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
       const errors: string[] = [];
@@ -1034,6 +1040,8 @@ test.describe("Surface rail", () => {
       await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
+        // logs-window FR-027: a phone opens the controls that are used less with one tap.
+        if (await logs.locator(".logs-more-toggle").getAttribute("aria-expanded") === "false") await logs.locator(".logs-more-toggle").tap();
         const viewport = await page.evaluate(() => document.documentElement.clientWidth);
         const measured = await sizes();
         expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "Process", "Filter by text", "logs-entry-main"]));

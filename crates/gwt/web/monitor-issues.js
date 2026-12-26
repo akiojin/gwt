@@ -21,6 +21,16 @@ export function startWaitLabel(wait) {
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
+// What a stuck task waits for (work-item-model-unification FR-015): the kind in
+// words, and the reason beside it. A kind this page does not know, and a post
+// from before agents named one, keep the reason alone.
+const STUCK_KINDS = { dependency: "Waits for another task", decision: "Waits for a decision", information: "Waits for information",
+  environment: "Waits for a tool, access or a release", conflict: "Waits for other work", external: "Waits for someone outside the project" };
+export function stuckView(stuck) {
+  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = text(stuck?.reason);
+  return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
+}
+
 // Why gwt gave a task up, without the scheduler's own wording around the cause,
 // and after how many tries when it ran out of them.
 export function givenUp(message) {

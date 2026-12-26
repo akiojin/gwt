@@ -449,7 +449,7 @@ export function toolVersion(value) {
 // and what can be done with it. `tools` is the state of `supported-agents.js`,
 // `column` the rows of `accountColumn`; the row has the shape the first setup
 // draws (`InitialSetup.jsx`).
-export function toolRows(tools, column, choices, shown = {}, problems = {}) {
+export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
     const result = tools.maintenanceByAgent?.[agent.id];
@@ -462,6 +462,7 @@ export function toolRows(tools, column, choices, shown = {}, problems = {}) {
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
       error: result && !result.pending && result.success === false ? result.message
         : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
+      left: (agent.installed && left[agent.id]) || null,
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
     if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
@@ -534,7 +535,7 @@ export function createExecutionEnvironments({
       rows,
       column,
       choices,
-      tools: toolRows(tools, column, choices, shown, projectHooks?.store.read().problems),
+      tools: toolRows(tools, column, choices, shown, projectHooks?.store.read()),
       toolsLoaded: agents != null,
       autoUpdate: tools?.autoUpdateDraft ?? tools?.autoUpdate ?? false,
       toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
@@ -550,7 +551,7 @@ export function createExecutionEnvironments({
   const refresh = () => model.update(state => ({ ...state, ...derive() }));
   const releases = [usageModel.subscribe(state => state, refresh)];
   if (supportedAgentsModel) releases.push(supportedAgentsModel.subscribe(state => state, refresh));
-  if (projectHooks) releases.push(projectHooks.store.subscribe(state => state.problems, refresh));
+  if (projectHooks) for (const part of ["problems", "left"]) releases.push(projectHooks.store.subscribe(state => state[part], refresh));
   // What to show once the pending request is answered.
   let afterSave = null;
   function open(requested = "environments", key = null) {

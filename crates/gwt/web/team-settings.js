@@ -48,7 +48,7 @@ export function createSection({ send, replies, kind, island: name, actions: acti
   });
 }
 
-// The mark beside the project's name (team-work-on-github FR-030): that work of
+// The mark beside the project's name (team-work-on-github FR-034): that work of
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
 export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: stopped }) {

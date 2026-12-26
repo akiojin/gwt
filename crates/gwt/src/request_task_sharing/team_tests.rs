@@ -140,6 +140,7 @@ fn a_running_claim_says_how_far_it_is_only_when_the_person_shares_it() {
 #[test]
 fn offered_work_is_listed_until_the_offer_ends() {
     let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let cache = Cache::new(home.path().join("issues"));
     let client = FakeIssueClient::new();
     let mut offered = issue(7, &claim(7, "x:y:1"), "mio", "OWNER");
@@ -170,8 +171,28 @@ fn offered_work_is_listed_until_the_offer_ends() {
     assert_eq!(offer.to, "sota");
     assert_eq!(offer.from.as_deref(), Some("mio"));
     assert!(offer.from_this_machine);
+    assert_eq!(offer.to_this_person, Some(false));
     assert_eq!(offer.reserved_until, "2026-12-26T01:10:00Z");
+    // GitHub reads an account in any spelling. The App's name is nobody's.
+    client.sign_in("Sota");
+    assert_eq!(listed().hand_overs[0].to_this_person, Some(true));
+    client.sign_in("gwt-app[bot]");
+    assert_eq!(listed().hand_overs[0].to_this_person, None);
+    client.sign_in("mio");
 
     act(home.path(), &client, 7, &TeamAction::Withdraw {}, now).unwrap();
     assert!(listed().hand_overs.is_empty());
+    let mut acts: Vec<_> = record::read(home.path(), &|_| None)
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.act, entry.issue, entry.with))
+        .collect();
+    acts.sort_by_key(|(act, ..)| *act == Act::Withdrawn);
+    assert_eq!(
+        acts,
+        [
+            (Act::Offered, Some(7), Some("sota".to_string())),
+            (Act::Withdrawn, Some(7), None)
+        ]
+    );
 }

@@ -1142,15 +1142,14 @@ Project settings では、同時に進める数を変えません。端末に 1 
 キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
 
-Kanban は既定で全幅です。カードを選ぶとプレビューが開き、**Issue / Output** で
-本文・受け入れ基準とエージェントの読み取り専用出力を切り替えます。
-段の自動選択が有効な場合、カードには実行中の段、または現在の次回段の候補を表示します。
-両タブのプレビューで provider・model・effort を確認でき、**Raise one tier** は
-その Issue の次回起動の最低段だけを一段上げます。実行中のエージェントの設定は変わりません。
+**Tasks** は、全幅の一覧から始まります。タスクを選ぶと、一覧の場所に開きます。
+担当がいたタスクでは、**Conversation / Terminal / Issue** で、会話、担当の端末、
+本文と受け入れ基準を切り替えます。
+段の自動選択が有効な場合、Issue には実行中の段、または次回段の候補と、provider・model・effort を表示します。
+**Raise one tier** は、その Issue の次回起動の最低段だけを一段上げます。実行中のエージェントの設定は変わりません。
 変更はサーバーで受理された後に反映され、最上段では上げられない理由を表示します。
 次回段の候補は起動時の検証で変わることがあります。
-**Windowize** でエージェントをネイティブ端末に開けます。**Close preview** または Escape で
-全幅に戻ります。狭い幅ではプレビューをボードの上に重ね、列は縮めず横スクロールします。
+**Open window** でエージェントをネイティブ端末に開けます。**‹ Tasks** または Escape で、一覧の元の位置に戻ります。
 従来の `issue_monitor` preset も同じ Issue サーフェスを開きます。
 
 同時に進めるタスクの数は、この端末に 1 つで、全プロジェクトで共通です。既定の **Auto** は CPU、空きメモリとディスク、
@@ -1726,8 +1725,10 @@ share_progress = true
 申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
 Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
 
-掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
-別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+担当どうしの連絡を GitHub Discussions で共有している間は、別の人の PM に相談できます。
+共有は、設定の「Notifications & messages」で入れます（初めは切）。入れる前に、だれが
+読めるようになるかを出して、もう一度確かめます。このパソコンの全プロジェクトに効きます
+（`~/.gwt/config.toml` の `[board.discussions] enabled`）。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
 （`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
 答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
 人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
@@ -2391,8 +2392,10 @@ remote ID を持つ Board 返信になります。encoded 投稿は escalation �
 
 上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
 リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
-このマシンの `~/.gwt/config.toml` で有効にするまで動かず、有効にすると、
-このマシンの全プロジェクトで上の共有に代わって動きます。
+設定の「Notifications & messages」で有効にするまで動かず、有効にすると、
+このマシンの全プロジェクトで上の共有に代わって動きます。同じ画面に、だれが読めるか、
+まだ送っていない件数と理由が出て、すぐに試し直せます。設定はこのマシンの
+`~/.gwt/config.toml` に残ります。
 
 ```toml
 [board.discussions]

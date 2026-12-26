@@ -249,6 +249,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
             active_count: 1,
             drain: None,
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 3,
             total_candidates: 8,
             active_issue_number: Some(42),
@@ -301,6 +302,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
 #[test]
 fn backend_scheduler_inbox_and_toast_are_serializable() {
     let item = SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: SchedulerIssue {
@@ -407,6 +409,7 @@ fn backend_exclusion_states_and_reason_use_stable_wire_names() {
         ),
     ] {
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: SchedulerIssue {

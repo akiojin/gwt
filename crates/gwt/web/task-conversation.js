@@ -21,6 +21,7 @@ import { createComposerFiles, withoutFiles } from "./composer-files.js";
 //     finished: whether its issue is closed or its change is in,
 //     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
+//     stuck: what it waits for before it can go on, { kind, label, reason } | null,
 //     question: a card of `needs-you.js` with `busy` | null,
 //     checks: what the merged change waits for, from `task-answers.js` | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
@@ -242,7 +243,7 @@ function taskConversationView(state) {
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
-    waits: task.waits ?? [], question: task.question ?? null, checks: task.checks ?? null,
+    waits: task.waits ?? [], stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
     composer: !selected || followUp ? null : {

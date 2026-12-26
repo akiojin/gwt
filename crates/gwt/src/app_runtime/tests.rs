@@ -10851,6 +10851,7 @@ fn workspace_test_agent_with_conversation(
     conversation: &str,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
         agent_id: "codex".to_string(),
@@ -12090,6 +12091,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: gwt::SchedulerIssue {

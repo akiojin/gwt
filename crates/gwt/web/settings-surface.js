@@ -539,7 +539,7 @@ export function createSettingsSurface({
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
-      team: teamSettings && (host => teamSettings.mount(host)),
+      team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
       standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
