@@ -38,7 +38,7 @@ test("PM patrol uses the same project and monitor state on both surfaces", () =>
   const running = { available: true, is_running: true };
   const patrol = (pm, enabled, effective_state) => projectManagerState(pm, { enabled }, { effective_state }).patrol;
   assert.equal(patrol(running,true,"running"),"Autonomous loop active");
-  assert.equal(patrol(running,false,"running"),"Issues monitoring stopped");
+  assert.equal(patrol(running,false,"running"),"Scheduler stopped");
   assert.equal(patrol(running,true,"stopped"),"Autonomous loop stopped with the project");
   assert.equal(patrol({...running, paused:true},true,"running"),"Autonomous loop stopped with the project");
   assert.equal(patrol({...running,is_running:false},true,"running"),"");
@@ -51,7 +51,7 @@ test("#8521: one read-only project status resolves conflicting PM, Monitor and e
     [false, false, true, "stopped", "Project stopped", ""],
     [true, true, true, "running", "Project stopped", "Autonomous loop stopped with the project"],
     [true, false, false, "stopping", "Project stopping", "Autonomous loop stopped with the project"],
-    [true, false, false, "running", "Off", "Issues monitoring stopped"],
+    [true, false, false, "running", "Off", "Scheduler stopped"],
     [true, false, true, "waiting", "Waiting", "Project waiting"],
     [true, false, true, "selection_pending", "Selection pending", "Project selection pending"],
     [true, false, true, "unknown", "Unknown", "Project status unavailable"],
@@ -68,12 +68,12 @@ test("#8521: missing observations, degraded execution and Monitor holds never cl
   const running = { effective_state: "running" };
   const enabled = { enabled: true };
   for (const [monitor, execution, label, patrol] of [
-    [null, running, "Unknown", "Issues monitoring status unavailable"],
+    [null, running, "Unknown", "Scheduler status unavailable"],
     [enabled, null, "Unknown", "Project status unavailable"],
     [enabled, { ...running, degraded: true }, "Unknown", "Project status unavailable"],
-    [{ ...enabled, state: "error" }, running, "Error", "Issues monitoring: Error"],
-    [{ ...enabled, state: "auth_required" }, running, "Sign-in needed", "Issues monitoring: Sign-in needed"],
-    [{ ...enabled, quota_hold: { provider: "provider", reset_at: "later" } }, running, "On hold", "Issues monitoring: On hold"],
+    [{ ...enabled, state: "error" }, running, "Error", "Scheduler: Error"],
+    [{ ...enabled, state: "auth_required" }, running, "Sign-in needed", "Scheduler: Sign-in needed"],
+    [{ ...enabled, quota_hold: { provider: "provider", reset_at: "later" } }, running, "On hold", "Scheduler: On hold"],
   ]) {
     const status = projectManagerState(pm, monitor, execution);
     assert.deepEqual([status.label, status.patrol], [label, patrol]);
@@ -787,7 +787,7 @@ test("#8553: patrol and drain changes preserve pending interval edits and valida
   interval.value = "7";
   interval.dispatchEvent(changeEvent(view.ownerDocument));
   panel.applyMonitorStatus({ enabled: false });
-  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Issues monitoring stopped");
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Scheduler stopped");
   panel.applyExecutionStatus({ effective_state: "stopped" });
   assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Autonomous loop stopped with the project");
   assert.equal(interval.value, "7");

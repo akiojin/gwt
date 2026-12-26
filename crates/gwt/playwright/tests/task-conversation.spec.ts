@@ -53,7 +53,7 @@ async function openTask(page: any, scenario: string) {
       detail: "gwt stopped after 3 tries.", automatic: false, others: "Other tasks go on.", canRetry: true } });
     else if (scenario === "pair") model.show({ ...task, sessions: [agent("a", { role: "Work" }), agent("b", { name: "Ren", role: "Review", tool: "Codex", avatar: { kind: "initial", glyph: "R" }, state: "waiting", stateLabel: "Waiting" })],
       notes: [{ id: "n1", kind: "handover", title: "Ready for review", text: "The tabs work. Please look at the keyboard.", at: at[11], author: "Mika", replies: [] }],
-      question: { id: "q1", question: "Should a tab that is closed forget its lines?", lead: "", deferred: false, busy: false, facts: [], options: [
+      question: { id: "q1", question: "Should a tab that is closed forget its lines?", lead: "", deferred: false, busy: false, balance: [], facts: [], options: [
         { value: "Keep them", label: "Keep them", effect: "The tab comes back as it was.", recommended: true },
         { value: "Forget them", label: "Forget them", effect: "", recommended: false }] } });
     else if (scenario === "unheard") {

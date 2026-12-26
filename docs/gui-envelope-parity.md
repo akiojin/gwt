@@ -216,7 +216,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ClosePoolAccountLogin` | 人だけ | — | 操作元のブラウザ専用サインインターミナルを閉じる（Issue #7842）。 |
 | `GetProjectEnvironmentSet` | 対応 | `project.environment_set.read` | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
 | `SetProjectEnvironmentSet` | 対応 | `project.environment_set.set` | 次のエージェント起動に使う環境変数セットの割り当てを保存する（Issue #7651）。利用者の確認が要る。 |
-| `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。 |
+| `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。画像は人が画面で選ぶ時だけ付くので、operation は受け取らない。 |
+| `ListProjectPictures` | 読み取り | — | プロジェクトの印に使える画像の候補を、リポジトリの Git の中身から読む。 |
 | `AddExecutionEnvironment` | 後回し | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 後回し | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
@@ -234,7 +235,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `OpenScheduler` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListScheduler` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
 | `AddTask` | 対応 | `issue.create`, `pm.theme.link`, `scheduler.queue.push` | タスクを、内容とテーマを付けて足し、望めば待ち行列に入れる（specs/gui/theme-management.md FR-025）。 |
-| `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
 | `SchedulerLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
 | `SchedulerRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
 | `SchedulerConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |

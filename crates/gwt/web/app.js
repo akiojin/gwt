@@ -21,6 +21,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         keepLastProject,
         parseFrontendRoute,
         projectUrlPath,
+        readLastPlace,
         renderRouteNotFound,
         routeWebSocketUrl,
         projectSessionUrlPath,
@@ -87,11 +88,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
+      import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
@@ -1177,7 +1180,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
           projectsFolder.connectionLost();
-        } else if (rosterShown) {
+        } else {
+          // The chat tells of the chosen accounts that nothing can start with
+          // (tools-and-accounts FR-033), whatever screen is open.
           send({ kind: "get_execution_environments" });
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
@@ -1736,15 +1741,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           logs: "Logs",
           agent_kanban: "Agent Kanban",
           // SPEC-3671 FR-014: these three presets share the Knowledge surface but
-          // are different faces. Collapsing them to one "Issue" label made an open
+          // are different faces. Collapsing them to one label made an open
           // window's title unable to say which face it was.
-          issue: "Issue",
-          issue_monitor: "Issues",
+          issue: "Tasks",
+          issue_monitor: "Scheduler",
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.
-          work: "Issue",
-          workspace: "Issue",
+          work: "Tasks",
+          workspace: "Tasks",
         };
         return labels[preset] || presetLabel(preset);
       }
@@ -2001,6 +2006,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let initialSurfaceSelected = false;
       let requestedSession = null;
       // Issue #4777: fixed surfaces share the rail and one host.
+      const projectIsRead = catalog =>
+        Boolean(catalog.appState.tabs.find(tab => tab.id === catalog.appState.active_tab_id)?.workspace.loaded);
+
       function openSurface(surface) {
         windowCatalogModel.update(state => state.pendingSurface ? { ...state, pendingSurface: null } : state);
         if (splitSurfaces?.show(surface)) {
@@ -4220,6 +4228,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         cloneProjectDialog,
         migrationModal,
         migrationDialog,
+        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
@@ -4381,6 +4391,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         } });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
+      const containersReplyModel = createUiStateStore(null);
+      const projectContainers = createProjectContainers({ send, replies: containersReplyModel });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4390,6 +4402,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyUpdateCheckLabel,
         applyMachineSettings,
         applyProjectMark,
+        applyProjectPictures,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -4435,6 +4448,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         teamSettings,
         pmOverview,
         standingInstructions,
+        projectContainers,
         ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
@@ -4721,8 +4735,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
         document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+        readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
+        picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
@@ -5000,6 +5017,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "pm_overview":
             pmOverviewReplyModel.update(() => event);
+            break;
+          case "containers":
+            containersReplyModel.update(() => event);
             break;
           case "standing_instructions":
             standingReplyModel.update(() => event);
@@ -5339,6 +5359,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "project_mark":
             applyProjectMark(event);
+            break;
+          case "project_pictures":
+            applyProjectPictures(event);
             break;
           case "machine_settings":
             // The folder's own row says what became of it.
@@ -5716,6 +5739,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
         windowCatalogModel,
         getWindows: catalog => catalogActiveWindows(catalog).map(windowWithSettingsSection),
+        isRead: projectIsRead,
         getElement: (id) => windowMap.get(id),
         onAgentsHost: setRosterHost,
         onEnvironmentsHost: setEnvironmentsHost,
@@ -5813,7 +5837,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (initialSurfaceTabId !== null) initialSurfaceSelected = false;
           initialSurfaceTabId = tabId;
         }
-        const pending = windowCatalogModel.read().pendingSurface;
+        let pending = windowCatalogModel.read().pendingSurface;
+        if (pending && pending.tabId === null) {
+          // The address named this screen before the project was read.
+          if (!projectIsRead(catalog)) return;
+          pending = { ...pending, tabId };
+          windowCatalogModel.update(state => ({ ...state, pendingSurface: pending }));
+          if (!presetWindow(catalog, pending.preset, pending.surfaceOwner)) requestPresetWindow(pending);
+        }
         if (pending && pending.tabId === catalog.appState.active_tab_id) {
           const target = catalogActiveWindows(catalog).find(data => data.preset === pending.preset
             && (data.surface_owner || null) === pending.surfaceOwner);
@@ -5823,6 +5854,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             requestWindowFrame(target.id);
             return;
           }
+          if (!initialSurfaceSelected) return;
         }
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
@@ -5847,6 +5879,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const ownerId = latest?.placement?.issue_window_id || latest?.placement?.board_id;
         const initial = windows.find(data => data.id === catalog.focusedId)
           || windows.find(data => data.id === ownerId) || latest;
+        // The PM is talked to in the PM tab. Its terminal opens by itself only
+        // for the browser that was looking at it.
+        const place = readLastPlace(window), atTerminal = place.projectKey === routeProjectKey && place.screen === "pm";
+        if (projectChat && (!initial || (initial.is_pm && !atTerminal))) {
+          if (projectIsRead(catalog)) openSurface("chat");
+          return;
+        }
         if (initial && windowMap.has(initial.id)) {
           initialSurfaceSelected = true;
           frameWindow(initial.id, { notifyFocus: false });
@@ -5985,25 +6024,34 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function focusOrSpawnPreset(preset, { surfaceOwner = null } = {}) {
         preset = normalizeSurfacePreset(preset);
-        const allWindows = activeWorkspace().windows || [];
-        const existing = isSingletonSurfacePreset(preset)
-          ? allWindows.find((w) => normalizeSurfacePreset(w.preset) === preset
-            && (w.surface_owner || null) === surfaceOwner)
-          : null;
+        const { catalog } = windowCatalogModel.read();
+        const read = projectIsRead(catalog);
+        const existing = read ? presetWindow(catalog, preset, surfaceOwner) : null;
         if (existing) {
           openExistingSurfaceWindow(existing);
           return existing.id;
         }
+        // Until the project is read nobody knows whether the window is there,
+        // so the request waits (tabId null) and never adds a second one.
+        const pendingSurface = { preset, surfaceOwner, tabId: read ? catalog.appState.active_tab_id : null };
+        windowCatalogModel.update(state => ({ ...state, pendingSurface }));
+        if (read) requestPresetWindow(pendingSurface);
+        return null;
+      }
+
+      function presetWindow(catalog, preset, surfaceOwner) {
+        if (!isSingletonSurfacePreset(preset)) return null;
+        return catalogActiveWindows(catalog).find(w => normalizeSurfacePreset(w.preset) === preset
+          && (w.surface_owner || null) === surfaceOwner) || null;
+      }
+
+      function requestPresetWindow({ preset, surfaceOwner }) {
         const message = {
           kind: "create_window",
           preset,
         };
         if (surfaceOwner) message.surface_owner = surfaceOwner;
-        windowCatalogModel.update(state => ({ ...state, pendingSurface: {
-          preset, surfaceOwner, tabId: state.catalog.appState.active_tab_id,
-        } }));
         frontendUnits.socketTransport.send(message);
-        return null;
       }
 
       document.addEventListener("op:command", (event) => {

@@ -211,7 +211,7 @@ test("releases are rows that open independently, with the asked one open first",
   load({ focus_version: "9.38.0", current_version: "9.37.0" });
   assert.equal(head("9.38.0").getAttribute("aria-expanded"), "true");
   assert.equal(head("9.37.0").getAttribute("aria-expanded"), "false");
-  assert.match(head("9.38.0").textContent, /New.*Bug Fixes 2 · Features 1.*2026-05-19/);
+  assert.match(head("9.38.0").textContent, /New.*Features 1 · Bug Fixes 2.*2026-05-19/);
   assert.match(head("9.37.0").textContent, /In use/);
   assert.doesNotMatch(head("9.36.0").textContent, /In use|New/);
   head("9.36.0").click();
@@ -510,6 +510,17 @@ test("View release notes leaves the staged release and shows the screen", () => 
   assert.equal(kinds("open_release_notes")[0].focus_version, "9.38.0");
   assert.match(q("[data-updates-status]").textContent, /9\.38\.0 is downloaded/);
   assert.equal(kinds("cancel_update_download").length, 0);
+});
+
+test("what a user can notice comes first, and the builders' part is folded", () => {
+  const { document, load } = makeFixture();
+  const sections = ["Documentation", "Bug Fixes", "Testing", "Features"].map(heading => ({ heading, items: [`${heading} text`] }));
+  load({ entries: [{ version: "1.0.0", sections }] });
+  const detail = document.querySelector(".gwt-updates__detail"), headings = root => [...root.querySelectorAll("h3")].map(node => node.textContent);
+  assert.deepEqual(headings(detail), ["Features", "Bug Fixes", "Documentation", "Testing"]);
+  const folded = detail.querySelector("details");
+  assert.deepEqual(headings(folded), ["Documentation", "Testing"]);
+  assert.equal(folded.hasAttribute("open"), false);
 });
 
 test("renders the typed Markdown tree as elements without parsing HTML", () => {

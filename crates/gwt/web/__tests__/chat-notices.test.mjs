@@ -165,6 +165,9 @@ test("the chosen accounts wait only when every one of them does", () => {
   assert.equal(waiting.reason, "limit");
   assert.ok(Math.abs(waiting.until - Date.parse(at(1))) < 5000, "the first one that is back");
   assert.equal(waiting.provider, null, "Claude has no free reset");
+  // The limit that was seen last is over, and the usage read since tells of the next.
+  const over = { ...row("claude", 100, 2), last_limit: { observed_at: at(-6), resets_at: at(-1) } };
+  assert.ok(Math.abs(accountsWaiting(view(["claude"]), usage(over)).until - Date.parse(at(2))) < 5000);
   assert.equal(accountsWaiting(view(["claude", "claude-2"], true), full), null);
   assert.equal(accountsWaiting(view(["claude", "claude-2"]), usage(row("claude", 100, 3), row("claude-2", 40, 1))), null);
   assert.deepEqual(accountsWaiting(view(["codex"]), full), { reason: "unusable" });

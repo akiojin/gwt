@@ -56,12 +56,13 @@ const COPY = {
   sendReply: "Reply",
   project: "Send to project",
   chooseProject: "Choose a project…",
+  noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
     folder: { label: "Open a folder", hint: "Use a folder on this computer as a project." },
-    clone: { label: "Clone from a URL", hint: "Paste a Git URL to clone and open it." },
+    url: { label: "Clone from a URL", hint: "Paste the address of a GitHub repository." },
   },
   projects: "Open Projects",
   passedTo: "Passed to",
@@ -369,7 +370,7 @@ export function HomeConversation({ store, actions, drafts }) {
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : !projects.length ? (draft.trim() && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !answering && !view.busy && !uploading;
@@ -512,8 +513,8 @@ export function HomeConversation({ store, actions, drafts }) {
           <p>{view.greeting}</p>
           {view.guide ? (
             <div className="gwt-home__guide">
-              {[["github", actions.importFromGitHub], ["folder", actions.openFolder], ["clone", actions.clone]].map(([id, run]) => (
-                <button type="button" className="gwt-home__entry" key={id} data-home-entry={id} onClick={run}>
+              {["github", "folder", "url"].map(id => (
+                <button type="button" className="gwt-home__entry" key={id} data-home-entry={id} onClick={() => actions.addProject(id)}>
                   <span>{COPY.guide[id].label}</span>
                   <small>{COPY.guide[id].hint}</small>
                 </button>

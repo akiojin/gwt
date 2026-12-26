@@ -91,6 +91,8 @@ impl ContainerSeat {
 /// The answer to both requests: the list, and what became of a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContainersReply {
+    /// Whether gwt can use Compose in any folder of the project.
+    pub uses_compose: bool,
     pub containers: Vec<ContainerRow>,
     /// Nothing was changed yet: the person has to agree to this one first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,10 +230,12 @@ pub fn list(folders: &[WorkFolder], seats: &[ContainerSeat]) -> ContainersReply 
     }
     match gwt_docker::list_compose_containers() {
         Ok(found) => ContainersReply {
+            uses_compose: true,
             containers: rows(&composes, found, seats),
             ..ContainersReply::default()
         },
         Err(error) => ContainersReply {
+            uses_compose: true,
             error: Some(format!("The containers could not be read. {error}")),
             ..ContainersReply::default()
         },
@@ -290,7 +294,8 @@ fn apply(
     target.run(change.action).map(|()| None)
 }
 
-#[cfg(test)]
+// The `docker` of these tests is a shell script.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -306,7 +311,6 @@ mod tests {
 
     /// A project with a Compose file and a `docker` that answers `ps` with one
     /// line for each given service, and records every other call.
-    #[cfg(unix)]
     fn fixture(containers: &[(&str, &str)]) -> Fixture {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -367,7 +371,6 @@ mod tests {
     }
 
     /// AC-031: only the containers of this project's folders, by service.
-    #[cfg(unix)]
     #[test]
     fn the_list_holds_the_projects_own_containers_and_who_works_in_them() {
         let fixture = fixture(&[("db", "exited"), ("app", "running"), ("app", "exited")]);
@@ -392,7 +395,6 @@ mod tests {
         assert_eq!(fixture.calls(), "", "reading changes nothing");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_project_without_compose_asks_docker_nothing() {
         let fixture = fixture(&[("app", "running")]);
@@ -405,7 +407,6 @@ mod tests {
     }
 
     /// AC-032: a stop or a restart asks only when it stops an agent.
-    #[cfg(unix)]
     #[test]
     fn stopping_asks_first_when_an_agent_works_inside() {
         let fixture = fixture(&[("app", "running")]);
@@ -429,7 +430,6 @@ mod tests {
     }
 
     /// AC-033: making it again always asks, and never touches the volumes.
-    #[cfg(unix)]
     #[test]
     fn making_a_container_again_always_asks_and_keeps_volumes() {
         let fixture = fixture(&[("app", "running")]);
@@ -446,7 +446,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn only_a_service_of_a_folder_of_the_project_can_be_changed() {
         let fixture = fixture(&[("app", "running")]);
@@ -460,7 +459,6 @@ mod tests {
     }
 
     /// AC-034: a failure says why, and the list still shows what is there.
-    #[cfg(unix)]
     #[test]
     fn a_failure_is_said_and_a_second_change_waits() {
         let fixture = fixture(&[("app", "exited")]);
