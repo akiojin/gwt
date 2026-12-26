@@ -128,7 +128,6 @@ export function FirstRunSetup({ store, actions }) {
             </div>
           </div>
         </div>
-        {pm.note ? <p className="gwt-setup__note">{pm.note}</p> : null}
         <Buttons>
           <button
             type="submit"

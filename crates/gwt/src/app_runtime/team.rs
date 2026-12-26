@@ -55,7 +55,7 @@ impl AppRuntime {
     }
 
     /// GitHub and git remotes are asked off the event loop.
-    fn answer_off_the_loop(
+    pub(super) fn answer_off_the_loop(
         &self,
         client_id: ClientId,
         context: &ProjectContext,

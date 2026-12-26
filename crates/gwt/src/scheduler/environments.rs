@@ -929,6 +929,27 @@ impl SchedulerPrefs {
         true
     }
 
+    /// Give a project that never saved a launch list the tools of the accounts
+    /// it uses, in their order and with each tool's own defaults: nobody is
+    /// asked for them (work-slots FR-001). A saved list stays as it is.
+    /// `false`, changing nothing, while no account can take work.
+    pub fn fill_launch_profile_pool(&mut self) -> bool {
+        if !self.launch_profile_pool().is_empty() {
+            return true;
+        }
+        let tools = self.environment_tools().unwrap_or_default();
+        if tools.is_empty() {
+            return false;
+        }
+        self.set_launch_profile_pool(
+            tools
+                .iter()
+                .map(|tool| environment_candidate(tool))
+                .collect(),
+        );
+        true
+    }
+
     /// Whether `tool` is one of the project's saved environments, which any
     /// registered agent may start a session with.
     pub fn environment_lists_tool(&self, tool: &str) -> bool {

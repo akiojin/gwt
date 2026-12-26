@@ -12026,6 +12026,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
         stuck: None,
+        own_checks: 0,
         criteria_change: None,
         start_waits: Vec::new(),
         dependency: None,
@@ -12832,6 +12833,7 @@ fn update_resume_marker_for(
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     }
 }
 
@@ -12839,7 +12841,9 @@ fn update_resume_toasts(events: &[OutboundEvent]) -> Vec<(String, String)> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            BackendEvent::SchedulerToast { level, message, .. } if message.contains("Updat") => {
+            BackendEvent::SchedulerToast { level, message, .. }
+                if message.contains("Updat") || message.contains("Restart Windows") =>
+            {
                 Some((level.clone(), message.clone()))
             }
             _ => None,

@@ -1150,6 +1150,7 @@ mod tests {
                 settings: crate::pm_registry::PmSettings::default(),
                 worktree_freshness: None,
                 start_block: None,
+                new_conversations: Vec::new(),
                 title_activity: None,
             },
         )
