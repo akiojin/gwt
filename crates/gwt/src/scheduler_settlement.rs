@@ -679,33 +679,56 @@ pub(crate) fn awaits_merged_ci(
         })
 }
 
+/// `japanese` or `english`, whichever gwt writes.
+fn said<T>(japanese: T, english: T) -> T {
+    if crate::narrative::in_japanese() {
+        japanese
+    } else {
+        english
+    }
+}
+
 /// The public record of a certification: which criteria, judged how, by what
 /// evidence. The saved file, not this comment, is what a settlement trusts.
 pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> String {
-    let mut body = "<!-- gwt-issue-certification v1 -->\n\n## PM の認定\n".to_string();
+    let mut body = format!(
+        "<!-- gwt-issue-certification v1 -->\n\n## {}\n",
+        said("PM の認定", "What the Project Manager certified")
+    );
     for criterion in criteria {
         body.push_str(&format!(
-            "\n- {}（{}）: {}\n  - 証拠: {}",
+            "\n- {} ({}): {}\n  - {}: {}",
             criterion.id,
-            if criterion.met { "達成" } else { "未達" },
+            if criterion.met {
+                said("達成", "met")
+            } else {
+                said("未達", "not met")
+            },
             criterion.text,
+            said("証拠", "Evidence"),
             criterion.evidence.replace('\n', "\n    "),
         ));
         // The Issue can be public, so the owner's words are not copied there.
         if criterion.owner_approval.is_some() {
-            body.push_str("\n  - 認定者: オーナー");
+            body.push_str(said(
+                "\n  - 認定者: オーナー",
+                "\n  - Certified by: the owner",
+            ));
         }
         if let Some(who) = &criterion.measured_by {
-            body.push_str(&format!("\n  - 測定者: {who}"));
+            body.push_str(&format!("\n  - {}: {who}", said("測定者", "Measured by")));
         }
         if let Some(delivery) = &criterion.delivery {
-            body.push_str(&format!(
-                "\n  - 必須CIと独立レビュー: PR #{}（`{}`）で合格",
-                delivery.pr_number, delivery.reviewed_sha
+            let (pr, sha) = (delivery.pr_number, &delivery.reviewed_sha);
+            body.push_str(&said(
+                format!("\n  - 必須CIと独立レビュー: PR #{pr}（`{sha}`）で合格"),
+                format!(
+                    "\n  - Required checks and independent review: passed on PR #{pr} (`{sha}`)"
+                ),
             ));
         }
         if let Some(target) = criterion.handed_to {
-            body.push_str(&format!("\n  - 主担当: #{target}"));
+            body.push_str(&format!("\n  - {}: #{target}", said("主担当", "Handed to")));
         }
     }
     body
@@ -791,7 +814,7 @@ pub fn post_delivery_warning<C: IssueClient + ?Sized>(
     let confirmed = delivery.as_ref().is_ok_and(|changes| !changes.is_empty());
     let warning = render_issue_delivery_warning(
         snapshot.number.0,
-        "直接 close 前検査",
+        DeliveryCheck::BeforeDirectClose,
         &gwt_git::integration_base_branch(repo_path),
         delivery,
     );
@@ -891,8 +914,8 @@ pub fn settlement_already_commented<'a>(
     comment_bodies.into_iter().any(|body| body.contains(marker))
 }
 
-/// Render the settlement comment. Narrative text is Japanese to match the
-/// project's Issue conventions; the marker keeps it machine-recognizable.
+/// Render the settlement comment in the language gwt writes; the marker keeps
+/// it machine-recognizable.
 ///
 /// `base` is the branch the project delivers to.
 pub fn render_settlement_comment(
@@ -903,45 +926,68 @@ pub fn render_settlement_comment(
     action: &MergedIssueSettlementAction,
 ) -> String {
     let sha = merge_sha.unwrap_or("unknown");
-    let mut body = String::new();
-    body.push_str(&settlement_marker(pr_number, merge_sha));
-    body.push_str("\n\n");
+    let mut body = format!("{}\n\n", settlement_marker(pr_number, merge_sha));
+    let open = |unmet: &[String]| {
+        let ids = unmet.join(", ");
+        said(
+            format!("\n未達 AC: {ids}\n"),
+            format!("\nNot met yet: {ids}\n"),
+        )
+    };
     match action {
         MergedIssueSettlementAction::Close { .. } => {
-            body.push_str(&format!(
-                "PR #{pr_number}（merge commit `{sha}`）が {base} に merge されたため、gwt Issues が Issue #{issue_number} を close します。\n"
+            body.push_str(&said(
+                format!("PR #{pr_number}（merge commit `{sha}`）が {base} に merge されたため、gwt Issues が Issue #{issue_number} を close します。\n\n受け入れ基準はすべて `[x]` で、PM が認定済みです。\n"),
+                format!("PR #{pr_number} (merge commit `{sha}`) is merged into {base}, so gwt closes Issue #{issue_number}.\n\nEvery acceptance criterion is checked, and the Project Manager certified them.\n"),
             ));
-            body.push_str("\n受け入れ基準はすべて `[x]` で、PM が認定済みです。\n");
         }
         MergedIssueSettlementAction::AwaitClose { unmet } => {
-            body.push_str(&format!(
-                "merge 済み・close 待ち: PR #{pr_number}（merge commit `{sha}`）が merge されました。auto-close が off のため Issue は open のままです。\n"
+            body.push_str(&said(
+                format!("merge 済み・close 待ち: PR #{pr_number}（merge commit `{sha}`）が merge されました。auto-close が off のため Issue は open のままです。\n"),
+                format!("Merged, not closed yet: PR #{pr_number} (merge commit `{sha}`) is merged. Closing by itself is off, so the Issue stays open.\n"),
             ));
             if !unmet.is_empty() {
-                body.push_str(&format!("\n未達 AC: {}\n", unmet.join(", ")));
+                body.push_str(&open(unmet));
             }
         }
         MergedIssueSettlementAction::UnmetAcceptance { unmet } => {
-            body.push_str(&format!(
-                "merge 済み・未達 AC あり: PR #{pr_number}（merge commit `{sha}`）は merge されましたが、受け入れ基準が未達のため close しません。Autonomous が on なら残件を継続し、off なら needs_human として判断を待ちます。\n"
+            body.push_str(&said(
+                format!("merge 済み・未達 AC あり: PR #{pr_number}（merge commit `{sha}`）は merge されましたが、受け入れ基準が未達のため close しません。Autonomous が on なら残件を継続し、off なら needs_human として判断を待ちます。\n"),
+                format!("Merged, with criteria not met yet: PR #{pr_number} (merge commit `{sha}`) is merged, but the Issue stays open because not every acceptance criterion is met. gwt goes on with the rest when tasks start by themselves, and waits for a decision otherwise.\n"),
             ));
             if unmet.is_empty() {
-                body.push_str("\n受け入れ基準ブロック（`- [ ] AC-N:`）が見つかりません。\n");
+                body.push_str(said(
+                    "\n受け入れ基準ブロック（`- [ ] AC-N:`）が見つかりません。\n",
+                    "\nNo acceptance criteria (`- [ ] AC-N:`) were found.\n",
+                ));
             } else {
-                body.push_str(&format!("\n未達 AC: {}\n", unmet.join(", ")));
+                body.push_str(&open(unmet));
             }
-            body.push_str(
+            body.push_str(said(
                 "\n証跡を確認して Issue の受け入れ基準を更新するか、残りの作業の扱いを人間または PM が判断してください。委譲の記述だけでは close しません。\n",
-            );
+                "\nCheck the evidence and update the acceptance criteria, or decide what happens to the rest. A note that the work was handed over does not close the Issue.\n",
+            ));
         }
         MergedIssueSettlementAction::ContinueWork { unmet } => {
-            body.push_str(&format!("PR #{pr_number}（merge commit `{sha}`）の slice を配信しました。Issue #{issue_number} は open のまま、残 AC を fresh launch の queue に戻します。\n\n未達 AC: {}\n", unmet.join(", ")));
+            body.push_str(&said(
+                format!("PR #{pr_number}（merge commit `{sha}`）の slice を配信しました。Issue #{issue_number} は open のまま、残 AC を fresh launch の queue に戻します。\n"),
+                format!("PR #{pr_number} (merge commit `{sha}`) delivered a part. Issue #{issue_number} stays open and is back in the queue for the rest.\n"),
+            ));
+            body.push_str(&open(unmet));
         }
         MergedIssueSettlementAction::AwaitMeasurement { unmet } => {
-            body.push_str(&format!("PR #{pr_number}（merge commit `{sha}`）の実装を配信しました。Issue #{issue_number} の未達 AC は実測専用です。Autonomous が on なら実測待ち（awaiting_measurement）、off なら needs_human として判断を待ちます。測定後に AC を更新するか、明示的に requeue してください。\n\n未達 AC: {}\n", unmet.join(", ")));
+            body.push_str(&said(
+                format!("PR #{pr_number}（merge commit `{sha}`）の実装を配信しました。Issue #{issue_number} の未達 AC は実測専用です。Autonomous が on なら実測待ち（awaiting_measurement）、off なら needs_human として判断を待ちます。測定後に AC を更新するか、明示的に requeue してください。\n"),
+                format!("PR #{pr_number} (merge commit `{sha}`) is merged. What is left of Issue #{issue_number} can only be measured. Measure it and update the criteria, or put the task back in the queue.\n"),
+            ));
+            body.push_str(&open(unmet));
         }
         MergedIssueSettlementAction::AwaitVerification { unmet } => {
-            body.push_str(&format!("PR #{pr_number}（merge commit `{sha}`）の実装を配信しました。Issue #{issue_number} の残条件は、リリース・main・別ホストでの確認か、オーナーの確認です。Autonomous が on なら確認待ち（awaiting_verification）、off なら needs_human として判断を待ちます。残条件と確認主体は Issue の各 AC に記録します。確認可能になったら明示的に requeue してください。\n\n未達 AC: {}\n", unmet.join(", ")));
+            body.push_str(&said(
+                format!("PR #{pr_number}（merge commit `{sha}`）の実装を配信しました。Issue #{issue_number} の残条件は、リリース・main・別ホストでの確認か、オーナーの確認です。Autonomous が on なら確認待ち（awaiting_verification）、off なら needs_human として判断を待ちます。残条件と確認主体は Issue の各 AC に記録します。確認可能になったら明示的に requeue してください。\n"),
+                format!("PR #{pr_number} (merge commit `{sha}`) is merged. What is left of Issue #{issue_number} is a check on a release, on the main branch, on another computer, or by the owner. Each criterion says who checks it. Put the task back in the queue once it can be checked.\n"),
+            ));
+            body.push_str(&open(unmet));
         }
     }
     body.push_str("\nManaged by gwt Issues.\n");
@@ -963,21 +1009,48 @@ fn render_awaiting_certification_comment(
         MergedIssueSettlementAction::AwaitClose { unmet } => unmet.join(", "),
         _ => String::new(),
     };
+    let sha = merge_sha.unwrap_or("unknown");
+    let narrative = said(
+        format!("merge 済み・PM の認定待ち: PR #{pr_number}（merge commit `{sha}`）が merge されました。merge だけでは完了にしないため、Issue #{issue_number} は open のままです。PM が証拠を確認し、`issue.settle` で基準ごとに認定すると close します。\n\n未認定の AC: {unmet}"),
+        format!("Merged, waiting for the Project Manager: PR #{pr_number} (merge commit `{sha}`) is merged. A merge alone does not finish the task, so Issue #{issue_number} stays open. It closes once the Project Manager has looked at the evidence and certified each criterion with `issue.settle`.\n\nNot certified yet: {unmet}"),
+    );
     crate::session_launch::stamp_github_body(
         &format!(
-            "{}\n\nmerge 済み・PM の認定待ち: PR #{pr_number}（merge commit `{}`）が merge されました。merge だけでは完了にしないため、Issue #{issue_number} は open のままです。PM が証拠を確認し、`issue.settle` で基準ごとに認定すると close します。\n\n未認定の AC: {unmet}\n\nManaged by gwt Issues.\n",
+            "{}\n\n{narrative}\n\nManaged by gwt Issues.\n",
             settlement_marker(pr_number, merge_sha),
-            merge_sha.unwrap_or("unknown"),
         ),
         Some(&crate::session_launch::issues_github_writer()),
     )
 }
 
+/// When the delivery of an Issue is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryCheck {
+    BeforeClose,
+    BeforeDirectClose,
+    BeforeSettlement,
+    AfterMerge,
+}
+
+impl DeliveryCheck {
+    fn name(self) -> &'static str {
+        match self {
+            Self::BeforeClose => said("close 前検査", "before the close"),
+            Self::BeforeDirectClose => said("直接 close 前検査", "before a direct close"),
+            Self::BeforeSettlement => said("精算前検査", "before the settlement"),
+            Self::AfterMerge => said("merge 後検査", "after the merge"),
+        }
+    }
+}
+
 /// Shared delivery check for merge settlements. A conflict is advisory:
 /// an equivalent change may have landed in a
 /// different PR. Unknown delivery must remain visible as a warning, too.
-/// `stage` names the check in the warning (close 前検査 / merge 後検査).
-pub fn issue_delivery_warning(repo_path: &Path, issue_number: u64, stage: &str) -> Option<String> {
+pub fn issue_delivery_warning(
+    repo_path: &Path,
+    issue_number: u64,
+    stage: DeliveryCheck,
+) -> Option<String> {
     render_issue_delivery_warning(
         issue_number,
         stage,
@@ -1007,9 +1080,11 @@ pub fn fetched_issue_owner_delivery(
             fetchspec.trim(),
             "+refs/heads/*:refs/remotes/origin/*" | "refs/heads/*:refs/remotes/origin/*"
         ) {
-            return Err(
-                "origin の fetch 設定では全 owner branch の確認を保証できません".to_string(),
-            );
+            return Err(said(
+                "origin の fetch 設定では全 owner branch の確認を保証できません",
+                "the fetch settings of origin do not cover every branch of the task",
+            )
+            .to_string());
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             Instant::now() + SETTLEMENT_TOTAL_TIMEOUT,
@@ -1060,9 +1135,12 @@ pub fn undelivered_owner_refs(
         .lines()
         .filter_map(|line| line.split_once(' '))
         .collect();
-    let base_oid = refs
-        .get(base_ref.as_str())
-        .ok_or(format!("origin/{base} の commit を確認できません"))?;
+    let base_oid = refs.get(base_ref.as_str()).ok_or_else(|| {
+        said(
+            format!("origin/{base} の commit を確認できません"),
+            format!("the commit of origin/{base} could not be read"),
+        )
+    })?;
     let mut changes = Vec::new();
     for owner_ref in [&local_ref, &remote_ref] {
         let Some(head) = refs.get(owner_ref.as_str()) else {
@@ -1083,19 +1161,32 @@ pub fn undelivered_owner_refs(
 /// found every owner ref delivered.
 pub fn render_issue_delivery_warning(
     issue_number: u64,
-    stage: &str,
+    stage: DeliveryCheck,
     base: &str,
     check: Result<Vec<String>, String>,
 ) -> Option<String> {
     let detail = match check {
         Ok(changes) if changes.is_empty() => return None,
-        Ok(changes) => format!(
-            "merge projection に `.gwt/` 以外の差分が残っています。\n\n{}\n\n競合や別 PR の等価実装でも差分が出るため、配信漏れとは断定していません。必要な変更の配信・移管・破棄の判断を確認してください。",
-            changes.join("\n"),
+        Ok(changes) => {
+            let changes = changes.join("\n");
+            said(
+                format!("merge projection に `.gwt/` 以外の差分が残っています。\n\n{changes}\n\n競合や別 PR の等価実装でも差分が出るため、配信漏れとは断定していません。必要な変更の配信・移管・破棄の判断を確認してください。"),
+                format!("the branch of the task still has changes that a merge would bring in.\n\n{changes}\n\nA conflict, or the same change in another PR, looks the same, so nothing is certain to be missing. Check that every needed change is delivered, moved or dropped on purpose."),
+            )
+        }
+        Err(error) => said(
+            format!("配信状態を確認できませんでした: {error}\n\n必要な変更が {base} に配信済みか確認してください。"),
+            format!("gwt could not see what is delivered: {error}\n\nCheck that every needed change is in {base}."),
         ),
-        Err(error) => format!("配信状態を確認できませんでした: {error}\n\n必要な変更が {base} に配信済みか確認してください。"),
     };
-    Some(format!("<!-- gwt-issue-close-delivery-warning v1 -->\n\n警告: Issue #{issue_number} の{stage}で、{detail}"))
+    let when = stage.name();
+    let warning = said(
+        format!("警告: Issue #{issue_number} の{when}で、{detail}"),
+        format!("Warning: at the check {when} of Issue #{issue_number}, {detail}"),
+    );
+    Some(format!(
+        "<!-- gwt-issue-close-delivery-warning v1 -->\n\n{warning}"
+    ))
 }
 
 /// Run one settlement against GitHub. Idempotent per delivery: a retry that
@@ -1228,9 +1319,9 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     // (Issue #4615).
     if wants_close || !already_commented {
         let stage = if wants_close {
-            "close 前検査"
+            DeliveryCheck::BeforeClose
         } else {
-            "merge 後検査"
+            DeliveryCheck::AfterMerge
         };
         if let Some(warning) = issue_delivery_warning(repo_path, issue_number, stage) {
             if !snapshot
@@ -1543,6 +1634,71 @@ mod tests {
         assert_eq!(issue.comments.len(), 1);
     }
 
+    /// A project in English got every one of these in Japanese.
+    #[test]
+    fn what_gwt_writes_on_an_issue_is_in_the_chosen_language() {
+        use MergedIssueSettlementAction as Action;
+        let unmet = vec!["AC-2".to_string()];
+        let written = || {
+            let criterion = |met: bool| -> CertifiedCriterion {
+                serde_json::from_value(serde_json::json!({
+                    "id": "AC-1", "text": "works", "met": met, "evidence": "seen",
+                    "measured_by": "host", "handed_to": 9,
+                }))
+                .unwrap()
+            };
+            let mut all: Vec<_> = [
+                Action::Close { delegated: false },
+                Action::AwaitClose {
+                    unmet: unmet.clone(),
+                },
+                Action::UnmetAcceptance {
+                    unmet: unmet.clone(),
+                },
+                Action::UnmetAcceptance { unmet: vec![] },
+                Action::ContinueWork {
+                    unmet: unmet.clone(),
+                },
+                Action::AwaitMeasurement {
+                    unmet: unmet.clone(),
+                },
+                Action::AwaitVerification {
+                    unmet: unmet.clone(),
+                },
+            ]
+            .iter()
+            .map(|action| render_settlement_comment("main", 42, 7, Some("abc"), action))
+            .collect();
+            let waits = Action::AwaitClose {
+                unmet: unmet.clone(),
+            };
+            all.push(render_awaiting_certification_comment(
+                42,
+                7,
+                Some("abc"),
+                &waits,
+            ));
+            all.push(render_certification_comment(&[
+                criterion(true),
+                criterion(false),
+            ]));
+            for check in [Ok(vec!["M a.rs".to_string()]), Err("x".to_string())] {
+                let stage = DeliveryCheck::AfterMerge;
+                all.extend(render_issue_delivery_warning(42, stage, "main", check));
+            }
+            all
+        };
+        let japanese = |text: &String| text.chars().any(|c| matches!(c, '\u{3000}'..='\u{9fff}'));
+        let english = crate::narrative::tests::with_japanese(Some(false), written);
+        assert_eq!(english.iter().find(|text| japanese(text)), None);
+        assert!(
+            english[0].contains("so gwt closes Issue #42"),
+            "{}",
+            english[0]
+        );
+        assert!(written().iter().all(japanese));
+    }
+
     /// A close that stopped before it marked the certification used marks it
     /// when the settlement runs again; a close by anyone else does not.
     #[test]
@@ -1656,7 +1812,12 @@ mod tests {
             &MergedIssueSettlementAction::Close { delegated: false },
         );
         assert!(body.contains("trunk に merge されたため"), "{body}");
-        let unknown = render_issue_delivery_warning(42, "精算前検査", "trunk", Err("x".into()));
+        let unknown = render_issue_delivery_warning(
+            42,
+            DeliveryCheck::BeforeSettlement,
+            "trunk",
+            Err("x".into()),
+        );
         assert!(unknown.unwrap().contains("変更が trunk に配信済みか"));
         assert!(body.contains("gwt Issues が Issue #42 を close します"));
         assert_eq!(
@@ -2278,8 +2439,8 @@ mod tests {
             repo.path(),
             &["update-ref", "refs/heads/work/issue-42", &head],
         );
-        let warning =
-            issue_delivery_warning(repo.path(), 42, "close 前検査").expect("local source warning");
+        let warning = issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose)
+            .expect("local source warning");
         assert!(warning.contains("`refs/heads/work/issue-42`"));
         assert!(!warning.contains("refs/remotes/origin/work/issue-42"));
     }
@@ -2342,7 +2503,7 @@ mod tests {
     fn close_ignores_bookkeeping_but_warns_when_remote_coverage_is_unknown() {
         let repo = delivery_repo();
         push_unlanded_commit(repo.path(), ".gwt/state");
-        assert!(issue_delivery_warning(repo.path(), 42, "close 前検査").is_none());
+        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).is_none());
         git(
             repo.path(),
             &[
@@ -2351,7 +2512,7 @@ mod tests {
                 "+refs/heads/develop:refs/remotes/origin/develop",
             ],
         );
-        assert!(issue_delivery_warning(repo.path(), 42, "close 前検査").is_some());
+        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).is_some());
     }
 
     #[test]

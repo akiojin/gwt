@@ -92,6 +92,7 @@ pub mod mobile_project;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
+mod narrative;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
