@@ -141,11 +141,24 @@ fn a_stopped_agents_conversation_and_output_are_read_without_its_window() {
         b"$ cargo test"
     );
 
+    assert!(history["record"].get("not_resumed").is_none());
+
+    fixture.runtime.not_resumed.insert(
+        "ended".into(),
+        gwt::session_history::SessionNotResumedView::now(
+            "ended",
+            gwt::session_history::SessionNotResumedReason::TooOld,
+        ),
+    );
     // The output is large, so a page of the conversation leaves it out.
     let page = fixture.history(serde_json::json!({
         "kind": "load_session_history", "request_id": 8, "session_id": "ended",
     }));
     assert!(page["history"].get("output_base64").is_none());
+    assert_eq!(
+        page["history"]["record"]["not_resumed"]["reason"],
+        "too_old"
+    );
 }
 
 #[test]

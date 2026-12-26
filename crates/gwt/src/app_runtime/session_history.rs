@@ -29,6 +29,7 @@ impl AppRuntime {
         };
         let reader = std::sync::Arc::clone(&state.session_history_reader);
         let running = self.running_window_of_session(&session_id).is_some();
+        let not_resumed = self.not_resumed.get(&session_id).cloned();
         let sessions_dir = self.sessions_dir.clone();
         let context = context.clone();
         let proxy = self.proxy.for_project(context.clone());
@@ -37,7 +38,7 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             let history = project_session(&sessions_dir, &context, &session_id).map(|session| {
                 SessionHistoryView {
-                    record: SessionRecordView::new(&session, running, || {
+                    record: SessionRecordView::new(&session, running, not_resumed, || {
                         session_exact_resume_materializable(&context.project_root, &session)
                     }),
                     conversation: reader
