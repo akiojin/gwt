@@ -1650,7 +1650,7 @@ fn both_wake_prompts_carry_the_open_escalation_bodies() {
         "事象: execution.reopen が immutable で拒否\n\
          原因: Completed ECR\n\
          依頼: fresh launch を手配してほしい\n\
-         再開条件: #2338 に紐づく新しい pane",
+         再開条件: #2338 に紐づく新しい pane\n待ちの種類: 環境",
     );
 
     // The delta wake: baseline first, then one genuinely new signal.
@@ -1702,7 +1702,7 @@ fn a_resolved_escalation_leaves_the_wake_prompts_unchanged() {
     let entry_id = seed_open_escalation(
         &repo,
         "2338",
-        "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+        "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
     );
     let mut resolution = gwt_core::coordination::BoardEntry::new(
         gwt_core::coordination::AuthorKind::User,

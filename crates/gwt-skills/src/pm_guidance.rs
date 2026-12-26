@@ -1533,8 +1533,9 @@ body cannot hold `plan` / `tasks` sections.
   Issue, pass a new `reservation_id`.
   When several agents implement in one worktree, give each area one primary
   owner and each shared file, generated file and dependency lock one owner
-  with `scheduler.assignment.set_scope`. The agents read them with
-  `scheduler.assignment.read`. A gwt restart keeps them with the work's
+  with `scheduler.assignment.set_scope`. Give each area its folders and files
+  in `paths`: gwt then stops a commit that takes a path another agent leads.
+  The agents read them with `scheduler.assignment.read`. A gwt restart keeps them with the work's
   reservation. An Issue whose row there says `waiting_for_restore` keeps its
   conversation and does not start by itself: queue it again to start it over, or
   give the conversation up with `scheduler.assignment.release`.
@@ -3026,8 +3027,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
 An agent that concludes it cannot proceed posts `kind:"blocked"` to the
 Board, and gwt files one automatically when an operation refuses an
 agent on permission, immutability, or authority grounds. Both land the
-owning Issue in `needs_human` and both carry a four-part body: 事象,
-原因, 依頼, 再開条件.
+owning Issue in `needs_human` and both carry a five-part body: 事象,
+原因, 依頼, 再開条件, 待ちの種類. The last names what has to come first:
+dependency, decision, information, environment, conflict or external.
+`scheduler.status` repeats it as `stuck` on the row.
 
 - Do not read panes to find these. The escalation body reaches you in
   the wake prompt and in the Board entry itself; `pane.read` fails under

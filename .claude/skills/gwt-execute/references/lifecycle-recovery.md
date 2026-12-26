@@ -32,7 +32,9 @@ included):
   `build.complete` settles the record too), or
 - blocked by the environment or missing verification: JSON operation
   `execution.blocked` with a non-empty `params.reason` and optional
-  `params.missing_verification`. Blocked is not done — report the blocker.
+  `params.missing_verification`. `params.waits_for` names what has to come
+  first: `dependency`, `decision`, `information`, `environment`, `conflict` or
+  `external`. Blocked is not done — report the blocker.
 - already delivered with nothing to produce: JSON operation
   `execution.no_action` with a non-empty `params.reason`. No Action is a
   successful *non-delivery*: as an outcome it is neither Completed nor Blocked,
