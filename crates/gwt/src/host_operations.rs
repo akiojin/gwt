@@ -440,7 +440,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     (
         "ModelServer",
-        "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
+        "Add or change a local model or a key of another company on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
     (
         "OwnMachines",

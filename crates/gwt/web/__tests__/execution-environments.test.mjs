@@ -322,6 +322,21 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
+// tools-and-accounts FR-034
+test("a key of another company is a row of that company, used only when it is chosen", () => {
+  const { whole } = inOrder();
+  const company = { id: "zai", name: "Z.ai", product: "GLM", tools: [] };
+  const key = { id: "model-server-2", name: "Z.ai …77aa", address: "", company, key_end: "77aa", model: "glm-5.4", tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
+  const rowOf = server => inOrder({ model_servers: [...whole.model_servers, server], account_order: [...whole.account_order, server.id] }).column.at(-1);
+  const row = rowOf(key);
+  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"]);
+  const named = rowOf({ ...key, given_name: "Night", company: { ...company, name: "DeepSeek", product: "DeepSeek" }, not_ready: "Choose a model." });
+  assert.deepEqual([named.maker, named.title, named.detail, named.state.label], ["", "DeepSeek Night", "API key ••••77aa · glm-5.4", "Choose a model."]);
+  const choices = addChoices({ pool_providers: [], other_companies: [{ ...company, tools: key.tools }] });
+  assert.deepEqual(choices.map(item => [item.id, item.maker, item.product, item.toolName, item.ways.map(way => way.kind)]),
+    [["company:zai", "Z.ai", "GLM", "Claude Code", ["company"]], ["local", "", "Local model", "", ["local"]]]);
+});
+
 test("an account goes by its mail address, or by the name the person gave it", () => {
   const { whole } = inOrder();
   const accounts = whole.accounts.map(account => account.id === "claude" ? { ...account, email: "one@example.test" }

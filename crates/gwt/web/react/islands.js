@@ -3467,14 +3467,17 @@ define("src/surfaces/AddAccount.jsx", (module, require) => {
 var AddAccount_exports = {};
 __export(AddAccount_exports, {
   AddAccount: () => AddAccount,
+  CHOSEN_ONLY: () => CHOSEN_ONLY,
   ModelPicker: () => ModelPicker,
-  ServerTools: () => ServerTools
+  ServerTools: () => ServerTools,
+  unlistedBy: () => unlistedBy
 });
 module.exports = __toCommonJS(AddAccount_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AccountPool = require("src/surfaces/AccountPool.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
+const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
 const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
 function Makers({ choices, onPick }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-env__choices gwt-account__makers", children: choices.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-maker": choice.id, disabled: Boolean(choice.blockedReason), onClick: () => onPick(choice.id), children: [
@@ -3486,28 +3489,54 @@ function Makers({ choices, onPick }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-account__maker-tool", children: choice.toolName })
   ] }, choice.id)) });
 }
-function Key({ label, required = true, hint }) {
+function Key({ label, required = true, hint, onChange }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "password", name: "key", autoComplete: "off", spellCheck: false, required })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "password", name: "key", autoComplete: "off", spellCheck: false, required, onChange })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: hint })
   ] });
 }
-function ModelPicker({ id, models, value, onChange }) {
+function ModelPicker({ id, models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Model" }),
     models?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { name: "model", value, required: true, onChange: (event) => onChange(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Choose a model" }),
       (value && !models.includes(value) ? [value, ...models] : models).map((model) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: model, children: model }, model))
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", name: "model", value, required: true, autoComplete: "off", spellCheck: false, "aria-describedby": id, onChange: (event) => onChange(event.target.value) }),
-    models?.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { id, children: "This server does not list its models. Type the name it uses." })
+    models?.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { id, children: unlisted })
   ] });
 }
 function ServerTools({ tools }) {
   if (!tools.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: "No tool of gwt can use this server: it speaks none of the APIs they need." });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `Tools that can use it: ${tools.map((tool) => tool.installed ? tool.name : `${tool.name} (not installed)`).join(", ")}.` });
+}
+const unlistedBy = (service) => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
+function CompanyFields({ company, service, look, onLook, onForgetLook }) {
+  const id = (0, import_react.useId)();
+  const [typed, setTyped] = (0, import_react.useState)(false);
+  const [model, setModel] = (0, import_react.useState)("");
+  const found = look?.found;
+  const check = (event) => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `${service} bills you for what gwt uses with it, or takes it from the plan the key belongs to.` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Key, { label: `${service} API key`, hint: KEEPS_KEY, onChange: (event) => {
+      setTyped(Boolean(event.target.value.trim()));
+      setModel("");
+      onForgetLook();
+    } }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !typed || look?.checking, onClick: check, children: look?.checking ? "Checking…" : "Check the key" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", children: found?.models?.length ? `${service} accepts this key` : "" })
+    ] }),
+    look?.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: look.error }) : null,
+    found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, models: found.models, value: model, onChange: setModel, unlisted: unlistedBy(service) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools })
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: CHOSEN_ONLY })
+  ] });
 }
 function LocalFields({ look, onLook, onForgetLook }) {
   const id = (0, import_react.useId)();
@@ -3517,7 +3546,7 @@ function LocalFields({ look, onLook, onForgetLook }) {
   const check = (event) => {
     const key = event.currentTarget.closest("form").querySelector('[name="key"]').value.trim();
     setModel("");
-    onLook(address.trim(), key || null);
+    onLook({ address: address.trim(), key });
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
@@ -3572,9 +3601,10 @@ function AddAccount({ model, tool = null, headingRef, actions }) {
     if (way.kind === "sign_in") actions.onSignIn(choice.tool);
     else if (way.kind === "token") (0, import_AccountPool.submitCopilot)(form, (login, token) => actions.onSaveCopilot(null, login, token));
     else if (way.kind === "api_key") actions.onSaveApiKey(choice.tool, field("key"));
-    else if (model.look?.found) actions.onAddServer({ address: field("address"), model: field("model"), ...field("key") && { key: field("key") } });
+    else if (model.look?.found) actions.onAddServer({ ...choice.company ? { company: choice.company } : { address: field("address") }, model: field("model"), ...field("key") && { key: field("key") } });
   };
-  const ready = way && !way.refusal && (way.kind !== "local" || Boolean(model.look?.found));
+  const looks = way?.kind === "local" || way?.kind === "company";
+  const ready = way && !way.refusal && (!looks || Boolean(model.look?.found));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => actions.onNavigate("environments"), children: "← Accounts" }),
@@ -3588,15 +3618,15 @@ function AddAccount({ model, tool = null, headingRef, actions }) {
       way.refusal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: way.refusal }) : way.kind === "sign_in" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `gwt opens the sign-in of ${choice.toolName}. It uses the plan you have with ${choice.maker || choice.product}.` }) : way.kind === "token" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.CopilotTokenFields, {}) : way.kind === "api_key" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `${way.service} bills you for what gwt uses with it.` }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Key, { label: `${way.service} API key`, hint: KEEPS_KEY })
-      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LocalFields, { look: model.look, onLook: actions.onLook, onForgetLook: actions.onForgetLook }),
+      ] }) : way.kind === "company" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyFields, { company: choice.company, service: way.service, look: model.look, onLook: actions.onLook, onForgetLook: actions.onForgetLook }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LocalFields, { look: model.look, onLook: actions.onLook, onForgetLook: actions.onForgetLook }),
       choice.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: choice.note }) : null,
-      way.kind === "local" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.LaterProjects, { projects: model.laterProjects || [] }),
+      looks ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.LaterProjects, { projects: model.laterProjects || [] }),
       model.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.error }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => actions.onNavigate("environments"), children: "Cancel" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "exec-env__primary", disabled: !ready || model.saving, "aria-describedby": way.kind === "local" && !ready ? `${id}-why` : void 0, children: way.kind === "sign_in" ? "Start sign-in" : model.saving ? "Adding…" : "Add" })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "exec-env__primary", disabled: !ready || model.saving, "aria-describedby": looks && !ready ? `${id}-why` : void 0, children: way.kind === "sign_in" ? "Start sign-in" : model.saving ? "Adding…" : "Add" })
       ] }),
-      way.kind === "local" && !ready ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", id: `${id}-why`, children: "Check the connection first." }) : null
+      looks && !ready ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", id: `${id}-why`, children: way.kind === "local" ? "Check the connection first." : "Check the key first." }) : null
     ] }, `${choice.id}:${way.kind}`)
   ] });
 }
@@ -5819,7 +5849,7 @@ function ExecutionEnvironments({
   const titles = new Map((model.column || []).map((item) => [item.id, item.title]));
   const rows = (model.rows || []).map((item) => ({ ...item, title: titles.get(item.id) || item.name }));
   const row = rows.find((item) => item.id === view.key) || rows.find((item) => item.environment.id === view.key) || null;
-  const server = view.name === "detail" ? (model.column || []).find((item) => item.id === view.key && item.kind === "local") : null;
+  const server = view.name === "detail" ? (model.column || []).find((item) => item.id === view.key && item.server) : null;
   const target = rows.find((item) => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   const signIn = (item) => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
@@ -9309,6 +9339,10 @@ function Branch({ wizard: w, draft, actions }) {
 const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)", qwen: "Qwen Code model id (blank = config)" };
 function Model({ wizard: w, send }) {
   const change = (model) => send({ kind: "set_model", model });
+  if (w.account_model) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_LaunchControls.LaunchField, { label: "Model", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: w.account_model }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: "The model you chose for this account." })
+  ] });
   if (w.model_is_chosen) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_LaunchControls.LaunchField, { label: "Model", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: [w.selected_model || "Tool default", w.selected_reasoning].filter(Boolean).join(" · ") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: "gwt picks the model and reasoning for new work." })
@@ -9320,6 +9354,15 @@ function Model({ wizard: w, send }) {
 }
 const Agent = ({ wizard: w, speed, send }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoice, { label: "Agent", options: w.agent_options || [], value: w.selected_agent_id, onChange: (value) => send({ kind: "set_agent", agent_id: value }) }),
+  w.account_options?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_LaunchControls.LaunchSelect,
+    {
+      label: "Account",
+      options: w.account_options,
+      value: w.selected_account || "",
+      onChange: (account_id) => send({ kind: "set_account", account_id })
+    }
+  ) : null,
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Model, { wizard: w, send }),
   w.model_fallback_notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchField, { label: "Model changed", wide: true, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: w.model_fallback_notice }) }) : null,
   speed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoice, { label: "Speed", options: speed.options, value: speed.selected, onChange: (value) => send({ kind: "set_codex_speed", speed: value }), children: speed.unavailable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: speed.unavailable }) : null }) : null,
@@ -9560,6 +9603,7 @@ var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmen
 function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
   const id = (0, import_react.useId)();
   const { server } = row;
+  const { company } = server;
   const [name, setName] = (0, import_react.useState)(server.model || "");
   const [entering, enter] = (0, import_react.useState)(false);
   const [asking, ask] = (0, import_react.useState)(false);
@@ -9569,12 +9613,12 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { ref: headingRef, tabIndex: -1, children: row.name }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", "data-state": row.state.kind, children: row.state.label || "Local model" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", "data-state": row.state.kind, children: server.not_ready || (company ? `API key of ${company.name}` : "Local model") })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.EnvironmentName, { name: server.name, onSave: (value) => change("rename", { name: value }) }, server.name),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Connection", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { className: "exec-env__facts", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        company ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Address" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: server.address }) })
         ] }),
@@ -9586,7 +9630,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
               " ",
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => enter(true), children: server.key_end ? "Replace" : "Add" })
             ] }),
-            server.key_end && !entering ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            server.key_end && !entering && !company ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
               " ",
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => change("set_key"), children: "Remove" })
             ] }) : null
@@ -9611,7 +9655,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
         event.preventDefault();
         if (name.trim()) change("choose_model", { model: name.trim() });
       }, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.ModelPicker, { id: `${id}-model`, models: server.models, value: name, onChange: setName }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.ModelPicker, { id: `${id}-model`, models: server.models, value: name, onChange: setName, ...company && { unlisted: (0, import_AddAccount.unlistedBy)(company.name) } }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", disabled: saving || !name.trim() || name.trim() === server.model, children: "Use this model" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => change("refresh"), children: "Read the list again" })
       ] }),
@@ -9620,12 +9664,12 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: row.on, disabled: saving, onChange: () => onUse(row.id, !row.on) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Use this account on this computer" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "gwt does not start work with a local model by itself. Choose it when you start a task." })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__status", role: "status", children: saving ? "Saving…" : model.saved ? "Saved" : "" }),
     model.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.error }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "gwt forgets this server and its key. The server itself is not changed." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: company ? `gwt forgets this key. It stays valid at ${company.name} until you delete it there.` : "gwt forgets this server and its key. The server itself is not changed." }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => ask(false), children: "Cancel" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__danger", disabled: saving, onClick: () => change("delete"), children: "Delete" })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__danger", disabled: saving, onClick: () => ask(true), children: "Delete…" }) })
@@ -10960,7 +11004,8 @@ function Confirm({ view, actions, titleRef }) {
     view.rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list gwt-open__rows", children: view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-initial__row", "data-open-row": row.id, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-initial__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.label }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-mono": row.mono || void 0, children: row.value })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-mono": row.mono || void 0, children: row.value }),
+        row.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.note }) : null
       ] }),
       row.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": `${row.action}: ${row.label}`, "aria-expanded": row.choice ? row.open : void 0, disabled: view.opening || view.choosing, onClick: row.choice ? actions.showAccounts : actions.choose, children: row.action }) : null,
       row.open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice: row.choice, disabled: view.opening, onChoose: actions.useAccounts }) : null

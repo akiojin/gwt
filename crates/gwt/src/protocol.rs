@@ -1570,7 +1570,8 @@ pub enum FrontendEvent {
         tool: String,
         key: SecretInput,
     },
-    /// Look at, add or change a local model. A look answers with
+    /// Look at, add or change a local model or a key of another
+    /// company. A look answers with
     /// [`BackendEvent::ModelServerLook`], a change with the list of accounts.
     ModelServer {
         action: ModelServerAction,
@@ -3385,12 +3386,34 @@ pub struct ModelServerToolView {
     pub installed: bool,
 }
 
-/// A local model among the accounts (tools-and-accounts FR-015 to FR-018).
+/// A company whose API key gwt can use in place of a tool's own maker
+/// (tools-and-accounts FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherCompanyView {
+    pub id: String,
+    /// Who gives out the keys and bills their use.
+    pub name: String,
+    /// What its models are called.
+    pub product: String,
+    pub tools: Vec<ModelServerToolView>,
+    /// Why no key can be added on this computer, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// A local model or a key of another company among the accounts
+/// (tools-and-accounts FR-015 to FR-018 and FR-034).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelServerView {
     pub id: String,
     pub name: String,
+    /// Empty for a company, whose address the person never needs.
     pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<OtherCompanyView>,
+    /// The name the person gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
     /// The end of its key, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_end: Option<String>,
@@ -3418,14 +3441,21 @@ pub struct ModelServerLookView {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelServerAction {
-    /// Ask a server what it offers. Nothing is saved.
+    /// Ask a server or a company what it offers. Nothing is saved.
     Look {
+        #[serde(default)]
         address: String,
+        /// The id of an [`OtherCompanyView`], in place of the address.
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         key: Option<SecretInput>,
     },
     Add {
+        #[serde(default)]
         address: String,
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         name: String,
         #[serde(default)]
@@ -3580,6 +3610,8 @@ pub struct ExecutionEnvironmentsView {
     pub accounts_off: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
+    /// The companies whose keys can be added beside the makers of the tools.
+    pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
     pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
@@ -4185,6 +4217,8 @@ pub enum BackendEvent {
     /// What a look at a local model's server found, or why there is nothing.
     ModelServerLook {
         address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        company: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         look: Option<ModelServerLookView>,
         #[serde(skip_serializing_if = "Option::is_none")]

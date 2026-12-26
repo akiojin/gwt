@@ -285,7 +285,7 @@ export function ExecutionEnvironments({
   const titles = new Map((model.column || []).map(item => [item.id, item.title]));
   const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
   const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
-  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.kind === "local") : null;
+  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.server) : null;
   const target = rows.find(item => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   // Copilot has no sign-in command to run here; it takes a token instead.
