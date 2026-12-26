@@ -82,7 +82,7 @@ function projectRow(project, waiting, current, icon) {
       : project.error ? ["error", "A task has an error"]
         : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
-    key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, ownIcon: Boolean(project.mark),
+    key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, picture: project.picture ?? null, ownIcon: Boolean(project.mark || project.picture),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
     mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
@@ -102,7 +102,7 @@ function sideView({ list, waiting, currentKey }) {
       const project = byKey.get(task.project_key);
       const title = task.issue_number == null ? task.title : `#${task.issue_number} ${task.title}`;
       return {
-        id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false,
+        id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false, picture: project?.picture ?? null,
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
         state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),

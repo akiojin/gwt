@@ -808,9 +808,10 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator("[data-home-send]")).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath("home-empty.png"), fullPage: true });
     await home.getByRole("button", { name: /Clone from a URL/ }).click();
-    const clone = page.getByRole("dialog", { name: "Clone Project" });
-    await expect(clone).toBeVisible();
-    await expect(clone.locator("#clone-project-url-input")).toBeVisible();
+    const open = page.locator("[data-open-project]");
+    await expect(open).toBeVisible();
+    await expect(open.locator('[data-open-source="url"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 

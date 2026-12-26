@@ -174,6 +174,11 @@ impl NoticeSignal {
             _ => return None,
         };
         match event {
+            BackendEvent::SchedulerToast { message, .. }
+                if ANSWERS_ON_SCREEN.contains(&message.as_str()) =>
+            {
+                None
+            }
             BackendEvent::SchedulerToast {
                 level,
                 message,
@@ -311,6 +316,9 @@ struct SavedNotices {
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
 
+/// The dialog that opened or closed already answers the press.
+const ANSWERS_ON_SCREEN: [&str; 2] = ["Issues settings opened", "Issues settings saved"];
+
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
 /// same rules (fixture `issue-notice-causes.json`).
@@ -346,16 +354,14 @@ fn scan_went_on(text: &str) -> bool {
 }
 
 fn failure_message(text: &str) -> String {
-    let problem = if text.starts_with("Issues scan stalled") {
-        "The Issues scan stalled."
+    let words = if text.starts_with("Issues scan stalled") {
+        "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
-        "The Issues scan failed."
+        "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself."
     } else {
-        "An Issues request failed."
+        "Something gwt did for the tasks failed. Open the details to see what went wrong."
     };
-    format!(
-        "{problem} Issue information may be out of date. Check Issues before starting more work."
-    )
+    words.to_owned()
 }
 
 const MACHINE: &str = "machine";
@@ -581,8 +587,15 @@ impl NoticeList {
         if standing.blackout.is_some() != blackout.is_some() || first {
             match &blackout {
                 None => self.resolve(&blackout_row),
-                // After a restart of gwt the same state is reported again.
-                Some(_) if first && self.is_open(&blackout_row) => {}
+                // After a restart of gwt the same state is reported again. A
+                // row from before rows named their state learns it here.
+                Some(_) if first && self.is_open(&blackout_row) => self.update(|row| {
+                    let learns = row.id == blackout_row && row.state.is_none();
+                    if learns {
+                        row.state = Some(NoticeState::NoAgent);
+                    }
+                    learns
+                }),
                 Some(text) => {
                     // Tasks that are not ready say themselves what they need.
                     let plain = text.starts_with(crate::scheduler::NOTHING_READY);

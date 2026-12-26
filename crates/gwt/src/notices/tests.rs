@@ -253,6 +253,14 @@ fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
         [Some(NoticeState::IssuesFailure), Some(NoticeState::NoAgent)],
         "a page can lead to each"
     );
+    // A row kept by an earlier gwt says nothing of its state.
+    let mut kept = NoticeList {
+        rows: list.rows().to_vec(),
+        ..Default::default()
+    };
+    kept.rows[1].state = None;
+    observe(&mut kept, standing(None, Some("no agent")), 6);
+    assert_eq!(kept.rows()[1].state, Some(NoticeState::NoAgent));
     observe(&mut list, standing(None, None), 6);
     assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
 
@@ -360,6 +368,28 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     std::fs::write(&path, "not a list").unwrap();
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
+
+/// Opening and saving the agent settings is seen on the screen itself.
+#[test]
+fn a_press_that_the_screen_answers_leaves_no_notice() {
+    let signal = |message: &str| {
+        NoticeSignal::of(
+            &DispatchTarget::Project(PROJECT.parse().expect("project key")),
+            &BackendEvent::SchedulerToast {
+                notification_transition_id: None,
+                notification_transition: None,
+                level: "info".into(),
+                message: message.into(),
+                issue_number: None,
+                host_notice: false,
+            },
+            |_| None,
+        )
+    };
+    assert_eq!(signal("Issues settings opened"), None);
+    assert_eq!(signal("Issues settings saved"), None);
+    assert!(signal("Issues launch requested").is_some());
 }
 
 #[test]

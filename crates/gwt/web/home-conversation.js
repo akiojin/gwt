@@ -229,10 +229,12 @@ function withProjects(state, projects) {
   const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
+  // It waits again, so it shows again, also when its answer was deleted here.
+  const hidden = state.hidden.filter(id => !live.has(id) || settled.some(entry => entry.id === id));
   const { replyTo } = state;
   const stands = replyTo?.message ? replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey)
     : live.has(replyTo?.id);
-  return { ...state, projects, settled, replyTo: stands ? replyTo : null };
+  return { ...state, projects, settled, hidden, replyTo: stands ? replyTo : null };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply
@@ -248,7 +250,8 @@ function withDecisionResult(state, event) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.reopen ? event.error || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
   }
-  if (pending.defer || pending.reopen) return { ...next, pending: null, failure: null };
+  // A read that was asked for before this may still come with the older queue.
+  if (pending.defer || pending.reopen) return { ...next, pending: null, failure: null, appliedRequest: Math.max(next.appliedRequest, event.request_id) };
   return {
     ...next, pending: null, failure: null,
     sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
@@ -302,7 +305,7 @@ function withSendResult(state, requestId, ok, error, messageId) {
     text: pending.answer, attachments: pending.attachments, at: Date.now(), previousIds: pending.previousIds, waitingForReply: true,
   };
   return {
-    ...state, pending: null, failure: null, sentCount: state.sentCount + 1,
+    ...state, pending: null, failure: null, sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
     replyTo: state.replyTo?.id === pending.replyId ? null : state.replyTo,
     sent: reconcileSent([...state.sent, receipt], state.projects),
   };
@@ -634,7 +637,7 @@ function homeView(state, route) {
 }
 
 export function createHomeConversation({
-  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
+  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
   onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
@@ -825,9 +828,7 @@ export function createHomeConversation({
     deleteTopic(id) {
       state.update(current => ({ ...current, hidden: [...current.hidden.filter(other => other !== id), id] }));
     },
-    openFolder: () => onOpenFolder(),
-    importFromGitHub: () => onClone("search"),
-    clone: () => onClone("url"),
+    addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),
     openTasks: () => onOpenTasks(),
   };

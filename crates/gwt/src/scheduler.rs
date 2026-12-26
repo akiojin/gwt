@@ -33384,7 +33384,7 @@ mod tests {
                         ),
                         (
                             IssueStartWaitCode::WindowClosed,
-                            "Open the project window to start issues.",
+                            "Open the project to start tasks.",
                             None,
                         ),
                         (

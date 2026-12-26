@@ -1271,6 +1271,24 @@ mod tests {
         assert_eq!(target.unwrap().reason, CleanupReadinessReason::Merged);
     }
 
+    /// Issue #9051: Git computes a verdict under the lock of its repository, and
+    /// one that does not come back holds up no other repository.
+    #[test]
+    fn verdicts_of_one_repository_do_not_wait_for_another() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (busy, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        init_named_repo(busy.path());
+        init_named_repo(other.path());
+        crate::merge_verdict_cache::while_held(busy.path(), || {
+            crate::merge_verdict_cache::store_readiness(other.path(), "tip", "base", None);
+            assert!(matches!(
+                crate::merge_verdict_cache::cached_readiness(other.path(), "tip", "base"),
+                Some(None)
+            ));
+        });
+    }
+
     #[test]
     fn is_protected_matches_known_branches() {
         assert!(is_protected_branch("main"));

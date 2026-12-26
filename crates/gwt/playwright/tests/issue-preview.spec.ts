@@ -199,7 +199,7 @@ test.describe("Issue preview placement", () => {
       } });
     });
     const cardAction = page.locator('.agent-kanban-card[data-window-id="tab-issue::agent-preview"] [data-action="undock"]');
-    await expect(cardAction).toHaveAccessibleName("Focus existing Issue window");
+    await expect(cardAction).toHaveAccessibleName("Focus its existing window");
     await expect(cardAction).toBeVisible();
     expect(await cardAction.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("issue-4804-agent-kanban.png") });
@@ -353,10 +353,10 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     const inline = page.locator("#op-strip-running-inline");
     await expect(inline).toBeVisible();
-    await expect(inline).toHaveText("3 in Issues");
+    await expect(inline).toHaveText("3 in Tasks");
     await expect(page.locator(".op-status-strip__cell--running")).toHaveAttribute(
       "title",
-      "3 of 3 running agents are inline terminals in the Issue window",
+      "3 of 3 running agents are shown inside Tasks",
     );
 
     // Open one in Agents: its terminal remains live and the breakdown drops.
@@ -364,7 +364,7 @@ test.describe("Issue preview placement", () => {
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await expect(inline).toHaveText("2 in Issues");
+    await expect(inline).toHaveText("2 in Tasks");
     await openIssue(page);
 
     // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no

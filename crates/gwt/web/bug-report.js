@@ -50,8 +50,11 @@ export function createBugReport({
     return { ...state, requests };
   };
 
+  // Set while the sheet is open and what it needs was asked of no one.
+  let unread = false;
   function readHistory() {
-    if (!request({ action: "open" }, { action: "open" })) {
+    unread = !request({ action: "open" }, { action: "open" });
+    if (unread) {
       model.update(current => ({ ...current, notice: { tone: "error", text: "gwt is not connected. The history cannot be read now." } }));
     }
   }
@@ -141,6 +144,11 @@ export function createBugReport({
   function reconnect() {
     const state = model.read();
     const lost = Object.values(state.requests);
+    if (unread && state.open) {
+      model.update(current => ({ ...current, notice: null, problem: null }));
+      readHistory();
+      preview();
+    }
     if (!lost.length) return;
     const sending = lost.some(({ action }) => action === "send" || action === "resend");
     model.update(current => ({

@@ -486,9 +486,8 @@ test("A output saturation and exact owner kill preserve B Session, pane and Hub"
       await expect(hub.locator(`[data-project-health="${f.b.key}"]`)).toHaveAttribute("data-state", "healthy");
       expect(await assertLiveSession(f.b, f.pb)).toEqual(before);
       await echo(bPage, f.b, f.pb, "AFTER_KILL");
-      await hub.locator('[data-hub-action="clone"]').click();
-      await expect(hub.getByRole("dialog", { name: "Clone Project" })).toBeVisible();
-      await hub.getByRole("button", { name: "Cancel", exact: true }).click();
+      await hub.locator('[data-hub-action="open-project"]').click();
+      await expect(hub.locator("[data-open-project]")).toBeVisible();
       expect(f.errors, "zero console/page errors across A, B and Hub").toEqual([]);
       await info.attach(`owner-isolation-${f.theme}`, { body: Buffer.from(JSON.stringify({ baseline_ms: baseline,
         saturated_ms: loaded, b_session: before, a_pid: f.a.endpoint.pid, b_pid: f.b.endpoint.pid,

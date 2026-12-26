@@ -2,8 +2,8 @@
 //! (project-per-browser-tab FR-043, FR-044).
 
 use gwt::{
-    overall_pm::home::PmState, protocol::ProjectOwnerHealthState, MonitorInboxState, SideNextView,
-    SidePmState, SideProjectView, SideTaskState, SideTaskView,
+    overall_pm::home::PmState, project_pictures, protocol::ProjectOwnerHealthState,
+    MonitorInboxState, SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView,
 };
 
 use super::*;
@@ -94,6 +94,14 @@ impl SideList {
     }
 }
 
+/// What people chose, by project key.
+#[derive(Default)]
+pub(crate) struct ProjectMarks {
+    letters: BTreeMap<String, String>,
+    /// The names of gwt's copies.
+    pictures: BTreeMap<String, String>,
+}
+
 /// A mark as it is saved: up to two letters, or one emoji, which can be several
 /// code points long.
 fn cleaned_mark(mark: &str) -> Result<String, &'static str> {
@@ -111,10 +119,13 @@ fn cleaned_mark(mark: &str) -> Result<String, &'static str> {
 
 impl AppRuntime {
     /// The marks people chose. Read once; this process is the only writer.
-    fn project_marks(&self) -> &BTreeMap<String, String> {
+    fn project_marks(&self) -> &ProjectMarks {
         self.project_marks.get_or_init(|| {
             gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path())
-                .map(|settings| settings.project_marks)
+                .map(|settings| ProjectMarks {
+                    letters: settings.project_marks,
+                    pictures: settings.project_pictures,
+                })
                 .unwrap_or_default()
         })
     }
@@ -124,9 +135,10 @@ impl AppRuntime {
         context: &ProjectContext,
         client_id: &str,
         mark: Option<&str>,
+        picture: Option<&str>,
     ) -> Vec<OutboundEvent> {
         let error = self
-            .save_project_mark(context.project_key.as_str(), mark)
+            .save_project_mark(context.project_key.as_str(), mark, picture)
             .err();
         let saved = error.is_none();
         let mut events = vec![OutboundEvent::reply(
@@ -139,7 +151,42 @@ impl AppRuntime {
         events
     }
 
-    fn save_project_mark(&mut self, key: &str, mark: Option<&str>) -> Result<(), String> {
+    /// The pictures of the repository are read beside the event loop.
+    pub(super) fn project_pictures_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+    ) -> Vec<OutboundEvent> {
+        let answer = |found: Result<Vec<_>, String>| match found {
+            Ok(pictures) => BackendEvent::ProjectPictures {
+                pictures,
+                error: None,
+            },
+            Err(error) => BackendEvent::ProjectPictures {
+                pictures: Vec::new(),
+                error: Some(error),
+            },
+        };
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let started = self.blocking_tasks.try_spawn(move || {
+            let event = answer(project_pictures::in_repository(&root));
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client, event,
+            )]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(client_id, answer(Err(error)))],
+        }
+    }
+
+    fn save_project_mark(
+        &mut self,
+        key: &str,
+        mark: Option<&str>,
+        picture: Option<&str>,
+    ) -> Result<(), String> {
         let mark = mark.map(cleaned_mark).transpose()?;
         if let Some(mark) = &mark {
             let taken = self
@@ -151,15 +198,34 @@ impl AppRuntime {
                 return Err(format!("{} already has this mark.", other.title));
             }
         }
+        let directory = project_pictures::directory();
+        let picture = picture
+            .map(|png| project_pictures::keep(&directory, png))
+            .transpose()?;
+        let before = self.project_marks().pictures.get(key).cloned();
         let marks =
             gwt_config::Settings::update_at_path(&gwt_core::paths::gwt_config_path(), |settings| {
-                match mark {
-                    Some(mark) => settings.project_marks.insert(key.to_string(), mark),
-                    None => settings.project_marks.remove(key),
+                // The letters stay under a picture, for when it cannot be shown.
+                if let Some(mark) = mark {
+                    settings.project_marks.insert(key.to_string(), mark);
+                } else if picture.is_none() {
+                    settings.project_marks.remove(key);
+                }
+                match picture {
+                    Some(name) => settings.project_pictures.insert(key.to_string(), name),
+                    None => settings.project_pictures.remove(key),
                 };
-                Ok(settings.project_marks.clone())
+                Ok(ProjectMarks {
+                    letters: settings.project_marks.clone(),
+                    pictures: settings.project_pictures.clone(),
+                })
             })
             .map_err(|error| error.to_string())?;
+        if let Some(unused) =
+            before.filter(|name| !marks.pictures.values().any(|used| used == name))
+        {
+            project_pictures::forget(&directory, &unused);
+        }
         self.project_marks = marks.into();
         Ok(())
     }
@@ -285,7 +351,11 @@ impl AppRuntime {
             list.projects.push(SideProjectView {
                 project_key: key.to_string(),
                 title: tab.title.clone(),
-                mark: marks.get(key.as_str()).cloned(),
+                mark: marks.letters.get(key.as_str()).cloned(),
+                picture: marks
+                    .pictures
+                    .get(key.as_str())
+                    .map(|name| project_pictures::address(name)),
                 running: tasks
                     .iter()
                     .filter(|task| task.state == SideTaskState::Running)

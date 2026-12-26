@@ -69,7 +69,7 @@ pub(crate) fn capture_restored_launch(
         current,
         feedback: LaunchFeedbackContext {
             client_id: "__issue_monitor__".into(),
-            title: "Issues".into(),
+            title: "Scheduler".into(),
             scheduler_issue_number: Some(issue),
             scheduler_delivery_id: None,
             scheduler_project_root: Some(root.into()),
@@ -382,7 +382,7 @@ pub(crate) fn reject_preflight_launch(
             source: None,
             feedback: LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
-                title: "Issues".into(),
+                title: "Scheduler".into(),
                 scheduler_issue_number: Some(issue),
                 scheduler_delivery_id: expected.map(|expected| expected.delivery_id.clone()),
                 scheduler_project_root: Some(root.into()),

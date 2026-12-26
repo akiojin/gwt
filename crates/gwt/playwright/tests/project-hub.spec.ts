@@ -27,25 +27,29 @@ test("live Hub recovers an unanswered repository search after reconnect", async 
     };
   });
   await gotoLiveGwt(page, new URL('/', base!).href, { hub: true, enableTestBridge: true });
-  await page.locator('[data-hub-action="clone"]').click();
-  const dialog = page.getByRole('dialog', { name: 'Clone Project' });
-  await dialog.locator('[data-clone-mode="search"]').click();
-  await dialog.locator('#clone-project-search-input').fill(' fixture ');
-  await dialog.locator('.clone-project-search-row button').click();
+  await page.locator('[data-hub-action="open-project"]').click();
+  const open = page.locator('[data-open-project]');
+  await open.locator('[data-open-source="github"]').click();
+  await open.locator('[data-open-input]').fill(' fixture ');
+  await open.locator('[data-open-submit]').click();
   await page.evaluate(() => (window as any).__gwtPlaywrightSockets.find((socket: WebSocket) => socket.readyState === WebSocket.OPEN).close());
+  // The search that was lost with the connection can be asked again at once.
+  await expect(open.locator('[data-open-submit]')).toBeEnabled();
+  await open.locator('[data-open-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__searchReads.length)).toBe(2);
   await page.evaluate(() => {
     const socket = (window as any).__gwtPlaywrightSockets.find((candidate: WebSocket) => candidate.readyState === WebSocket.OPEN);
     socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] }) }));
   });
-  await expect(dialog.locator('.clone-project-search-row button')).toBeEnabled();
-  await expect(dialog.locator('#clone-project-search-input')).toHaveValue(' fixture ');
+  await expect(open.locator('[data-open-results]')).toContainText('No repository matches.');
+  await expect(open.locator('[data-open-submit]')).toBeEnabled();
+  await expect(open.locator('[data-open-input]')).toHaveValue(/fixture/);
   await expect(page.locator('html')).toHaveAttribute('data-theme', testInfo.project.name.includes('light') ? 'light' : 'dark');
   await page.screenshot({ path: testInfo.outputPath('hub-search-recovered.png') });
   expect(errors).toEqual([]);
 });
 
-test("live Clone opens the committed Project tab and offers an existing Project on duplicate", async ({ page, context }, testInfo) => {
+test("live copy of a repository opens its Project and offers the existing Project on duplicate", async ({ page, context }, testInfo) => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
   const sources = process.env.GWT_PLAYWRIGHT_CLONE_SOURCES;
   const destinations = process.env.GWT_PLAYWRIGHT_CLONE_DESTINATIONS;
@@ -60,43 +64,48 @@ test("live Clone opens the committed Project tab and offers an existing Project 
       try { if (JSON.parse(String(payload)).kind.startsWith("clone_project_")) foreignCloneEvents += 1; }
       catch { /* Non-JSON frames are not Clone replies. */ }
     }));
-    let project: Page | undefined;
-    let duplicate: Page | undefined;
     try {
+      // The look inside asks GitHub, and the copy starts from a local source.
+      await page.addInitScript(({ source, parent }) => {
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          const message = typeof data === "string" ? JSON.parse(data) : null;
+          if (message?.kind === "clone_project_start") return send.call(this, JSON.stringify({ ...message, url: source }));
+          if (message?.kind !== "inspect_project") return send.call(this, data);
+          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({
+            kind: "project_inspected", request_id: message.request_id, clone_parent: parent, environments_chosen: true,
+            inspection: { repository: message.repository, can_write: true, base_branch: "main", required_checks: 0,
+              issues: { open: 0, more: false, outside: 0, unconfirmed: 0 }, instructions: [] },
+          }) }));
+        };
+      }, { source: `${sources}/clone-${theme}`, parent: `${destinations}/${theme}` });
+      const lookInside = async () => {
+        await page.goto(new URL("/?view=open&from=url", base!).href);
+        await page.locator("[data-open-input]").fill(`https://github.com/example/clone-${theme}`);
+        await page.locator("[data-open-submit]").click();
+        await expect(page.locator('[data-open-row="place"]')).toContainText(`${destinations}/${theme}/clone-${theme}`);
+        await page.locator("[data-open-start]").click();
+      };
       await otherHub.goto(new URL("/?action=clone", base!).href);
-      await expect(otherHub.getByRole("dialog", { name: "Clone Project" })).toBeVisible();
-      await page.goto(new URL("/?action=clone", base!).href);
-      const dialog = page.getByRole("dialog", { name: "Clone Project" });
-      await expect(dialog).toBeVisible();
+      await expect(otherHub.locator("[data-open-project]")).toBeVisible();
+      await lookInside();
+      await expect(page).toHaveURL(/\/p\/[a-f0-9]{16}(\?|$)/, { timeout: 60_000 });
+      const projectPath = new URL(page.url()).pathname;
+      await expect(page.locator("#close-project-button")).toBeVisible();
+      await expect(page).toHaveTitle(new RegExp(`clone-${theme}`));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator("#clone-project-url-input").fill(`${sources}/clone-${theme}`);
-      await page.locator("#clone-project-parent-input").fill(`${destinations}/${theme}`);
-      [project] = await Promise.all([page.waitForEvent("popup"), page.locator("#clone-project-start").click()]);
-      const projectErrors = collectBrowserErrors(project);
-      await expect(project).toHaveURL(/\/p\/[a-f0-9]{16}$/, { timeout: 60_000 });
-      await expect(project.locator("#close-project-button")).toBeVisible();
-      await expect(project.locator("#app")).toBeVisible();
-      await expect(project).toHaveTitle(new RegExp(`clone-${theme}`));
-      await expect(project.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(dialog).toBeHidden();
-      await expect(page.locator("[data-hub]")).toBeVisible();
-      await expect(page.locator(".gwt-hub__notice a")).toHaveAttribute("href", new URL(project.url()).pathname);
-      await expect(otherHub.getByRole("dialog", { name: "Clone Project" })).toBeVisible();
+      await expect(otherHub.locator("[data-open-project]")).toHaveAttribute("data-open-step", "pick");
       await expect(otherHub.locator(".gwt-hub__notice")).toBeHidden();
       expect(foreignCloneEvents).toBe(0);
-      await project.screenshot({ path: testInfo.outputPath("cloned-project.png") });
+      await page.screenshot({ path: testInfo.outputPath("cloned-project.png") });
 
-      await page.locator('[data-hub-action="clone"]').click();
-      [duplicate] = await Promise.all([page.waitForEvent("popup"), page.locator("#clone-project-start").click()]);
-      await expect.poll(() => duplicate!.isClosed()).toBe(true);
-      await expect(dialog).toContainText(/already registered/i);
-      await expect(dialog.getByRole("link", { name: "Open existing project" })).toHaveAttribute("href", new URL(project.url()).pathname);
+      await lookInside();
+      await expect(page.locator("[data-open-error]")).toContainText(/already registered/i);
+      await expect(page.locator("[data-open-error] a")).toHaveAttribute("href", projectPath);
       await page.screenshot({ path: testInfo.outputPath("clone-duplicate.png") });
-      expect([...errors, ...otherErrors, ...projectErrors]).toEqual([]);
+      expect([...errors, ...otherErrors]).toEqual([]);
       expect(foreignCloneEvents).toBe(0);
     } finally {
-      if (duplicate && !duplicate.isClosed()) await duplicate.close();
-      if (project && !project.isClosed()) await project.close();
       await otherHub.close();
     }
   });
@@ -114,40 +123,27 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
         if (JSON.parse(String(payload)).kind === "project_opened") openedEvents += 1;
       } catch { /* Ignore non-JSON frames. */ }
     }));
-    await page.goto(liveGwtProjectsUrl(base!));
-    await expect(page.locator("[data-hub]")).toBeVisible();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
-    await page.getByText("Enter folder path…", { exact: true }).click();
-    await page.locator("[data-open-project-path]").fill(projectRoot!);
-    const notice = page.locator(".gwt-hub__notice");
-    const previousOpened = openedEvents;
-    await page.locator("[data-open-project-submit]").click();
-    await expect.poll(() => openedEvents).toBe(previousOpened + 1);
-    await expect(notice).toContainText("Opened ");
-    await expect(notice.getByRole("link", { name: "Go to the project" })).toHaveAttribute("href", /^\/p\/[a-f0-9]+$/);
-    const projectUrl = await notice.locator("a").getAttribute("href");
-    const projects = page.locator('[data-hub-list="open"] a.gwt-hub__project');
-    await expect(page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectUrl}"]`)).toHaveCount(1);
-    const openCount = await projects.count();
-    await page.locator("[data-open-project-submit]").click();
-    await expect.poll(() => openedEvents).toBe(previousOpened + 2);
-    await expect(notice).toContainText("Opened ");
-    await expect(notice.locator("a")).toHaveAttribute("href", projectUrl!);
-    await expect(projects).toHaveCount(openCount);
-    await expect(page.locator(".gwt-hub__error")).toBeHidden();
-    await page.screenshot({ path: testInfo.outputPath("live-hub-reopened.png") });
-    await page.goto(new URL(projectUrl!, base!).href);
-    await expect(page.locator("#close-project-button")).toBeVisible();
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    let projectPath = "";
+    for (const round of [1, 2]) {
+      await page.goto(new URL("/?view=open&from=folder", base!).href);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.locator("[data-open-input]").fill(projectRoot!);
+      await page.locator("[data-open-submit]").click();
+      await page.locator("[data-open-start]").click({ timeout: 60_000 });
+      await expect.poll(() => openedEvents).toBeGreaterThanOrEqual(round);
+      await expect(page).toHaveURL(/\/p\/[a-f0-9]+(\?|$)/);
+      await expect(page.locator("#close-project-button")).toBeVisible();
+      projectPath ||= new URL(page.url()).pathname;
+      expect(new URL(page.url()).pathname).toBe(projectPath);
+    }
     await expect(page.locator("#project-home-link")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Open the gwt Hub in a new tab" })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("live-project-header.png") });
-    await page.goto(new URL("/?action=clone", base!).href);
-    const cloneDialog = page.getByRole("dialog", { name: "Clone Project" });
-    await expect(cloneDialog).toBeVisible();
-    await expect(cloneDialog).toHaveAttribute("aria-modal", "true");
-    await page.screenshot({ path: testInfo.outputPath("live-tray-clone.png") });
-    await cloneDialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(cloneDialog).toBeHidden();
+    await page.goto(liveGwtProjectsUrl(base!));
+    await expect(page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectPath}"]`)).toHaveCount(1);
+    await expect(page.locator(".gwt-hub__error")).toBeHidden();
+    await page.screenshot({ path: testInfo.outputPath("live-hub-reopened.png") });
     expect(errors).toEqual([]);
   });
 });
@@ -227,7 +223,7 @@ test.describe("Project Hub and routes", () => {
     await installRouteBackend(page);
     await page.goto(new URL("/?view=projects", base || ORIGIN_URL).href);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const control = page.locator('[data-hub-action="open-folder"]');
+    const control = page.locator('[data-hub-action="open-project"]');
     await expect(control).toBeVisible();
     await control.focus();
     await control.evaluate(element => { (window as any).__hubRootControl = element; });
@@ -263,21 +259,21 @@ test.describe("Project Hub and routes", () => {
       expect(await notice.locator("a").getAttribute("target")).toBeNull();
       await expect(control).toBeFocused();
     }
-    // A new local open clears the prior result; the same server failure must
-    // render again after that reset rather than being treated as unchanged.
-    await page.getByText("Enter folder path…", { exact: true }).click();
+    // The same failure must render again each time.
     for (const message of [literal, literal, ""]) {
-      await page.locator("[data-open-project-path]").fill("/private/open-path");
-      await page.locator("[data-open-project-submit]").click();
-      await expect(notice).toBeHidden();
-      await expect(error).toBeHidden();
-      await control.focus();
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
       await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
     }
+    // Going to add another project clears what the last one said.
+    await control.click();
+    await expect(notice).toBeHidden();
+    await expect(error).toBeHidden();
+    await expect(page.locator("[data-open-project]")).toBeVisible();
+    await page.goBack();
+    await expect(control).toBeVisible();
     await expect(page.locator(".gwt-hub img")).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__hubRootExecuted)).toBeUndefined();
     await page.screenshot({ path: testInfo.outputPath("hub-root-catalog.png"), fullPage: true });
@@ -317,7 +313,7 @@ test.describe("Project Hub and routes", () => {
       expect.soft(box!.y + box!.height).toBeCloseTo(600, 0);
       const content = await main.boundingBox();
       expect(content!.y + content!.height).toBeLessThanOrEqual(box!.y);
-      await expect(end ? main.locator('[data-hub-action="open-folder"]') : first).toBeInViewport({ ratio: 1 });
+      await expect(end ? main.locator('[data-hub-action="open-project"]') : first).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: testInfo.outputPath(end ? "bottom.png" : "top.png") });
     }
   });
@@ -345,7 +341,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-hub-projects]");
     const row = view.locator(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
     await expect(row.locator("a.gwt-hub__project")).toHaveText("Alpha");
-    await expect(row.getByRole("link", { name: "Issues of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
+    await expect(row.getByRole("link", { name: "Tasks of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
     await expect(row.getByRole("link", { name: "Settings of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=project-settings`);
     await expect(view.locator(`a[data-project-key="${projectA.project_key}"]`)).toHaveCount(1);
     await expect(view.locator('[data-hub-list="recent"] a')).toHaveText(["Beta"]);
@@ -353,8 +349,7 @@ test.describe("Project Hub and routes", () => {
     await expect(view.locator('[data-hub-list="orphans"]')).toBeHidden();
     await expect(view).not.toContainText(/Saved choice|window open|awaiting shutdown|2026-11-03/i);
     const add = view.locator("[data-hub-add]");
-    await expect(add.locator('[data-hub-action="open-folder"]')).toBeVisible();
-    await expect(add.locator('[data-hub-action="clone"]')).toBeVisible();
+    await expect(add.getByRole("button")).toHaveText(["Open a project…"]);
     await expect(page.locator(".app-foot")).not.toContainText("Hikari");
     // "Ready" and "Running" are two items with space between them.
     const ready = row.locator("[data-project-health]");
@@ -538,70 +533,67 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
-  test("tray Open Project URL opens the folder picker without another click", async ({ page }, testInfo) => {
+  test("the menu bar's Open Project URL asks for the folder without another click", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
     await installRouteBackend(page);
     await page.goto(`${HUB_URL}?action=open-folder`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
-    await expect(page.locator('[data-hub-action="open-folder"]')).toHaveText("Choosing folder…");
+    const choose = page.locator("[data-open-choose]");
+    await expect(choose).toHaveText("Choosing…");
     await expect.poll(() => page.evaluate(() => (window as any).__gwtSent
-      .filter((entry: any) => entry.message.kind === "open_project_dialog").length)).toBe(1);
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_started", purpose: "open", request_id: 1 }));
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_cancelled", purpose: "open", request_id: 1 }));
-    await expect(page.locator('[data-hub-action="open-folder"]')).toHaveText("Open Folder…");
+      .filter((entry: any) => entry.message.kind === "select_clone_project_parent").length)).toBe(1);
+    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_started", purpose: "clone_parent", request_id: 1 }));
+    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_cancelled", purpose: "clone_parent", request_id: 1 }));
+    await expect(choose).toHaveText("Choose a folder…");
+    await expect(page.locator(".gwt-hub__error")).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath("tray-open-project.png") });
     expect(errors).toEqual([]);
   });
 
-  test("tray Clone URL opens the shared clone dialog without another click", async ({ page }, testInfo) => {
+  test("the menu bar's Clone URL opens the repositories of GitHub", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
     await installRouteBackend(page);
     await page.goto(`${HUB_URL}?action=clone`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
-    const dialog = page.getByRole("dialog", { name: "Clone Project" });
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveClass(/modal-shell/);
-    await expect(dialog).toHaveAttribute("aria-modal", "true");
-    await expect(dialog).toBeFocused();
+    await expect(page.locator('[data-open-source="github"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-open-input]")).toBeVisible();
+    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("tray-clone.png") });
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(dialog).toBeHidden();
     expect(errors).toEqual([]);
   });
 
-  test("folder picker is pending once, cancels neutrally, and supports manual paths", async ({ page }) => {
+  test("a folder is chosen in one dialog or typed, and looked into before it opens", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
     await installRouteBackend(page);
     await page.goto(HUB_PROJECTS_URL);
-    const open = page.locator('[data-hub-action="open-folder"]');
-    await open.click();
-    await expect(open).toHaveText("Choosing folder…");
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: 'picker_started', purpose: 'open', request_id: 1 }));
-    await open.click();
-    expect(await page.evaluate(() => (window as any).__gwtSent.filter((entry: any) => entry.message.kind === 'open_project_dialog').length)).toBe(1);
-    await expect(page.locator('.gwt-hub__error')).toContainText('already open');
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: 'picker_cancelled', purpose: 'open', request_id: 1 }));
-    await expect(open).toHaveText('Open Folder…');
-    await expect(page.locator('.gwt-hub__error')).toBeHidden();
-    await page.getByText('Enter folder path…', { exact: true }).click();
-    await page.locator('[data-open-project-path]').fill('E:\\repos\\alpha');
-    await page.locator('[data-open-project-submit]').click();
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: 'project_opened', project_key: '0123456789abcdef', title: 'Alpha' }));
-    await expect(page.locator('.gwt-hub__notice')).toContainText('Opened Alpha');
-    await expect(page.locator('.gwt-hub__notice a')).toHaveAttribute('href', '/p/0123456789abcdef');
-    await page.locator('[data-hub-action="clone"]').click();
-    await page.locator('#clone-project-parent-input').fill('E:\\repos');
-    await page.locator('#clone-project-url-input').fill('https://github.com/o/r.git');
-    await expect(page.locator('#clone-project-start')).toBeEnabled();
-    await page.locator('#clone-project-parent-button').click();
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: 'picker_started', purpose: 'clone_parent', request_id: 2 }));
-    await expect(page.locator('#clone-project-parent-button')).toHaveText('Choosing folder…');
-    await page.evaluate(() => (window as any).__gwtHubReply({ kind: 'picker_cancelled', purpose: 'clone_parent', request_id: 2 }));
-    await expect(page.locator('#clone-project-parent-button')).toHaveText('Choose Folder...');
-    await expect(page.locator('#clone-project-parent-input')).toHaveValue('E:\\repos');
+    await page.locator('[data-hub-action="open-project"]').click();
+    const open = page.locator("[data-open-project]");
+    await open.locator('[data-open-source="folder"]').click();
+    const choose = open.locator("[data-open-choose]");
+    await choose.click();
+    await expect(choose).toHaveText("Choosing…");
+    await expect(choose).toBeDisabled();
+    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_started", purpose: "clone_parent", request_id: 1 }));
+    await page.evaluate(() => (window as any).__gwtHubReply({ kind: "picker_cancelled", purpose: "clone_parent", request_id: 1 }));
+    await expect(choose).toHaveText("Choose a folder…");
+    await open.locator("[data-open-input]").fill("E:\\repos\\alpha");
+    await open.locator("[data-open-submit]").click();
+    await expect(open).toHaveAttribute("data-open-step", "check");
+    const asked = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "inspect_project").at(-1));
+    expect(asked.path).toBe("E:\\repos\\alpha");
+    await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, inspection: {
+      repository: "example/alpha", can_write: true, base_branch: "main", required_checks: 1, instructions: [],
+      issues: { open: 0, more: false, outside: 0, unconfirmed: 0 }, folder: { shape: "worktree" },
+    } }), asked.request_id);
+    await expect(open.getByRole("heading", { name: "alpha is ready to start" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("open-folder-ready.png") });
+    await open.locator("[data-open-start]").click();
+    const request_id = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "reopen_recent_project").at(-1).request_id);
+    await page.evaluate(({ request_id, project }) => (window as any).__gwtHubReply({ ...project, kind: "project_opened", request_id }), { request_id, project: projectA });
+    await expect(page).toHaveURL(/\/p\/0123456789abcdef\?view=chat$/);
     expect(errors).toEqual([]);
   });
 
@@ -615,8 +607,7 @@ test.describe("Project Hub and routes", () => {
     for (const selector of ["#app", "#project-tabs", ".workspace-window", "#project-switcher-button"]) {
       await expect(page.locator(selector)).toHaveCount(0);
     }
-    await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
-    await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
+    await expect(page.locator('[data-hub-action="open-project"]')).toBeVisible();
     const open = page.locator('[data-hub-list="open"] a.gwt-hub__project');
     await expect(open).toHaveCount(2);
     await expect(open.nth(0)).toHaveAttribute("href", "/p/0123456789abcdef");
@@ -628,10 +619,9 @@ test.describe("Project Hub and routes", () => {
       expect(await link.getAttribute("target")).toBeNull();
     }
     expect(await page.content()).not.toContain("/Users/e2e/secret");
-    await page.locator('[data-hub-action="open-folder"]').click();
-    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message.kind)))
-      .toContain("open_project_dialog");
     await page.screenshot({ path: testInfo.outputPath("hub.png") });
+    await page.locator('[data-hub-action="open-project"]').click();
+    await expect(page.locator("[data-open-project]")).toBeVisible();
     expect(errors).toEqual([]);
   });
 

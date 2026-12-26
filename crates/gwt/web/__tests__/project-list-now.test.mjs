@@ -48,6 +48,8 @@ test("a number nobody knows is left out, and one that is partly known is a minim
   now.receive({ kind: "provider_usage", consumption: [
     { provider: "claude_code", today: { input: 1_000_000, output: 200_000, cached: 40_000 } }, { provider: "codex", today: { input: 0, output: 1_000, cached: 0 } }] });
   assert.deepEqual(said(), ["1.2M tokens", "1 task finished", "1+ pull requests landed"]);
+  now.receive({ kind: "machine_settings", daily_tokens_millions: 500 });
+  assert.equal(said()[0], "1.2M of 500M tokens", "the amount the person set stands beside it");
 });
 
 test("the tasks at once need both the limit and the list, and never count below no place", () => {
@@ -61,4 +63,22 @@ test("the tasks at once need both the limit and the list, and never count below 
   assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 2, free: 0 }, "a lower limit lets running tasks go on");
   now.receive({ kind: "machine_settings", worker_count: null });
   assert.equal(now.store.read().atOnce, null);
+});
+
+test("today is read again when a whole list comes without a task it had", () => {
+  const { now, sent } = fixture();
+  now.connected();
+  now.show(true);
+  const list = (full, ids, removed = []) => now.receive({ kind: "side_list", full, tasks: ids.map(id => ({ id })), removed });
+  list(true, ["a", "b"]);
+  assert.equal(sent.length, 1, "the first list takes nothing away");
+  list(false, ["c"]);
+  list(true, ["a", "b", "c"]);
+  assert.equal(sent.length, 1);
+  list(true, ["a", "b"]);
+  assert.equal(sent.length, 2, "the project of c was closed");
+  now.connectionLost();
+  now.connected();
+  list(true, ["a"]);
+  assert.equal(sent.length, 3, "a new connection reads it anyway");
 });

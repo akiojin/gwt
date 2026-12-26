@@ -64,6 +64,7 @@ const COPY = {
   stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
   goBack: version => `Go back to ${version}`,
   changes: "What changed",
+  builders: "Changes for the people who build gwt",
   changesLead: "Open a version to read the details.",
   loading: "Loading release notes…",
   changelog: "Open the full changelog",
@@ -289,9 +290,30 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   );
 }
 
+// The kinds a person who uses gwt can notice, in this order. The rest (tests,
+// documents, refactoring) is for the people who build it, and is folded.
+const FOR_USERS = ["features", "bug fixes", "performance", "revert"];
+function byReader({ sections }) {
+  const rank = section => FOR_USERS.indexOf(String(section.heading || "").trim().toLowerCase());
+  // Text without a heading is a note written for everyone.
+  const users = sections.filter(section => !section.heading || rank(section) >= 0).sort((left, right) => rank(left) - rank(right));
+  return { users, builders: sections.filter(section => !users.includes(section)) };
+}
+
+function Section({ section }) {
+  return (
+    <section>
+      {section.heading ? <h3>{section.heading}</h3> : null}
+      {section.content ? <MarkdownTree nodes={section.content.nodes} />
+        : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
+    </section>
+  );
+}
+
 // What a closed row can say truthfully: how many changes of each kind it has.
 function countsOf(entry) {
-  return entry.sections.filter(section => section.items?.length)
+  const { users, builders } = byReader(entry);
+  return [...users, ...builders].filter(section => section.items?.length)
     .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 
@@ -299,6 +321,7 @@ const Release = memo(function Release({ entry, open, focus, currentVersion, bloc
   const row = useRef(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
+  const { users, builders } = byReader(entry);
   useEffect(() => { if (focus) revealBlock(row.current); }, [focus]);
   return (
     <li ref={row} className="gwt-updates__release" data-version={entry.version}>
@@ -313,13 +336,13 @@ const Release = memo(function Release({ entry, open, focus, currentVersion, bloc
       </button>
       {open ? (
         <div className="gwt-updates__detail" id={detailId}>
-          {entry.sections.map((section, index) => (
-            <section key={index}>
-              {section.heading ? <h3>{section.heading}</h3> : null}
-              {section.content ? <MarkdownTree nodes={section.content.nodes} />
-                : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
-            </section>
-          ))}
+          {users.map((section, index) => <Section key={index} section={section} />)}
+          {builders.length ? (
+            <details className="gwt-updates__builders" open={!users.length}>
+              <summary>{COPY.builders}</summary>
+              {builders.map((section, index) => <Section key={index} section={section} />)}
+            </details>
+          ) : null}
           <ReleaseAction version={entry.version} currentVersion={currentVersion} blocked={blocked} apply={apply} confirm={confirm} />
         </div>
       ) : null}

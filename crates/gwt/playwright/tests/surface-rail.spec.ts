@@ -152,7 +152,7 @@ test.describe("Surface rail", () => {
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
-    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued tasks automatically/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
     const load = page.locator("#op-strip-runtime-health-value");
@@ -207,6 +207,11 @@ test.describe("Surface rail", () => {
       await installSurfaceRailBackend(page, true, false, id);
       await page.goto(surfaceAppUrl);
       const surface = page.getByRole("region", { name: "Main pane", exact: true });
+      if (id === "pm-window") {
+        // A project opens on the talk with its PM; the terminal is one step away.
+        await expect(surface).toHaveAttribute("data-surface", "chat");
+        await openPmTerminal(page);
+      }
       const content = surface.locator(`[data-id="${id}"]`);
       const assertFixed = async () => {
         await expect(content).toBeVisible();
