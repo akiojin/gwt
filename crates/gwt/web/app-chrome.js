@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { createDetachedIslandContainer, mountIsland, setNavigationHidden } from "./react/islands.js";
 import { createSideList } from "./side-list.js";
+import { keepLastPlace } from "./frontend-route.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
 // the navigation on the left, the footer, and the tabs of a phone.
@@ -20,6 +21,7 @@ const COPY = {
   navLabel: "App",
   sideLabel: "gwt",
   machineLabel: "This computer",
+  showNavigation: { label: "Show navigation", title: "Show the navigation (⌘B)" },
   tabsLabel: "Project screens",
   pm: {
     title: "Project Manager",
@@ -44,7 +46,7 @@ const COPY = {
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
     needs: { label: "Needs you", title: "Decisions waiting in this project" },
-    issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
+    issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘3)" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
     index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
@@ -92,7 +94,7 @@ const DESTINATIONS = Object.freeze([
   { id: "branches", surface: "branches", place: "project-more" },
   { id: "logs", surface: "logs", place: "project-more" },
   { id: "profile", surface: "profile", place: "project-more" },
-  { id: "project-settings", surface: "settings", rail: "settings", place: "project-more", opens: "settings" },
+  { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 
 // The screens that belong to the project a page shows.
@@ -100,6 +102,16 @@ const PROJECT_SURFACES = new Set(DESTINATIONS.filter(({ place }) => place.starts
 const TAB_SURFACES = new Set(DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface));
 
 const BADGE_MAX = 99;
+
+// Whether this browser tab hides the navigation. A page and Home are two
+// documents of one tab, and a tab without storage starts with it shown.
+const NAVIGATION_HIDDEN_KEY = "gwt.navigationHidden";
+function readNavigationHidden(view) {
+  try { return view.sessionStorage.getItem(NAVIGATION_HIDDEN_KEY) === "true"; } catch { return false; }
+}
+function keepNavigationHidden(view, hidden) {
+  try { view.sessionStorage.setItem(NAVIGATION_HIDDEN_KEY, String(hidden)); } catch { /* see readNavigationHidden */ }
+}
 
 function countOf(value) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -188,6 +200,7 @@ function chromeView(shown, handlers) {
     machineLabel: COPY.machineLabel,
     tabsLabel: COPY.tabsLabel,
     navigationOpen: state.navigationOpen,
+    showNavigation: state.navigationHidden ? COPY.showNavigation : null,
     entries,
     footer: { connection: COPY.footer.connection[state.connection], version: state.version },
   };
@@ -201,7 +214,9 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   let state = {
     connection: "unavailable", notice: null,
     decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    navigationHidden: readNavigationHidden(document.defaultView),
   };
+  setNavigationHidden(document, state.navigationHidden);
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
     state = { ...state, ...patch };
@@ -211,6 +226,13 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   // the tasks alone ("tasks"). components.css shows what the open tab names.
   const setNavigationOpen = open => {
     if (open !== state.navigationOpen) set({ navigationOpen: open });
+  };
+  // On a wide window the navigation can leave its place to the page.
+  const toggleNavigation = () => {
+    const hidden = !state.navigationHidden;
+    setNavigationHidden(document, hidden);
+    keepNavigationHidden(document.defaultView, hidden);
+    set({ navigationHidden: hidden });
   };
   const choose = opens => {
     const part = opens === "more" || opens === "tasks" ? opens : false;
@@ -227,11 +249,14 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     event.preventDefault();
     inPlace(row);
   };
+  // Of several browser tabs, the one looked at last counts.
+  const keepPlace = surface => { if (surface) keepLastPlace(document.defaultView, currentKey, surface); };
+  document.defaultView.addEventListener?.("focus", () => keepPlace(state.surface));
   const closeOnEscape = () => document.addEventListener("keydown", event => {
     if (event.key === "Escape") setNavigationOpen(false);
   });
   const mount = (name, container, props = {}) => {
-    mountIsland(name, container, { ...props, store: model, side: sideList.store, onChoose: choose, onFollow: follow });
+    mountIsland(name, container, { ...props, store: model, side: sideList.store, onChoose: choose, onFollow: follow, onToggleNavigation: toggleNavigation });
     return container;
   };
   return {
@@ -251,6 +276,11 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       const part = (name, props) => mount(name, createDetachedIslandContainer(document), props);
       return { header: part("app-header"), side: part("app-side", { theme }), footer: part("app-footer"), tabs: part("app-tabs") };
     },
+    toggleNavigation,
+    // The projects as the navigation draws them, with their marks.
+    side: sideList.store,
+    // The task that a window works on, in any open project, or null.
+    taskInWindow: windowId => sideList.taskInWindow(windowId),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {
@@ -267,7 +297,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
-    setActiveSurface: surface => set({ surface }),
+    setActiveSurface: surface => {
+      if (surface !== state.surface) keepPlace(surface);
+      set({ surface });
+    },
     setConnection: connection => set({ connection }),
     setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),

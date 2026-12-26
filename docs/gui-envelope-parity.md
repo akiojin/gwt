@@ -40,6 +40,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `FrontendReady` | GUI 内部 | — | ブラウザ接続ごとに初期スナップショットの配信を開始する。 |
 | `ProjectClientAttention` | GUI 内部 | — | 可視性・フォーカス・通知許可を現在のブラウザ接続に記録する。 |
 | `NativeNotificationPermission` | GUI 内部 | — | このパソコンの通知の許可の状態を読む。利用者がボタンを押した時だけ、OS に許可を求める。 |
+| `MarkNotices` | GUI 内部 | — | 利用者が読んだ知らせ、消した知らせを、全部のページの一覧に反映する。タスクにもプロジェクトにも作用しない。 |
 | `RetryWorkspaceStateLoad` | GUI 内部 | — | ワークスペース表示の初期ロードを再試行する。 |
 | `ProjectAggregateAck` | GUI 内部 | — | 集約スナップショットの受領を接続ごとに伝える。 |
 | `SetClaudeAccountUsageEnabled` | 対応 | `usage.claude_account.set` | Claude の使用量収集のオン・オフ。利用者の確認が要る。 |
@@ -47,6 +48,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
 | `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
+| `StandingInstructions` | 人だけ | — | ずっと続ける指示を人が設定で足す・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録する |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
 | `StartupTerminalReady` | GUI 内部 | — | ブラウザ上の端末が入力可能になったことを報告する。 |
@@ -102,6 +104,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `GithubApps` | 人だけ | — | gwt の GitHub App の状態を読み、用意、鍵の追加、片付け、プロジェクトごとの身元の切り替えを進める。GitHub での登録・インストール・鍵の作成・削除の確認は利用者が押す（github-identity-separation FR-028〜FR-050）。 |
+| `LoadPmOverview` | 読み取り | — | 設定の「PM」に出す、全部のPMの様子の読み取り。PMは `pm.projects` などの自分の読み取りを使う |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
@@ -163,6 +166,10 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
+| `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
+| `LoadMergedChecks` | 読み取り | — | 取り込んだ後に確かめる物を、タスクごとに、確かめる人と一緒に読む。 |
+| `ReportMergedCheck` | 人だけ | — | 利用者が自分で確かめた結果を、利用者の言葉として PM に送る。認定は、PM が `issue.settle` で行う。 |
+| `StageSessionFiles` | GUI 内部 | — | 会話に添えるファイルを、担当の作業フォルダーに置く。担当へ送るのは、続く `PaneSendInput` か `ContinueSession` である。 |
 | `ContinueSession` | 一部対応 | `execution.continue` | 課題につながる担当は Execution の継続に対応する。書いた文を最初の入力として渡すのは GUI の経路だけである。 |
 | `ContinueWork` | 対応 | `execution.continue` | Work ID で作業中の Execution を開始または復旧する。 |
 | `ResumeBranchLatestAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。GUI はブランチから最新の Session を選ぶ。 |
@@ -176,6 +183,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetHookDoctor` | 対応 | `hook.doctor` | プロジェクトの hook を診断し、明示された場合に修復する。 |
 | `UpdateUserHooks` | 一部対応 | `hook.doctor` | 登録済みフックの監査結果は同じ診断で読める。スクリプトの登録と削除は、利用者が画面で明示した操作に限る。 |
 | `SetAutoApplyUpdates` | 対応 | `update.settings.set` | アプリ全体の自動更新適用を変更する。envelope は既存の承認契約を使う。 |
+| `SetUpdateHours` | 対応 | `update.hours.set` | 自動の更新をいつ行うか（いつでも、夜の23時から6時だけ）を変更する。利用者の確認が要る。 |
 | `BugReport` | 一部対応 | `feedback.create`, `feedback.status`, `feedback.retry` | 不具合の報告を書く、公開される中身を見る、送る、送った後の状態を見る。GUI は利用者が全文を見てから送る。 |
 | `GetSchedulerProfiles` | 対応 | `scheduler.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
 | `SchedulerProfilesSet` | 対応 | `scheduler.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
@@ -185,6 +193,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `DeleteTheme` | 対応 | `pm.theme.delete` | テーマの GitHub Issue を not planned で閉じる（Issue #7643）。利用者の確認が要る。 |
 | `ChangeTheme` | 対応 | `pm.theme.describe`, `pm.theme.stop`, `pm.theme.restart` | テーマの目的と終わりの条件を直す、止める、再開する、終わったテーマを「まだ終わっていない」に戻す（specs/gui/theme-management.md FR-019〜FR-024）。 |
 | `LoadSpecs` | 一部対応 | `issue.spec.list`, `issue.spec.read` | 仕様の画面に出す、プロジェクトの仕様ファイルの一覧と、選んだ1件の本文を読む。エンベロープは Issue の側の仕様を読む。 |
+| `ProjectMemory` | 人だけ | — | 設定のプロジェクトの記憶に、覚えたことの一覧を読み、1件ずつ直す、忘れさせる、元に戻す。残すことを決めるのは人なので、直しと忘れるは人の画面操作に限る。担当は `memory.add` で足し、`search` で読む。 |
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
@@ -202,6 +211,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ClosePoolAccountLogin` | 人だけ | — | 操作元のブラウザ専用サインインターミナルを閉じる（Issue #7842）。 |
 | `GetProjectEnvironmentSet` | 対応 | `project.environment_set.read` | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
 | `SetProjectEnvironmentSet` | 対応 | `project.environment_set.set` | 次のエージェント起動に使う環境変数セットの割り当てを保存する（Issue #7651）。利用者の確認が要る。 |
+| `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。 |
 | `AddExecutionEnvironment` | 後回し | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 後回し | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
@@ -267,7 +277,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
 | `OwnMachines` | 人だけ | — | 設定の「System」の「My computers」。自分のマシンどうしの共有の置き場を決め、止め、今すぐ共有する。ほかのマシンの中身は `pm.request_tasks.read` でも読める（specs/core/request-task-sharing.md）。 |
 | `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |
-| `UpdateMachineSettings` | 対応 | `settings.machine.set` | 端末で使うシェルと、常時計測の入り切り、保持期間を変更する。利用者の確認が要る。 |
+| `UpdateMachineSettings` | 対応 | `settings.machine.set` | 端末で使うシェルと、gwt を開いた時の画面、常時計測の入り切り、保持期間を変更する。利用者の確認が要る。 |
 | `GetAutostartStatus` | 対応 | `settings.autostart.read` | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対応 | `settings.autostart.set` | OS のユーザー別自動起動登録を追加・削除する。利用者の確認が要る。 |
 | `SaveUiTrace` | GUI 内部 | — | ブラウザで採取した UI トレースをプロジェクトの診断ファイルに保存する。 |

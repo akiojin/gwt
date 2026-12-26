@@ -3,6 +3,8 @@
  * width, with the embedded frontend and a stub backend. */
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const WIDTHS = [[1440, 1000], [1024, 900], [390, 844], [360, 800]] as const;
 const SECRET = "fixture-value-nobody-may-see";
@@ -23,7 +25,7 @@ test.describe("Machine settings", () => {
       (window as any).__settingsSent = sent;
       const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30,
-        worker_count: 3, lower_when_busy: true, earlier_personalities: [{ name: "Ren", text: "Writes tests first." }] };
+        worker_count: 3, lower_when_busy: true, worktree_cleanup: "off", earlier_personalities: [{ name: "Ren", text: "Writes tests first." }] };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
       const profiles = [
@@ -69,7 +71,28 @@ test.describe("Machine settings", () => {
       ], hand_overs: [{ issue: 9, title: "Write the guide", from: "mio", from_this_machine: false, to: "octo", branch: "work/issue-9",
         offered_at: "2026-12-25T01:00:00Z", reserved_until: "2026-12-26T01:00:00Z", declined: false }] };
       const computers: any = { address: null, this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null };
+      const standing = (scope: string, items: any[]) => ({ scope, items });
+      const said = (id: string, text: string, more = {}) => ({ id, text, added_at: "2026-12-25T01:00:00Z", in_settings: false, ...more });
+      const instructions: any = [
+        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true })]),
+        standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
+        standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
+      ];
       const answers: Record<string, (message: any) => object> = {
+        load_pm_overview: ({ request_id }) => ({ kind: "pm_overview", request_id, overall_on: true,
+          overall: { project_key: "00000000000000aa", name: "Overall PM", state: "running" }, projects: [
+            { project_key: location.pathname.split("/").filter(Boolean).at(-1), name: "Settings Fixture", state: "running" },
+            { project_key: "00000000000000bb", name: "A project with a rather long name", state: "waiting", detail: "Do you trust the files in this folder?" },
+            { project_key: "00000000000000cc", name: "Relay", state: "limit", returns_at: "2031-01-05T06:00:00Z" },
+            { project_key: "00000000000000dd", name: "Docs", state: "blocked", detail: "the saved conversation cannot be resumed",
+              next_step: "Use Restart Project Manager in Settings, under PM, to retry." },
+          ] }),
+        standing_instructions: ({ request_id, action, scope, text, id }) => {
+          const list = instructions.find((one: any) => one.scope === scope);
+          if (action === "add") list.items.unshift(said(`s${list.items.length + 10}`, text, { in_settings: true }));
+          if (action === "withdraw") list.items = list.items.filter((one: any) => one.id !== id);
+          return { kind: "standing_instructions", request_id, lists: structuredClone(instructions) };
+        },
         own_machines: ({ request_id, action, address }) => {
           if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
             computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
@@ -173,7 +196,7 @@ test.describe("Machine settings", () => {
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
       for (const tab of ["general", "pm", "work", "environment", "board", "metrics", "system", "issues", "team"]) {
-        await settings.locator(`[data-settings-tab="${tab}"]`).click();
+        await openSettingsTab(settings, tab);
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
@@ -196,6 +219,129 @@ test.describe("Machine settings", () => {
         await info.attach(`settings-${tab}-${width}`, { path: shot, contentType: "image/png" });
       }
     }
+  });
+
+  // FR-038, AC-028 and AC-029.
+  test("the settings of this computer and of the project are two screens", async ({ page }, info) => {
+    const settings = page.locator(".settings-root"), scope = settings.locator(".settings-scope");
+    const marked = (id: string) => expect(page.locator(`[data-destination="${id}"]`)).toHaveAttribute("aria-current", "page");
+    await chooseInNavigation(page, '[data-destination="project-settings"]');
+    await expect(settings.getByRole("heading", { name: "Project settings", exact: true })).toBeVisible();
+    await expect(scope).toContainText("These apply only to Settings Fixture.");
+    await expect(settings.getByRole("tab")).toHaveText(["This project", "Team"]);
+    await marked("project-settings");
+    await expect(page.locator('[data-destination="settings"]')).not.toHaveAttribute("aria-current", "page");
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { writeText: async (text: string) => { (window as any).__copied = text; } } }));
+    const copy = settings.getByRole("button", { name: "Copy the folder of this project", exact: true });
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    expect(await page.evaluate(() => (window as any).__copied)).toBe("/fixture");
+    await page.screenshot({ path: info.outputPath("settings-of-a-project.png") });
+
+    await scope.getByRole("button", { name: "gwt settings", exact: true }).click();
+    await expect(settings.getByRole("heading", { name: "gwt settings", exact: true })).toBeVisible();
+    await expect(settings.getByRole("tab", { name: "This project", exact: true })).toHaveCount(0);
+    await marked("settings");
+    await page.screenshot({ path: info.outputPath("settings-of-this-computer.png") });
+    await settings.locator('[data-settings-panel="general"]').getByRole("button", { name: "Project settings", exact: true }).click();
+    await marked("project-settings");
+  });
+
+  // FR-042 and project-per-browser-tab FR-045.
+  test("the mark of a project is chosen in its settings and follows everywhere", async ({ page }, info) => {
+    const key = await page.evaluate(() => location.pathname.split("/").filter(Boolean).at(-1)!);
+    const list = (mark?: string) => page.evaluate(({ key, mark }) => (window as any).__settingsEmit({ kind: "side_list", full: true, removed: [],
+      projects: [["0", "game-server"], [key, "gwt", mark], ["2", "game-tools"], ["3", "browser-terminal"]].map(([id, title, mark]) => ({
+        project_key: String(id).padStart(16, "0"), title, mark, running: 0, error: false, disconnected: false })),
+      tasks: [{ id: "t1", project_key: key, title: "Keep the relay open", state: "running", issue_number: 7, window_id: null, started_at_ms: 1 }],
+    }), { key, mark });
+    await list();
+    const icons = page.locator("[data-side-projects] .side-row__icon");
+    await expect(icons).toHaveText(["GS", "GW", "GT", "B"]);
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-settings-mark]"), field = row.getByLabel("Up to two letters, or one emoji", { exact: true });
+    await row.getByRole("button", { name: "Change", exact: true }).click();
+    await expect(field).toBeFocused();
+    await field.fill("gs");
+    await expect(row.getByRole("alert")).toHaveText("game-server has this mark now.");
+    await expect(row.getByRole("button", { name: "Use this mark", exact: true })).toBeDisabled();
+    await field.fill("x");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await row.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-mark-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await field.press("Enter");
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X" }]);
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
+    await list("X");
+    await expect(field).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
+    await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
+    await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
+  });
+
+  // settings-and-profiles FR-039, FR-040.
+  test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
+    await openSettingsTab(page, "pm");
+    const panel = page.locator('[data-settings-panel="pm"]');
+    const row = (name: string) => panel.locator(".settings-row").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row("Overall PM").getByRole("button", { name: "Open Home", exact: true })).toBeVisible();
+    await expect(row("A project with a rather long name")).toContainText("Waiting for you in its terminal: Do you trust the files in this folder?");
+    await expect(row("Relay")).toContainText("At its limit. It goes on Jan 5, 2031, ");
+    await expect(row("Docs").getByRole("button", { name: "Fix the PM of Docs", exact: true })).toBeVisible();
+    const field = panel.getByLabel("New standing instruction");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      for (const [place, name] of [[row("Overall PM"), "managers"], [field, "standing"]] as const) {
+        await place.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `${name} fits at ${width}px`).toBe(true);
+        await page.screenshot({ path: info.outputPath(`settings-pm-${name}-${width}.png`) });
+      }
+    }
+    await field.fill("Do not start new tasks on Friday evening.");
+    await panel.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(row("Do not start new tasks on Friday evening.")).toBeVisible();
+    await expect(field).toHaveValue("");
+    await row("Report in Japanese.").getByRole("button").click();
+    await expect(row("Report in Japanese.")).toHaveCount(0);
+
+    await openSettingsTab(page, "issues");
+    const own = page.locator('[data-standing-instructions="project"]');
+    await expect(own).toContainText("2 more for every project are in gwt settings");
+    await own.getByRole("button", { name: "Withdraw: Start the tasks of the release first.", exact: true }).click();
+    const ask = own.getByRole("group", { name: "Withdraw this instruction?" });
+    await expect(ask).toContainText("#7 may start by itself because of it");
+    await ask.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
+    await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
+    await expect(own).toContainText("None yet");
+  });
+
+  // worktree-cleanup FR-022.
+  test("cleaning up finished tasks by itself is asked first", async ({ page }, info) => {
+    await openSettingsTab(page, "work");
+    const panel = page.locator('[data-settings-panel="work"]'), choice = panel.getByLabel("Folders of finished tasks", { exact: true });
+    const ask = panel.getByRole("group", { name: "Clean up without asking each time?" });
+    await expect(choice).toHaveValue("off");
+    await choice.selectOption("auto");
+    await expect(ask).toBeVisible();
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await ask.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-cleanup-${width}.png`) });
+    }
+    await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(choice).toHaveValue("off");
+    expect(await sent(page, "update_machine_settings")).toEqual([]);
+    await choice.selectOption("auto");
+    await ask.getByRole("button", { name: "Turn on", exact: true }).click();
+    await expect(choice).toHaveValue("auto");
+    expect(await sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worktree_cleanup: "auto" }]);
   });
 
   test("a refused save returns to the saved language and says why", async ({ page }, info) => {
@@ -227,7 +373,7 @@ test.describe("Machine settings", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", other.toLowerCase());
     await expect(page.locator(`#op-theme-toggle [data-theme-value="${other.toLowerCase()}"]`)).toHaveAttribute("aria-checked", "true");
 
-    await page.locator('[data-settings-tab="metrics"]').click();
+    await openSettingsTab(page, "metrics");
     await expect(status).toHaveText("");
     const measurement = page.getByRole("switch", { name: "Always-on measurement", exact: true });
     await measurement.click();
@@ -239,7 +385,7 @@ test.describe("Machine settings", () => {
   // Issue #9180 AC-3 and AC-4.
   test("answers that arrive while a field is used take nothing away from it", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 600 });
-    await page.locator('[data-settings-tab="work"]').click();
+    await openSettingsTab(page, "work");
     const panel = page.locator('[data-settings-panel="work"]'), scroller = page.locator(".settings-body");
     const tasks = panel.getByRole("spinbutton", { name: "Tasks at once", exact: true });
     const preset = panel.getByLabel("Resource preset", { exact: true });
@@ -278,7 +424,7 @@ test.describe("Machine settings", () => {
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
     expect(await sent(page, "team")).toEqual([]);
-    await page.locator('[data-settings-tab="team"]').click();
+    await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
     await expect(panel.getByText(/^mio asks octo, about #7/)).toBeVisible();
@@ -292,7 +438,7 @@ test.describe("Machine settings", () => {
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
     expect(await sent(page, "own_machines")).toEqual([]);
-    await page.locator('[data-settings-tab="system"]').click();
+    await openSettingsTab(page, "system");
     const card = page.locator("[data-settings-own-computers]");
     const connect = card.getByRole("button", { name: "Connect", exact: true });
     await expect(connect).toBeDisabled();
@@ -316,7 +462,7 @@ test.describe("Machine settings", () => {
 
   test("detailed records are turned on, read in full and only then saved", async ({ page }, info) => {
     expect(await sent(page, "developer_mode")).toEqual([]);
-    await page.locator('[data-settings-tab="metrics"]').click();
+    await openSettingsTab(page, "metrics");
     const panel = page.locator('[data-settings-panel="metrics"]');
     const mode = panel.getByRole("switch", { name: "Developer Mode", exact: true });
     await expect(mode).not.toBeChecked();
@@ -349,7 +495,7 @@ test.describe("Machine settings", () => {
   test("the notifications of this computer are read once their tab opens, and saved from there", async ({ page }) => {
     expect(await sent(page, "native_notification_permission")).toEqual([]);
     expect(await sent(page, "get_notification_settings")).toEqual([]);
-    await page.locator('[data-settings-tab="board"]').click();
+    await openSettingsTab(page, "board");
     const panel = page.locator('[data-settings-panel="board"]');
     await panel.getByRole("switch", { name: "Quiet hours", exact: true }).check();
     expect((await sent(page, "update_notification_settings")).at(-1).settings.quiet_hours)
@@ -360,7 +506,7 @@ test.describe("Machine settings", () => {
   });
 
   test("tools-and-accounts FR-031: this project uses the same accounts, or chooses its own", async ({ page }, info) => {
-    await page.locator('[data-settings-tab="issues"]').click();
+    await openSettingsTab(page, "issues");
     const panel = page.locator("[data-project-accounts]");
     const picture = async (name: string) => {
       await panel.scrollIntoViewIfNeeded();
@@ -390,7 +536,7 @@ test.describe("Machine settings", () => {
 
   test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {
     expect(await sent(page, "load_profile")).toEqual([]);
-    await page.locator('[data-settings-tab="environment"]').click();
+    await openSettingsTab(page, "environment");
     const panel = page.locator('[data-settings-panel="environment"]');
     const token = panel.getByLabel("Set value for SERVICE_TOKEN");
     await expect(token).toHaveAttribute("type", "password");

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { SettingsButton, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
+import { SettingsButton, SettingsLink, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
@@ -10,6 +10,8 @@ const selectState = state => state;
 const FRAME = { frame: true };
 const LANGUAGES = [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
+const OPEN_SCREENS = [["home", "Home"], ["last", "The last screen"]];
+const UPDATE_HOURS = [["any", "Any time"], ["night", "At night only"]];
 const themeButton = choice => ({ "data-theme-choice": choice });
 
 // The same preference as the navigation's toggle, which owns the page-wide ids,
@@ -46,6 +48,15 @@ function AutoApplyUpdates({ store, onSwitch }) {
   return <SettingsSwitch aria-label="Auto-apply updates" checked={draft ?? effective} disabled={!loaded} onSwitch={onSwitch} />;
 }
 
+// installer-and-update FR-RC6: it only matters while gwt updates by itself.
+function UpdateHours({ store, onChoose }) {
+  const { loaded, auto_apply_updates_effective: effective, draft, update_hours: hours, hoursDraft } = useStoreSelector(store, selectState);
+  if (!loaded || !(draft ?? effective)) return null;
+  return <SettingsRow title="When to update" help="At night only means from 23:00 to 6:00. Until then an update waits, and tasks start as usual. You can still update by hand at any time.">
+    <SettingsSelect data-update-hours aria-label="When to update" choices={UPDATE_HOURS} value={hoursDraft ?? hours ?? "any"} onChoose={onChoose} />
+  </SettingsRow>;
+}
+
 function UpdateCheck({ store }) {
   const { label } = useStoreSelector(store, selectState);
   return <Help data-update-check-status role="status">{label}</Help>;
@@ -63,6 +74,10 @@ function Machine({ store, save }) {
   const state = useStoreSelector(store, selectState);
   const { choices, missing } = shellChoices(state);
   return <>
+    <SettingsRow title="When gwt opens" help="What Open in browser in the gwt menu shows. If that project is closed by then, Home opens.">
+      <SettingsSelect data-machine-setting="open-screen" aria-label="When gwt opens" disabled={!state.loaded} choices={OPEN_SCREENS}
+        value={state.draft.open_screen ?? state.openScreen} onChoose={value => save({ open_screen: value })} />
+    </SettingsRow>
     <SettingsRow title="Terminal shell" help="Used by the next terminal you open. Terminals and agents already running keep theirs."
       details={<p className="settings-help settings-row-reason" data-machine-setting="shell-note" hidden={!missing}>
         {missing ? `${state.terminalShell} is not on this computer now, so new terminals use Automatic.` : ""}</p>}>
@@ -139,6 +154,7 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       </SettingsRow>
       <Language id={`${id}-settings-system-language`} store={stores.system} onChoose={actions.setLanguage} />
       <MountPoint mount={mounts.projectsFolder} />
+      {project.root ? <Help className="settings-help settings-card-link">Where {project.name} is now stands in its <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
       <Machine store={stores.machine} save={actions.saveMachine} />
       <SettingsRow title="Auto-apply updates"
         help="Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish."
@@ -149,8 +165,15 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
         <SettingsButton data-action="check-for-updates" onClick={actions.checkForUpdates}>Check for updates</SettingsButton>
         <AutoApplyUpdates store={stores.update} onSwitch={actions.setAutoApplyUpdates} />
       </SettingsRow>
+      <UpdateHours store={stores.update} onChoose={actions.setUpdateHours} />
       <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt.">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
+      </SettingsRow>
+      <SettingsRow title="How to use gwt" help="Answers to what people ask most.">
+        <SettingsButton data-action="open-guide" onClick={actions.openGuide}>Read</SettingsButton>
+      </SettingsRow>
+      <SettingsRow title="Report a gwt bug" help="You see everything that is sent before it goes to the developers of gwt.">
+        <SettingsButton data-action="report-bug" onClick={actions.reportBug}>Report a bug</SettingsButton>
       </SettingsRow>
       {/* Issue #7731: every step of the first-run setup stays reachable from here. */}
       <SettingsRow title="Review first-run setup" help="Open any step of the setup again. It shows this machine's current state." data-first-run-setup-review>

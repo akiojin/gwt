@@ -6,7 +6,7 @@
 //! types it into the PM's pane when that PM is free, the owner's words first.
 //! A PM that is not running keeps its deliveries until it is (FR-028).
 
-use std::{io, path::PathBuf};
+use std::{collections::HashMap, io, path::PathBuf};
 
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
@@ -228,16 +228,27 @@ pub fn due(at: UtcTimestamp) -> io::Result<Due> {
             with_lock(|| follow_record(&home))?;
         }
     }
-    let queue = read()?;
+    Ok(due_of(read()?, at))
+}
+
+/// What was said in the projects' own channels. It is handed out whether the
+/// overall PM is on or not; the rest of the queue belongs to the overall PM.
+pub fn due_in_channels(at: UtcTimestamp) -> io::Result<Due> {
+    let mut queue = read()?;
+    queue.retain(|delivery| matches!(delivery.content, Content::Channel { .. }));
+    Ok(due_of(queue, at))
+}
+
+fn due_of(queue: Vec<Delivery>, at: UtcTimestamp) -> Due {
     let unseen = queue
         .iter()
         .filter(|delivery| delivery.is_unseen_since(at))
         .cloned()
         .collect();
-    Ok(Due {
+    Due {
         waiting: in_order(queue),
         unseen,
-    })
+    }
 }
 
 /// Whether the owner's words wait for this PM.
@@ -280,19 +291,19 @@ pub fn hold(key: &str, text: &str) -> io::Result<Held> {
     })
 }
 
-pub fn held(key: &str) -> io::Result<Vec<Held>> {
-    Ok(read()?
-        .into_iter()
-        .filter(|delivery| delivery.to == key && delivery.handed_at.is_none())
-        .filter_map(|delivery| match delivery.content {
-            Content::Channel { text } => Some(Held {
+/// The held words by project key, oldest first.
+pub fn held() -> io::Result<HashMap<String, Vec<Held>>> {
+    let mut held: HashMap<String, Vec<Held>> = HashMap::new();
+    for delivery in read()? {
+        if let (Content::Channel { text }, None) = (delivery.content, delivery.handed_at) {
+            held.entry(delivery.to).or_default().push(Held {
                 id: delivery.id,
                 at: delivery.at,
                 text,
-            }),
-            _ => None,
-        })
-        .collect())
+            });
+        }
+    }
+    Ok(held)
 }
 
 /// Take back held words that were not handed out. The caller holds the

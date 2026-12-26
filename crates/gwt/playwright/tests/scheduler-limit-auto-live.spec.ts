@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { openSettingsTab } from "./_helpers/settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -44,7 +45,7 @@ test.describe("Issue #6732: how many tasks run at once (live backend)", () => {
       const roster = JSON.parse(await readFile(preferences, "utf8")).agent_roster;
       expect(roster.members.length).toBeGreaterThan(0);
       await surface.locator('[data-action="monitor-settings"]').click();
-      await page.locator('[data-settings-tab="work"]:visible').click();
+      await openSettingsTab(page, "work");
       const work = page.locator('[data-settings-panel="work"]:visible');
       const count = work.getByRole("spinbutton", { name: "Tasks at once", exact: true });
       const lower = work.getByRole("switch", { name: "Do less while this computer is busy", exact: true });
@@ -69,7 +70,7 @@ test.describe("Issue #6732: how many tasks run at once (live backend)", () => {
       if (!await work.isVisible()) {
         await page.locator('button[data-surface="issues"]').click();
         await surface.locator('[data-action="monitor-settings"]').click();
-        await page.locator('[data-settings-tab="work"]:visible').click();
+        await openSettingsTab(page, "work");
       }
       await expect(lower).toBeChecked();
       await expect(count).toHaveValue("8");

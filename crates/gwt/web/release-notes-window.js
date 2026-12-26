@@ -84,6 +84,7 @@ export function createReleaseNotesWindow({
       overview,
       currentVersion: getVersions().current || model.read().currentVersion,
       checkedAt: overview.checkedAt ? formatObservedTime(overview.checkedAt) : null,
+      history: (overview.history || []).map(result => ({ ...result, at: formatObservedTime(result.recorded_at) })),
       actions,
     };
   }

@@ -70,6 +70,10 @@ fn answer(
             repository_screen::load(project_root, running)
                 .map_or_else(refused, |view| RepositoryReply::View { view }),
         ),
+        RepositoryRequest::CheckGithub => reply(
+            repository_screen::check_github(project_root, running)
+                .map_or_else(refused, |view| RepositoryReply::View { view }),
+        ),
         RepositoryRequest::CheckCleanup { branches } => {
             let active = running
                 .iter()

@@ -93,7 +93,7 @@ function Empty({ filtered, onClearFilters }) {
 
 export function LogsWindow({
   entries, total, loading, error, unreadAlerts, scope, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, messagesError,
+  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
 }) {
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
@@ -113,6 +113,7 @@ export function LogsWindow({
             {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
           </button>
           <button className="icon-button" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
+          {onReportBug ? <button type="button" className="wizard-button is-compact" data-action="report-bug" onClick={onReportBug}>Report a gwt bug</button> : null}
         </div>
       </div>
       {error && <div className="logs-status error" role="alert">{error}</div>}

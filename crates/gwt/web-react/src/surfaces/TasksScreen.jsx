@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
-import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
+import { KeepRunning, ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
 // The Tasks tab of a project (issue-window-sole-work-surface FR-059 to FR-064):
 // the switch that runs the project, the search, and every open task under its
@@ -43,7 +43,10 @@ function RunBar({ run, autonomy, actions }) {
       <ProjectAutonomy {...autonomy} switchLabel={COPY.run} />
       <div className="task-run__text">
         <b>{COPY.run}</b>
-        <span role="status" data-role="run-note" data-held={run.held || undefined}>{run.note}</span>
+        <div className="task-run__note">
+          <span role="status" data-role="run-note" data-held={run.held || undefined}>{run.note}</span>
+          <KeepRunning {...autonomy} />
+        </div>
         {run.setup ? <span className="task-run__setup" role="status">{run.setup}</span> : null}
       </div>
       <div className="task-run__counts">
@@ -189,7 +192,7 @@ function LooseWork({ loose, actions }) {
           <div className="task-rows" role="list" aria-label={COPY.oneOff}>
             {loose.agents.map(agent => (
               <div key={agent.id} className="knowledge-row" role="listitem" data-window-id={agent.id}>
-                <button type="button" className="knowledge-row-select" onClick={() => actions.openWindow(agent.id)}>
+                <button type="button" className="knowledge-row-select" onClick={() => actions.openLoneAgent(agent.id)}>
                   <TaskMark state={agent.mark} />
                   <span className="task-row__text">
                     <span className="task-row__title">{agent.title}</span>

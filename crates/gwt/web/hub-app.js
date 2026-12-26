@@ -1,7 +1,7 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
@@ -15,13 +15,15 @@ import { createDetachedIslandContainer, createDialogShell, createPageMain, focus
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController } from "./project-clone-modal.js";
-import { HUB_URL_PATH, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
+import { createAllNotices } from "./all-notices.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
 import { createThemeToggleModel } from "./theme-toggle.js";
+import { installShortcuts } from "./shortcuts.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -35,7 +37,7 @@ import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 
@@ -129,7 +131,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {} }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
@@ -204,6 +206,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   let view = "home", placed = null;
   // `/?view=decisions` is Home narrowed to what waits for the user.
   const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
+  // Read before this page counts as the last place itself.
+  let lastPlace = new URL(win.location.href).searchParams.get("view") === HUB_LAST_VIEW ? readLastPlace(win) : null;
   const tasksRefresh = createUiStateStore(null);
   let lastTasksHomeRequest = 0;
   tasksRefresh.subscribe(value => value, requestId => {
@@ -323,11 +327,31 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     },
   });
   const { element: openView } = openProject;
+  // The bell and the notices of every project.
+  let bell = { count: 0, decisions: 0, hasError: false }, beforeNotices = "home";
+  const showBell = () => setNotifications({ ...bell, open: view === "notifications" });
+  const allNotices = createAllNotices({
+    document: doc, send,
+    projectName: key => projectDisplayName(catalog.projects.find(project => project.project_key === key) ?? {}, ""),
+    open: notice => {
+      if (!notice.project_key) { openInProject("updates"); return; }
+      const target = { issue: notice.issue_number, window: notice.window_id };
+      win.location.assign(target.issue || target.window ? projectSessionUrlPath(notice.project_key, target)
+        : `${projectUrlPath(notice.project_key)}?view=issues`);
+    },
+    openSettings: () => openSettings(),
+    onCount: next => { bell = next; showBell(); },
+  });
+  const noticeChanges = createUiStateStore(null);
+  noticeChanges.subscribe(event => event, event => { if (event) allNotices.receive(event); });
+  doc.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
+  });
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
   const VIEWS = Object.entries({ home: homeView, tasks: tasksView, projects: projectsView, setup: setupView,
-    environments: environmentsView, open: openView });
+    environments: environmentsView, open: openView, notifications: allNotices.element });
 
   function showTools() {
     showView("environments");
@@ -344,6 +368,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     drawOffline();
     for (const [name, element] of VIEWS) placeIslandContainer(element, name === view ? root : null, root);
     page.update(state => ({ ...state, shown: view === "projects" }));
+    allNotices.setShown(view === "notifications");
+    if (view === "notifications" && before !== view) beforeNotices = before ?? "home";
+    showBell();
     if (view === "tasks") tasks.open();
     else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
@@ -437,6 +464,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     };
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
     render();
+    allNotices.refresh();
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
   }
 
@@ -445,7 +473,15 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setDevice(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
     receiveCatalog(hub);
+    returnToLastPlace(hub.projects);
   });
+
+  // A project that was closed since then is not opened again: Home stays.
+  function returnToLastPlace(projects) {
+    const place = lastPlace;
+    lastPlace = null;
+    if (place?.url && !setupOnly && projects?.some(project => project.project_key === place.projectKey)) win.location.replace(place.url);
+  }
 
   function beginOpenRequest() {
     said.update(state => ({ ...state, opened: null, error: "" }));
@@ -601,6 +637,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function receive(event) {
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
+    if (event?.kind === "notice_list") { noticeChanges.update(() => ({ ...event })); return; }
     if (event && picker.receive(event)) return;
     if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
@@ -736,8 +773,17 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function openInitialAction() {
     const params = new URL(win.location.href).searchParams;
     const action = params.get("action");
+    if (lastPlace) {
+      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      if (!lastPlace.projectKey) showView(lastPlace.screen);
+      return;
+    }
     // An action link opens the picker's own flow, so it lands on Projects.
     showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
+    if (params.get("focus") === "message") {
+      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      focusMessage();
+    }
     if (params.get("from")) openProject.show(params.get("from"));
     // A Settings link opens the setup on the step it names.
     if (params.get("step")) {
@@ -759,6 +805,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (!project) { showView("projects"); return; }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
+  // The bell brings the notices up, and a second press goes back.
+  function toggleNotices() { showView(view === "notifications" ? beforeNotices : "notifications"); }
   // Settings are served by a project page too.
   function openSettings() { openInProject("settings"); }
   // Home and the decisions list are one screen on two addresses.
@@ -766,7 +814,22 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (decisionsRoute) win.location.assign(HUB_URL_PATH);
     else showView("home");
   }
-  return { root, cloneModal, openInProject, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  function focusMessage() { focusWhenShown(doc, ".gwt-home__draft"); }
+  // The shared shortcuts (shortcuts.js). A project's screens open on its page.
+  function runCommand(command) {
+    if (setupOnly) return;
+    const screen = { "open-tasks": "issues", "open-terminals": "terminals", "open-search": "index", "open-logs": "logs" }[command];
+    if (screen) openInProject(screen);
+    else if (command === "open-home") openHome();
+    else if (command === "open-needs" && !decisionsRoute) win.location.assign(HUB_DECISIONS_URL_PATH);
+    else if (command === "open-settings") openSettings();
+    else if (command === "open-project") openFolderDialog();
+    else if (command === "talk-to-pm") {
+      if (decisionsRoute) win.location.assign(HUB_TALK_URL_PATH);
+      else { openHome(); focusMessage(); }
+    }
+  }
+  return { root, cloneModal, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -781,15 +844,19 @@ export function mountHubApp({ window: win, document: doc }) {
     open: () => app?.showView("open"),
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
+    notifications: () => app?.toggleNotices(),
     // These are served by a project's page.
-    ...Object.fromEntries(["notifications", "updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
+    ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });
   // Mock v4: the theme is chosen from the header on every page.
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
-    setWaiting: chrome.setWaiting, receiveSideList: chrome.receive });
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs]);
+    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive });
+  const shortcuts = createDetachedIslandContainer(doc);
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs, shortcuts]);
+  installShortcuts({ document: doc, container: shortcuts, hub: true,
+    run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.
   app.openInitialAction();
