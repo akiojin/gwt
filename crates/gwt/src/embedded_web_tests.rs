@@ -2060,10 +2060,6 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "a task must open the sheet that starts it by hand",
     );
     assert!(
-        html.contains("Refreshing cached work items"),
-        "expected a reload of the tasks to describe cache-backed reads",
-    );
-    assert!(
         !html.contains("data-knowledge-scope="),
         "expected Kanban bridge to remove legacy open/closed cache tabs",
     );
@@ -2072,12 +2068,13 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed work items"),
-        "expected knowledge bridge loading copy to describe cache-backed reads",
+        html.contains("Reading the tasks…")
+            && html.contains("Reading the tasks is taking longer than usual."),
+        "a list that is still being read must say so instead of showing nothing",
     );
     assert!(
-        html.contains("No cached work items"),
-        "expected knowledge bridge empty copy to stay cache-backed",
+        html.contains("The tasks could not be read"),
+        "a failed read must say so instead of looking like an empty list",
     );
     assert!(
         !html.contains("gh issue") && !html.contains("gh pr"),
