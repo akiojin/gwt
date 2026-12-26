@@ -219,6 +219,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `IssueMonitorQueueMove` | 対応 | `scheduler.queue.move` | 指定 Issue をキュー内で移動する。 |
 | `OpenIssueMonitor` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListIssueMonitor` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
+| `AddTask` | 対応 | `issue.create`, `pm.theme.link`, `scheduler.queue.push` | タスクを、内容とテーマを付けて足し、望めば待ち行列に入れる（specs/gui/theme-management.md FR-025）。 |
 | `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
 | `IssueMonitorLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
 | `IssueMonitorRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |

@@ -928,6 +928,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ListIssueMonitor => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
         }
+        FrontendEvent::AddTask { task, queue, .. } => {
+            FrontendUserActionLog::new("add_task", "issue_monitor")
+                .mode(if *queue { "queue" } else { "register" })
+                .count(task.title.len())
+        }
         FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
             FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
                 .mode(if *launch { "launch" } else { "register" })
