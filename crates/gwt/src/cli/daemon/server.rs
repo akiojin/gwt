@@ -2193,11 +2193,15 @@ fn run_scheduler_working_set_pass(
     };
     let mut state = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     state.refresh_agent_capacity(project_root);
-    let targets = state.monitor_working_set_targets(&crate::process::current_hostname());
+    let repository = format!("{owner}/{repo}");
+    let absent = crate::issue_cache::load_monitor_working_set(&cache_root, &repository)
+        .map(|set| set.absent)
+        .unwrap_or_default();
+    let targets = state.monitor_working_set_targets(&crate::process::current_hostname(), &absent);
     let pass = crate::issue_cache::refresh_monitor_working_set(
         project_root,
         &cache_root,
-        &format!("{owner}/{repo}"),
+        &repository,
         &state.prefs(),
         &targets,
         &mut |_| scheduler_working_set_wake(project_root).notify_one(),
@@ -9271,8 +9275,10 @@ fn try_commit_scheduler_scan(
                         return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    let targets =
-                        scanned.monitor_working_set_targets(&crate::process::current_hostname());
+                    let targets = scanned.monitor_working_set_targets(
+                        &crate::process::current_hostname(),
+                        &set.absent,
+                    );
                     let current = crate::scheduler_worker::CandidateSnapshot::select(
                         Some(&set),
                         &targets,

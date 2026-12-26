@@ -173,6 +173,21 @@ fn handle_with_observation(
         append_boundary_advisory(output, event, advisory)
     });
     let result = result.map(|output| {
+        let advisory = (event == "UserPromptSubmit")
+            .then(|| {
+                run_value(event, "user-directive", || {
+                    action_obligation_stop_check::directive_context(
+                        worktree_root,
+                        input,
+                        current_session,
+                        is_pm,
+                    )
+                })
+            })
+            .flatten();
+        append_boundary_advisory(output, event, advisory)
+    });
+    let result = result.map(|output| {
         let advisory = matches!(event, "UserPromptSubmit" | "PreToolUse")
             .then(|| {
                 run_value(event, "conversation-renewal", || {
