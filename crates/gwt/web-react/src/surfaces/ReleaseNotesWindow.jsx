@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -52,6 +53,7 @@ const COPY = {
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   failedAt: (stage, reason) => (stage ? `${stage}: ${reason}` : reason),
+  stillRuns: version => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
   openLog: "Open log",
   retry: "Retry update",
   install: "Manual install",
@@ -72,18 +74,21 @@ const COPY = {
   newer: "New",
 };
 
-// Minimal `major.minor.patch` comparison (FR-015). Returns -1 / 0 / 1, or
-// null when either value is unparseable so the action stays disabled.
+// `major.minor.patch-rc.N` comparison (FR-015): a candidate comes before the
+// release it leads to. Returns -1 / 0 / 1, or null when either value is
+// unparseable so the action stays disabled.
 function compareVersions(a, b) {
   const parse = value => {
-    const parts = String(value ?? "").trim().replace(/^v/, "").split(".").slice(0, 3)
-      .map(part => Number.parseInt(part, 10));
-    return parts.length < 3 || parts.some(Number.isNaN) ? null : parts;
+    const [core, ...rest] = String(value ?? "").trim().replace(/^v/, "").split("-");
+    const parts = core.split(".").slice(0, 3).map(part => Number.parseInt(part, 10));
+    if (parts.length < 3) return null;
+    const candidate = rest.length ? Number.parseInt(rest.join("-").replace(/^\D*/, ""), 10) : Infinity;
+    return [...parts, candidate].some(Number.isNaN) ? null : [...parts, candidate];
   };
   const left = parse(a);
   const right = parse(b);
   if (!left || !right) return null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
   }
   return 0;
@@ -173,7 +178,7 @@ function WaitingFor({ rows, open }) {
   );
 }
 
-function Notices({ overview, actions }) {
+function Notices({ overview, currentVersion, actions }) {
   const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
   if (awaitingOsRestart) return <Notice icon="refresh"><span data-updates-os-restart>{COPY.osRestart(awaitingOsRestart)}</span></Notice>;
   return (
@@ -197,6 +202,7 @@ function Notices({ overview, actions }) {
       {error ? (
         <Notice icon="alert" tone="error">
           <span role="alert" data-updates-error>{COPY.failedAt(error.stage, error.reason)}</span>
+          <span data-updates-still-runs>{COPY.stillRuns(currentVersion)}</span>
           <button type="button" className="gwt-updates__button" data-updates-open-log onClick={actions.openLog}>{COPY.openLog}</button>
         </Notice>
       ) : null}
@@ -214,7 +220,7 @@ function Notices({ overview, actions }) {
           <a href={failure.installUrl} target="_blank" rel="noreferrer noopener">{COPY.install}</a>
         </Notice>
       ) : null}
-      {["available", "ready", "draining", "error"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
+      {!error && ["available", "ready", "draining"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
     </>
   );
 }
@@ -248,7 +254,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
           <Actions overview={overview} nextStart={nextStart} actions={actions} />
         </div>
       </div>
-      <Notices overview={overview} actions={actions} />
+      <Notices overview={overview} currentVersion={currentVersion} actions={actions} />
     </section>
   );
 }
@@ -260,7 +266,7 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
       <div ref={ref} className="update-modal__panel modal-shell" role="dialog" aria-modal="true"
         aria-labelledby="release-notes-downgrade-title" tabIndex={-1}
         onKeyDown={event => { if (event.key === "Escape") cancel(); }}>
-        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2></div>
+        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2><SheetClose onClose={cancel} /></div>
         <div className="modal-body">
           <p className="update-modal__hint">
             Downgrading installs an older build. Data formats are not guaranteed
@@ -314,9 +320,11 @@ function Section({ section }) {
 }
 
 // What a closed row can say truthfully: how many changes of each kind it has.
+// The work on gwt itself counts only where a version has nothing else.
 function countsOf(entry) {
   const { users, builders } = byReader(entry);
-  return [...users, ...builders].filter(section => section.items?.length)
+  const told = users.some(section => section.items?.length) ? users : builders;
+  return told.filter(section => section.items?.length)
     .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 

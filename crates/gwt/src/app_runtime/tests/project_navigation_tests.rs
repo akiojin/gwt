@@ -693,7 +693,11 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     runtime.blocking_tasks = blocking_tasks;
 
     assert!(runtime
-        .open_project_path_with_request_events(existing, Some("client-open-1".to_string()), None)
+        .open_project_path_with_request_events(
+            existing,
+            Some("client-open-1".to_string()),
+            Default::default()
+        )
         .is_empty());
     drain_queued_blocking_tasks(&queued_tasks);
     let prepared = take_project_navigation_completion(&recorded_events);
@@ -885,7 +889,7 @@ fn project_prepare_spawn_failure_is_visible_for_open_and_switch() {
     let open_events = runtime.open_project_path_with_request_events(
         pending,
         Some("client-open-2".to_string()),
-        None,
+        Default::default(),
     );
     assert!(open_events.iter().any(|event| matches!(
         &event.event,
@@ -1950,6 +1954,95 @@ fn app_runtime_start_work_parent_root_preserves_saved_host_while_showing_runtime
             .collect::<Vec<_>>(),
         vec!["gwt"]
     );
+}
+
+/// launch-wizard FR-192 (AC-127): one press goes to the launch itself.
+#[test]
+fn app_runtime_start_by_hand_launches_after_one_press_and_says_why_it_cannot() {
+    use gwt::start_by_hand::{StartByHandAsk, StartByHandTarget};
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let workspace_home = temp.path().join("workspace");
+    init_managed_workspace_with_develop_worktree(&workspace_home);
+    fs::create_dir_all(temp.path().join("sessions")).expect("create sessions dir");
+    let tab = sample_project_tab(
+        "tab-1",
+        "Repo",
+        workspace_home.clone(),
+        ProjectKind::Git,
+        &[WindowPreset::Branches],
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let ask = |target| StartByHandAsk {
+        target,
+        issue_number: None,
+        request: String::new(),
+        tool: None,
+        branch: None,
+        docker: false,
+    };
+
+    let refused = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::OneOff),
+        },
+    );
+    assert!(
+        matches!(&refused[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { title, message }, .. }]
+            if title == "Start by hand" && message.contains("Write what the agent should do")),
+        "{refused:?}"
+    );
+
+    let started = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        started.iter().any(|outbound| matches!(&outbound.event,
+            BackendEvent::LaunchWizardState { wizard: Some(view) } if view.one_go && view.runtime_resolution_pending)),
+        "{started:?}"
+    );
+    let again = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        matches!(&again[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+            if message.contains("still in progress")),
+        "{again:?}"
+    );
+
+    let resolved = |event: &UserEvent| {
+        matches!(
+            recorded_project_payload(event),
+            UserEvent::LaunchWizardRuntimeResolved { .. }
+        )
+    };
+    wait_for_recorded_event("start by hand", &recorded_events, |events| {
+        events.iter().any(resolved)
+    });
+    let event = {
+        let mut events = recorded_events.lock().expect("event log");
+        let index = events.iter().position(resolved).expect("resolved");
+        events.remove(index)
+    };
+    let UserEvent::LaunchWizardRuntimeResolved { wizard_id, result } = event else {
+        unreachable!("matched above")
+    };
+    runtime.handle_launch_wizard_runtime_resolved(wizard_id, *result);
+    let confirming = runtime
+        .project_state(&runtime.test_context())
+        .expect("test project state")
+        .launch_wizard
+        .as_ref()
+        .is_some_and(|session| !session.wizard.is_starting());
+    assert!(!confirming, "nothing asks for a second press");
 }
 
 #[test]
@@ -4251,4 +4344,93 @@ fn issue6682_backend_context_publishes_its_current_generation_without_an_open_gr
         .unwrap()
         .pending_pm_launches
         .is_empty());
+}
+
+/// workspace-initialization FR-070 and AC-057: the settings answer with what
+/// holds, and a branch does not change under tasks that were told where to
+/// deliver.
+#[test]
+fn the_base_branch_of_a_project_changes_only_while_no_task_runs() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let git = |dir: &Path, args: &[&str]| {
+        let run = gwt_core::process::hidden_command("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(run.success(), "git {args:?}");
+    };
+    let remote = temp.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "develop"]);
+    git(&remote, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&remote, &["branch", "trunk"]);
+    git(temp.path(), &["clone", "-q", "remote", "repo"]);
+    let repo = temp.path().join("repo");
+    let prefs = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (blocking_tasks, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+    let mut ask = |event: FrontendEvent| {
+        recorded.lock().unwrap().clear();
+        assert!(runtime
+            .handle_frontend_event("client-1".into(), event)
+            .is_empty());
+        drain_queued_blocking_tasks(&queued);
+        let recorded = recorded.lock().unwrap();
+        recorded
+            .iter()
+            .find_map(|event| match recorded_project_payload(event) {
+                UserEvent::Dispatch(events) => {
+                    Some(serde_json::to_value(&events[0].event).unwrap())
+                }
+                _ => None,
+            })
+            .expect("an answer")
+    };
+
+    let answer = ask(FrontendEvent::GetProjectBaseBranch);
+    assert_eq!(
+        answer,
+        serde_json::json!({ "kind": "project_base_branch", "branch": "develop",
+            "automatic": "develop", "branches": ["develop", "trunk"] })
+    );
+    let set = |branch: Option<&str>| FrontendEvent::SetProjectBaseBranch {
+        branch: branch.map(str::to_owned),
+    };
+    let answer = ask(set(Some("trunk")));
+    assert_eq!(
+        (&answer["branch"], &answer["error"]),
+        (&"trunk".into(), &serde_json::Value::Null)
+    );
+    let answer = ask(set(Some("nowhere")));
+    assert_eq!(answer["branch"], "trunk");
+    assert_eq!(
+        answer["error"],
+        "This repository has no branch named nowhere."
+    );
+
+    gwt::save_scheduler_prefs(
+        &prefs,
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
+                issue_number: 7,
+                window_id: "tab-1::agent-7".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let answer = ask(set(None));
+    assert_eq!(answer["branch"], "trunk");
+    assert!(answer["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("Tasks are running"));
 }

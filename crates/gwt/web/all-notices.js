@@ -60,7 +60,7 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   });
 
   return {
-    element,
+    element, list, activate: actions.activate,
     receive: list.receive,
     // The screen is drawn only while it shows.
     setShown(next) {

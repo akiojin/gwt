@@ -347,7 +347,7 @@ test.describe("Agents approved baseline", () => {
     await expect(roster(page)).not.toContainText("saved-manual-model");
     await expect(roster(page).locator("input, .roster-row [data-action]"), "agents are not edited here").toHaveCount(0);
     await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00");
-    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: Codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
     ]);
@@ -605,8 +605,8 @@ test.describe("Agents approved baseline", () => {
     const restart = panel.getByRole("button", { name: "Restart with New Conversation" });
     await expect(restart).toBeEnabled();
     await page.screenshot({ path: info.outputPath("pm-restore-failure.png") });
-    page.once("dialog", dialog => dialog.accept());
     await restart.click();
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "restart_pm_agent"))
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
@@ -652,19 +652,19 @@ test.describe("Agents approved baseline", () => {
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
     const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
-    page.once("dialog", dialog => dialog.accept());
     await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
     await page.evaluate(() => (window as any).__agentsFixture.restartRejected());
     await expect(panel.getByRole("alert")).toContainText("repo_hash");
-    await expect(panel.getByRole("button", { name: "Repair PM registration" })).toBeEnabled();
+    await expect(panel.getByRole("button", { name: "Choose again" })).toBeEnabled();
     await panel.screenshot({ path: info.outputPath("pm-restart-rejected.png") });
   });
 
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRecovery());
-    await panel.getByRole("button", { name: "Repair PM registration" }).click();
+    await panel.getByRole("button", { name: "Choose again" }).click();
     const register = panel.getByRole("button", { name: "Register selected Session" });
     await expect(register).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Unlink invalid registration" })).toBeVisible();
@@ -686,8 +686,8 @@ test.describe("Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("pm-registration-repair.png") });
     await page.setViewportSize({width: 400, height: 1000});
     await expectNoHorizontalOverflow(page, '[data-settings-panel="pm"]');
-    page.once("dialog", dialog => dialog.accept());
     await register.click();
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect(register).toHaveCount(0);
     expect((await sent(page)).filter(message => message.kind === "repair_pm_registration")).toEqual([
       { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: sessionId },
@@ -779,7 +779,7 @@ async function installAgentsBackend(page: Page) {
     let socket: FixtureWebSocket, online = true, echoInput = false, resyncText: string | null = null;
     const sockets: FixtureWebSocket[] = [];
     const workspace = () => ({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-works", recent_projects: [], tabs: [{ id: "tab-works", title: "Works Agents Fixture", project_root: "/fixture", project_key: projectKey, kind: "git", workspace: { windows, viewport: { x: 0, y: 0, zoom: 1 } } }] } });
-    const rosterSnapshot = () => ({ kind: "agent_roster", roster: { project_key: projectKey, tuning_choices: tuningChoices, revision, revision_decimal: String(revision), members, capacity: members.length, recommended_capacity: 6, past_complete: true, past_contributors: [{ session_id: "s-earlier", name: "Earlier author", kind: "implementation", issue_numbers: [4000], first_posted_at: "2026-10-20T00:00:00Z", last_posted_at: "2026-10-20T02:00:00Z", post_count: 4 }], by_session: Object.fromEntries(agents.map(agent => [agent.session_id, { branch: `work/${agent.window_id}`, ahead_of_develop: 0, model: "Fixture model", provider: agent.is_pm || agent.session_id === "s-two" ? "Claude" : "Codex", last_action: "Fixture observation", elapsed_seconds: 120, warning_count: 0 }])), error: null } });
+    const rosterSnapshot = () => ({ kind: "agent_roster", roster: { project_key: projectKey, tuning_choices: tuningChoices, revision, revision_decimal: String(revision), members, capacity: members.length, recommended_capacity: 6, past_complete: true, past_contributors: [{ session_id: "s-earlier", name: "Earlier author", kind: "implementation", issue_numbers: [4000], first_posted_at: "2026-10-20T00:00:00Z", last_posted_at: "2026-10-20T02:00:00Z", post_count: 4 }], by_session: Object.fromEntries(agents.map(agent => [agent.session_id, { branch: `work/${agent.window_id}`, ahead_of_base: 0, base_branch: "develop", model: "Fixture model", provider: agent.is_pm || agent.session_id === "s-two" ? "Claude" : "Codex", last_action: "Fixture observation", elapsed_seconds: 120, warning_count: 0 }])), error: null } });
     const applyRename = (message: any) => {
       const member = members.find(member => member.agent_member_id === message.action.member_id);
       const name = message.action.name.trim();
@@ -953,7 +953,7 @@ async function installAgentsBackend(page: Page) {
       },
       restartRejected() {
         socket.emit({ kind: "pm_restart_rejected", project_key: pmStatus().project_key,
-          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Settings, under PM." });
+          message: "Restart request declined. PM Session repo_hash mismatch. Choose the conversation again in Settings, under PM." });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {

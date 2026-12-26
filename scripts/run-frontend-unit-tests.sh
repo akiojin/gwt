@@ -11,10 +11,12 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/all-notices.test.mjs \
   crates/gwt/web/__tests__/notice-list.test.mjs \
+  crates/gwt/web/__tests__/github-sign-in.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-screen.test.mjs \
   crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/screen-history.test.mjs \
   crates/gwt/web/__tests__/project-picture.test.mjs \
   crates/gwt/web/__tests__/project-list-now.test.mjs \
   crates/gwt/web/__tests__/tasks-view.test.mjs \
@@ -22,10 +24,11 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/needs-you.test.mjs \
   crates/gwt/web/__tests__/chat-notices.test.mjs \
   crates/gwt/web/__tests__/project-chat.test.mjs \
-  crates/gwt/web/__tests__/home-tasks-model.test.mjs \
+  crates/gwt/web/__tests__/project-requests.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/initial-setup.test.mjs \
   crates/gwt/web/__tests__/registration-notice.test.mjs \
+  crates/gwt/web/__tests__/folder-picker.test.mjs \
   crates/gwt/web/__tests__/project-entry.test.mjs \
   crates/gwt/web/__tests__/open-project.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
@@ -34,9 +37,12 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/phone-connection.test.mjs \
   crates/gwt/web/__tests__/github-apps.test.mjs \
   crates/gwt/web-mobile/__tests__/link.test.mjs \
+  crates/gwt/web-mobile/__tests__/page.test.mjs \
   crates/gwt/web-mobile/__tests__/project.test.mjs \
+  crates/gwt/web-mobile/__tests__/terminal.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
+  crates/gwt/web/__tests__/usable-by-everyone.test.mjs \
   crates/gwt/web/__tests__/css-tokens-defined.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
   crates/gwt/web/__tests__/theme-segmented.test.mjs \
@@ -98,7 +104,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/surface-naming.test.mjs \
   crates/gwt/web/__tests__/issue-other-surface.test.mjs \
   crates/gwt/web/__tests__/launch-pending-controller.test.mjs \
-  crates/gwt/web/__tests__/workspace-resume-picker-pending.test.mjs \
+  crates/gwt/web/__tests__/confirm-sheet.test.mjs \
+  crates/gwt/web/__tests__/start-by-hand.test.mjs \
   crates/gwt/web/__tests__/connection-overlay.test.mjs \
   crates/gwt/web/__tests__/update-button.test.mjs \
   crates/gwt/web/__tests__/terminal-context-menu.test.mjs \
@@ -110,6 +117,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/window-worktree-form.test.mjs \
   crates/gwt/web/__tests__/settings-system-tab.test.mjs \
   crates/gwt/web/__tests__/settings-issues.test.mjs \
+  crates/gwt/web/__tests__/settings-mock-gaps.test.mjs \
   crates/gwt/web/__tests__/settings-agent-backends-tab.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-backend-picker.test.mjs \
   crates/gwt/web/__tests__/launch-controls.test.mjs \

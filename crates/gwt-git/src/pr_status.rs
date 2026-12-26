@@ -1981,6 +1981,9 @@ pub fn fetch_pr_inventory_tracked(
 }
 
 fn unlanded_branch_base(repo_path: &Path) -> Result<String> {
+    if let Some(branch) = crate::chosen_base_branch(repo_path) {
+        return Ok(format!("origin/{branch}"));
+    }
     let worktrees = crate::WorktreeManager::new(repo_path);
     if worktrees.remote_branch_exists(UNLANDED_BRANCH_BASE_REF)? {
         return Ok(UNLANDED_BRANCH_BASE_REF.to_string());
@@ -3608,8 +3611,7 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     repo_path: &Path,
     args: &[&str],
 ) -> Result<(UtcTimestamp, GhCliOutput)> {
-    let cache_dir =
-        gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages");
+    let cache_dir = monitor_list_cache_dir(repo_path);
     let (observed_at, stdout) = crate::gh_rest::cached_list_response_at_with(
         &cache_dir,
         &args.join(" "),
@@ -4051,6 +4053,22 @@ fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
         .collect()
 }
 
+const OPEN_PULLS_ENDPOINT: &str = "repos/{owner}/{repo}/pulls?state=open";
+
+/// gwt opened a pull request itself. A scan keeps the list of open ones for up
+/// to ten minutes, and the review of the new one would wait for its end.
+pub fn forget_open_pr_list(repo_path: &Path) {
+    let page = crate::gh_rest::page_endpoint(OPEN_PULLS_ENDPOINT, 1);
+    crate::gh_rest::forget_list_response(
+        &monitor_list_cache_dir(repo_path),
+        &["api", &page, "--include"].join(" "),
+    );
+}
+
+fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages")
+}
+
 /// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
 /// state, from the same single read.
 pub fn try_fetch_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
@@ -4079,7 +4097,7 @@ where
 {
     // SPEC #4093 FR-002: the inventory is a paged REST read (`core` budget,
     // one request per 100 rows), never `gh pr list` (GraphQL).
-    let pages = crate::gh_rest::read_pages_with("repos/{owner}/{repo}/pulls?state=open", |path| {
+    let pages = crate::gh_rest::read_pages_with(OPEN_PULLS_ENDPOINT, |path| {
         let output =
             run_gh(repo_path, &["api", path, "--include"]).map_err(|error| error.to_string())?;
         if output.success {

@@ -116,7 +116,8 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   ]);
   // A decision reads as a PM message: prose, with the project named in its meta line.
   const first = topics()[0];
-  assert.match(first.querySelector(".gwt-home__meta").textContent, /Project Manager.*Alpha.*Decision waiting.*Approve the plan for the refresh\?/);
+  assert.match(first.querySelector(".gwt-home__meta").textContent, /Project Manager.*Alpha.*Decision waiting/);
+  assert.equal(first.querySelector(".gwt-home__question").textContent, "Approve the plan for the refresh?", "the question stands out");
   assert.match(first.textContent, /I recommend: Approve and start\. Nothing else changes by waiting\./);
   assert.match(first.textContent, /Only this project is affected\./);
   assert.equal(first.querySelector("dl, table, h2, h3"), null, "no card structure inside a message");
@@ -168,16 +169,16 @@ test("AC-2: an option in the PM's message answers the decision of its own projec
   }]);
   assert.equal(topics()[1].querySelector('[role="status"]').textContent, "Sending…");
   assert.equal(topics()[0].querySelector('[data-home-option="0"]').disabled, true, "one answer is in flight at a time");
-  assert.equal(home().querySelector("[data-home-resolved]"), null, "an unconfirmed answer settles nothing");
+  assert.equal(home().querySelector("[data-home-answered]"), null, "an unconfirmed answer settles nothing");
 
   socket.deliver({ kind: "decision_result", id: beta.project_key, request_id: answers()[0].request_id,
     decision_id: "d-mid", action: "answer", ok: true, error: null, decisions: queue([]) });
   await settle();
-  // The topic moves to the resolved list, above the open topics (design item 250).
+  // The question stays where it was asked, with its answer (FR-059).
   assert.deepEqual(topics().map(topic => topic.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${alpha.project_key}:d-new`]);
-  const resolved = home().querySelector("[data-home-resolved]");
-  assert.equal(resolved.nextElementSibling.hasAttribute("data-home-greeting"), true);
-  assert.match(resolved.querySelector("summary").textContent, /Resolved.*Fix the mapping and continue the import\?.*Fix and continue/);
+  const answered = home().querySelector("[data-home-answered]");
+  assert.equal(answered.previousElementSibling, topics()[0]);
+  assert.match(answered.textContent, /Fix the mapping and continue the import\?.*Answered: Fix and continue.*Take back the answer/);
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
@@ -194,7 +195,7 @@ test("AC-2: a refused answer keeps the decision open and says why", async () => 
   assert.match(error, /no longer open.*not recorded.*Check/);
   assert.doesNotMatch(error, /d-old|answered/);
   assert.equal(topics()[0].querySelector('[data-home-option="1"]').disabled, false);
-  assert.equal(home().querySelector("[data-home-resolved]"), null);
+  assert.equal(home().querySelector("[data-home-answered]"), null);
 });
 
 test("a rejected answer remains visible when the decision leaves the refreshed queue", async () => {
@@ -272,6 +273,10 @@ test("AC-4: Decide later moves the decision to the queue's tail and keeps it cou
   await settle();
   assert.equal(topics().length, 2);
   assert.equal(topics()[0].querySelector('[role="status"]').textContent, "Kept waiting. Nothing was decided.");
+  // It takes one line until it is wanted (FR-058).
+  assert.equal(topics()[0].querySelector("[data-home-option]"), null);
+  await click(topics()[0].querySelector("[data-home-answer-now]"));
+  assert.ok(topics()[0].querySelector("[data-home-option]"));
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
@@ -304,7 +309,7 @@ test("a reply goes through the one composer, to the topic it names", async () =>
     decision_id: "d-mid", action: "answer", ok: true, error: null, decisions: queue([]) });
   await settle();
   assert.equal(home().querySelector("[data-home-replychip]"), null);
-  assert.match(home().querySelector("[data-home-resolved] summary").textContent, /Stop it until Monday/);
+  assert.match(home().querySelector("[data-home-answered]").textContent, /Answered: Stop it until Monday/);
 
   await click(topics()[0].querySelector("[data-home-reply]"));
   await click(home().querySelector(".gwt-home__replychip-clear"));
@@ -349,27 +354,6 @@ test("native history replaces each confirmed local send once, including repeated
   await settle();
   assert.equal(receipts(), 0);
   assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 3);
-});
-
-test("a resolved topic is deleted only after a confirmation", async () => {
-  const { document, home, load, answers, socket, topics } = fixture();
-  load([alpha], [twoProjects[0]]);
-  await click(topics()[0].querySelector('[data-home-option="0"]'));
-  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: answers()[0].request_id,
-    decision_id: "d-old", action: "answer", ok: true, error: null, decisions: queue([dNew]) });
-  await settle();
-  await click(home().querySelector("[data-home-remove]"));
-  const dialog = document.querySelector("body > [data-home-remove-dialog].modal-backdrop.open > .modal-shell");
-  assert.equal(dialog.getAttribute("role"), "dialog");
-  assert.equal(dialog.getAttribute("aria-modal"), "true");
-  assert.equal(document.getElementById(dialog.getAttribute("aria-labelledby")).textContent, "Delete this topic?");
-  await click(dialog.querySelector("[data-home-remove-cancel]"));
-  assert.ok(home().querySelector("[data-home-resolved] details"), "cancel keeps the topic");
-  await click(home().querySelector("[data-home-remove]"));
-  await click(document.querySelector("[data-home-remove-confirm]"));
-  assert.equal(document.querySelector("[data-home-remove-dialog]"), null);
-  assert.equal(home().querySelector("[data-home-resolved]"), null);
-  assert.equal(topics().length, 1, "a deleted topic does not come back as waiting");
 });
 
 test("AC-3: with no project the PM guides to the ways of adding one", async () => {
@@ -432,7 +416,7 @@ test("a project whose decisions cannot be read is named, not hidden", () => {
 
 test("Home attachment controls use Operator tokens and wrap at narrow widths", () => {
   const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
-  const styles = css.split(".gwt-home__attachments {")[1].split(".gwt-home__draft {")[0];
+  const styles = css.slice(css.indexOf(".gwt-home__attachments {"), css.indexOf(".gwt-home__draft {"));
   assert.match(styles, /flex-wrap:\s*wrap/);
   assert.match(styles, /var\(--color-border\)/);
   assert.match(styles, /var\(--color-surface\)/);
@@ -448,7 +432,7 @@ test("Issue #7864 mounts only the most recent 50 articles in native order", asyn
   } })]);
   await settle();
   const articles = [...f.home().querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")];
-  assert.deepEqual(articles.map(node => node.lastElementChild.textContent),
+  assert.deepEqual(articles.map(node => node.querySelector(".gwt-home__words").textContent),
     Array.from({ length: 50 }, (_, index) => `Article ${2450 + index}`));
   assert.equal(f.home().querySelector(".gwt-home__timeline > details"), null);
 });
@@ -489,153 +473,12 @@ test("Issue #8086: every tab shows both sides of the PM conversation in order", 
   assert.match(seen[2], /Shipping it now\./);
 });
 
-test('Home opens request tasks in one action without replacing the conversation', async () => {
-  const { document, home, load } = fixture();
-  load([alpha], [project(alpha, [])]);
-  const button = home().querySelector('[data-home-tasks]');
-  assert.equal(button.textContent, 'Themes');
-  await click(button);
-  assert.ok(document.querySelector('[aria-label="Themes"]'));
-  assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
-});
-
-
-test("Issue #8704 Tasks puts the existing Home action before the heading", async () => {
-  const { document, home, load } = fixture();
-  load([alpha, beta], twoProjects);
-  assert.equal(home().querySelectorAll("header a[href='/']").length, 0);
-  await click(home().querySelector("[data-home-tasks]"));
-  const back = document.querySelector(".home-tasks > header").firstElementChild;
-  assert.equal(back.textContent, "Back to Home");
-  await click(back);
-  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
-});
-
 test("Issue #8704 Needs you starts with the Home link", () => {
   const { home, load } = fixture("?view=decisions");
   load([alpha, beta], twoProjects);
   const back = home().querySelector(".needs-you__head").firstElementChild;
   assert.equal(back.getAttribute("href"), "/");
   assert.equal(back.textContent, "Back to Home");
-});
-
-test("Home Tasks loads project details and submits completion with fresh evidence", async () => {
-  const { document, home, load, sockets } = fixture();
-  load([alpha], [project(alpha, [])]);
-  await click(home().querySelector('[data-home-tasks]'));
-  const projectSocket = sockets[1];
-  assert.match(projectSocket.url, /repo_hash=0123456789abcdef/);
-  projectSocket.open();
-  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
-  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
-  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
-      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare Task report', status: 'in_progress' }] } } });
-  await settle();
-  const panel = document.querySelector('[aria-label="Themes"]');
-  assert.match(panel.textContent, /Prepare Task report/);
-  assert.equal(panel.querySelector('h1').textContent, 'Themes');
-  assert.match(panel.textContent, /1 theme ·/);
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
-  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
-  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: {
-    state: 'detail', key: 'one', revision: 4, detail: { status: 'in_progress', review_required: false,
-      condition_revision: 2, review_generation: 3, purpose: { text: 'Prepare report' }, completion_conditions: [] } } });
-  await settle();
-  const fields = panel.querySelectorAll('textarea'); fields[0].value = 'Finished';
-  fields[0].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
-  fields[1].value = 'Report delivered'; fields[1].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Mark complete'));
-  const complete = projectSocket.sent.find(event => event.kind === 'complete_pm_request_task');
-  assert.deepEqual(complete.request.evidence, ['Report delivered']);
-  assert.equal(complete.request.expected_revision, 4);
-});
-
-test('Home Tasks reuses Home refreshes with the last task snapshot version', async () => {
-  const { app, home, load, sockets, socket, reads } = fixture();
-  load([alpha], [project(alpha, [])]);
-  await click(home().querySelector('[data-home-tasks]'));
-  const projectSocket = sockets[1]; projectSocket.open();
-  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
-  const first = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
-  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: first.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
-  app.home.connected();
-  socket.deliver({ kind: 'home_conversation', request_id: reads().at(-1).request_id + 1, projects: [project(alpha, [])] });
-  const last = projectSocket.sent.filter(event => event.kind === 'load_pm_reports').at(-1);
-  assert.ok(last.request_id > first.request_id);
-  assert.deepEqual(last.version, { epoch: 'a', revision: 1 });
-});
-
-test('Home Tasks exposes task completion status as a labelled checkbox', async () => {
-  const { document, home, load, sockets } = fixture();
-  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
-  const projectSocket = sockets[1]; projectSocket.open();
-  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
-  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
-  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
-      state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'completed' }] } } });
-  await settle();
-  const checkbox = document.querySelector('[aria-label="Completed: Prepare report"]');
-  assert.ok(checkbox);
-  assert.equal(checkbox.checked, true);
-});
-
-test('Home Tasks separates standing instructions from task checkboxes', async () => {
-  const { document, home, load, sockets } = fixture();
-  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
-  const projectSocket = sockets[1]; projectSocket.open();
-  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
-    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
-  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
-  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, current: {
-      standing_instructions: ['Keep the user informed'], request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
-  await settle();
-  const policy = document.querySelector('[aria-label="Standing instructions"]');
-  assert.ok(policy);
-  assert.match(policy.textContent, /Keep the user informed/);
-  assert.equal(policy.querySelector('input[type="checkbox"]'), null);
-});
-
-test('Home Tasks sends a bounded title correction through the selected key', async () => {
-  const { document, home, load, sockets } = fixture();
-  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
-  const projectSocket = sockets[1]; projectSocket.open();
-  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
-    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
-  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
-  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
-      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Original', status: 'pending' }] } } });
-  await settle();
-  const panel = document.querySelector('[aria-label="Themes"]');
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
-  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
-  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: { state: 'detail', key: 'one', revision: 4,
-    detail: { status: 'pending', editable_draft: { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Done'],
-      issue_numbers: [], goal_ids: [], assignee: null }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
-  await settle();
-  const title = panel.querySelector('[aria-label="Theme title"]');
-  assert.ok(title);
-  title.value = 'Corrected'; title.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
-  const reason = panel.querySelector('textarea'); reason.value = 'Correct title'; reason.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
-  const criterion = panel.querySelector('[aria-label="Completion criterion 1"]');
-  assert.ok(criterion); criterion.value = 'Verified'; criterion.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Save correction'));
-  const updated = projectSocket.sent.find(event => event.kind === 'update_pm_request_task');
-  assert.equal(updated.task_key, 'one'); assert.equal(updated.request.task.title, 'Corrected');
-  assert.deepEqual(updated.request.task.completion_conditions, ['Verified']);
-  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: updated.request_id, result: { state: 'ready',
-    receipt: { action: 'update', operation_id: updated.request.operation_id, revision: 5 } } });
-  await settle();
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Reload details'));
-  const reload = projectSocket.sent.filter(event => event.kind === 'load_pm_request_task').at(-1);
-  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: reload.request_id, result: { state: 'detail', key: 'one', revision: 5,
-    detail: { status: 'pending', editable_draft: { ...updated.request.task, title: 'Current title' }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
-  await settle();
-  assert.equal(panel.querySelector('[aria-label="Theme title"]').value, 'Current title');
 });
 
 test("#8715 Home distinguishes loading, partial failure and a confirmed empty queue", () => {
@@ -736,28 +579,175 @@ test("a decision can be answered in words while the project's PM is stopped", as
   assert.equal(home().querySelector("[data-home-send]").disabled, false);
 });
 
-test("retrying a failed attachment sends only the files that have not arrived", async () => {
-  const { home, load, sends } = fixture();
+// pm-conversation-home FR-055 (AC-056).
+test("each file says how it goes, and only what failed is tried again", async () => {
+  const { home, load, sends, socket } = fixture();
   load([alpha], [project(alpha, [])]);
   const uploaded = [];
   let broken = true;
   globalThis.window.__gwtAttachmentUploader = async ({ file }) => {
     uploaded.push(file.name);
     if (broken && file.name === "two.txt") throw new Error("network");
-    return { upload_id: `id-${file.name}` };
+    return { upload_id: `id-${uploaded.length}`, filename: file.name };
   };
-  handlers(home().querySelector('input[type="file"]')).onChange({ target: { files: [{ name: "one.txt" }, { name: "two.txt" }] } });
-  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Read these" } });
+  const send = () => home().querySelector("[data-home-send]");
+  const rows = () => [...home().querySelectorAll(".gwt-home__composer [data-file]")].map(node => [node.dataset.file, node.dataset.fileState]);
+  const submit = async () => { handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} }); await settle(); };
+  const paste = { clipboardData: { files: [{ name: "one.txt", type: "text/plain" }, { name: "two.txt" }] }, preventDefault() {} };
+  handlers(home().querySelector(".gwt-home__draft")).onPaste(paste);
   await settle();
-  const send = async () => {
-    handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
-    await settle();
-    await settle();
-  };
-  await send();
-  assert.match(home().querySelector(".gwt-home__composer-status").textContent, /Attachment upload failed: network/);
+  assert.deepEqual(rows(), [["one.txt", "ready"], ["two.txt", "failed"]], "any file can be pasted");
+  assert.equal(send().disabled, true, "nothing goes without the one that failed");
   broken = false;
-  await send();
+  await click(home().querySelector('[data-action="retry-file"]'));
   assert.deepEqual(uploaded, ["one.txt", "two.txt", "two.txt"]);
-  assert.deepEqual(sends()[0].attachments.map(({ upload_id }) => upload_id), ["id-one.txt", "id-two.txt"]);
+  assert.equal(send().disabled, false, "files go without a word");
+  await submit();
+  assert.deepEqual([sends()[0].text, sends()[0].attachments.map(({ upload_id }) => upload_id)], ["\r", ["id-1", "id-3"]]);
+  // It did not go: gwt takes each upload once, so both are added again.
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "gone" });
+  await settle();
+  assert.deepEqual(rows().map(([, state]) => state), ["ready", "ready"]);
+  await submit();
+  assert.deepEqual(sends()[1].attachments.map(({ upload_id }) => upload_id), ["id-4", "id-5"]);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[1].request_id, ok: true });
+  await settle();
+  assert.deepEqual(rows(), []);
+  assert.match(home().querySelector("[data-home-sent] .gwt-home__attachments").textContent, /one\.txttwo\.txt/);
+  // The PM's own record takes its place, also when it has no words.
+  load([alpha], [project(alpha, [], { conversation: { messages: [{ id: "m1", role: "user",
+    text: 'Files: [".gwt/drop-files/id4-one.txt", ".gwt/drop-files/id5-two.txt"]' }] } })]);
+  await settle();
+  assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 1);
+});
+
+test("an answer to a question takes no files and says so", async () => {
+  const { home, load, topics } = fixture();
+  load([alpha], [project(alpha, [dOld])]);
+  await click(topics()[0].querySelector("[data-home-reply]"));
+  handlers(home()).onDrop({ dataTransfer: { files: [{ name: "one.txt" }] }, preventDefault() {} });
+  await settle();
+  assert.equal(home().querySelector("[data-file]"), null);
+  assert.match(home().querySelector(".gwt-home__composer-status").textContent, /answer to a question carries no files/);
+});
+
+const dragged = (window, kind, files) => {
+  const event = new window.Event(kind, { bubbles: true, cancelable: true });
+  event.dataTransfer = { types: ["Files"], files, dropEffect: "copy" };
+  return event;
+};
+
+// pm-conversation-home FR-054 (AC-055).
+test("a file dropped anywhere on the conversation is attached, and beside it the browser opens nothing", async () => {
+  const { document, home, load } = fixture();
+  load([alpha], [project(alpha, [dOld])]);
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: `id-${file.name}` });
+  const message = home().querySelector("[data-home-greeting] p");
+  message.dispatchEvent(dragged(window, "dragover", []));
+  await settle();
+  assert.ok(home().hasAttribute("data-files-over"), "the box shows where the file goes");
+  const drop = dragged(window, "drop", [{ name: "notes.txt", type: "text/plain" }]);
+  message.dispatchEvent(drop);
+  await settle();
+  assert.equal(drop.defaultPrevented, true);
+  assert.equal(home().hasAttribute("data-files-over"), false);
+  assert.match(home().querySelector(".gwt-home__composer").textContent, /notes\.txt/);
+
+  const beside = dragged(window, "drop", [{ name: "other.txt" }]);
+  document.querySelector(".app-head, header, body").dispatchEvent(beside);
+  assert.equal(beside.defaultPrevented, true, "the page stays gwt");
+  assert.doesNotMatch(home().textContent, /other\.txt/);
+});
+
+// pm-conversation-home FR-056 (AC-057).
+test("where a person types by touch, Enter is a new line and the button sends", async () => {
+  const { home, load, sends } = fixture();
+  load([alpha], [project(alpha, [])]);
+  const draft = () => home().querySelector(".gwt-home__draft");
+  const enter = extra => {
+    let stopped = false;
+    handlers(draft()).onKeyDown({ key: "Enter", currentTarget: draft(), preventDefault() { stopped = true; }, ...extra });
+    return stopped;
+  };
+  handlers(draft()).onChange({ target: { value: "Look at the footer" } });
+  await settle();
+  window.matchMedia = query => ({ matches: query === "(hover: none) and (pointer: coarse)" });
+  assert.equal(enter(), false, "the box starts a new line");
+  assert.equal(sends().length, 0);
+  assert.equal(enter({ metaKey: true }), true, "a keyboard at hand still sends");
+  assert.equal(sends().length, 1);
+  window.matchMedia = () => ({ matches: false });
+  assert.equal(enter({ shiftKey: true }), false);
+  assert.equal(enter({ keyCode: 229 }), false, "the end of a conversion is no Enter");
+});
+
+// pm-conversation-home FR-060 (AC-061).
+test("while gwt cannot be reached, what is written stays and cannot be sent", async () => {
+  const { app, home, load, sockets, timers } = fixture();
+  load([alpha], [project(alpha, [])]);
+  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Look at the footer" } });
+  await settle();
+  const send = () => home().querySelector("[data-home-send]");
+  const said = () => home().querySelector(".gwt-home__composer-status").textContent;
+  assert.equal(send().disabled, false);
+  sockets[0].close();
+  sockets[0].handlers.close();
+  await settle();
+  assert.equal(send().disabled, true);
+  assert.match(said(), /cannot be reached.*What you wrote stays here/);
+  assert.doesNotMatch(said(), /[Rr]econnect/, "there is no such button");
+  timers.at(-1)();
+  sockets.at(-1).open();
+  await settle();
+  assert.deepEqual([send().disabled, said(), handlers(home().querySelector(".gwt-home__draft")).value], [false, "", "Look at the footer"]);
+});
+
+// pm-conversation-home FR-063 (AC-064).
+test("a sent picture is seen large when it is pressed, one after the other, and Escape goes back", async () => {
+  const { document, home, load, sends, socket } = fixture();
+  load([alpha], [project(alpha, [])]);
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: `id-${file.name}` });
+  const made = URL.createObjectURL;
+  URL.createObjectURL = file => `blob:${file.name}`;
+  try {
+    handlers(home()).onDrop({ dataTransfer: { files: [{ name: "a.png", type: "image/png" }, { name: "notes.txt" }, { name: "b.png", type: "image/png" }] }, preventDefault() {} });
+    await settle();
+  } finally { URL.createObjectURL = made; }
+  handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: true });
+  await settle();
+  const sent = home().querySelector("[data-home-sent]");
+  assert.deepEqual([...sent.querySelectorAll("[data-picture]")].map(node => node.dataset.picture), ["a.png", "b.png"]);
+  assert.equal(sent.querySelector(".gwt-home__attachments").textContent, "notes.txt");
+  await click(sent.querySelector('[data-picture="b.png"]'));
+  const viewer = () => document.querySelector("body > [data-picture-viewer] [role=dialog]");
+  assert.deepEqual([viewer().getAttribute("aria-label"), viewer().querySelector("img").getAttribute("src")], ["b.png", "blob:b.png"]);
+  await click(viewer().querySelector('[aria-label="Next picture"]'));
+  assert.match(viewer().textContent, /a\.png1 of 2/);
+  document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+  await settle();
+  assert.equal(viewer(), null);
+});
+
+test("words for a question that ended meanwhile are kept, not sent to the PM", async () => {
+  const { app, socket, home, topics, reads, sends, answers, load } = fixture();
+  load([alpha], [project(alpha, [dNew, dOld])]);
+  const read = projects => { socket.deliver({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [alpha], recent_projects: [] } });
+    socket.deliver({ kind: "home_conversation", request_id: reads().at(-1).request_id, projects }); };
+  const status = () => home().querySelector(".gwt-home__composer-status").textContent;
+  await click(topics()[0].querySelector("[data-home-reply]"));
+  assert.match(home().querySelector("[data-home-replychip]").textContent, /Approve the plan for the refresh/);
+  read([project(alpha, [], { waiting_count: null, error: "The queue is busy." })]);
+  await settle();
+  assert.match(status(), /cannot be checked right now/);
+  read([project(alpha, [dNew])]);
+  await settle();
+  assert.match(home().querySelector("[data-home-replychip]").textContent, /Approve the plan for the refresh/);
+  assert.match(status(), /no longer open/);
+  assert.equal(app.home.actions.submit("Yes, but on Monday", alpha.project_key), false);
+  assert.deepEqual([sends().length, answers().length], [0, 0]);
+  await click(home().querySelector(".gwt-home__replychip-clear"));
+  assert.equal(status(), "");
+  assert.equal(app.home.actions.submit("Yes, but on Monday", alpha.project_key), true, "sent as a message once the person says so");
+  assert.equal(sends().length, 1);
 });

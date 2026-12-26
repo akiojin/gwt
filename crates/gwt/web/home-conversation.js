@@ -1,4 +1,5 @@
 import { uploadAttachmentFile } from "./attachment-upload.js";
+import { createComposerFiles } from "./composer-files.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
@@ -7,7 +8,7 @@ import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectPmMessageUrlPath, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
-import { overallLimitNotice, pmState } from "./pm-notices.js";
+import { overallNotice, pmState } from "./pm-notices.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -30,8 +31,9 @@ import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 // stays the one conversation described above. The projects and the tasks are in
 // the navigation on the left, and a project's own PM is on its page.
 //
-// A topic is settled here once the queue confirmed its answer. Nothing about
-// a settled topic is stored: after a reload the queue is the only source.
+// A question is settled here once the queue confirmed its answer; it stays where
+// it was asked, with the answer (FR-059). Nothing about it is stored: after a
+// reload a project's own page draws the answers its queue has.
 
 // Every string Home shows that depends on its state.
 const COPY = {
@@ -40,6 +42,7 @@ const COPY = {
   waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
   noneWaiting: "No decisions waiting",
   toCheck: count => `${count} merged task${count === 1 ? "" : "s"} to check`,
+  asking: count => `${count} agent${count === 1 ? "" : "s"} waiting in ${count === 1 ? "its" : "their"} terminal`,
   loading: "Checking what needs you…",
   greeting: {
     noProjects: "Hello. There are no projects yet. Open your first project and I will tell you here when something needs you.",
@@ -50,18 +53,25 @@ const COPY = {
     clear: "Nothing needs a decision right now. Send me a message from the box below whenever you want something done.",
   },
   sending: "Sending…",
+  answerTakesNoFiles: "An answer to a question carries no files. Stop replying first, then add them to a message.",
   deferring: "Moving to the end of the queue…",
   deferred: "Kept waiting. Nothing was decided.",
   delivered: project => `Delivered to the Project Manager of ${project}.`,
   notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
-  disconnected: "Home is not connected. The request was not sent. Reconnect, then try again.",
+  disconnected: "gwt cannot be reached right now, so this was not sent. It connects again by itself. Then try again.",
   refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
   noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
   closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
+  replyClosed: "This question is no longer open. To send what you wrote as a message instead, close the reply.",
+  replyUnknown: "This question cannot be checked right now. What you wrote is kept.",
   answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
   reopening: "Putting the question back…",
   reopenRefused: "The question was not put back. Check it in the project before trying again.",
   deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
+  soughtLooking: "Looking for that message in the conversation…",
+  soughtMissing: "That message can no longer be opened. Its conversation is gone, or its tool keeps no copy that gwt can read.",
+  soughtEarlier: "This part is from an earlier conversation with the PM",
+  soughtEarlierWhy: "What was said after it, up to the present conversation, is not shown.",
   newConversation: project => `The PM${project ? ` of ${project}` : ""} started a new conversation`,
   present: { working: "Working on", waiting: "Waiting for", stale: age => `No update for ${age}` },
   loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
@@ -78,8 +88,10 @@ const OVERALL_COPY = {
     clear: "Send me instructions for any project from the box below. I pass them on and report the results here.",
   },
   recorded: "Received. The overall Project Manager reads it next.",
-  cancelled: "Cancelled. It was not passed on.",
-  answered: answer => `Answered: ${answer}`,
+  // A PM that began on it is told to stop and to say what it did (the overall
+  // PM's record does not say who that was once a message is cancelled).
+  cancelled: passed => passed ? "Cancelled. A PM that already had it is told to stop what it started only for this, and to say what is already done."
+    : "Cancelled. It was not passed on.",
   closed: "This decision is no longer open.",
   states: {
     starting: "The overall Project Manager is starting. Messages wait until it is ready.",
@@ -92,6 +104,7 @@ const OVERALL_COPY = {
     limit: until => `Its PM is at the usage limit. It reads this when the limit resets${until ? ` (${until})` : ""}.`,
     stopped: "Its PM is not running. It reads this once it runs.",
     busy: "Its PM finishes what it is on, then reads this.",
+    accessEnded: "Not sent. You ended the access of the phone it came from.",
   },
   passedOn: "passed on your message",
   unreadable: "The conversation with the overall Project Manager could not be read. It may be incomplete. Reload Home to try again.",
@@ -131,17 +144,31 @@ const FIND_DELAY_MS = 250;
 const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
-  settled: [], hidden: [], sent: [], sentCount: 0,
-  // The decision being answered (`id`), or the message being replied to, with
-  // what the composer needs of it (`message`).
+  settled: [], sent: [], sentCount: 0,
+  // The decision being answered, or the message being replied to, with what
+  // the composer needs of it (`question` or `message`).
   pending: null, failure: null, replyTo: null,
   // The overall PM's chat, once it answers.
   all: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
+  overallStart: null,
+  // The connection was lost. Before the first one, the chat only loads.
+  offline: false,
+  // The files of the message being written, and why the last one was refused.
+  files: [], filesError: "",
   // Which earlier answers a project's page shows. The queue finds them.
   answers: NEWEST_ANSWERS,
+  // The message this page was opened on, while it is not among those read:
+  // "looking", "missing", or "earlier" with the messages around it, when it is
+  // in a conversation that the PM no longer goes on with.
+  sought: null,
 });
+
+const sameOverallHold = (before, now) => JSON.stringify(before?.pm_hold ?? null) === JSON.stringify(now?.pm_hold ?? null);
+// Merged tasks to check and agents that ask in their terminal wait for the
+// person beside the decisions (decision-queue FR-019).
+const besides = projects => projects.reduce((sum, project) => sum + (project.checks?.length ?? 0) + (project.asking?.length ?? 0), 0);
 
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
 
@@ -156,7 +183,7 @@ function withDecisions(state, event, olderPage = false) {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null, pmPresent: project.pm_present ?? null,
       windowId: project.pm_window_id ?? null, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-      decisions: project.decisions || [], checks: project.checks || [], waitingCount: project.waiting_count,
+      decisions: project.decisions || [], checks: project.checks || [], asking: project.asking || [], waitingCount: project.waiting_count,
       answered: project.answered || [], answeredCount: project.answered_count ?? project.answered?.length ?? 0, unrecorded: project.unrecorded_count ?? 0, withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
@@ -169,6 +196,7 @@ function withDecisions(state, event, olderPage = false) {
   return withProjects({
     ...state, pm, all, loaded: true, appliedRequest: event.request_id,
     pmStart: projects.every(project => sameHold(priorProjects.get(project.key), project)) ? state.pmStart : null,
+    overallStart: sameOverallHold(state.all, all) ? state.overallStart : null,
     sent: reconcileSent(state.sent, projects),
   }, projects);
 }
@@ -227,7 +255,7 @@ export function conversationHistory(previous, conversation) {
 function projectNotes(projects) {
   return projects.map(project => ({
     key: project.key,
-    waiting: project.error ? null : project.waitingCount ?? null,
+    waiting: project.error || project.waitingCount == null ? null : project.waitingCount + besides([project]),
     said: splitQuote(splitAttachments((project.history || []).at(-1)?.text).text).text.replace(/\s+/g, " ").trim().slice(0, 200),
     at: (project.history || []).at(-1)?.at ?? null,
   }));
@@ -237,12 +265,11 @@ function withProjects(state, projects) {
   const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
-  // It waits again, so it shows again, also when its answer was deleted here.
-  const hidden = state.hidden.filter(id => !live.has(id) || settled.some(entry => entry.id === id));
   const { replyTo } = state;
-  const stands = replyTo?.message ? replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey)
-    : live.has(replyTo?.id);
-  return { ...state, projects, settled, hidden, replyTo: stands ? replyTo : null };
+  // A question that ended keeps the reply: without it, the words meant for the
+  // question would go to the PM.
+  const stands = !replyTo?.message || replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey);
+  return { ...state, projects, settled, replyTo: stands ? replyTo : null };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply
@@ -268,8 +295,8 @@ function withDecisionResult(state, event) {
     sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
     replyTo: next.replyTo?.id === pending.topicId ? null : next.replyTo,
     settled: [...next.settled, {
-      id: pending.topicId, project: pending.project, subject: pending.subject,
-      lines: pending.lines, answer: pending.answer, answeredAt: Date.now(), earlier: pending.earlier,
+      id: pending.topicId, projectKey: pending.projectKey, project: pending.project, question: pending.subject, issue: pending.issue,
+      createdAt: pending.createdAt, answer: pending.answer, answeredAt: Date.now(), canReopen: pending.canReopen, earlier: pending.earlier,
     }],
   };
 }
@@ -297,8 +324,10 @@ function reconcileSent(sent, projects) {
 
 function matchesSentText(nativeText, text, attachments) {
   if (!attachments?.length) return nativeText === text;
-  if (!nativeText.startsWith(`${text}\n\n`)) return false;
-  const suffix = nativeText.slice(text.length + 2);
+  // Files can go without a word. Then their places are all there is.
+  const words = text ? `${text}\n\n` : "", sent = text ? nativeText : nativeText.replace(/^\s+/, "");
+  if (!sent.startsWith(words)) return false;
+  const suffix = sent.slice(words.length);
   if (!/^Files?: (?:\[)?"/.test(suffix)) return false;
   return attachments.every(({ uploadPathPrefix }) => suffix.includes(uploadPathPrefix));
 }
@@ -317,6 +346,7 @@ function withSendResult(state, requestId, ok, error, messageId) {
   };
   return {
     ...state, pending: null, failure: null, sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
+    files: state.files.filter(({ id }) => !pending.attachments?.some(sent => sent.id === id)), filesError: "",
     replyTo: state.replyTo?.id === pending.replyId ? null : state.replyTo,
     sent: reconcileSent([...state.sent, receipt], state.projects),
   };
@@ -355,6 +385,29 @@ function decisionsOf(state) {
   }));
 }
 
+// Whether gwtd still takes an answer back: not once it allowed one exact step
+// or sent a report in public (decision-queue, `answer_can_be_taken_back`).
+const canTakeBack = item => item.confirms == null && !String(item.target ?? "").startsWith("feedback:") && item.answer?.by !== "pm";
+
+// A question that was answered, where it was asked. An option was sent with its
+// number in front; the number means nothing here.
+function answeredTopic(state, { id, projectKey, project, question, issue = null, answer, answeredAt, canReopen, createdAt }) {
+  const pending = state.pending?.reopen && state.pending.topicId === id;
+  return { id, kind: "answered", projectKey, project, issue, question, lines: [question], answer: answer.replace(/^\d+\. /, ""), answeredAt, canReopen,
+    createdAt, decisionId: id.slice(projectKey.length + 1),
+    status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
+}
+
+// The answers a project's own page reads with its queue. One from before the
+// loaded messages waits for its page; an answer the PM gave is in Needs you.
+function earlierAnswers(state, project, shown) {
+  if (state.answers.words) return [];
+  const from = project.hasOlder ? project.history[0]?.timestamp : null;
+  return project.answered.filter(({ id, answer }) => answer?.by !== "pm" && !shown.has(topicId(project.key, id)) && (!from || answer.answered_at >= from))
+    .map(({ id, issue, question, answer, can_take_back: canReopen }) => answeredTopic(state, { id: topicId(project.key, id), projectKey: project.key,
+      project: project.title, question, issue, answer: answer.text, answeredAt: answer.answered_at, canReopen: Boolean(canReopen), createdAt: answer.answered_at }));
+}
+
 // What waits in each project, for the list beside the chat (FR-036): the queue's
 // own order and count. A project whose queue could not be read is named in the
 // chat instead.
@@ -365,6 +418,8 @@ function waitingIn(state, waiting) {
       id, issue, question: subject, createdAt, url: `${projectUrlPath(project.key)}?${new URLSearchParams({ view: "needs", decision: item.id })}`,
     })).concat((project.checks || []).map(({ issue_number: issue, title }) => ({
       id: `check:${project.key}:${issue}`, issue, question: `Check “${title}”`, createdAt: null, url: projectSessionUrlPath(project.key, { issue }),
+    }))).concat((project.asking || []).map(({ window_id: windowId, issue_number: issue, title }) => ({
+      id: `asking:${windowId}`, issue: issue ?? null, question: `“${title}” asks in its terminal`, createdAt: null, url: projectSessionUrlPath(project.key, { issue: issue ?? null, window: windowId }),
     }))),
   })).filter(project => project.items.length);
 }
@@ -377,6 +432,19 @@ function newConversations(began, key, text, from) {
     .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: reason ?? "" }));
 }
 
+// The part of an earlier conversation that holds the message asked for, and
+// where it ends: what was said between is not shown.
+function soughtTopics({ messages }, project) {
+  const here = new Set(project.history.map(({ id }) => id));
+  const shown = messages.filter(({ id }) => !here.has(id)).map(message => {
+    const { text, attachments } = message.role === "assistant" ? { text: message.text } : splitAttachments(message.text);
+    return { id: topicId(project.key, message.id), kind: message.role === "assistant" ? "pm-message" : "message", textTree: message.role === "assistant" ? message.text_tree : undefined,
+      project: project.title, projectKey: project.key, lines: [text].filter(Boolean), attachments, author: null, sortAt: message.timestamp ?? "" };
+  });
+  const at = shown.at(-1).sortAt;
+  return [...shown, { id: `sought:${project.key}`, kind: "new-conversation", createdAt: at || null, sortAt: at && `${at}~`, text: COPY.soughtEarlier, why: COPY.soughtEarlierWhy }];
+}
+
 // The model the React surface renders, derived from the conversation state.
 function homeConversationView(state, route) {
   const settled = new Set(state.settled.map(entry => entry.id));
@@ -387,14 +455,14 @@ function homeConversationView(state, route) {
   });
   const pending = state.pending;
   const waiting = decisionsOf(state)
-    .filter(({ id }) => !settled.has(id) && !state.hidden.includes(id))
+    .filter(({ id }) => !settled.has(id))
     .map(({ id, project, item, queued }) => {
       const deferred = item.deferred;
       return {
-        id, item, issue: queued.issue ?? null, kind: "decision", projectKey: project.key, project: project.title,
+        id, item, issue: queued.issue ?? null, kind: "decision", asks: item.target.startsWith("pm-operation:") ? "changed" : item.confirms ? "approval" : "decision", projectKey: project.key, project: project.title,
         subject: item.question, createdAt: item.createdAt, lines: decisionMessageLines(item),
         options: (item.options || []).map((option, index) => optionOf(option, index, item)),
-        deferred,
+        deferred, sending: pending?.topicId === id,
         status: pending?.topicId === id ? (pending.defer ? COPY.deferring : COPY.sending) : deferred ? COPY.deferred : "",
         error: state.failure?.topicId === id ? state.failure.message : "",
       };
@@ -406,12 +474,12 @@ function homeConversationView(state, route) {
     const id = heldTopicId(held.id);
     return { id, kind: "message", projectKey: project.key, project: project.title, createdAt: held.at, lines: [text].filter(Boolean),
       attachments: state.sent.find(sent => sent.messageId === held.id)?.attachments ?? attachments,
-      status: pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
+      status: held.access_ended ? OVERALL_COPY.held.accessEnded : pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
   }));
   const keptIds = new Set(kept.map(topic => topic.held));
   const messages = state.sent.filter(message => !message.nativeId && !keptIds.has(message.messageId)).map(message => ({
     id: message.id, kind: "message", projectKey: message.projectKey, project: message.project,
-    createdAt: isoTime(message.at), lines: [message.text], attachments: message.attachments, status: COPY.delivered(message.project),
+    createdAt: isoTime(message.at), lines: [message.text].filter(Boolean), attachments: message.attachments, status: COPY.delivered(message.project),
   }));
   const replyWaiting = [
     ...state.sent.filter(message => message.waitingForReply).map(message => `reply-${message.id}`),
@@ -420,7 +488,10 @@ function homeConversationView(state, route) {
   // Oldest at the top, newest at the bottom (design item 230).
   const sentByNativeId = new Map(state.sent.filter(message => message.nativeId)
     .map(message => [topicId(message.projectKey, message.nativeId), message]));
-  const history = [], recent = [...waiting, ...messages, ...kept];
+  const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
+    canReopen: state.projects.find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
+  const shown = new Set([...waiting, ...answered].map(({ id }) => id));
+  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => earlierAnswers(state, project, shown)), ...messages, ...kept];
   for (const project of state.projects) {
     let sentAt;
     for (const message of project.history) {
@@ -433,13 +504,14 @@ function homeConversationView(state, route) {
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
         textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, projectKey: project.key, lines: [receipt?.text ?? own?.text ?? message.text].filter(Boolean), attachments: receipt?.attachments ?? own?.attachments,
-        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn } : null };
+        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn, avatar: agentAvatar({ name: OVERALL_COPY.allRole }) } : null };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
       if (message.timestamp) recent.push({ ...topic, sortAt: message.timestamp });
       else if (sentAt !== undefined) recent.push({ ...topic, sortAt: isoTime(sentAt) });
       else history.push(topic);
     }
+    if (state.sought?.messages) recent.push(...soughtTopics(state.sought, project));
     recent.push(...newConversations(project.newConversations, project.key, COPY.newConversation(route.inProject ? "" : project.title),
       project.hasOlder ? project.history[0]?.timestamp : null));
   }
@@ -450,9 +522,11 @@ function homeConversationView(state, route) {
   const complete = state.loaded && state.projects.every(project =>
     !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
   const toCheck = state.projects.reduce((sum, project) => sum + (project.checks?.length ?? 0), 0);
+  const asking = state.projects.reduce((sum, project) => sum + (project.asking?.length ?? 0), 0);
   const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = state.projects.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
+  if (state.sought?.is === "missing") notices.push(COPY.soughtMissing);
   // A refreshed queue can remove the card that would otherwise carry this error.
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
@@ -466,7 +540,9 @@ function homeConversationView(state, route) {
         : count == null ? "Some decisions could not be checked."
           : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = state.replyTo?.message ? { id: state.replyTo.id, ...state.replyTo.message, message: true }
-    : waiting.find(topic => topic.id === state.replyTo?.id) ?? null;
+    : state.replyTo && { id: state.replyTo.id, ...state.replyTo.question };
+  const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
+    : state.projects.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
     pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
     // The entries that add a project are offered while there is none.
@@ -475,14 +551,12 @@ function homeConversationView(state, route) {
     waiting: count,
     waitingAtLeast: atLeast,
     waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
-      : [count || !toCheck ? count ? COPY.waiting(count) : COPY.noneWaiting : "", toCheck ? COPY.toCheck(toCheck) : ""].filter(Boolean).join(" · "),
+      : [count ? COPY.waiting(count) : toCheck || asking ? "" : COPY.noneWaiting, asking ? COPY.asking(asking) : "", toCheck ? COPY.toCheck(toCheck) : ""].filter(Boolean).join(" · "),
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     greeting,
     notices,
-    resolved: state.settled.filter(entry => !state.hidden.includes(entry.id))
-      .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
     loaded: state.loaded,
@@ -494,14 +568,16 @@ function homeConversationView(state, route) {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }, state.answers.words) : null,
-    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0) ? HUB_DECISIONS_URL_PATH : null,
+    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0 || asking > 0) ? HUB_DECISIONS_URL_PATH : null,
+    pmNote: state.sought?.is === "looking" ? COPY.soughtLooking : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {
       replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
       projects,
+      offline: state.offline, files: state.files, filesError: state.filesError,
       status: pending?.fromComposer ? COPY.sending : "",
-      error: state.failure && !state.failure.topicId ? state.failure.message : "",
+      error: replyProblem || (state.failure && !state.failure.topicId ? state.failure.message : ""),
       // Counts the composer messages confirmed delivered, so the surface
       // clears exactly the draft that was sent.
       sentCount: state.sentCount,
@@ -544,7 +620,7 @@ const byTime = (a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0);
 function overallView(state) {
   const base = homeConversationView(state, { decisions: false });
   const open = new Map(base.topics.filter(topic => topic.kind === "decision").map(topic => [topic.id, topic]));
-  const answers = new Map(state.settled.map(entry => [entry.id, entry.answer]));
+  const settled = new Map(base.topics.filter(topic => topic.kind === "answered").map(topic => [topic.id, topic]));
   const title = key => state.projects.find(project => project.key === key)?.title;
   const targets = list => (list || []).map(item => ({ projectKey: item.project_key, project: title(item.project_key) ?? item.name,
     theme: item.theme || "", state: item.state, status: OVERALL_COPY.delivery[item.state] ?? "", held: heldReason(state, item) }));
@@ -557,21 +633,22 @@ function overallView(state) {
       if (shown.has(decisionId)) continue;
       shown.add(decisionId);
       const item = decisionItemFromQueue(decision);
-      const answer = answers.get(decisionId) ?? decision.answer?.text;
-      entries.push({ at: message.at, topic: open.get(decisionId) ?? {
-        id: decisionId, kind: "pm-message", project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null,
-        lines: decisionMessageLines(item), status: answer ? OVERALL_COPY.answered(answer) : OVERALL_COPY.closed,
-      } });
+      const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null };
+      entries.push({ at: message.at, topic: open.get(decisionId) ?? settled.get(decisionId)
+        ?? (decision.answer ? answeredTopic(state, { ...about, question: item.question, answer: decision.answer.text, answeredAt: decision.answer.answered_at, canReopen: canTakeBack(decision) })
+          : { ...about, kind: "pm-message", lines: decisionMessageLines(item), status: OVERALL_COPY.closed }) });
     } else if (message.author === "owner") {
-      const sentTo = targets(message.sent_to);
+      const sentTo = message.cancelled ? [] : targets(message.sent_to);
       entries.push({ at: message.at, topic: {
-        id, kind: "message", createdAt: message.at, lines: [message.text],
+        id, kind: "message", createdAt: message.at, lines: [message.text].filter(Boolean),
         // This page's own send still has the pictures; the record keeps the names.
         attachments: state.sent.find(sent => sent.messageId === message.id)?.attachments
           ?? message.attachments?.map(({ name }, id) => ({ id, name })),
         route: { messageId: message.id, sentTo, candidates: message.cancelled ? [] : targets(message.candidates),
-          movable: !message.cancelled, cancellable: !message.cancelled && sentTo.every(target => target.state === "queued") },
-        status: message.cancelled ? OVERALL_COPY.cancelled : "",
+          movable: !message.cancelled, cancellable: !message.cancelled,
+          // Those a cancel has to reach: they may have begun.
+          passedTo: sentTo.filter(target => target.state === "delivered").map(target => target.project) },
+        status: message.cancelled ? OVERALL_COPY.cancelled(Boolean(message.sent_to?.length)) : "",
         error: state.failure?.topicId === id ? state.failure.message : "",
       } });
     } else {
@@ -584,19 +661,19 @@ function overallView(state) {
     }
   }
   // A decision waits in this chat even before its message is on a loaded page.
-  for (const [id, topic] of open) if (!shown.has(id)) entries.push({ at: topic.createdAt, topic });
+  for (const [id, topic] of [...open, ...settled]) if (!shown.has(id)) entries.push({ at: topic.createdAt, topic });
   const stored = new Set(state.all.messages.map(message => message.id));
   for (const sent of state.sent) {
     if (sent.projectKey !== OVERALL_PM || stored.has(sent.messageId)) continue;
     entries.push({ at: isoTime(sent.at), topic: { id: sent.id, kind: "message", createdAt: isoTime(sent.at),
-      lines: [sent.text], attachments: sent.attachments, status: OVERALL_COPY.recorded } });
+      lines: [sent.text].filter(Boolean), attachments: sent.attachments, status: OVERALL_COPY.recorded } });
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
     state.all.before != null ? state.all.messages[0]?.at : null)) entries.push({ at: topic.createdAt, topic });
   const topics = withReplies(entries.sort(byTime).map(entry => entry.topic));
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
-  const limit = state.all.pm_limit ? overallLimitNotice(state.all.pm_limit) : null;
-  const replying = !limit && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
+  const held = overallNotice(state.all, state.overallStart);
+  const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
   const failed = [...new Set([...state.all.unreadable || [], ...state.projects.filter(project => project.error)
     .map(project => ({ project_key: project.key, name: project.title }))].map(item => title(item.project_key) ?? item.name))];
   return {
@@ -606,9 +683,8 @@ function overallView(state) {
     greeting: base.guide || base.noneOpen || base.waiting == null ? base.greeting
       : base.waiting ? OVERALL_COPY.greeting.waiting(base.waiting) : OVERALL_COPY.greeting.clear,
     notices: [...failed.map(COPY.loadFailed), ...(state.all.error ? [OVERALL_COPY.unreadable] : [])],
-    pmNote: OVERALL_COPY.states[state.all.pm_state] ?? "",
-    pmNotice: limit?.notice ?? null,
-    resolved: [],
+    pmNote: held ? "" : OVERALL_COPY.states[state.all.pm_state] ?? "",
+    pmNotice: held?.notice ?? null,
     topics: replying ? [...topics, { id: "reply-overall", kind: "reply-waiting" }] : topics,
     latestRoute: newest?.id ?? null,
     routes: state.projects.map(project => ({ key: project.key, title: project.title })),
@@ -616,7 +692,7 @@ function overallView(state) {
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     hasOlder: state.all.before != null,
     initialMessage: null,
-    composer: { ...base.composer, projects: [{ key: OVERALL_PM, title: base.pm.name, mentionable: false, pmAvailable: true, sendable: true, hint: limit?.hint ?? "" }] },
+    composer: { ...base.composer, projects: [{ key: OVERALL_PM, title: base.pm.name, mentionable: false, pmAvailable: true, sendable: true, hint: held?.hint ?? "" }] },
   };
 }
 
@@ -657,25 +733,27 @@ function projectPageView(state, route) {
 // What Home shows: the chat with the overall PM where there is one.
 function homeView(state, route) {
   if (route.only) return projectPageView(state, route);
-  return state.all && !route.decisions ? overallView(state) : homeConversationView(state, route);
+  return state.all && !route.decisions ? { ...overallView(state), quote: route.quote } : homeConversationView(state, route);
 }
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
-  onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
+  onOpenProjects = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
+  onOpenTask = (key, issue, windowId = null) => win.location.assign(projectSessionUrlPath(key, { issue, window: windowId })), projectKey = null,
+  // Reads one page of a saved Session of this project.
+  sendToProject = () => "unavailable",
 }) {
   const query = new URL(win.location.href).searchParams;
   // `projectKey` is the project whose own page this is: it shows that project
   // alone, and `showDecisions` switches between the chat and its decisions.
-  const route = projectKey ? { only: projectKey, decisions: false, message: null, decision: null, quote: null }
-    : { decisions: query.get("view") === "decisions" };
+  const route = projectKey ? { only: projectKey, decisions: false, message: null, session: null, decision: null, quote: null }
+    : { decisions: query.get("view") === "decisions", quote: null };
   const state = createUiStateStore(EMPTY_STATE);
-  // A project's own chat tells of its connection and its accounts; the rest is
-  // Home's.
+  // A project's own chat tells of its connection, its accounts and what the
+  // person has to do on GitHub; the rest is Home's.
   const shownNotices = () => {
     const { live, past } = notices?.store.read() ?? NO_NOTICES;
-    const own = ({ id }) => !projectKey || /^(connection|accounts)/.test(id);
+    const own = ({ id }) => !projectKey || /^(connection|accounts|github-sign-in|github-app-)/.test(id);
     return { live: live.filter(own), past: past.filter(own) };
   };
   const shownView = current => withNotices(homeView(current, route), shownNotices());
@@ -740,6 +818,14 @@ export function createHomeConversation({
     return true;
   }
 
+  // The files of the box. They are added as soon as they are chosen, so what is
+  // wrong with one is known before the message goes (FR-055).
+  const files = createComposerFiles({ upload: file => uploadAttachmentFile(file), read: () => state.read().files,
+    write: (_box, update) => state.update(current => ({ ...current, files: update(current.files) })) });
+  // A picture is let go once neither the box nor a sent message shows it.
+  state.subscribe(current => [current.files, current.sent, current.pending], ([box, sent, pending]) =>
+    files.sweep([...box, ...sent.flatMap(message => message.attachments ?? []), ...(pending?.attachments ?? [])]));
+
   function decision(id) {
     return decisionsOf(state.read()).find(candidate => candidate.id === id) ?? null;
   }
@@ -749,7 +835,7 @@ export function createHomeConversation({
     if (!found || state.read().settled.some(entry => entry.id === id)) return false;
     return sendDecision({
       topicId: id, decisionId: found.item.id, projectKey: found.project.key, project: found.project.title,
-      subject: found.item.question, lines: decisionMessageLines(found.item), fromComposer, earlier: found.item.earlier.length,
+      subject: found.item.question, issue: found.queued.issue ?? null, createdAt: found.item.createdAt, canReopen: canTakeBack(found.queued), fromComposer, earlier: found.item.earlier.length,
       answer: optionIndex == null ? text : `${optionIndex + 1}. ${text}`,
     });
   }
@@ -760,8 +846,17 @@ export function createHomeConversation({
     state.update(current => (current.pmStart?.asked ? { ...current, pmStart: { error: message } } : current));
   }
 
+  // The same for the overall PM, whose refusal comes as the answer itself.
+  function startOverall(id) {
+    const requestId = ++requestSequence;
+    const sent = send({ kind: "start_overall_pm", request_id: requestId, ...(id === "overall-start-over" ? { new_conversation: true } : {}) }) === "sent";
+    state.update(current => ({ ...current, overallStart: sent ? { asked: id, requestId } : { error: COPY.disconnected } }));
+    if (sent) win.setTimeout(() => state.update(current => (current.overallStart?.requestId === requestId ? { ...current, overallStart: null } : current)), SEND_TIMEOUT_MS);
+  }
+
   const actions = {
     noticeAction(id, notice) {
+      if (id === "overall-start" || id === "overall-start-over") return startOverall(id);
       if (id === "open-project") return win.location.assign(projectUrlPath(notice.projectKey));
       if (id === "pm-start") {
         state.update(current => ({ ...current, pmStart: { asked: true } }));
@@ -814,7 +909,9 @@ export function createHomeConversation({
     },
     askAbout(id) {
       const found = decision(id);
-      if (found) ask(`About “${found.item.question}”${found.queued.issue ? ` (#${found.queued.issue})` : ""}: `);
+      // The overall PM has to be told whose question it is.
+      const where = [projectKey ? "" : found?.project.title, found?.queued.issue ? `#${found.queued.issue}` : ""].filter(Boolean).join(" ");
+      if (found) ask(`About “${found.item.question}”${where ? ` (${where})` : ""}: `);
     },
     // Deferring is not an answer: the queue moves the decision to its tail,
     // where it keeps waiting and keeps counting.
@@ -835,7 +932,8 @@ export function createHomeConversation({
       findAnswers({ ...answers, limit: answers.limit + SHOWN_ANSWERS });
     },
     reply(id) {
-      if (decision(id)) return state.update(current => ({ ...current, replyTo: { id } }));
+      const found = decision(id);
+      if (found) return state.update(current => ({ ...current, replyTo: { id, question: { projectKey: found.project.key, project: found.project.title, subject: found.item.question } } }));
       const { topics, overall } = model.read();
       const said = topics.find(topic => topic.id === id && topic.kind === "pm-message");
       if (said) state.update(current => ({ ...current, replyTo: { id, message: {
@@ -844,25 +942,33 @@ export function createHomeConversation({
     clearReply() {
       state.update(current => ({ ...current, replyTo: null }));
     },
+    addFiles(chosen) {
+      const { replyTo } = state.read();
+      const filesError = replyTo && !replyTo.message ? COPY.answerTakesNoFiles : files.choose("box", chosen);
+      state.update(current => ({ ...current, filesError }));
+    },
+    retryFile: id => files.retry("box", id),
+    removeFile(id) {
+      files.drop("box", id);
+      state.update(current => ({ ...current, filesError: "" }));
+    },
     // From the composer: an answer to the reply target, or a new message to
     // the PM of the chosen project.
-    uploadAttachment: uploadAttachmentFile,
-    submit(text, projectKey, attachments = [], uploads = []) {
+    submit(text, projectKey) {
       const body = String(text ?? "").trim();
-      const current = state.read();
-      if (!body || current.pending) return false;
+      const current = state.read(), attachments = current.files;
+      if (current.pending) return false;
       const { replyTo } = current;
-      if (replyTo && decision(replyTo.id)) {
-        if (attachments.length) return false;
-        return answer(replyTo.id, body, null, true);
-      }
+      if (replyTo && !replyTo.message) return Boolean(body) && answer(replyTo.id, body, null, true);
+      if ((!body && !attachments.length) || !attachments.every(file => file.state === "ready")) return false;
       const words = withQuote(replyTo?.message?.subject, body);
       const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
-      const sentAttachments = attachments.map(({ file, id, preview }, index) => ({
-        name: file.name, id, preview,
-        uploadPathPrefix: `".gwt/drop-files/${uploads[index].upload_id.replaceAll("-", "")}-`,
+      const uploads = attachments.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" }));
+      const sentAttachments = attachments.map(({ name, id, preview, uploaded }) => ({
+        name, id, preview,
+        uploadPathPrefix: `".gwt/drop-files/${uploaded.upload_id.replaceAll("-", "")}-`,
       }));
       const previousIds = (project.conversation?.messages || [])
         .filter(message => message.role === "user" && matchesSentText(message.text, words, sentAttachments)).map(message => message.id);
@@ -871,12 +977,8 @@ export function createHomeConversation({
         answer: words, replyId: replyTo?.id, fromComposer: true, previousIds, attachments: sentAttachments, uploads,
       });
     },
-    deleteTopic(id) {
-      state.update(current => ({ ...current, hidden: [...current.hidden.filter(other => other !== id), id] }));
-    },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),
-    openTasks: () => onOpenTasks(),
   };
 
   // A receive only commits state; everything that follows from it is below.
@@ -886,6 +988,10 @@ export function createHomeConversation({
       if (olderPage) olderPageRequest = null;
       if (event.request_id === historyRequest) historyRequest = null;
       state.update(current => withDecisions(current, event, olderPage));
+      return true;
+    }
+    if (event?.kind === "overall_pm_start") {
+      state.update(current => (event.error && current.overallStart?.requestId === event.request_id ? { ...current, overallStart: { error: event.error } } : current));
       return true;
     }
     if (event?.kind === "home_message_result") {
@@ -905,7 +1011,8 @@ export function createHomeConversation({
 
   state.subscribe(current => current, current => {
     const view = shownView(current);
-    const total = { waiting: view.waiting, atLeast: view.waitingAtLeast };
+    const more = besides(current.projects);
+    const total = { waiting: view.waiting == null ? null : view.waiting + more, atLeast: view.waitingAtLeast + more };
     const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
     if (waitingChanged) {
@@ -913,8 +1020,69 @@ export function createHomeConversation({
       onPmChange({ decisions: total.waiting, decisionsAtLeast: total.atLeast });
     }
   });
+  // The message this page was opened on is looked for until it is found: in the
+  // Session it was written in, or page by page in the present conversation.
+  let seeking = null;
+  let seekSequence = 3_000_000_000;
+  const endSeek = sought => {
+    if (seeking?.timer) win.clearTimeout(seeking.timer);
+    seeking = null;
+    state.update(current => ({ ...current, sought }));
+  };
+  function seek() {
+    const { message, session } = route, { loaded, projects: [project], sought } = state.read();
+    if (!projectKey || !message) {
+      if (seeking || sought) endSeek(null);
+      return;
+    }
+    if (!loaded || !project?.conversation || sought?.message === message && sought.is !== "looking") return;
+    if (project.history.some(({ id }) => id === message)) return endSeek({ message, is: "here" });
+    if (seeking?.message !== message) {
+      if (seeking?.timer) win.clearTimeout(seeking.timer);
+      seeking = { message, session, pages: [], requestId: null, timer: null, present: !session };
+      if (session && !askForSession()) return endSeek({ message, is: "missing" });
+      return state.update(current => ({ ...current, sought: { message, is: "looking" } }));
+    }
+    if (!seeking.present || historyRequest) return;
+    // Each page that arrives comes back here.
+    if (project.hasOlder) actions.loadOlder();
+    else endSeek({ message, is: "missing" });
+  }
+  function askForSession() {
+    const requestId = ++seekSequence, { session, message, pages } = seeking;
+    if (sendToProject({ kind: "load_session_history", request_id: requestId, session_id: session, ...(pages.length ? { before: pages[0].id } : {}) }) !== "sent") return false;
+    seeking.requestId = requestId;
+    if (seeking.timer) win.clearTimeout(seeking.timer);
+    seeking.timer = win.setTimeout(() => { if (seeking?.requestId === requestId) endSeek({ message, is: "missing" }); }, SEND_TIMEOUT_MS);
+    return true;
+  }
+  function receiveSession(event) {
+    if (!seeking || event?.kind !== "session_history" || event.request_id !== seeking.requestId) return;
+    const { message, pages } = seeking, page = event.history?.conversation;
+    seeking.requestId = null;
+    if (!page?.conversation_id) return endSeek({ message, is: "missing" });
+    if (page.conversation_id === state.read().projects[0]?.conversation?.conversation_id) {
+      seeking.present = true;
+      return seek();
+    }
+    const read = [...(pages.length ? page.older_messages ?? [] : page.messages ?? []), ...pages];
+    const at = read.findIndex(({ id }) => id === message);
+    if (at >= 0) return endSeek({ message, is: "earlier", messages: read.slice(Math.max(0, at - 3), at + 7) });
+    const further = read.length > pages.length && page.has_older;
+    seeking.pages = read;
+    if (!further || !askForSession()) endSeek({ message, is: "missing" });
+  }
+  state.subscribe(current => current, seek);
   // The project list shows what this read already carries, and only when it changed.
   state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
+  // gwt takes each upload once, so what did not go is added again by itself.
+  let sending = null;
+  state.subscribe(current => current.pending, pending => {
+    const before = sending;
+    sending = pending;
+    if (pending || !before?.fromComposer || !before.uploads?.length || !state.read().files.length) return;
+    files.again("box", before.attachments.map(({ id }) => id));
+  });
   // A message in flight is given a bounded time to be confirmed; once it is
   // settled either way, the decisions are read again.
   state.subscribe(current => current.pending?.requestId ?? null, requestId => {
@@ -939,6 +1107,7 @@ export function createHomeConversation({
 
   // The catalog that follows a connection starts the first read.
   function connected() {
+    state.update(current => (current.offline ? { ...current, offline: false } : current));
     if (!refreshTimer) refreshTimer = win.setInterval(() => {
       state.update(current => {
         const now = Date.now();
@@ -954,7 +1123,7 @@ export function createHomeConversation({
     if (refreshTimer) win.clearInterval(refreshTimer);
     refreshTimer = null;
     state.update(current => {
-      const next = current.pending ? withUnconfirmed(current, current.pending.requestId) : current;
+      const next = { ...(current.pending ? withUnconfirmed(current, current.pending.requestId) : current), offline: true };
       if (!next.sent.some(receipt => receipt.waitingForReply)) return next;
       return { ...next, sent: next.sent.map(receipt => ({ ...receipt, waitingForReply: false })) };
     });
@@ -973,6 +1142,10 @@ export function createHomeConversation({
   // messages, or one decision.
   function show(what) {
     Object.assign(route, what);
+    if ("message" in what) {
+      route.session = what.session ?? null;
+      seek();
+    }
     model.update(() => shownView(state.read()));
   }
 
@@ -987,5 +1160,5 @@ export function createHomeConversation({
     if (!sendToPm({ topicId: null, projectKey, project: "", answer: text, fromComposer: false, previousIds: [] })) ask(text);
   }
 
-  return { element: container, receive, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
+  return { element: container, receive, receiveSession, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
 }

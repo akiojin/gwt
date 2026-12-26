@@ -1,6 +1,7 @@
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { formatElapsed } from "./time-format.js";
 import { accountChoice } from "./project-execution-environments.js";
 
 // Opening a project for the first time (first-run-setup FR-024 to
@@ -21,34 +22,72 @@ const COPY = {
     sources: { github: "GitHub", folder: "This computer", url: "URL" },
     query: "Search GitHub repositories",
     queryHint: "owner/name, or words from it",
-    search: "Search",
+    search: "Search all of GitHub",
     searchingLabel: "Searching…",
     none: "No repository matches.",
+    own: "Yours, the last changed first",
+    ownNone: "None of yours matches. Search all of GitHub for others.",
+    listingLabel: "Reading your repositories…",
+    found: "On GitHub",
+    open: "Open", here: "On this computer",
     url: "Address of the GitHub repository",
     urlPlaceholder: "https://github.com/owner/name",
     path: "Folder",
-    pathPlaceholder: "Full path of the folder",
+    pathPlaceholder: "Part of the name, or the full path",
+    folders: "Beside your projects, the last changed first",
+    foldersNone: "No folder here matches. Type its full path, or choose it.",
     choose: "Choose a folder…",
     choosingLabel: "Choosing…",
     go: "Look inside",
     badUrl: "This is not the address of a GitHub repository. Use https://github.com/owner/name.",
   },
-  check: { title: name => `Looking inside ${name}`, lead: "Nothing has changed.", cancel: "Cancel" },
+  check: {
+    title: name => `Looking inside ${name}`, lead: "Nothing has changed.", cancel: "Cancel",
+    steps: { github: "Look at the repository on GitHub", folder: "Read the folder", branches: "Read the branches", tasks: "Read the checks, the tasks and the instructions for agents" },
+  },
+  run: {
+    title: name => `Starting ${name}`, lead: "The conversation with the Project Manager opens when this is done.",
+    copy: "Copy the repository to this computer", open: "Open the project",
+  },
   confirm: {
     ready: name => `${name} is ready to start`,
     readOnly: name => `${name} can be opened to talk about it`,
     lead: "The Project Manager and the agents use the settings of this computer.",
     checkout: "Each agent works in a folder of its own, so gwt first changes how this folder is laid out. It asks you once more before that, makes a backup, and puts everything back if it fails.",
     readOnlyNote: "You cannot write to this repository, so changes cannot be merged. The Project Manager can still talk about it. Ask the owner for the Write permission to go further.",
-    noGit: "This folder is not under Git yet. The Project Manager and the agents divide the work with Git's records.",
-    noGitNext: "Put it under Git first, then choose it again.",
+    noGit: name => `${name} is not under Git yet`,
+    noGitLead: "The Project Manager and the agents divide the work with Git's records. gwt starts them now, and the files in this folder stay as they are.",
+    keep: {
+      label: "Where to keep the project",
+      ways: [
+        { id: "github", title: "Also on GitHub", text: "In a private repository that only you can see. Tasks and automatic work need this." },
+        { id: "local", title: "Only on this computer", text: "You can talk with the Project Manager. Tasks need GitHub." },
+      ],
+      name: "Name on GitHub",
+    },
+    record: {
+      label: "Goes into the first record",
+      files: n => (n === 1 ? "1 file" : `${n} files`),
+      nothing: "Nothing yet. The folder is empty.",
+      leftOut: n => `Left out (${n})`,
+      leftOutNote: "gwt leaves these where they are and keeps them out of Git.",
+      more: "and more",
+      moreFiles: n => (n === 1 ? "1 more file" : `${n} more files`),
+      why: { secret: "It may hold a password or a key", made_again: "A tool makes it again", large: "Too large for GitHub", repository: "A Git repository of its own", unreadable: "It could not be read" },
+      github: "Create and continue", local: "Continue", working: "Working…",
+    },
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
+    baseNote: "New tasks start from this branch and are merged back into it.",
     crew: "The same as on this computer.",
     autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
     autoUnchecked: "No check is required before a merge, so you are asked each time.",
     autoUnknown: "The required checks could not be read. Until they are, you are asked before each merge.",
+    autoLocal: "Not available: tasks need GitHub, and this project is only on this computer.",
     autoReadOnly: "Not available: you cannot write to this repository.",
     pause: " You can pause it from Projects at any time.",
+    autoOff: "It opens stopped. You can talk with the Project Manager, and no task starts until you press Start in Projects.",
+    autoRuns: "It goes on as before. You can pause it from Projects at any time.",
+    autoStopped: "It is stopped, and stays so until you press Start in Projects.",
     facts: "What gwt found",
     change: "Change",
     close: "Close",
@@ -61,6 +100,7 @@ const COPY = {
     locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
     accountsGone: "The accounts you chose for this project are gone. Choose again under Accounts.",
     unread: "Could not be read",
+    checkingBase: name => `Looking at ${name}…`,
   },
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
@@ -76,6 +116,12 @@ function repositoryOf(url) {
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
+// A folder is given by its path; anything else is part of a name.
+const isPath = text => /^(?:~|\/|[A-Za-z]:|\\\\)/.test(text.trim());
+
+// GitHub takes these letters in a name. The rest of a folder's name becomes hyphens.
+const nameForGithub = name => name.normalize("NFKC").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+|-+$/g, "").slice(0, 100);
+
 function factsOf(found) {
   const { unread } = COPY.confirm;
   const { issues, folder } = found;
@@ -83,8 +129,8 @@ function factsOf(found) {
   const facts = [
     ["GitHub", !found.repository ? "Not on GitHub"
       : `${found.repository} · ${found.can_write === true ? "you can write" : found.can_write === false ? "read only" : "your permission could not be read"}`],
-    ["Required checks", found.required_checks == null ? unread : found.required_checks ? String(found.required_checks) : "None"],
-    ["Open issues", !issues ? unread : issues.open ? `${issues.open}${issues.more ? " or more" : ""}` : "None"],
+    ...(!found.repository ? [] : [["Required checks", found.required_checks == null ? unread : found.required_checks ? String(found.required_checks) : "None"],
+    ["Open issues", !issues ? unread : issues.open ? `${issues.open}${issues.more ? " or more" : ""}` : "None"]]),
   ];
   if (issues?.outside) facts.push(["From other people", `${count(issues.outside, "issue", "issues")} by people who cannot write to the repository`]);
   if (issues?.unconfirmed) facts.push(["Author not confirmed", count(issues.unconfirmed, "issue", "issues")]);
@@ -104,6 +150,12 @@ function accountsToChoose({ environments, chosenBefore, accounts, accountsBefore
   return choice.rows.length > 1 || !choice.same ? choice : null;
 }
 
+// The branches work could start from. With a single one there is nothing to choose.
+function basesToChoose({ found, pendingBase }) {
+  const names = [...new Set([found.base_branch, ...(found.branches || [])].filter(Boolean))];
+  return names.length > 1 ? { busy: Boolean(pendingBase), value: pendingBase || found.base_branch || "", names: found.base_branch ? names : ["", ...names] } : null;
+}
+
 // What Start sends of the choice: nothing while the project uses the same
 // accounts as this computer. A choice whose accounts are gone cannot start.
 function chosenAccounts(state) {
@@ -112,11 +164,32 @@ function chosenAccounts(state) {
   return ids.length ? { accounts: ids } : {};
 }
 
+// A folder that is not under Git: where its records are kept, and what goes
+// into the first one (workspace-initialization FR-058 and FR-071 to FR-073).
+function noGitView(state) {
+  const { target, found, keep } = state;
+  const copy = COPY.confirm;
+  const words = copy.record;
+  const { files = 0, left_out: leftOut = [], more_left_out: more = 0, refused = "" } = found.folder.first_record || {};
+  const named = keep === "local" || Boolean(state.githubName);
+  return {
+    title: copy.noGit(target.name), lead: copy.noGitLead, note: "", warning: refused,
+    keep: refused ? null : { ...copy.keep, value: keep, githubName: state.githubName },
+    rows: refused ? [] : [{ id: "record", label: words.label, value: files ? words.files(files) : words.nothing }],
+    factsTitle: words.leftOut(leftOut.length + more), factsNote: words.leftOutNote, factsOpen: leftOut.some(({ why }) => why === "secret"),
+    facts: refused ? [] : [...leftOut.map(({ path, why }) => ({ label: path, value: words.why[why] || "" })),
+      ...(more ? [{ label: words.more, value: words.moreFiles(more) }] : [])],
+    back: copy.back, start: state.opening ? words.working : words[keep], again: refused ? copy.again : "",
+    canStart: named && !state.opening && state.connected, showStart: !refused, opening: state.opening, choosing: state.choosing,
+  };
+}
+
 function confirmView(state) {
   const { target, found } = state;
   const copy = COPY.confirm;
   const shape = found.folder?.shape;
-  const noGit = shape === "no_git";
+  if (shape === "no_git") return noGitView(state);
+  const local = Boolean(target.path) && !found.repository;
   const readOnly = found.can_write === false;
   const { space } = found.folder || {};
   const short = shape === "checkout" && space && space.free_bytes < space.needed_bytes;
@@ -126,8 +199,13 @@ function confirmView(state) {
   const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
     : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place)
       : accounts && !accounts.same && !accounts.rows.some(row => row.on) ? copy.accountsGone : "";
-  const rows = noGit ? [] : [
-    { id: "base", label: copy.rows.base, value: found.base_branch || copy.unread, mono: Boolean(found.base_branch) },
+  const bases = basesToChoose(state);
+  const rows = [
+    {
+      id: "base", label: copy.rows.base,
+      value: state.pendingBase ? copy.checkingBase(state.pendingBase) : bases ? copy.baseNote : found.base_branch || copy.unread,
+      mono: Boolean(found.base_branch) && !bases, pick: bases,
+    },
     ...(target.path ? [] : [{ id: "place", label: copy.rows.place, value: place, mono: true, action: copy.change }]),
     ...(accounts ? [{
       id: "accounts", label: copy.rows.accounts, value: accounts.summary, action: state.showAccounts ? copy.close : copy.change,
@@ -135,34 +213,74 @@ function confirmView(state) {
     }] : []),
     {
       id: "auto", label: copy.rows.auto,
-      value: readOnly ? copy.autoReadOnly
-        : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
-      note: readOnly ? "" : AUTOMATIC_REPORTS_NOTE,
+      // A project gwt has a record of keeps how it was left.
+      ...(!local && !readOnly && state.runs == null && { turn: { on: !state.stopped, label: copy.rows.auto } }),
+      value: local ? copy.autoLocal : readOnly ? copy.autoReadOnly
+        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
+      note: local || readOnly || state.stopped || state.runs === false ? "" : AUTOMATIC_REPORTS_NOTE,
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },
   ];
   return {
-    title: noGit ? target.name : readOnly ? copy.readOnly(target.name) : copy.ready(target.name),
-    lead: noGit ? copy.noGit : shape === "checkout" ? copy.checkout : copy.lead,
-    note: noGit ? copy.noGitNext : readOnly ? copy.readOnlyNote : "",
+    title: readOnly ? copy.readOnly(target.name) : copy.ready(target.name),
+    lead: shape === "checkout" ? copy.checkout : copy.lead,
+    note: readOnly ? copy.readOnlyNote : "",
     warning: blocked,
     rows,
     factsTitle: copy.facts,
-    facts: noGit ? [] : factsOf(found),
+    facts: factsOf(found),
     back: copy.back,
-    start: state.opening ? state.progress || copy.starting : copy.start,
-    again: short || locked.length || noGit ? copy.again : "",
-    canStart: !noGit && !blocked && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
-    showStart: !noGit,
+    start: state.opening ? copy.starting : copy.start,
+    again: short || locked.length ? copy.again : "",
+    canStart: !blocked && !state.opening && !state.pendingBase && state.connected && (Boolean(target.path) || Boolean(state.parent)),
+    showStart: true,
     opening: state.opening,
     choosing: state.choosing,
   };
 }
 
+const markOf = ({ project_key: key, open }) => key ? (open ? COPY.pick.open : COPY.pick.here) : "";
+const changed = at => at && `changed ${formatElapsed(at)} ago`;
+
+// The folders beside the projects, until a path is being typed.
+function foldersToChoose({ folders, path }) {
+  if (!folders?.length || isPath(path)) return null;
+  const words = path.trim().toLowerCase();
+  return { title: COPY.pick.folders, none: COPY.pick.foldersNone, rows: folders.filter(({ name }) => name.toLowerCase().includes(words))
+    .map(folder => ({ id: folder.path, name: folder.name, mark: markOf(folder), detail: [folder.path, changed(folder.updated_at)].filter(Boolean).join(" · ") })) };
+}
+
+// The person's own repositories until a search asked for others.
+function repositoriesToChoose({ results, own, ownError, query }) {
+  const row = result => ({
+    id: result.full_name, name: result.full_name,
+    mark: markOf(result),
+    detail: [result.description, result.visibility?.toLowerCase(), changed(result.updated_at)].filter(Boolean).join(" · "),
+  });
+  if (results) return { title: COPY.pick.found, rows: results.map(row), none: COPY.pick.none };
+  if (ownError) return { title: COPY.pick.own, rows: [], none: `Your repositories could not be read: ${ownError}` };
+  if (!own) return null;
+  const words = query.trim().toLowerCase().split(/\s+/);
+  const rows = own.filter(result => words.every(word => `${result.full_name} ${result.description ?? ""}`.toLowerCase().includes(word)));
+  return { title: COPY.pick.own, rows: rows.map(row), none: own.length ? COPY.pick.ownNone : COPY.pick.none };
+}
+
+// What gwt does now, one after another.
+function stepsOf({ step, target, at, copied }) {
+  const { check, run } = COPY;
+  const [labels, now] = step === "check"
+    ? [[target.path ? check.steps.folder : check.steps.github, check.steps.branches, check.steps.tasks], Math.max(0, ["source", "branches", "tasks"].indexOf(at))]
+    : target.path ? [[run.open], 0] : [[run.copy, run.open], copied ? 1 : 0];
+  return labels.map((label, index) => ({ label, state: index < now ? "done" : index === now ? "running" : "next" }));
+}
+
 function openProjectView(state) {
+  // Putting a folder under Git stays on the screen that asks for it.
+  const running = state.step === "confirm" && state.opening && state.found.folder?.shape !== "no_git";
+  const work = running ? "run" : state.step === "check" && "check";
   return {
     heading: COPY.heading,
-    step: state.step,
+    step: work || state.step,
     status: state.connected ? "" : COPY.offline,
     error: state.error,
     existingUrl: state.existingUrl,
@@ -171,25 +289,35 @@ function openProjectView(state) {
       tabs: SOURCES.map(id => ({ id, label: COPY.pick.sources[id] })),
       value: { github: state.query, folder: state.path, url: state.url }[state.source],
       busy: state.searching, choosing: state.choosing,
-      results: state.results && state.results.map(result => ({
-        id: result.full_name, name: result.full_name,
-        detail: [result.description, result.visibility?.toLowerCase()].filter(Boolean).join(" · "),
-      })),
+      listing: state.source === "github" && state.ownAsked && !state.own && !state.ownError && !state.results,
+      results: state.source === "github" ? repositoriesToChoose(state) : state.source === "folder" ? foldersToChoose(state) : null,
+      canGo: state.source === "folder" ? isPath(state.path) : Boolean((state.source === "url" ? state.url : state.query).trim()),
     },
-    check: state.target ? { title: COPY.check.title(state.target.name), lead: COPY.check.lead, cancel: COPY.check.cancel } : null,
-    confirm: state.step === "confirm" ? confirmView(state) : null,
+    work: work ? { title: COPY[work].title(state.target.name), lead: COPY[work].lead, cancel: COPY[work].cancel, steps: stepsOf(state) } : null,
+    confirm: state.step === "confirm" && !running ? confirmView(state) : null,
   };
 }
 
 const EMPTY = Object.freeze({
-  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
-  choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
+  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, searched: "", results: null,
+  // The person's own repositories, read once each time the screen opens.
+  own: null, ownAsked: false, ownError: "",
+  // And the folders beside their projects.
+  folders: null, foldersAsked: false,
+  // Whether the project's tasks went on before (null: gwt has no record of
+  // it), and whether the person leaves a new one stopped.
+  runs: null, stopped: false,
+  choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, copied: false, at: "", error: "", existingUrl: "",
   // This computer's accounts, the ones chosen for the project (null: the same
   // as this computer), and what was chosen before that.
+  // `base` is the branch the person chose, once gwt has looked at it.
+  base: null, pendingBase: "",
+  // Where a folder that is not under Git yet is kept.
+  keep: "github", githubName: "",
   environments: null, chosenBefore: false, accounts: null, accountsBefore: null, showAccounts: false,
 });
 
-export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, projectUrl }) {
+export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, onKnown, projectUrl }) {
   const state = createUiStateStore(EMPTY);
   const model = createUiStateStore(openProjectView(EMPTY));
   state.subscribe(current => current, current => model.update(() => openProjectView(current)));
@@ -200,9 +328,12 @@ export function createOpenProject({ document, send, events, definitions, chooseF
   function inspect(target) {
     const requestId = nextRequest();
     const same = state.read().target?.name === target.name;
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, ...(!same && { accounts: null, accountsBefore: null, showAccounts: false }) });
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, at: "", pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null, stopped: false }) });
+    look(target, requestId, same ? state.read().base : null);
+  }
+  function look(target, requestId, base) {
     send({
-      kind: "inspect_project", request_id: requestId,
+      kind: "inspect_project", request_id: requestId, ...(base && { base_branch: base }),
       ...(target.path ? { path: target.path } : { repository: target.repository }),
     });
   }
@@ -216,33 +347,59 @@ export function createOpenProject({ document, send, events, definitions, chooseF
 
   const actions = {
     source: source => set({ source, error: "" }),
-    // Typing keeps the results of the last search until the next one.
-    type: text => set({ [{ github: "query", folder: "path", url: "url" }[state.read().source]]: text, error: "" }),
+    // With the person's own at hand, typing goes back to those.
+    type: text => {
+      const { source, own } = state.read();
+      set({ [{ github: "query", folder: "path", url: "url" }[source]]: text, error: "", ...(source === "github" && own && { results: null }) });
+    },
     submit: () => {
       const { source, query, url, path } = state.read();
       if (source === "github" && query.trim()) {
-        set({ searching: true, error: "", query: query.trim() });
+        set({ searching: true, searched: query.trim(), error: "", query: query.trim() });
         send({ kind: "github_repository_search", query: query.trim() });
       } else if (source === "url" && url.trim()) {
         const repository = repositoryOf(url);
         if (repository) inspectRepository(repository);
         else set({ error: COPY.pick.badUrl });
-      } else if (source === "folder" && path.trim()) {
+      } else if (source === "folder" && isPath(path)) {
         inspectFolder(path.trim());
       }
     },
     choose,
-    select: inspectRepository,
-    back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
+    // One that is here already opens as it is.
+    select: id => {
+      const { source, results, own, folders } = state.read();
+      const local = source === "folder";
+      const key = (local ? folders : [...(results || []), ...(own || [])]).find(row => (local ? row.path : row.full_name) === id)?.project_key;
+      if (key) onKnown(key);
+      else if (local) inspectFolder(id);
+      else inspectRepository(id);
+    },
+    turnAuto: on => set({ stopped: !on }),
+    back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", base: null }),
     again: () => inspect(state.read().target),
+    // Its checks and instructions can differ, so gwt looks again before Start.
+    useBase: base => {
+      const { found, target } = state.read();
+      if (!base || base === found.base_branch) return;
+      const requestId = nextRequest();
+      set({ pendingBase: base, requestId, error: "" });
+      look(target, requestId, base);
+    },
+    keep: keep => set({ keep, error: "" }),
+    nameOnGithub: name => set({ githubName: name.trim(), error: "" }),
     showAccounts: () => set({ showAccounts: !state.read().showAccounts }),
     useAccounts: accounts => state.update(current => ({ ...current, accounts, accountsBefore: current.accounts || current.accountsBefore })),
     start: () => {
-      const { target, parent } = state.read();
-      const chosen = chosenAccounts(state.read());
+      const { target, parent, found, base, keep, githubName } = state.read();
+      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }), ...(state.read().stopped && { stopped: true }) };
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
-      set({ opening: true, progress: "", error: "", existingUrl: "", requestId });
+      set({ opening: true, copied: false, error: "", existingUrl: "", requestId });
+      if (found.folder?.shape === "no_git") {
+        send({ kind: "put_under_git", request_id: requestId, path: target.path, ...(keep === "github" && { github_name: githubName }) });
+        return;
+      }
       if (target.path) send({ kind: "reopen_recent_project", path: target.path, request_id: requestId, ...chosen });
       else send({ kind: "clone_project_start", url: `https://github.com/${target.repository}`, parent_path: parent, ...chosen });
     },
@@ -258,15 +415,34 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     const mine = event.request_id && event.request_id === current.requestId;
     const cloning = current.opening && !current.target.path;
     switch (event.kind) {
+      // The person may have typed on since, so an answer goes by what was sent.
       case "github_repository_search_results":
-        if (current.searching && event.query === current.query) set({ searching: false, results: event.repositories || [] });
+        if (!event.query) set({ own: event.repositories || [], ownError: "" });
+        else if (current.searching && event.query === current.searched) set({ searching: false, results: event.repositories || [] });
         break;
       case "github_repository_search_error":
-        if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
+        if (!event.query) set({ ownError: event.message || "GitHub gave no answer." });
+        else if (current.searching && event.query === current.searched) set({ searching: false, error: event.message || "The search failed." });
+        break;
+      case "project_folders":
+        set({ folders: event.folders || [] });
+        break;
+      case "project_inspection_step":
+        if (mine && current.step === "check") set({ at: event.step });
         break;
       case "project_inspected":
+        if (mine && current.pendingBase) {
+          set({ pendingBase: "", ...(event.inspection ? { found: event.inspection, base: current.pendingBase }
+            : { error: event.error || "gwt could not look inside." }) });
+          break;
+        }
+        // The folder is under Git now, or stays on the screen that asked.
+        if (mine && current.step === "confirm") {
+          set({ opening: false, ...(event.inspection ? { found: event.inspection } : { error: event.error || "The folder could not be put under Git." }) });
+          break;
+        }
         if (!mine || current.step !== "check") break;
-        if (event.inspection) set({ step: "confirm", found: event.inspection, chosenBefore: Boolean(event.environments_chosen),
+        if (event.inspection) set({ step: "confirm", keep: "github", githubName: nameForGithub(current.target.name), found: event.inspection, chosenBefore: Boolean(event.environments_chosen), runs: event.runs ?? null,
           parent: current.parent || event.clone_parent || "",
           // Known only for the place gwt proposed.
           taken: Boolean(event.clone_exists) && (!current.parent || current.parent === event.clone_parent),
@@ -274,7 +450,8 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         else set({ step: "pick", target: null, error: event.error || "gwt could not look inside." });
         break;
       case "clone_project_progress":
-        if (cloning) set({ progress: event.message || "" });
+        // It says once more when the copy is there and the project opens.
+        if (cloning) set({ copied: /^Opening/.test(event.message || "") });
         break;
       case "clone_project_error":
         if (cloning) set({
@@ -300,8 +477,25 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     onOpened(event, { changesLayout: found?.folder?.shape === "checkout" });
   }
 
+  // A list is read when it is about to be looked at, never before.
+  let shown = false;
+  function listOwn() {
+    const { connected, source, step, ownAsked, foldersAsked } = state.read();
+    if (!shown || !connected || step !== "pick") return;
+    if (source === "github" && !ownAsked && send({ kind: "github_repository_search", query: "" }) !== "unavailable") set({ ownAsked: true, ownError: "" });
+    if (source === "folder" && !foldersAsked && send({ kind: "find_project_folders" }) !== "unavailable") set({ foldersAsked: true });
+  }
+  state.subscribe(({ connected, source, step }) => `${connected} ${source} ${step}`, listOwn);
+
   return {
     element,
+    setShown(next) {
+      if (next === shown) return;
+      shown = next;
+      // What changed on GitHub meanwhile shows on the next visit.
+      if (shown) set({ ownAsked: false, foldersAsked: false });
+      listOwn();
+    },
     // The system's own dialog is closed; `path` is what was chosen, if any.
     folderChosen(path) {
       const { step } = state.read();
@@ -318,7 +512,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     // A reply to a request in flight does not come after a lost connection.
     connectionLost() {
       const { step } = state.read();
-      set({ connected: false, searching: false, choosing: false, opening: false, ...(step === "check" && { step: "pick", target: null }) });
+      set({ connected: false, searching: false, ownAsked: Boolean(state.read().own), foldersAsked: Boolean(state.read().folders), choosing: false, opening: false, pendingBase: "", ...(step === "check" && { step: "pick", target: null }) });
     },
   };
 }

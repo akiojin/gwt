@@ -1287,6 +1287,69 @@ pub fn update_log_path_for(now: time::OffsetDateTime) -> PathBuf {
     crate::paths::gwt_logs_dir().join(format!("update-{date}.log"))
 }
 
+/// How many days of the update log the Logs window shows.
+const UPDATE_LOG_DAYS: usize = 7;
+/// Above every id of a log file's own records, and still an exact number in
+/// the browser.
+const UPDATE_RECORD_IDS: u64 = 1 << 52;
+
+/// The latest `limit` records of the update log, oldest first, as gwt's own
+/// log shows them (logs-window FR-010).
+pub fn update_log_records(limit: usize) -> Vec<crate::logging::LogEvent> {
+    let Ok(files) = fs::read_dir(crate::paths::gwt_logs_dir()) else {
+        return Vec::new();
+    };
+    let mut days: Vec<PathBuf> = files
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with("update-") && name.ends_with(".log"))
+        })
+        .collect();
+    days.sort();
+    let mut records = Vec::new();
+    for path in days.iter().rev().take(UPDATE_LOG_DAYS).rev() {
+        let text = fs::read(path).unwrap_or_default();
+        records.extend(
+            String::from_utf8_lossy(&text)
+                .lines()
+                .filter_map(update_log_record),
+        );
+    }
+    records.drain(..records.len().saturating_sub(limit));
+    for (id, record) in (UPDATE_RECORD_IDS..).zip(&mut records) {
+        record.id = id;
+    }
+    records
+}
+
+fn update_log_record(line: &str) -> Option<crate::logging::LogEvent> {
+    use crate::logging::{LogEvent, LogLevel};
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line).ok()?;
+    let mut take = |key: &str| match fields.remove(key) {
+        Some(serde_json::Value::String(text)) => Some(text),
+        _ => None,
+    };
+    let at = UtcTimestamp::parse_rfc3339(&take("ts")?)?;
+    let stage = take("stage")?;
+    let severity = if stage == "warn" {
+        LogLevel::Warn
+    } else if stage.contains("fail") {
+        LogLevel::Error
+    } else {
+        LogLevel::Info
+    };
+    let what = match take("reason") {
+        Some(reason) => format!("Update {}: {reason}", stage.replace('_', " ")),
+        None => format!("Update {}", stage.replace('_', " ")),
+    };
+    let mut record = LogEvent::new(severity, "gwt.update", what);
+    record.timestamp = at;
+    record.fields = fields;
+    Some(record)
+}
+
 /// Latest project-local observation of a staged update. This is diagnostic
 /// information, never authority to apply an update or a liveness guarantee.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2401,7 +2464,16 @@ impl UpdateManager {
         let res = self
             .release_request(url, release_token)
             .send()
-            .map_err(|e| format!("Failed to fetch {label}: {e}"))?;
+            .map_err(|error| {
+                log_update_event("release_request_failed", &[("reason", &error.to_string())]);
+                // Nobody who reads this has asked for an address of the API.
+                if error.is_connect() || error.is_timeout() {
+                    "gwt could not reach GitHub. Check the internet connection, then try again."
+                        .to_string()
+                } else {
+                    format!("Failed to fetch {label}: {error}")
+                }
+            })?;
         if !res.status().is_success() {
             let status = res.status();
             let headers = res.headers().clone();
@@ -5765,6 +5837,33 @@ mod tests {
             .filter_map(|entry| entry["stage"].as_str().map(str::to_owned))
             .collect();
         assert_eq!(stages, ["apply_start", "swap_start", "swap_complete"]);
+    }
+
+    /// logs-window FR-010: Logs shows what the updater wrote.
+    #[test]
+    fn the_update_log_reads_back_as_log_records() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        assert!(update_log_records(10).is_empty());
+        let logs = crate::paths::gwt_logs_dir();
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("update-2026-12-01.log"),
+            "{\"ts\":\"2026-12-01T00:00:00Z\",\"stage\":\"download_start\",\"version\":\"9.1.0\"}\nnot json\n",
+        )
+        .unwrap();
+        log_update_event("fail", &[("reason", "no space left"), ("version", "9.2.0")]);
+        let records = update_log_records(10);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].message, "Update download start");
+        assert_eq!(records[0].fields["version"], "9.1.0");
+        assert_eq!(records[1].message, "Update fail: no space left");
+        assert_eq!(records[1].severity, crate::logging::LogLevel::Error);
+        assert!(records[1].project_scope.is_none());
+        assert_ne!(records[0].id, records[1].id);
+        let latest = update_log_records(1);
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].message, "Update fail: no space left");
     }
 
     #[test]

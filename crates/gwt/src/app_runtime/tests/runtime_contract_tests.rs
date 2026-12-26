@@ -828,6 +828,54 @@ fn browser_pane_send_correlates_success_refusal_and_uncertain_input() {
     );
 }
 
+/// Its terminal stays open at "Please run /login", so putting the task back
+/// starts no new one: without a word nothing went on after the sign-in.
+#[test]
+fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_linked_issue_number("agent", Some(42)));
+    // The fixture's agent is the Project Manager; here it works on a task.
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.clear();
+    state.saved_pm_session = None;
+    let told = |runtime: &mut AppRuntime, issue| {
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture workers");
+        };
+        let tasks = Arc::clone(tasks);
+        let before = tasks.lock().unwrap().len();
+        assert!(runtime
+            .go_on_after_sign_in_events(&context, issue)
+            .is_empty());
+        let after = tasks.lock().unwrap().len();
+        after - before
+    };
+    runtime.window_details.insert(
+        id.clone(),
+        "claude usage limit reached — reset time unknown".into(),
+    );
+    assert_eq!(told(&mut runtime, 42), 0, "a limit ends by itself");
+    runtime.window_details.insert(
+        id,
+        gwt::scheduler::provider_reauthentication_required_message("claude"),
+    );
+    assert_eq!(told(&mut runtime, 7), 0, "another task");
+    assert_eq!(told(&mut runtime, 42), 1);
+    let failures = drain_browser_owner_input(&mut runtime);
+    assert!(failures.is_empty(), "the agent took it: {failures:?}");
+    // The Project Manager was signed out as well, and no round reaches it.
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let root = context.project_root.clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.insert(root, session);
+    assert_eq!(told(&mut runtime, 7), 1);
+}
+
 #[test]
 fn browser_pane_send_input_requires_the_session_owning_project() {
     let temp = tempdir().expect("tempdir");

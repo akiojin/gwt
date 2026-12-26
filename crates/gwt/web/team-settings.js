@@ -4,29 +4,34 @@
 //
 // Nothing polls. gwt is asked when the section opens and on a press.
 
-import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const CHANGE_LOST = "The connection was lost, so this change may not have been made. Look before you repeat it.";
 
-/** `replies` holds gwt's latest answer; the socket only writes it there. */
-export function createSection({ send, replies, kind, island: name, actions: actionsOf = () => ({}), keep = view => view }) {
+/** `replies` holds gwt's latest answer; the socket only writes it there. With
+ * `words`, a section keeps what a person writes in it while it is closed; it
+ * names, from the props, which of its forms is meant. */
+export function createSection({ send, replies, kind, island: name, actions: actionsOf = () => ({}), keep = view => view, words = null }) {
   const model = createUiStateStore({ view: null, error: "", pending: "" });
-  let request = 0;
+  const closed = new Map();
+  let request = 0, shown = 0, lost = "", queued = false;
 
-  function ask(action, more = {}) {
+  function ask(action, more = {}, note = "") {
     request += 1;
-    model.update(state => ({ ...state, pending: action, error: "" }));
-    if (send({ kind, request_id: request, action, ...more }) === "unavailable") {
-      model.update(state => ({ ...state, pending: "", error: NOT_CONNECTED }));
-    }
+    lost = note;
+    model.update(state => ({ ...state, pending: action, error: note }));
+    const went = send({ kind, request_id: request, action, ...more });
+    queued = went === "queued";
+    if (went === "unavailable") model.update(state => ({ ...state, pending: "", error: NOT_CONNECTED }));
   }
 
   replies.subscribe(reply => reply, reply => {
     // A later press already asked for something newer.
     if (reply?.request_id !== request) return;
     const { kind: _kind, request_id: _id, error = "", ...view } = reply;
-    model.update(state => ({ pending: "", error, view: keep(view, state.view) }));
+    model.update(state => ({ pending: "", error: error || lost, view: keep(view, state.view) }));
   });
 
   const actions = Object.freeze({ refresh: () => ask("status"), ...actionsOf(ask) });
@@ -35,15 +40,32 @@ export function createSection({ send, replies, kind, island: name, actions: acti
     refresh: actions.refresh,
     /** Show it in `container` and read the state once. The returned function takes it away. */
     mount(container, props = {}) {
-      model.update(() => ({ view: null, error: "", pending: "" }));
-      const host = createIslandContainer(container);
-      const island = mountIsland(name, host, { store: model, actions, ...props });
-      actions.refresh();
+      const form = words?.(props), before = closed.get(form);
+      closed.delete(form);
+      const { pending } = model.read(), changing = pending && pending !== "status";
+      if (!changing) model.update(() => ({ view: null, error: "", pending: "" }));
+      const host = before?.host ?? createDetachedIslandContainer(container.ownerDocument);
+      placeIslandContainer(host, container);
+      const now = { store: model, actions, ...props };
+      const island = before?.island ?? mountIsland(name, host, now);
+      if (before) island.update(now);
+      shown += 1;
+      // The answer to a change brings the state too.
+      if (!changing) actions.refresh();
       return () => {
-        request += 1;
-        island.unmount();
+        shown -= 1;
+        if (words && !closed.has(form)) closed.set(form, { host, island });
+        else island.unmount();
         removeIslandContainer(host);
       };
+    },
+    /** What was on its way when the connection went is never answered. */
+    connected() {
+      // A request that waited for the connection goes out now.
+      if (queued) { queued = false; return; }
+      const { view, pending } = model.read();
+      if (shown && (pending || !view)) ask("status", {}, pending && pending !== "status" ? CHANGE_LOST : "");
+      else if (!shown) model.update(state => ({ ...state, pending: "" }));
     },
   });
 }
@@ -51,14 +73,14 @@ export function createSection({ send, replies, kind, island: name, actions: acti
 // The mark beside the project's name (team-work-on-github FR-035): that work of
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
-export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: stopped }) {
+export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: here, all_questions_stopped: everywhere }) {
   const shared = [board && "the Board and questions between PMs", progress && "how far running work is"].filter(Boolean);
   if (!repository || !shared.length) return null;
-  const paused = Boolean(board && stopped);
+  const paused = Boolean(board && (here || everywhere));
   return {
     label: paused ? "Questions stopped" : "Shared through GitHub", paused,
     title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && "Everybody can read it.",
-      paused && "Questions between PMs are stopped.", "Open the Team settings"].filter(Boolean).join(" "),
+      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, "Open the Team settings"].filter(Boolean).join(" "),
   };
 }
 
@@ -71,6 +93,7 @@ export const createTeamSettings = ({ send, replies, inProject = () => true, open
     actions: ask => ({
       shareProgress: enabled => ask("share_progress", { enabled }),
       stopQuestions: stopped => ask("stop_questions", { stopped }),
+      stopAllQuestions: stopped => ask("stop_all_questions", { stopped }),
       handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
       withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
       decline: issue => ask("change", { issue, change: { kind: "decline" } }),

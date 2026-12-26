@@ -23,6 +23,8 @@ const STATUS = {
   write_stopped: { icon: "error", tone: "error", text: "Writing stopped", detail: "", action: "Try again" },
   ready: { icon: "done", tone: "done", text: "Ready", detail: "", action: "" },
 };
+/** Where the person put the install guide of a project away. */
+const GUIDE_LATER_KEY = "gwt.githubAppGuide.later:";
 /** The App is there, whatever else is missing. */
 const MADE = ["created", "key_missing", "not_installed", "permissions_missing", "write_stopped", "ready"];
 
@@ -31,6 +33,9 @@ const COPY = {
   create: "Create", view: "Details", fix: "Fix", useHere: "Use it here",
   why: "Pull requests and issues that gwt writes carry the App's name instead of yours. GitHub does not let you approve your own pull requests, but you can approve the App's.",
   approve: "You can approve the pull requests gwt makes.",
+  installFirst: "Ready to install. Once it is on a project's repository, you can approve the pull requests gwt makes there.",
+  chooseFirst: "Installed here. gwt still writes with your own login: choose the App under “Name on GitHub” in the project's settings.",
+  offer: "Once it is made and installed on a project's repository, you can approve the pull requests gwt makes there.",
   look: { title: "On GitHub", sample: "Add a tab for each task.", signed: "Claude Code · session 1a2b3c4d · PM of your-project" },
   stepsTitle: "What you press on GitHub",
   steps: [["Create GitHub App", "gwt has filled in the name and the permissions."], ["Install", "Check the repository first."]],
@@ -38,7 +43,7 @@ const COPY = {
   where: "Can be installed",
   name: "Name",
   repository: "Repository",
-  installed: "Installed on", nowhere: "No repository yet. You install it from a project's settings.",
+  installed: "Installed on", nowhere: "No repository yet. A project whose repository is yours offers it in its chat and in its settings.",
   key: ["Key", "Only in this computer's credential store. Agents never get it."],
   lostKey: ["Lost a computer?", "Delete only its key on GitHub: the one whose fingerprint none of your other computers shows here.", "See the keys on GitHub"],
   missing: "Missing",
@@ -56,7 +61,7 @@ const COPY = {
     done: "You can use the App on this computer now. Delete the file you downloaded: gwt no longer needs it.",
   },
   once: "You make it once and use it for all your projects. Until then, gwt writes with your own login.",
-  thenInstall: "After that, you install it on a repository from its project's settings.",
+  thenInstall: "After that, you install it on the repository of each project. The project's chat offers it.",
   gist: "gwt also saves the App's name and number in a secret gist of yours, so that gwt on your other computers finds the App. No key goes there.",
   other: "Already made it on another computer?", addKey: "Add a key for this computer",
   remove: "Remove the App…",
@@ -85,7 +90,7 @@ const COPY = {
     noRepository: "This project has no GitHub repository.",
   },
   setup: {
-    why: "Lets you approve the pull requests gwt makes.",
+    why: "Lets you approve the pull requests gwt makes, once it is installed on a project's repository.",
     signIn: "Once you sign in to GitHub, gwt looks for one you made on another computer.",
     looking: "Looking on GitHub for one you made on another computer…",
     none: "None from another computer was found.",
@@ -106,12 +111,15 @@ const COPY = {
 const SAY = {
   account: account => `gwt's GitHub App for ${account}`,
   where: account => (account ? `Only under ${account}` : "Only under your own account"),
+  impossible: reason => `${reason} gwt writes with your own login.`,
   found: name => `Found ${name}, which you made on another computer.`,
-  writes: name => `gwt writes as ${name}. You can approve its pull requests.`,
+  made: name => `${name} is ready. Once it is installed on a project's repository, you can approve the pull requests gwt makes there. The project's chat offers it.`,
+  writes: name => `gwt writes as ${name} where it is installed and chosen. You can approve its pull requests there.`,
   otherOwner: account => `This repository belongs to ${account}. gwt's App is made under your own account, so gwt writes here with your own login.`,
   used: count => (count === 1 ? "used by 1 project" : `used by ${count} projects`),
   start: repository => `Once it is ready, gwt writes to ${repository} with it. You can change that for each project in its settings.`,
   stopped: reason => `gwt cannot write to GitHub now, and does not use your login instead. ${reason}`,
+  notYet: "GitHub still does not let the App write here.",
   steps: ["Uninstall", "Delete the key", "Delete the registration"],
   failed: "gwt tries again by itself. The key stays until the App is uninstalled.",
   remains: "gwt cannot uninstall this App any more. Deleting the registration uninstalls it too.",
@@ -201,6 +209,10 @@ function pageView(state, local) {
     otherOwner: !here || owned ? "" : mine.account ? SAY.otherOwner(here.account) : COPY.identity.ownHelp,
     setup: setupRow(state, mine, cannot),
     leftovers: view ? view.leftovers.map(leftoverRow) : [],
+    // Made and usable here, but not on this project's repository: until then
+    // gwt writes with the person's own login (FR-052).
+    guide: owned && !uses && !cannot && here.status === "not_installed" ? { repository: here.repository }
+      : uses && here?.status === "ready" ? { done: here.bot } : null,
     stopped: uses && here && here.status !== "ready" ? SAY.stopped(here.detail || here.text) : "",
     sheet: sheet ? {
       row: open || null, title: open?.title || COPY.app,
@@ -208,6 +220,7 @@ function pageView(state, local) {
       // The step the person is at: make the key, give the file, or wait.
       step: state.givingKey ? 3 : sheet.visited ? 2 : 1,
       where: open ? SAY.where(open.account) : "",
+      done: open?.key === MINE && !open.installedOn.length ? COPY.installFirst : open?.key === HERE && !uses ? COPY.chooseFirst : COPY.approve,
       start: open?.key === HERE && !uses ? SAY.start(open.repository) : "",
       removing: Boolean(sheet.removing && open),
       removeTitle: open ? SAY.removeTitle(open.name || open.account) : "", removeNotes: open ? SAY.removeNotes(open.used) : [],
@@ -222,9 +235,13 @@ function setupRow(state, row, cannot) {
   const ready = Boolean(row?.done);
   const none = !row || row.status === "not_created";
   const looking = none && state.signedIn && !state.looked;
+  // Without a place for the key, the setup goes on without the App.
+  if (!ready && state.view?.unavailable) {
+    return { ready, impossible: true, looking: false, text: SAY.impossible(state.view.unavailable), button: "", disabled: true, byId: false, error: "" };
+  }
   return {
-    ready, looking: looking && !cannot,
-    text: ready ? SAY.writes(row.bot) : !state.signedIn ? `${words.why} ${words.signIn}` : cannot || (looking ? words.looking
+    ready, impossible: false, looking: looking && !cannot,
+    text: ready ? (row.installedOn.length ? SAY.writes : SAY.made)(row.bot) : !state.signedIn ? `${words.why} ${words.signIn}` : cannot || (looking ? words.looking
       : none ? `${words.why} ${words.none}` : row.needsKey ? SAY.found(row.bot || row.name) : row.text),
     button: ready || (looking && !cannot) ? "" : none ? words.create : row.needsKey ? COPY.useHere : words.go,
     disabled: !state.signedIn || Boolean(cannot),
@@ -251,6 +268,9 @@ export function createGithubApps({ document, window, send, post = postForm }) {
   let shown = 0;
   let timer = null;
   let page = null;
+  let guided = false;
+  let rechecked = null;
+  const answerCheck = error => { const tell = rechecked; rechecked = null; tell?.({ error }); };
 
   function request(action, person = false) {
     if (send({ kind: "github_apps", action, ...(person && { person }) }) === "unavailable") return false;
@@ -260,7 +280,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
   // Another computer may have made the App already: asked once, unprompted.
   function look() {
     const { view, signedIn, looked } = state.read();
-    if (!shown || !signedIn || !view) return;
+    if (!shown || !signedIn || !view || view.unavailable) return;
     if (view.mine.status !== "not_created") return;
     if (!asked) asked = request({ kind: "find" }, true);
     // What the App wrote in this repository names it too.
@@ -384,18 +404,54 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     });
   }
 
+  const later = project => { try { return window.localStorage.getItem(GUIDE_LATER_KEY + project) !== null; } catch { return false; } };
+
   return Object.freeze({
     element,
+    /**
+     * Whether this project should offer to install the App: `onChange` gets
+     * `{ repository }`, `{ done: name }` once gwt writes here as the App, or
+     * null. gwt answers it from what it keeps; GitHub is not asked.
+     */
+    guide(project, onChange) {
+      guided = true;
+      let away = later(project);
+      const tell = ({ guide }) => onChange(away && !guide?.done ? null : guide);
+      model.subscribe(({ guide }) => JSON.stringify(guide), () => tell(model.read()));
+      return Object.freeze({
+        open: () => actions.open(HERE),
+        // For good, in this browser. The project's settings keep the way.
+        dismiss() {
+          away = true;
+          try { window.localStorage.setItem(GUIDE_LATER_KEY + project, "1"); } catch { /* asked again next time */ }
+          tell(model.read());
+        },
+      });
+    },
+    /**
+     * Ask GitHub again about this project's App. `onChange` gets
+     * `{ asking: true }`, then `{ error }`, empty once gwt can write.
+     */
+    recheck(onChange) {
+      if (rechecked || busy()) return;
+      if (!request({ kind: "check" })) { onChange({ error: COPY.offline }); return; }
+      rechecked = onChange;
+      onChange({ asking: true });
+    },
     /** This computer's Apps and what is left of removed ones. */
     mountApps: container => mount("github-apps", container),
     /** Whose name this project writes with. */
     mountIdentity: container => mount("github-identity", container),
     /**
-     * The App's line of the first setup, with its dialogs. `onReady(ready)`
-     * says whether this computer can use the App, now and on every change.
+     * The App's line of the first setup, with its dialogs. `onReady(settled,
+     * possible)` says whether nothing is left to do for the App, and whether
+     * this computer can use one at all, now and on every change.
      */
     mountSetup(container, { onReady = () => {} } = {}) {
-      const stop = model.subscribe(current => Boolean(current.setup.ready), onReady);
+      const stop = model.subscribe(
+        ({ setup }) => (setup.ready ? "ready" : setup.impossible ? "impossible" : ""),
+        settled => onReady(Boolean(settled), settled !== "impossible"),
+      );
       const mounted = mount("github-app-setup", container);
       return Object.freeze({ unmount() { stop(); mounted.unmount(); } });
     },
@@ -408,6 +464,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     },
     received(event) {
       waiting = Math.max(0, waiting - 1);
+      if (!waiting) answerCheck(event.error || (event.view?.app?.status === "ready" ? "" : SAY.notYet));
       const url = event.open;
       if (file) {
         const path = typeof url === "string" && url.startsWith("/github-app/key?") ? url : "";
@@ -434,6 +491,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     },
     connectionLost() {
       waiting = 0;
+      answerCheck(COPY.offline);
       closePage();
       // A key already on its way says itself what became of it.
       if (state.read().givingKey && !file) { set({ pending: false }); return; }
@@ -441,7 +499,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
       set({ givingKey: false });
       if (state.read().pending) set({ pending: false, error: COPY.lost });
     },
-    reconnected: () => { if (watched()) read(); },
+    reconnected: () => { if (guided || watched()) read(); },
   });
 }
 

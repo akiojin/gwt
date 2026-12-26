@@ -2116,6 +2116,22 @@ pub fn supersede_invalid_work_for_pm(
     Ok(changed)
 }
 
+const WORK_CLOSE_LIVE_AGENT: &str =
+    "Work close blocked: owning agent session is still live; stop the agent before closing";
+const WORK_CLOSE_UNCONFIRMED: &str =
+    "Work close blocked: whether the owning agent session has stopped could not be confirmed";
+
+/// The refusal in the words of the page.
+pub fn work_close_refusal_for_page(error: &str) -> String {
+    if error.contains(WORK_CLOSE_LIVE_AGENT) {
+        "Its agent is still running. Stop the agent first.".into()
+    } else if error.contains(WORK_CLOSE_UNCONFIRMED) {
+        "gwt could not confirm that its agent has stopped. Try again in a moment.".into()
+    } else {
+        format!("gwt could not record it. Try again. ({error})")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Native UI requests already hold the private fixed-project transport.
 /// Evaluate current owner membership rather than a GUI active-session cache.
@@ -2163,16 +2179,11 @@ pub fn close_work_from_native(
         }
     }
     if work::decide_work_close(has_live_agent, None) == work::WorkCloseDecision::BlockedLiveAgent {
-        return Err(
-            "Work close blocked: owning agent session is still live; stop the agent before closing"
-                .into(),
-        );
+        return Err(WORK_CLOSE_LIVE_AGENT.into());
     }
     // Same as the agent route: an agent that may be running is not stopped.
     if let Some(reason) = unconfirmed {
-        return Err(format!(
-            "Work close blocked: whether the owning agent session has stopped could not be confirmed ({reason}); try again"
-        ));
+        return Err(format!("{WORK_CLOSE_UNCONFIRMED} ({reason}); try again"));
     }
     record_work_close(root, work_id, kind)
 }

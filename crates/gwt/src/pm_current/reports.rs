@@ -456,11 +456,47 @@ pub fn load_decisions_with(
     decision_snapshot(repo, search)
 }
 
-/// How many decisions of `repo` wait for the user; `None` when its queue
+/// The decisions that wait, and the sessions that wait for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WaitingQueue {
+    pub count: usize,
+    pub sessions: std::collections::HashSet<String>,
+}
+
+impl WaitingQueue {
+    pub fn of(items: &[gwt_core::decision_queue::DecisionItem], count: usize) -> Self {
+        use gwt_core::decision_queue::Waiter;
+        let sessions = items.iter().flat_map(|item| &item.waiters);
+        Self {
+            count,
+            sessions: sessions
+                .filter_map(|waiter| match waiter {
+                    Waiter::Session { session_id } => Some(session_id.clone()),
+                    Waiter::Pm => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The agents that ask in their terminal. One that waits for a decision of
+    /// this queue is counted there (decision-queue FR-019).
+    pub fn without_its_own(
+        &self,
+        mut asking: Vec<crate::AskingAgentView>,
+    ) -> Vec<crate::AskingAgentView> {
+        asking.retain(|agent| {
+            let session = agent.session_id.as_ref();
+            session.is_none_or(|session| !self.sessions.contains(session))
+        });
+        asking
+    }
+}
+
+/// The decisions of `repo` that wait for the user; `None` when its queue
 /// cannot be read. Every page and the menu bar ask again and again, so the
 /// queue is read only after it or the report journal changed.
-pub fn waiting_decisions(repo: &Path) -> Option<usize> {
-    type Counted = std::collections::HashMap<PathBuf, (Vec<SourceStamp>, usize)>;
+pub fn waiting_queue(repo: &Path) -> Option<WaitingQueue> {
+    type Counted = std::collections::HashMap<PathBuf, (Vec<SourceStamp>, WaitingQueue)>;
     static COUNTED: std::sync::OnceLock<std::sync::Mutex<Counted>> = std::sync::OnceLock::new();
     let counted = || {
         COUNTED
@@ -471,13 +507,14 @@ pub fn waiting_decisions(repo: &Path) -> Option<usize> {
     let stamps = sync_decisions(repo);
     if let (Some(stamps), Some((seen, count))) = (&stamps, counted().get(repo)) {
         if stamps == seen {
-            return Some(*count);
+            return Some(count.clone());
         }
     }
-    let count = decision_snapshot(repo, &Default::default())?.waiting_count;
+    let snapshot = decision_snapshot(repo, &Default::default())?;
+    let count = WaitingQueue::of(&snapshot.items, snapshot.waiting_count);
     // Without stamps the bridge is tried again, so nothing is kept.
     if let Some(stamps) = stamps {
-        counted().insert(repo.to_owned(), (stamps, count));
+        counted().insert(repo.to_owned(), (stamps, count.clone()));
     }
     Some(count)
 }
@@ -830,22 +867,23 @@ mod tests {
             let kind = gwt_core::pm_report::PmReportKind::Decision;
             gwt_core::pm_report::post_report(&repo, kind, body, None).unwrap();
         };
-        assert_eq!(waiting_decisions(&repo), Some(0));
+        let waiting = || waiting_queue(&repo).map(|queue| queue.count);
+        assert_eq!(waiting(), Some(0));
         raise("first choice");
-        assert_eq!(waiting_decisions(&repo), Some(1));
+        assert_eq!(waiting(), Some(1));
         let reads = decision_reads();
-        assert_eq!(waiting_decisions(&repo), Some(1));
+        assert_eq!(waiting(), Some(1));
         assert_eq!(decision_reads(), reads, "an unchanged queue is not read");
         raise("second choice");
-        assert_eq!(waiting_decisions(&repo), Some(2));
+        assert_eq!(waiting(), Some(2));
 
         let id = load_decisions(&repo).unwrap().items[0].id.clone();
         let user = gwt_core::decision_queue::AnsweredBy::User;
         gwt_core::decision_queue::answer(&repo, &id, "1", user).unwrap();
-        assert_eq!(waiting_decisions(&repo), Some(1));
+        assert_eq!(waiting(), Some(1));
 
         fs::write(gwt_core::decision_queue::queue_path(&repo), "damaged").unwrap();
-        assert_eq!(waiting_decisions(&repo), None);
+        assert_eq!(waiting(), None);
     }
 
     /// Issue #8602 AC-3: a journal the bridge cannot read fails the same way

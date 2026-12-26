@@ -170,6 +170,7 @@ pub(crate) fn execution_environments_view(
                 same: project.prefs.uses_same_accounts(),
                 accounts: store.accounts_of_project(&project.prefs),
                 takes_later: project.prefs.environments_known.is_none(),
+                runs_on: project.prefs.where_tasks_run(store, list),
                 entries: list
                     .iter()
                     .map(|entry| ProjectExecutionEnvironmentView {
@@ -398,13 +399,35 @@ fn account_session_view(
     let account = session.execution_account?;
     Some(PoolAccountSessionView {
         id: active.window_id,
-        title: active.display_name,
+        title: account_session_title(
+            &active.display_name,
+            is_pm,
+            session.linked_issue_number,
+            project_root,
+        ),
         is_pm,
         execution_account: PoolExecutionAccountView {
             account_id: account.account_id,
         },
         account_switches: session.account_switches,
+        next_account_id: None,
+        issue_number: session.linked_issue_number.filter(|_| !is_pm),
+        project_key: None,
     })
+}
+
+/// Tells the sessions of one tool apart: "Project Manager · notes-app",
+/// "Claude Code · #2 · notes-app".
+fn account_session_title(
+    tool: &str,
+    is_pm: bool,
+    issue: Option<u64>,
+    project_root: Option<&Path>,
+) -> String {
+    let mut parts = vec![if is_pm { "Project Manager" } else { tool }.to_string()];
+    parts.extend(issue.map(|number| format!("#{number}")));
+    parts.extend(project_root.map(gwt::project_title_from_path));
+    parts.join(" · ")
 }
 
 /// Issue #7652 (SPEC #7007 items 243 and 251): the execution environment a
@@ -530,7 +553,7 @@ pub(crate) fn project_list_with_docker(
     let entry = list
         .iter_mut()
         .find(|entry| entry.environment_id == environment_id)
-        .ok_or("This execution environment is no longer on the list. Reload and try again.")?;
+        .ok_or("This tool is no longer on the list. Reload and try again.")?;
     if let Some(service) = docker_service {
         entry.docker_service = service;
     }
@@ -694,10 +717,26 @@ impl AppRuntime {
                     .filter_map(|(active, root)| {
                         let visible =
                             project_root.is_none_or(|scope| root.as_deref() == Some(scope));
-                        Some((
-                            visible,
-                            account_session_view(sessions_dir, active.clone(), root.as_deref())?,
-                        ))
+                        let mut row =
+                            account_session_view(sessions_dir, active.clone(), root.as_deref())?;
+                        let project = projects
+                            .iter()
+                            .find(|project| root.as_ref() == Some(&project.root));
+                        row.project_key = project.map(|project| project.key.clone());
+                        // What the project may use, in the order it is asked.
+                        let of_project = root
+                            .as_deref()
+                            .and_then(|root| store.clone().for_project(root).ok());
+                        row.next_account_id = of_project
+                            .as_ref()
+                            .unwrap_or(&store)
+                            .account_after_asking(&row.execution_account.account_id, |account| {
+                                sign_ins
+                                    .get(account.id.as_str())
+                                    .is_some_and(Option::is_some)
+                            })
+                            .map(str::to_owned);
+                        Some((visible, row))
                     })
                     .collect();
                 sessions.sort_by(|(_, a), (_, b)| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
@@ -775,7 +814,7 @@ impl AppRuntime {
                 }
             }
             Err(error) => BackendEvent::ExecutionEnvironmentError {
-                message: format!("Could not read the execution environments: {error}"),
+                message: format!("Could not read the tools and accounts: {error}"),
                 project_root: project_root.map(|path| path.display().to_string()),
             },
         }
@@ -1187,6 +1226,14 @@ impl AppRuntime {
                 Some(context) => self.set_project_accounts(&context.project_root, account_ids),
                 None => Err("Open a project to choose its accounts.".into()),
             },
+            FrontendEvent::SetProjectRunsOn { target } => match context {
+                Some(context) => self.save_project_environment_control(
+                    &context.project_root,
+                    serde_json::json!({ "runs_on": target }),
+                    |monitor| monitor.set_runs_on(target),
+                ),
+                None => Err("Open a project to choose where its tasks run.".into()),
+            },
             FrontendEvent::SetProjectEnvironmentDocker {
                 environment_id,
                 docker_service,
@@ -1203,7 +1250,7 @@ impl AppRuntime {
                         )
                     },
                 ),
-                None => Err("Open a project to change its execution environments.".into()),
+                None => Err("Open a project to change its tools and accounts.".into()),
             },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))
@@ -1690,6 +1737,42 @@ mod tests {
     }
 
     #[test]
+    fn a_person_sees_the_account_a_conversation_goes_on_with() {
+        let mut store = store();
+        let mut add = |id: &str| {
+            let mut account = store.accounts[1].clone();
+            account.id = id.into();
+            store.accounts.push(account);
+        };
+        add("codex-out");
+        add("codex-2");
+        let after = |current: &str| {
+            store.account_after_asking(current, |account| account.id != "codex-out")
+        };
+        assert_eq!(after("codex"), Some("codex-2"));
+        assert_eq!(after("codex-2"), Some("codex"));
+        assert_eq!(after("claude"), None);
+        assert_eq!(after("deleted"), None);
+    }
+
+    #[test]
+    fn sessions_of_one_tool_are_told_apart() {
+        let root = Some(Path::new("/home/me/Workspace/notes-app"));
+        assert_eq!(
+            account_session_title("Claude Code", true, None, root),
+            "Project Manager · notes-app"
+        );
+        assert_eq!(
+            account_session_title("Claude Code", false, Some(2), root),
+            "Claude Code · #2 · notes-app"
+        );
+        assert_eq!(
+            account_session_title("Claude Code", false, None, None),
+            "Claude Code"
+        );
+    }
+
+    #[test]
     fn deleting_the_last_pool_account_lists_affected_sessions_and_agents() {
         let mut store = store();
         store
@@ -1704,6 +1787,9 @@ mod tests {
                 account_id: "codex".into(),
             },
             account_switches: Vec::new(),
+            next_account_id: None,
+            issue_number: None,
+            project_key: None,
         }];
         let (removed, impact) = account_deletion_impact(&store, &sessions, "codex");
         assert_eq!(removed, ["codex"]);

@@ -67,6 +67,21 @@ fn detect_provider_limit_screen_match_with_clock(
     now: impl Fn() -> OffsetDateTime,
 ) -> Option<ProviderLimitScreenMatch> {
     let lines: Vec<&str> = screen.lines().collect();
+    if let Some(reset) = claude_limit_footer(&lines) {
+        let now = now();
+        let text = normalize_tail(reset);
+        let resets_at = parse_reset(&text, &text.to_ascii_lowercase(), now);
+        if resets_at.is_none_or(|reset| reset.timestamp() > now.unix_timestamp()) {
+            return Some(ProviderLimitScreenMatch {
+                notice: ProviderLimitNotice {
+                    provider: Some(UsageProvider::ClaudeCode),
+                    resets_at,
+                },
+                region: "input_footer",
+                pattern: "claude_limit_footer",
+            });
+        }
+    }
     for response in native_screen_responses(&lines) {
         let trimmed = response[0].trim();
         let text = normalize_tail(&response.join("\n"));
@@ -126,6 +141,35 @@ fn detect_provider_limit_screen_match_with_clock(
     None
 }
 
+/// Newer Claude Code (seen on 2.1.358) says it under its own input box, where
+/// neither an answer nor a file can put words: "⚠ Usage limit reached · limit
+/// resets 2:30pm". The notice above the box is indented there like any tool
+/// output, so it proves nothing by itself.
+fn claude_limit_footer<'a>(lines: &'a [&'a str]) -> Option<&'a str> {
+    let rule = |line: &&str| {
+        let line = line.trim();
+        line.chars().count() >= 20 && line.chars().all(|character| character == '─')
+    };
+    let below = lines.iter().rposition(rule)?;
+    lines[..below].iter().rposition(rule)?;
+    lines[below + 1..]
+        .iter()
+        .map(|line| after_glyph(line.trim()))
+        .find(|line| line.starts_with("Usage limit reached · limit resets "))
+}
+
+/// The words of a line that the CLI starts with one sign of its own.
+fn after_glyph(line: &str) -> &str {
+    match line.split_once(' ') {
+        Some((sign, words))
+            if sign.chars().count() == 1 && !sign.chars().any(char::is_alphanumeric) =>
+        {
+            words.trim_start()
+        }
+        _ => line,
+    }
+}
+
 /// Recognize a native request to sign in again without treating a quota reset,
 /// model fallback, or a generic HTTP authorization failure as reauthentication.
 pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
@@ -141,11 +185,12 @@ pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
                 || haystack.contains("please sign in again"))
         {
             Some(UsageProvider::Codex)
-        } else if text.starts_with("API Error: 401 ")
-            && (haystack.contains("oauth access token has expired")
-                || haystack.contains("oauth token has expired"))
-            && (haystack.contains("re-authenticate to continue")
-                || haystack.contains("please run /login"))
+        } else if claude_asks_to_sign_in(after_glyph(&text))
+            || (text.starts_with("API Error: 401 ")
+                && (haystack.contains("oauth access token has expired")
+                    || haystack.contains("oauth token has expired"))
+                && (haystack.contains("re-authenticate to continue")
+                    || haystack.contains("please run /login")))
         {
             Some(UsageProvider::ClaudeCode)
         } else {
@@ -153,6 +198,22 @@ pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
         }
     });
     detected
+}
+
+/// The words of Claude Code 2.1.358 when its login no longer works.
+fn claude_asks_to_sign_in(text: &str) -> bool {
+    text.starts_with("Please run /login · API Error: 401 ")
+        || [
+            "Login expired",
+            "OAuth token revoked",
+            "Login reached its time limit",
+            "Not logged in",
+        ]
+        .iter()
+        .any(|cause| {
+            text.strip_prefix(cause)
+                .is_some_and(|rest| rest.starts_with(" · Please run /login"))
+        })
 }
 
 /// Shared tail boundary and quotation protection for provider-native notices.
@@ -772,6 +833,59 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
                 None,
                 "quoted output is not a native refusal: {screen}"
             );
+        }
+    }
+
+    /// Read from the screen of Claude Code 2.1.358 itself, against a server of
+    /// our own that refused it.
+    #[test]
+    fn claude_says_its_limit_below_the_input_box() {
+        let now = datetime!(2026-12-26 13:30:00 UTC);
+        let rule = "─".repeat(60);
+        let screen = |notice: &str, footer: &str| {
+            format!("❯ say hi\n  ⎿  {notice}\n\n∷ Usage limit reached · set to continue automatically at 2:30pm\n\n{rule}\n❯ \n{rule}\n{footer}  ⏵⏵ auto mode on (shift+tab to cycle)\n\n\n")
+        };
+        let notice = "You've hit your 5-hour limit · resets 2:30pm (UTC)";
+        let footer = "  ⚠ Usage limit reached · limit resets 2:30pm\n    Continuing automatically at 2:30pm · esc to cancel\n";
+        let found = notice_at(&screen(notice, footer), now).expect("the CLI's own footer");
+        assert_eq!(found.provider, Some(UsageProvider::ClaudeCode));
+        assert_eq!(
+            found.resets_at,
+            Some("2026-12-26T14:30:00Z".parse().unwrap())
+        );
+
+        // The same words above the box can be the output of a tool.
+        assert_eq!(notice_at(&screen(notice, ""), now), None);
+        assert_eq!(
+            notice_at(&format!("{footer}{}", screen("hi", "")), now),
+            None
+        );
+        // The footer of a limit that has ended.
+        let later = datetime!(2026-12-26 14:31:00 UTC);
+        assert_eq!(notice_at(&screen(notice, footer), later), None);
+    }
+
+    #[test]
+    fn claude_says_that_its_login_has_ended() {
+        for words in [
+            "∷ Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing\n  token.",
+            "⏺ Login expired · Please run /login",
+            "OAuth token revoked · Please run /login",
+        ] {
+            let rule = "─".repeat(60);
+            let screen = format!("❯ again\n\n{words}\n\n{rule}\n❯ Once fixed, send a message\n{rule}\n  ⏵⏵ auto mode on\n\n");
+            assert_eq!(
+                detect_provider_auth_notice(&screen),
+                Some(UsageProvider::ClaudeCode),
+                "{words}"
+            );
+        }
+        for words in [
+            "⏺ The log says \"Login expired · Please run /login\".",
+            "⏺ Bash(cat log)\n  ⎿ Login expired · Please run /login",
+            "Login expired, so I signed in again.",
+        ] {
+            assert_eq!(detect_provider_auth_notice(words), None, "{words}");
         }
     }
 

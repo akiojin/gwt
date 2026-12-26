@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -45,7 +46,7 @@ export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onR
   return <div id="close-project-modal" className={`modal-backdrop${open ? " open" : ""}`}
     aria-hidden={open ? undefined : "true"} onClick={event => { if (event.target === event.currentTarget && showPreview) onCancel(); }}>
     {open && <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="close-project-title" tabIndex={-1} ref={dialog}>
-      <header className="modal-header"><h2 id="close-project-title">{showPreview ? "Close Project?" : "Check Project Choice"}</h2></header>
+      <header className="modal-header"><h2 id="close-project-title">{showPreview ? "Close Project?" : "Check Project Choice"}</h2>{showPreview ? <SheetClose onClose={onCancel} /> : null}</header>
       {showPreview ? <ClosePreview key={preview.token?.nonce} preview={preview} onCancel={onCancel} onConfirm={onConfirm} /> : <>
         <div className="modal-body"><p>{absent ? "No saved receipt was observed. The request may still be in flight. Check status before continuing." : "The result is unconfirmed. Check the saved choice before retrying."}</p></div>
         <footer className="modal-footer">

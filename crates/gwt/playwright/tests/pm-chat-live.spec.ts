@@ -1,5 +1,5 @@
 /* PM surfaces outside the retired PM tab (SPEC #5016 T-PMLV): component contracts on the
- * embedded frontend, and Home Themes against an isolated backend. */
+ * embedded frontend, and the requests on Tasks against an isolated backend. */
 import { seedFixturePm } from './_helpers/pm-state.cjs';
 import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
@@ -87,7 +87,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
         workspaceWindowById: (id: string) => id === knowledgeWindow.id ? knowledgeWindow : null,
         getWorkspaceWindows: () => [knowledgeWindow], pendingIndexOpenTargetsByPreset: new Map(),
         knowledgeKindForPreset: () => 'issue', focusWindowLocally: noop, sendWindowFocus: noop,
-        focusOrSpawnPreset: noop, openIssueLaunchWizard: noop, launchPending: {},
+        focusOrSpawnPreset: noop, startByHand: noop, launchPending: {},
         visibleBounds: () => ({ x: 0, y: 0, width: 1400, height: 420 }), getActiveWorkProjection: () => null });
       cleanup.push(() => knowledge.clearKnowledgeBridgeState(knowledgeWindow.id));
       knowledge.mountKnowledgeWindow(knowledgeWindow, knowledgeRoot);
@@ -195,65 +195,42 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     await expect(startProject).toBeVisible();
     await startProject.click();
     await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
-    await page.goto(target.url);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-    const composer = page.getByRole('textbox', { name: 'Message to the Project Manager' });
-    await composer.fill('Keep this draft');
-    await page.locator('[data-home-tasks]').click();
-    const tasks = page.getByRole('region', { name: 'Themes' });
-    await expect(tasks.getByText('Prepare the fixture report').first()).toBeVisible();
-    const policies = tasks.getByRole('region', { name: 'Standing instructions' });
-    await expect(policies.getByText('Keep the user informed')).toBeVisible();
-    await expect(policies.getByRole('checkbox')).toHaveCount(0);
-    await expect(tasks.getByText('Deliver source data')).toBeVisible();
-    await expect(tasks.getByText('Subtasks: 1 of 1 completed')).toBeVisible();
-    await tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Prepare the fixture report', exact: true }) }).getByRole('button', { name: 'View theme details' }).click();
-    await expect(tasks.getByRole('heading', { name: 'Purpose' })).toBeVisible();
-    await tasks.getByLabel('Reason').fill('Verified delivery');
-    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
-    await tasks.getByRole('button', { name: 'Mark complete' }).click();
+    // The person's requests stand on the Tasks screen of their project.
+    await page.locator('.project-screens [data-surface="issues"]').click();
+    const asked = page.locator('[data-task-section="asked"]');
+    await asked.getByRole('button', { name: 'What you asked the PM' }).click();
+    await expect(asked).toContainText('1 open · 1 ended');
+    await expect(asked.locator('[data-request]').first()).toContainText('1 of 1 parts done');
+    await asked.locator('[data-request]').first().getByRole('button').click();
+    const request = page.locator('[data-request-page]');
+    await expect(request.getByRole('heading', { level: 1, name: 'Prepare the fixture report' })).toBeFocused();
+    await expect(request.locator('[data-request-original]')).toContainText(original);
+    await expect(request.locator('[data-request-parts]')).toContainText('Deliver source data');
+    await request.locator('[data-request-change="complete"]').click();
+    const dialog = page.locator('[data-request-dialog]');
+    await dialog.getByLabel('What shows that it is done').fill('Fixture report delivered');
+    await dialog.getByRole('button', { name: 'Mark as done', exact: true }).click();
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].status).toBe('completed');
-    await expect(tasks.getByText(/Theme change recorded/)).toBeVisible();
-    await expect(tasks.getByLabel('Completed: Prepare the fixture report')).toBeChecked();
-    await tasks.getByRole('button', { name: 'Reload details' }).click();
-    await expect(tasks.getByLabel('Theme title')).toHaveValue('Prepare the fixture report');
-    await tasks.getByLabel('Theme title').fill('Corrected fixture report');
-    await tasks.getByLabel('Reason').fill('Correct the task title');
-    await tasks.getByRole('button', { name: 'Save correction' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(request).toContainText('What you asked the PM · Done');
+    await request.locator('[data-request-correct]').click();
+    await request.getByLabel('Title').fill('Corrected fixture report');
+    await request.getByLabel('Why you correct it').fill('Correct the title');
+    await request.getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].draft.title).toBe('Corrected fixture report');
-    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
-    await page.setViewportSize({ width: 400, height: 800 });
-    await expect(tasks.getByRole('button', { name: 'Back to Home' })).toBeVisible();
-    await tasks.getByRole('button', { name: 'Back to Home' }).click();
-    await expect(composer).toHaveValue('Keep this draft');
-    await page.locator('[data-home-tasks]').focus();
-    await page.keyboard.press('Enter');
-    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
-    await page.setViewportSize({ width: 1280, height: 720 });
-    expect(errors).toEqual([]);
-    await tasks.evaluate(element => { element.scrollTop = 0; });
-    const screenshot = info.outputPath(`home-tasks-${theme}.png`);
-    await page.screenshot({ path: screenshot, fullPage: true, animations: 'disabled' });
-    await info.attach('Home Tasks', { path: screenshot, contentType: 'image/png' });
-
-    await tasks.getByRole('button', { name: 'View theme details: Corrected fixture report' }).click();
-    await tasks.getByLabel('Reason').fill('Report needs another review');
-    const reopen = tasks.getByRole('button', { name: 'Reopen theme' });
-    await expect(reopen).toBeEnabled();
-    await reopen.focus();
-    await expect(reopen).toBeFocused();
-    await page.keyboard.press('Enter');
+    await expect(request.getByRole('heading', { level: 1, name: 'Corrected fixture report' })).toBeVisible();
+    const screenshot = info.outputPath(`request-${theme}.png`);
+    await page.screenshot({ path: screenshot, animations: 'disabled' });
+    await info.attach('One request', { path: screenshot, contentType: 'image/png' });
+    await request.locator('[data-request-change="reopen"]').click();
+    await dialog.getByLabel('What is missing').fill('Report needs another review');
+    await dialog.getByRole('button', { name: 'Open again', exact: true }).click();
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId]).toMatchObject({
       status: 'pending', review_required: true, completion: null,
     });
-    await expect(tasks.getByLabel('Completed: Corrected fixture report')).not.toBeChecked();
-    await expect(tasks.getByText('PM reassessment required', { exact: true })).toBeVisible();
-    await tasks.getByRole('button', { name: 'Reload details' }).click();
-    await expect(tasks.getByText('PM reassessment is required before completion.')).toBeVisible();
-    await tasks.getByLabel('Reason').fill('Verified delivery');
-    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
-    await expect(tasks.getByRole('button', { name: 'Mark complete' })).toBeDisabled();
-    await expect(tasks.getByRole('button', { name: 'Cancel theme' })).toBeEnabled();
+    await expect(request).toContainText('The PM checks this again before it can be marked as done.');
+    await expect(request.locator('[data-request-change="complete"]')).toHaveCount(0);
+    await expect(request.locator('[data-request-change="cancel"]')).toBeEnabled();
     expect(errors).toEqual([]);
   } finally { await target.stop(); }
 });

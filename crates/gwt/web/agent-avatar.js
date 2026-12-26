@@ -22,7 +22,7 @@ const AVATAR_IMAGE_PREFIX = "data:image/png;base64,";
 
 export function agentAvatar(member) {
   const avatar = member?.avatar;
-  const initial = Array.from(String(member?.name || "").trim() || "?")[0];
+  const initial = Array.from(String(member?.name || "").trim() || "?")[0].toUpperCase();
   if (avatar?.kind === "upload" && typeof avatar.image === "string" && avatar.image.startsWith(AVATAR_IMAGE_PREFIX)) {
     return { kind: "upload", presetId: null, glyph: initial, imageUrl: avatar.image, label: "Uploaded image" };
   }
@@ -31,3 +31,53 @@ export function agentAvatar(member) {
   const color = AVATAR_COLORS.includes(avatar?.color) ? avatar.color : null;
   return { kind: "default", presetId: null, glyph: initial, label: "Initial", ...(color && { color }) };
 }
+
+// The product name of a tool, for every way its id is written; "" for one this
+// build does not know. The names match `display_name` in gwt-agent's types.rs.
+const TOOL_NAMES = Object.freeze({
+  claude: "Claude Code",
+  "claude-code": "Claude Code",
+  claudecode: "Claude Code",
+  "claude code": "Claude Code",
+  claude_code: "Claude Code",
+  codex: "Codex",
+  grok: "Grok Build",
+  "grok-build": "Grok Build",
+  "grok build": "Grok Build",
+  grok_build: "Grok Build",
+  agy: "Antigravity CLI",
+  antigravity: "Antigravity CLI",
+  "antigravity-cli": "Antigravity CLI",
+  "antigravity cli": "Antigravity CLI",
+  antigravity_cli: "Antigravity CLI",
+  opencode: "OpenCode",
+  "open-code": "OpenCode",
+  open_code: "OpenCode",
+  openclaw: "OpenClaw",
+  "open-claw": "OpenClaw",
+  open_claw: "OpenClaw",
+  hermes: "Hermes Agent",
+  "hermes-agent": "Hermes Agent",
+  "hermes agent": "Hermes Agent",
+  hermes_agent: "Hermes Agent",
+  gh: "GitHub Copilot",
+  copilot: "GitHub Copilot",
+  "github-copilot": "GitHub Copilot",
+  "github copilot": "GitHub Copilot",
+  github_copilot: "GitHub Copilot",
+  muse: "Muse Code",
+  musecode: "Muse Code",
+  "muse-code": "Muse Code",
+  "muse code": "Muse Code",
+  muse_code: "Muse Code",
+  qwen: "Qwen Code",
+  qwencode: "Qwen Code",
+  "qwen-code": "Qwen Code",
+  "qwen code": "Qwen Code",
+  qwen_code: "Qwen Code",
+  zcode: "ZCode",
+  "z-code": "ZCode",
+  "z code": "ZCode",
+});
+
+export const knownToolName = id => TOOL_NAMES[String(id || "").trim().toLowerCase()] || "";

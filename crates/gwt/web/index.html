@@ -120,10 +120,10 @@
         </aside>
         <div class="project-screens-host" id="project-screens"></div>
         <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
-        <div class="surface-area">
+        <main class="surface-area" tabindex="-1">
           <div class="split-surfaces" id="split-surfaces"></div>
           <div id="project-entry"></div>
-        </div>
+        </main>
         <footer class="app-foot" id="app-foot">
         <div class="react-island" id="app-foot-strip"></div>
         <div class="app-foot__info" id="app-foot-info"></div>
@@ -139,26 +139,13 @@
           tabindex="-1"
         ></div>
       </div>
-      <div class="modal-backdrop" id="clone-project-modal" aria-hidden="true">
-        <div
-          class="modal-shell"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="clone-project-modal-title"
-          tabindex="-1"
-        >
-          <h2 id="clone-project-modal-title">Clone Project</h2>
-          <button type="button" data-clone-mode="url" hidden>URL</button>
-          <button type="button" data-clone-mode="search" hidden>Search</button>
-        </div>
-      </div>
       <div
-        class="modal-backdrop is-drawer"
+        class="modal-backdrop"
         id="branch-cleanup-modal"
         aria-hidden="true"
       >
         <div
-          class="modal-shell is-drawer-shell"
+          class="modal-shell is-sheet"
           role="dialog"
           aria-modal="true"
           aria-label="Branch cleanup"
@@ -167,39 +154,16 @@
       </div>
       <!-- SPEC-1934 US-6: confirmation modal shown when a Normal Git layout
            is detected at startup. Renderer lives in /migration-modal.js. -->
-      <!-- SPEC-2356 US-4 AS-5: branch-cleanup / migration modals adopt the
-           Drawer (slide-over) presentation while keeping the legacy
-           `.modal-backdrop` / `.modal-shell` classes so existing renderers
-           and smoke tests stay unchanged. The `is-drawer` opt-in class flips
-           layout in components.css. -->
       <div
-        class="modal-backdrop is-drawer"
+        class="modal-backdrop"
         id="migration-modal"
         aria-hidden="true"
       >
         <div
-          class="modal-shell is-drawer-shell"
+          class="modal-shell is-sheet"
           role="dialog"
           aria-modal="true"
           aria-label="Layout of the folder"
-          tabindex="-1"
-        ></div>
-      </div>
-
-      <!-- SPEC-2359 US-42 — Workspace Resume Picker. Surfaces the list of
-           previously-assigned agents for the current Workspace so the
-           user can pick which to restart in-place. Renderer lives in
-           /workspace-resume-picker-modal.js. -->
-      <div
-        class="modal-backdrop"
-        id="workspace-resume-picker-modal"
-        aria-hidden="true"
-      >
-        <div
-          class="modal-shell workspace-resume-picker-shell"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Work Resume Picker"
           tabindex="-1"
         ></div>
       </div>

@@ -36,7 +36,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     windowMap: new Map([[win.id, body]]), workspaceWindowById: id => id === win.id ? win : null,
     getWorkspaceWindows: () => [win, ...windows], pendingIndexOpenTargetsByPreset: new Map(),
     knowledgeKindForPreset: () => "issue", focusWindowLocally() {}, sendWindowFocus() {}, focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {}, launchPending: {},
+    startByHand() {}, launchPending: {},
     agentActivityModel: createUiStateStore({ snapshot: { host_id: "host", observed_at: "2026-12-24T00:00:00Z" }, byIssue, agents: [], count: windows.length, issueCount: 0, pmCount: 0 }),
     windowDisplayTitle: item => item.id, windowRoleBadgeLabel: () => "Codex", ...extra,
   });
@@ -138,6 +138,38 @@ test("AC-052: a search that lost its rows by meaning does not pass for a complet
   assert.equal(gap(), null);
   answer("slow start", [], {});
   assert.equal(empty(), "No open task matches “slow start”.");
+});
+
+test("AC-069: a note for the agent is read, saved and kept as a draft when it is refused", async t => {
+  const startNoteModel = createUiStateStore(null);
+  const page = await mount({ surface: { startNoteModel } });
+  t.after(page.close);
+  page.show([issue(4, "queued", { queue_position: 1 }), issue(5, "launch_failed")]);
+  const pane = page.openDetail(issue(4));
+  const field = () => pane.querySelector('[data-issue-draft="start-note:4"]');
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const answer = (request, change) => startNoteModel.update(() => ({ kind: "start_note", request_id: request.request_id, issue_number: 4, ...change }));
+  assert.equal(asked("load_start_note").length, 1);
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Leave a note for the agent");
+  assert.ok(field().disabled, "nothing can be written over a note that was not read");
+  answer(asked("load_start_note")[0], {});
+  assert.ok(!field().disabled);
+
+  typeInto(field(), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  const [save] = asked("save_start_note");
+  assert.deepEqual([save.issue_number, save.text], [4, "Keep the old shortcut."]);
+  answer(save, { error: "The disk is full." });
+  assert.match(pane.querySelector(".issue-edit-error").textContent, /The disk is full/);
+  assert.equal(shownIn(field()), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  answer(asked("save_start_note")[1], { note: { text: "Keep the old shortcut.", written_at: "2026-12-26T00:00:00Z" } });
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Note for the agent");
+  assert.equal(page.action("save-start-note").textContent, "Saved");
+  assert.equal(asked("load_start_note").length, 1, "drawing the task again does not read it again");
+
+  page.openDetail(issue(5));
+  assert.equal(pane.querySelector("[data-start-note]"), null, "a task that was started has its conversation");
 });
 
 test("AC-039: the detail names the state like the list, with the cause beside it", async t => {
@@ -300,11 +332,145 @@ test("a task that is not ready says what to do about it, and leads there (schedu
   page.openDetail(entries[0]);
   assert.match(place().textContent, /what counts as done/);
   assert.doesNotMatch(place().textContent, /acceptance criteria heading/);
-  place().querySelector('[data-action="ask-for-criteria"]').click();
+  place().querySelector('[data-action="ask-for-help"]').click();
   assert.deepEqual(asked, [{ number: 1, title: "Issue 1", request: "Please write what counts as done for this task." }]);
   page.openDetail(entries[1]);
   assert.match(place().textContent, /does not protect/);
   assert.equal(place().querySelector('[data-action="open-branch-settings"]').getAttribute("href"), link);
+});
+
+test("what came of a queue change is said on the task where it was pressed, with the way on (FR-075)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entries = [issue(1), issue(2)];
+  page.show(entries);
+  let pane = page.openDetail(entries[0]);
+  const said = () => pane.querySelector(".issue-queue-feedback").textContent;
+  const pushed = () => page.sent.filter(message => message.kind === "issue_monitor_queue_push");
+  assert.equal(said(), "");
+  pane.querySelector('[data-action="queue-push"]').click();
+  assert.match(said(), /waiting/);
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1], error: "not added.",
+    held: [{ issue_number: 1, machine: "studio", working: false }] });
+  assert.equal(said(), "Not added. Issue #1 is in the queue of studio.");
+  pane.querySelector('[data-action="queue-anyway"]').click();
+  assert.deepEqual(pushed().at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [1], force: true });
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1] });
+  assert.equal(said(), "Task #1: added to the queue.");
+  assert.equal(pane.querySelector('[data-action="queue-anyway"]'), null);
+  pane = page.openDetail(entries[1]);
+  assert.equal(said(), "", "another task does not say it");
+});
+
+test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-076)", async t => {
+  const replies = createUiStateStore(null), begun = new Set([2]);
+  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
+  t.after(page.close);
+  const entries = [issue(1, "needs_human"), issue(2)];
+  page.show(entries);
+  const pane = page.openDetail(entries[0]);
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const reply = event => replies.update(() => event);
+  const notes = extra => reply({ kind: "task_notes", request_id: asked("load_task_notes").at(-1).request_id, issue_number: 1, entries: [], ...extra });
+  const post = (id, kind, extra = {}) => ({ id, kind, author: "agent", title: id, body: `about ${id}`, related_owners: ["#1"], created_at: "2026-12-25T01:00:00Z", ...extra });
+  const question = { id: "d1", issue: 1, question: "Which tab comes first?", options: ["Issue", "Logs"], recommendation: "Logs" };
+  assert.equal(asked("load_task_notes").length, 1);
+  assert.equal(page.action("answer-on-home").textContent, "Answer in Needs you");
+  notes({ question, entries: [post("tabs", "decision"), post("split", "handoff"), post("colour", "question"),
+    post("end", "status", { parent_id: "colour", discussion: { question_id: "colour", ending: "withdrawn" } })] });
+  assert.match(pane.querySelector("[data-question]").textContent, /Which tab comes first\?/);
+  assert.equal(page.action("answer-on-home"), null);
+  assert.deepEqual([...pane.querySelectorAll("[data-note] b")].map(node => node.textContent), ["Decided", "Handed over", "Withdrawn"]);
+  pane.querySelector('[data-question] [data-home-answer], [data-question] .need-option, [data-question] button').click();
+  assert.equal(asked("answer_decision").length, 1);
+  assert.deepEqual({ ...asked("answer_decision")[0], request_id: 0, answer: "" }, { kind: "answer_decision", answer: "", id: "p", request_id: 0, decision_id: "d1" });
+  reply({ kind: "decision_result", id: "p", request_id: asked("answer_decision")[0].request_id, decision_id: "d1", action: "answer", ok: true });
+  assert.equal(pane.querySelector("[data-question]"), null);
+  assert.match(pane.querySelector("[data-answered]").textContent, /Your answer/);
+  notes({ question });
+  assert.equal(pane.querySelector("[data-question]"), null, "a read from before the answer does not ask it again");
+  pane.querySelector('[data-action="take-back"]').click();
+  reply({ kind: "decision_result", id: "p", request_id: asked("reopen_decision")[0].request_id, decision_id: "d1", action: "reopen", ok: true });
+  notes({ question });
+  assert.ok(pane.querySelector("[data-question]"));
+  const reads = asked("load_task_notes").length;
+  page.openDetail(entries[1]);
+  reply({ kind: "task_notes_changed" });
+  assert.equal(asked("load_task_notes").length, reads, "a task that began has all this in its conversation");
+});
+
+test("after gwt was opened again, the list begins with the tasks that did not go on (FR-077)", async t => {
+  const stopped = { id: "w1", preset: "agent", session_id: "s1", linked_issue_number: 1, status: "stopped" };
+  const catalog = left => ({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1" }, stopped], not_resumed: left } }] }, runtimeStates: {} } });
+  const windowCatalogModel = createUiStateStore(catalog([{ session_id: "s1", reason: "too_old", message: "This agent had not worked for a long time." }]));
+  const opened = [];
+  const page = await mount({ surface: { windowCatalogModel, getWorkspaceWindows: () => [{ id: "win-1", preset: "issue" }, stopped],
+    launchPending: { isPending: () => false, begin: () => true }, openTask: (number, options) => options?.probe || opened.push(number) > 0 } });
+  t.after(page.close);
+  page.show([issue(1, "agent_failed"), issue(2)]);
+  const box = () => page.body.querySelector('[data-task-section="not-resumed"]');
+  assert.match(box().textContent, /1 task did not go on when gwt was opened again.*#1Issue 1.*not worked for a long time/s);
+  assert.equal(page.body.querySelector(".task-section"), box());
+  page.action("resume-left").click();
+  assert.deepEqual(page.sent.filter(({ kind }) => kind === "resume_workspace_agent").map(message => message.session_id), ["s1"]);
+  page.action("put-back-left").click();
+  assert.deepEqual(page.sent.at(-1), { kind: "issue_monitor_requeue", issue_number: 1 });
+  page.action("open-left").click();
+  assert.deepEqual(opened, [1]);
+  page.filter("waiting").click();
+  assert.equal(box(), null);
+});
+
+test("each reason a task waits has its way out beside it, where gwt has one (FR-078)", async t => {
+  const went = [], running = [];
+  const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"), openGithubSignIn: () => went.push("sign-in"),
+    projectAutonomy: () => ({ autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 }, onSetRunning: value => running.push(value) }) } });
+  t.after(page.close);
+  document.addEventListener("settings:open", event => went.push(event.detail.section));
+  page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2, terminal_queue: [{ number: 1 }] });
+  const show = (...codes) => {
+    const entry = { ...issue(1, "queued"), start_waits: codes.map(code => ({ code, message: `Because of ${code}.`, detail: code === "queued_under_other_name" ? "old-mac" : undefined })) };
+    page.show([entry]);
+    page.openDetail(entry);
+    return [...page.body.querySelectorAll(".issue-place__help button")];
+  };
+  assert.deepEqual(show("retry_later", "github_limit", "memory_low"), [], "what lifts by itself has no button");
+  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many run at once"]);
+  for (const code of ["usage_limit", "first_order", "github_sign_in", "slots_full"]) show(code)[0].click();
+  assert.deepEqual(went, ["accounts", "needs", "sign-in", "work"]);
+  show("queued_under_other_name")[0].click();
+  assert.deepEqual(page.sent.findLast(message => message.kind.startsWith("issue_monitor_queue")), { kind: "issue_monitor_queue_adopt", terminal: "old-mac" });
+  page.surface.applySchedulerQueueResult({ operation: "adopt", issue_numbers: [] });
+  assert.match(page.body.querySelector(".knowledge-detail-pane .issue-queue-feedback").textContent, /in this computer's queue now/);
+  const [button] = show("auto_start_stopped");
+  assert.equal(button.getAttribute("aria-label"), "Run automatically");
+  button.click();
+  assert.deepEqual(running, [true]);
+});
+
+test("a task opens on GitHub once its Issue was read, wherever the repository is there (FR-079)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1)]);
+  page.openDetail(issue(1));
+  assert.equal(page.action("open-on-github"), null);
+  page.openDetail(issue(1), { url: "https://github.com/o/r/issues/1" });
+  assert.equal(page.action("open-on-github").getAttribute("href"), "https://github.com/o/r/issues/1");
+});
+
+test("while the tasks are read the list has their shape, and a read that failed can be tried again there (FR-080)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const loads = () => page.sent.filter(({ kind }) => kind === "load_knowledge_bridge");
+  assert.ok(page.body.querySelector(".task-unread"));
+  assert.equal(page.body.querySelector('.task-note[role="status"]').textContent, "Reading the tasks…");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_error", id: "win-1", knowledge_kind: "issue", request_id: loads()[0].request_id, message: "no" });
+  assert.equal(page.body.querySelector(".task-unread"), null);
+  page.action("load-again").click();
+  assert.equal(loads().length, 2);
+  assert.ok(page.body.querySelector(".task-unread"));
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue", request_id: loads()[1].request_id, entries: [issue(1)], refresh_enabled: true });
+  assert.deepEqual([page.body.querySelector(".task-unread"), page.action("load-again"), page.rows().length], [null, null, 1]);
 });
 
 test("a project without issues says how work starts and leads to Home", async t => {
@@ -357,6 +523,15 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.deepEqual([...failure.querySelectorAll("dt")].map(node => node.textContent), ["What happened", "Impact", "Next"]);
   assert.match(failure.textContent, /invalid lineage.*No agent is working.*Close that work under Related Work/);
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
+});
+
+test("a merged task is done although its agent's window is still open", async t => {
+  const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
+  t.after(page.close);
+  page.show([issue(3, "merged"), issue(4, "merged"), issue(5, "launched")]);
+  assert.deepEqual(page.rows(), [[5, "Idle"], [4, "Running"], [3, "Done"]], "an agent that still works keeps its task at work");
+  const badges = [...page.openDetail(issue(5, "launched")).querySelectorAll(".issue-detail-status span")].map(node => node.textContent);
+  assert.ok(badges.includes("Agent is idle") && !badges.includes("Idle"), badges.join());
 });
 
 test("AC-042: the detail lists every run on the issue and opens each one's terminal", async t => {
@@ -463,6 +638,192 @@ test("AC-050: the description is edited as GitHub holds it, and a refused save k
   assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 2);
 });
 
+// The task is read again, and holds what GitHub has by now.
+const reread = (page, detail) => {
+  const request = page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
+  assert.ok(request, "the task is read again");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 6, title: "Issue 6", state: "open", labels: [], related_works: [], sections: [], ...detail } });
+};
+const described = body => ({ sections: [{ ...markdown(body), title: "Description" }] });
+
+test("AC-050: a description that changed while it is edited is not overwritten by the first Save", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+  const save = () => submit(page.body.querySelector(".issue-body-form"));
+  typeInto(field(), "My words");
+  // The task is read again while the person writes.
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  save();
+  assert.deepEqual(page.request().change, { kind: "body", body: "My words", previous: "Body" });
+
+  // Refused: the newer text is on screen, and a second Save is on purpose.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Newer description on GitHub.*Agent's words/);
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /Save again to replace it/);
+  save();
+  assert.equal(page.request().change.previous, "Agent's words");
+
+  // Changed once more meanwhile: that text is not overwritten unseen either.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Third text"));
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Third text/);
+  save();
+  page.answer(described("My words"));
+  assert.equal(field(), null);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+});
+
+test("AC-044: a title that changed while it is edited is told, and the next Save replaces it", async t => {
+  const page = await edited(t);
+  const save = () => submit(page.body.querySelector(".issue-title-form"));
+  page.action("rename-issue").click();
+  typeInto(page.body.querySelector('[data-issue-draft="title:6"]'), "My title");
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, { title: "Agent's title" });
+  save();
+  assert.equal(page.request().change.previous, "Issue 6");
+  page.refuse('The title was changed to "Agent\'s title" meanwhile.');
+  reread(page, { title: "Agent's title" });
+  assert.match(page.body.querySelector(".issue-title-form [role=alert]").textContent, /"Agent's title" now/);
+  assert.equal(shownIn(page.body.querySelector('[data-issue-draft="title:6"]')), "My title");
+  save();
+  assert.deepEqual(page.request().change, { kind: "rename", title: "My title", previous: "Agent's title" });
+});
+
+test("AC-050: a refusal for another reason does not let the next Save overwrite unseen", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  typeInto(page.body.querySelector('[data-issue-draft="body:6"]'), "My words");
+  submit(page.body.querySelector(".issue-body-form"));
+  page.refuse("GitHub did not change the description.");
+  reread(page, described("Body"));
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /GitHub did not change/);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+  submit(page.body.querySelector(".issue-body-form"));
+  assert.equal(page.request().change.previous, "Body");
+});
+
+for (const forced of [false, true]) {
+  test(`an edit whose answer is lost with the connection can be sent again (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await edited(t);
+    const { surface } = page;
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    connection(true);
+    page.action("edit-issue-body").click();
+    const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+    typeInto(field(), "My words");
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(field().disabled, true);
+    connection(false);
+    assert.equal(field().disabled, false);
+    assert.equal(shownIn(field()), "My words");
+    assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /connection to gwt was lost/);
+    connection(true);
+    reread(page, described("Body"));
+    assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Loading detail/);
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(page.request().change.previous, "Body");
+
+    // Lost again, but this time GitHub had taken it.
+    connection(false);
+    connection(true);
+    reread(page, described("My words"));
+    assert.equal(field(), null);
+  });
+
+  test(`a task opened as the connection is replaced does not stay on Loading detail (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await mount();
+    t.after(page.close);
+    page.show([issue(6), issue(7)]);
+    const { surface } = page;
+    const selects = () => page.sent.filter(message => message.kind === "select_knowledge_bridge_entry");
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    const loading = () => /Loading detail/.test(page.body.querySelector(".knowledge-detail-pane").textContent);
+    connection(true);
+    surface.requestKnowledgeDetail("win-1", "issue", 6);
+    connection(false);
+    connection(false);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6], "the read that was lost is asked for once more");
+    assert.equal(loading(), true);
+    reread(page, {});
+    assert.equal(loading(), false);
+
+    // Opened while offline: the page sends that request itself once it is back.
+    connection(false);
+    surface.requestKnowledgeDetail("win-1", "issue", 7);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6, 7]);
+    reread(page, { number: 7, title: "Issue 7" });
+    assert.equal(loading(), false);
+    connection(false);
+    connection(true);
+    assert.equal(selects().length, 3, "a task that was read is not read again");
+  });
+}
+
+test("AC-046: a close whose answer is lost stops the agents once the task is seen closed", async t => {
+  const page = await edited(t, { windows: [agent("run", 6)] });
+  page.surface.handleKnowledgeTransportChange(true);
+  page.action("close-issue").click();
+  page.action("close-issue-not-needed").click();
+  page.surface.handleKnowledgeTransportChange(false);
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  assert.deepEqual(stops(), []);
+  page.surface.handleKnowledgeTransportChange(true);
+  reread(page, { state: "closed" });
+  assert.deepEqual(stops(), ["run"]);
+});
+
+test("AC-046: two issues closed one after the other each stop their agent or say why not", async t => {
+  const page = await mount({ windows: [agent("six", 6), agent("seven", 7), agent("eight", 8)] });
+  t.after(page.close);
+  page.show([issue(6), issue(7), issue(8)]);
+  const closes = [6, 7, 8].map(number => {
+    page.openDetail(issue(number), { sections: [{ ...markdown("Body"), title: "Description" }] });
+    page.action("close-issue").click();
+    page.action("close-issue-not-needed").click();
+    return page.sent.filter(message => message.kind === "edit_issue").at(-1);
+  });
+  const receive = event => page.surface.applyKnowledgeReceiveEvent({ id: "win-1", knowledge_kind: "issue", ...event });
+  const closed = ({ request_id, number }) => receive({ kind: "knowledge_detail", request_id,
+    detail: { number, title: `Issue ${number}`, state: "closed", labels: [], sections: [], related_works: [] } });
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  closed(closes[0]);
+  assert.deepEqual(stops(), ["six"]);
+  receive({ kind: "knowledge_error", request_id: closes[1].request_id, message: "GitHub did not close the issue." });
+  closed(closes[2]);
+  assert.deepEqual(stops(), ["six", "eight"]);
+  page.openDetail(issue(7), { sections: [{ ...markdown("Body"), title: "Description" }] });
+  assert.match(page.body.querySelector(".issue-close-confirm [role=alert]").textContent, /did not close/);
+});
+
+test("a task opened before the Tasks screen was ever shown is read and shown", async t => {
+  const targets = new Map([["issue", { knowledgeKind: "issue", number: 900 }]]);
+  const page = await mount({ surface: { pendingIndexOpenTargetsByPreset: targets } });
+  t.after(page.close);
+  // The list need not hold the task, such as one that was closed.
+  page.show([issue(6)]);
+  const request = page.sent.find(message => message.kind === "select_knowledge_bridge_entry");
+  assert.equal(request?.number, 900);
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 900, title: "Old task", state: "closed", labels: [], sections: [], related_works: [] } });
+  assert.equal(page.body.querySelector(".issue-detail-title").textContent, "Old task");
+  assert.equal(targets.size, 0);
+});
+
 test("AC-051: a similar open issue is offered before a second one is registered", async t => {
   const page = await edited(t);
   page.show([issue(6), { ...issue(7), title: "Export the board as Markdown" },
@@ -471,7 +832,7 @@ test("AC-051: a similar open issue is offered before a second one is registered"
   const title = page.body.ownerDocument.querySelector('[data-role="issue-new-title"]');
   const similar = () => [...page.body.ownerDocument.querySelectorAll(".issue-new-similar button")];
   typeInto(title, "Export board to Markdown");
-  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as Markdown"]);
+  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as MarkdownNot queued"]);
   typeInto(title, "Rotate the log files");
   assert.deepEqual(similar(), []);
   typeInto(title, "export the board");
@@ -540,6 +901,12 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   assert.deepEqual(facts(), [["State", "Open"], ["Checks", "Failed: Unit. Not finished: Lint"], ["Review", "In progress"],
     ["Merge", "On hold: PR has merge conflicts with its base branch"], ["Attempts", "2"]]);
 
+  // task-conversation-screen FR-081: each failed check opens its own result.
+  status({ gate_hold: { since: "", scans: 1, reason: "ci: required checks of develop not passed: Unit (failed), Old (failed), Lint (pending)",
+    failed_checks: { Unit: "https://github.com/example/repo/actions/runs/1/job/2", Old: "javascript:alert(1)" } } });
+  assert.deepEqual([...page.body.querySelectorAll(".issue-check-result a")].map(link => [link.textContent, link.href]),
+    [["See the result of Unit", "https://github.com/example/repo/actions/runs/1/job/2"]]);
+
   status({ phase: "reviewing", review_failure: { reviewed_sha: "a", criteria: [{ id: "AC-1", evidence: "no test" }] } });
   assert.deepEqual(facts(), [["State", "Open"], ["Review", "Changes needed\nAC-1: no test"]]);
 
@@ -552,6 +919,26 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
+});
+
+test("tasks that one agent does together name each other, and the PM can be asked to separate them", async t => {
+  const asked = [];
+  const page = await mount({ surface: { askProjectManager: request => asked.push(request) } });
+  t.after(page.close);
+  const entry = issue(6);
+  page.show([entry, issue(7), issue(8)]);
+  const share = members => page.surface.applySchedulerInbox([
+    { issue: { number: 6 }, state: "launched", dependency: { blocked_by: [], cycle: false, bundle_with: [7, 8] } },
+    { issue: { number: 7 }, state: members.includes(7) ? "bundled_with" : "queued", dependency: { blocked_by: [], cycle: false, bundle_with: [], ...(members.includes(7) ? { bundled_with: 6 } : {}) } }]);
+  share([7]);
+  page.openDetail(entry);
+  const others = () => [...page.body.querySelectorAll('[data-action="open-together"]')].map(node => node.textContent);
+  assert.deepEqual(others(), ["#7"], "one that was not taken in is not named");
+  page.action("ask-to-separate").click();
+  assert.deepEqual(asked, [{ number: 6, title: "Issue 6", request: "Please give this task an agent of its own, apart from #7." }]);
+  share([]);
+  page.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(others(), []);
 });
 
 // issue-completion-settlement FR-034.

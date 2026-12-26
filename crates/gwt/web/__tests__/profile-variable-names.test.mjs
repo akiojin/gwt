@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { settle } from "./settings-harness.mjs";
 import { parseHTML } from "linkedom";
 import { loadProfileWindowSurface, typeInto as type } from "./profile-window-fixture.mjs";
 
 const { createProfileWindowSurface } = await loadProfileWindowSurface();
 
-async function mountProfile(t, envVars, disabledEnv = [], osEnv = []) {
+async function mountProfile(t, envVars, disabledEnv = [], osEnv = [], deps = {}) {
   const { document, window } = parseHTML(
     '<html><body><div class="pane"><div class="window-body"></div></div></body></html>',
   );
@@ -16,7 +17,7 @@ async function mountProfile(t, envVars, disabledEnv = [], osEnv = []) {
   const surface = createProfileWindowSurface({
     send: (event) => sends.push(event),
     focusWindowLocally() {},
-    sendWindowFocus() {},
+    sendWindowFocus() {}, ...deps,
   });
   t.after(() => {
     surface.disposeProfileWindow("profile");
@@ -140,6 +141,21 @@ test("setting a value of this computer saves nothing until it is typed", async (
   assert.deepEqual(saved().env_vars, [API]);
 });
 
+test("a variable of this computer is found by a part of its name", async (t) => {
+  const computer = Array.from({ length: 12 }, (_, index) => ({ key: `NAME_${index}`, value: "v" }));
+  const { pane } = await mountProfile(t, [API], [], [...computer, { key: "HTTPS_PROXY", value: "p" }]);
+  open(pane);
+  const names = () => [...pane.querySelectorAll(".profile-computer [data-env-key]")].map(row => row.dataset.envKey);
+  assert.equal(names().length, 13);
+  const search = pane.querySelector(".profile-computer-search");
+  type(search, "proxy");
+  await settle();
+  assert.deepEqual(names(), ["HTTPS_PROXY"]);
+  type(search, "nothing like it");
+  await settle();
+  assert.match(pane.querySelector(".profile-computer").textContent, /No variable of this computer has that in its name\./);
+});
+
 test("a variable of this computer moves between passed and not passed", async (t) => {
   const { pane, saved } = await mountProfile(t, [], [], COMPUTER);
   open(pane);
@@ -205,7 +221,8 @@ test("Issue #5531: a resync reloads a lost read and keeps the draft and its pend
 });
 
 test("a set names the projects that use it, in the list and before it is deleted", async (t) => {
-  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const asked = [];
+  const { pane, surface, sends } = await mountProfile(t, [API], [], [], { confirm: async text => { asked.push(text); return false; } });
   const show = (names, count) => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
     active_profile: "default", selected_profile: "review", os_env: [], profiles: [
       { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
@@ -223,11 +240,84 @@ test("a set names the projects that use it, in the list and before it is deleted
   show(["A", "B", "C", "D", "E"], 5);
   assert.match(line("review"), /Assigned to A, B, C and 2 more$/);
 
-  const asked = [];
-  window.confirm = text => { asked.push(text); return false; };
   show(["Atelier", "Shop"], 3);
   const before = sends.length;
   pane.querySelector('[data-profile="review"] [data-action="delete-profile"]').click();
   assert.match(asked[0], /Projects that use it \(Atelier, Shop and 1 more\) will have no set assigned\./);
   assert.equal(sends.length, before);
+});
+
+test("a refused save keeps the change and its reason when another set was asked for", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const profiles = [{ name: "review", description: "", env_vars: [API], disabled_env: [] },
+    { name: "other", description: "", env_vars: [], disabled_env: [] }];
+  const reply = (selected, description = "") => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
+    active_profile: "review", selected_profile: selected, os_env: [], profiles: [{ ...profiles[0], description }, profiles[1]],
+  } });
+  const choose = name => pane.querySelector(`[data-profile="${name}"] .profile-row-select`).click();
+  const text = () => pane.querySelector(".profile-textarea").value;
+  const kinds = () => sends.splice(0).map(event => event.kind);
+  reply("review");
+  sends.length = 0;
+
+  type(pane.querySelector(".profile-textarea"), "changed");
+  choose("other");
+  assert.deepEqual(kinds(), ["save_profile"], "the other set waits for the answer to the save");
+  surface.applyProfileReceiveEvent({ kind: "profile_error", id: "profile", message: "disk is full" });
+  assert.equal(text(), "changed");
+  assert.match(pane.querySelector(".profile-status.error").textContent, /^disk is full/);
+  assert.match(pane.querySelector(".profile-status.error").textContent, /"other" was not opened, so your change is still here\./);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(kinds(), []);
+
+  // Once the save is taken, the other set opens.
+  choose("other");
+  assert.deepEqual(kinds(), ["save_profile"]);
+  reply("review", "an earlier save");
+  assert.deepEqual(kinds(), [], "the answer to an earlier save is not the one it waits for");
+  reply("review", "changed");
+  assert.deepEqual(kinds(), ["select_profile"]);
+  reply("review", "changed");
+  assert.deepEqual(kinds(), [], "it is asked for once");
+  reply("other", "changed");
+  assert.equal(text(), "");
+  assert.equal(pane.querySelector(".profile-status.error"), null);
+
+  // With nothing to save, it opens at once. Its own set takes the wait back.
+  choose("review");
+  assert.deepEqual(kinds(), ["select_profile"]);
+  reply("review", "changed");
+  type(pane.querySelector(".profile-textarea"), "again");
+  choose("other");
+  choose("review");
+  assert.deepEqual(kinds(), ["save_profile"]);
+  reply("review", "again");
+  assert.deepEqual(kinds(), []);
+
+  // The device default is another way to leave this set.
+  type(pane.querySelector(".profile-textarea"), "refused");
+  pane.querySelector('[data-profile="other"] [data-action="activate-profile"]').click();
+  assert.deepEqual(kinds(), ["save_profile"]);
+  surface.applyProfileReceiveEvent({ kind: "profile_error", id: "profile", message: "disk is full" });
+  assert.equal(text(), "refused");
+});
+
+test("another set opens after a rename and what was typed since are both saved", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const other = { name: "other", description: "", env_vars: [], disabled_env: [] };
+  const reply = (name, description, selected = name) => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
+    active_profile: "other", selected_profile: selected, os_env: [], profiles: [{ name, description, env_vars: [API], disabled_env: [] }, other],
+  } });
+  reply("review", "");
+  sends.length = 0;
+  type(pane.querySelector('.profile-field input'), "renamed");
+  surface.flushProfileSave("profile");
+  type(pane.querySelector(".profile-textarea"), "typed since");
+  pane.querySelector('[data-profile="other"] .profile-row-select').click();
+  reply("renamed", "");
+  assert.deepEqual([sends.at(-1).kind, sends.at(-1).current_name, sends.at(-1).description], ["save_profile", "renamed", "typed since"]);
+  reply("renamed", "typed since");
+  assert.deepEqual(sends.at(-1), { kind: "select_profile", id: "profile", profile_name: "other" });
 });

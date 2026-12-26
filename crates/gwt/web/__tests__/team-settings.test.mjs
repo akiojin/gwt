@@ -36,7 +36,7 @@ function setUp({ delivery = "sent", create = createTeamSettings, kind = "team", 
   const host = document.querySelector("main");
   let release = settings.mount(host);
   return {
-    host, sent,
+    host, sent, settings,
     text: () => host.textContent,
     labelled: label => host.querySelector(`[aria-label="${label}"]`),
     reopen: () => { release(); release = settings.mount(host); },
@@ -118,6 +118,22 @@ test("a switch keeps the people on screen and shows what gwt saved", async () =>
   assert.match(text(), /disk full/);
 });
 
+// SPEC team-work-on-github FR-036 (AC-025).
+test("one switch stops the questions of every project", async () => {
+  const { sent, text, labelled, answer } = setUp();
+  await answer({ team: TEAM, all_questions_stopped: false });
+  labelled("Stop them in every project").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "stop_all_questions", stopped: true });
+  await answer({ all_questions_stopped: true, questions_stopped: true });
+  assert.ok(labelled("Stop them in every project").checked);
+  assert.match(text(), /in any project until you turn this off/);
+  assert.doesNotMatch(text(), /in this project until/, "one reason at a time");
+  const mark = sharingMark({ ...VIEW, all_questions_stopped: true });
+  assert.deepEqual([mark.label, mark.paused], ["Questions stopped", true]);
+  assert.match(mark.title, /stopped in every project\./);
+});
+
 test("questions say whose turn it is, and what to do at the limit", async () => {
   const { text, answer } = setUp();
   const replies = Array.from({ length: 6 }, (_, id) => ({ id: String(id), from: null, by_person: false, at: "2026-12-25T01:00:00Z", text: "x" }));
@@ -166,6 +182,38 @@ test("an answer to an older request, or of the project left behind, is dropped",
   assert.doesNotMatch(text(), /octo\/old/);
   await answer();
   assert.match(text(), /octo\/app/);
+});
+
+test("a section goes on after the connection was away, and says when a change may be lost", async () => {
+  const { sent, text, labelled, answer, settings, reopen, leave } = setUp();
+  settings.connected();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "status" }, "the answer to the first one never comes");
+  await answer({ team: TEAM });
+  assert.match(text(), /#7 Relay/);
+  settings.connected();
+  assert.equal(sent.length, 2, "nothing was on its way, so GitHub is not asked");
+  labelled("Stop the questions").click();
+  settings.connected();
+  assert.deepEqual(sent.slice(2).map(message => message.action), ["stop_questions", "status"], "a change is not sent twice");
+  await answer({ team: TEAM });
+  assert.match(text(), /connection was lost, so this change may not have been made/);
+  assert.equal(labelled("Stop the questions").disabled, false);
+  labelled("Stop the questions").click();
+  await answer({ team: TEAM, questions_stopped: true });
+  assert.doesNotMatch(text(), /connection was lost/);
+  reopen();
+  leave();
+  const asked = sent.length;
+  settings.connected();
+  assert.equal(sent.length, asked, "a closed section asks nothing");
+});
+
+test("closing one of two windows does not leave the other one asking for ever", async () => {
+  const { host, text, answer, settings } = setUp();
+  const other = settings.mount(host.ownerDocument.body.appendChild(host.ownerDocument.createElement("section")));
+  other();
+  await answer({ team: TEAM });
+  assert.match(text(), /#7 Relay/);
 });
 
 const labelledRecord = host => host.querySelector('[aria-label="Record"]');

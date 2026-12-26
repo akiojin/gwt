@@ -25,6 +25,11 @@ use std::{
 
 use super::project_route::ProjectOpenControlFailure;
 use super::startup::prepare_open_project_window_restores;
+
+/// A closed project is found only in this list, so it holds every project a
+/// person is likely to come back to; the bound only keeps the file small.
+const RECENT_PROJECTS_KEPT: usize = 200;
+
 #[cfg(test)]
 use super::{combined_window_id, PreparedProjectSwitch};
 use super::{
@@ -129,14 +134,16 @@ fn read_head_branch(project_root: &Path) -> Option<String> {
 
 #[derive(Debug, serde::Deserialize)]
 struct GhRepositorySearchRecord {
-    #[serde(rename = "fullName")]
+    // `gh search` and GitHub's own list name the same things differently.
+    #[serde(rename = "fullName", alias = "full_name")]
     full_name: Option<String>,
     description: Option<String>,
+    #[serde(alias = "html_url")]
     url: Option<String>,
-    #[serde(rename = "defaultBranch")]
+    #[serde(rename = "defaultBranch", alias = "default_branch")]
     default_branch: Option<String>,
     visibility: Option<String>,
-    #[serde(rename = "updatedAt")]
+    #[serde(rename = "updatedAt", alias = "pushed_at")]
     updated_at: Option<String>,
 }
 
@@ -162,6 +169,8 @@ pub(crate) fn parse_github_repository_search_results(
                 .filter(|value| !value.trim().is_empty()),
             visibility: record.visibility.filter(|value| !value.trim().is_empty()),
             updated_at: record.updated_at.filter(|value| !value.trim().is_empty()),
+            project_key: None,
+            open: false,
         });
     }
     Ok(repositories)
@@ -172,37 +181,80 @@ fn search_github_repositories(
     limit: usize,
 ) -> Result<Vec<gwt::GitHubRepositorySearchResultView>, String> {
     let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Err("repository search query is required".to_string());
-    }
+    let own = trimmed.is_empty();
+    let name = if own {
+        "gh api user/repos"
+    } else {
+        "gh search repos"
+    };
     let hub = gwt_core::process_console::global();
     let limit_str = limit.to_string();
+    // The GitHub API lists what the person can open, the last changed first.
+    let own_args = ["api", "user/repos?sort=pushed&per_page=100"];
+    let search_args = [
+        "search",
+        "repos",
+        trimmed,
+        "--json",
+        "fullName,description,url,defaultBranch,visibility,updatedAt",
+        "--limit",
+        limit_str.as_str(),
+    ];
     let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        &[
-            "search",
-            "repos",
-            trimmed,
-            "--json",
-            "fullName,description,url,defaultBranch,visibility,updatedAt",
-            "--limit",
-            limit_str.as_str(),
-        ],
-        gwt_core::process_console::SpawnOptions::new("gh search repos"),
+        if own { &own_args[..] } else { &search_args[..] },
+        gwt_core::process_console::SpawnOptions::new(name),
         Instant::now() + Duration::from_secs(15),
     )
-    .map_err(|error| format!("gh search repos: {error}"))?;
+    .map_err(|error| format!("{name}: {error}"))?;
     if !output.success() {
         let stderr = output.stderr.trim().to_string();
         return Err(if stderr.is_empty() {
-            "gh search repos failed".to_string()
+            format!("{name} failed")
         } else {
             stderr
         });
     }
     parse_github_repository_search_results(&output.stdout)
+}
+
+/// The folders of this computer's projects: of the open ones, and of the closed
+/// ones, whose keys may still have to be read.
+struct ProjectsHere {
+    open: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey)>,
+    recent: Vec<(PathBuf, Option<gwt_core::repo_hash::ProjectKey>)>,
+}
+
+impl ProjectsHere {
+    /// Each project's folder, its key, and whether it is open. Reads Git for a
+    /// key that is not known yet, so never on the main thread.
+    fn all(self) -> impl Iterator<Item = (PathBuf, gwt_core::repo_hash::ProjectKey, bool)> {
+        let recent = self.recent.into_iter().map(|(path, key)| {
+            let key = key.unwrap_or_else(|| gwt_core::paths::resolve_project_scope(&path).hash);
+            (path, key, false)
+        });
+        self.open
+            .into_iter()
+            .map(|(path, key)| (path, key, true))
+            .chain(recent)
+    }
+}
+
+fn with_projects_here(
+    mut repositories: Vec<gwt::GitHubRepositorySearchResultView>,
+    projects: ProjectsHere,
+) -> Vec<gwt::GitHubRepositorySearchResultView> {
+    let here = projects.all().collect::<Vec<_>>();
+    for repository in &mut repositories {
+        let key = gwt_core::repo_hash::compute_repo_hash(&repository.url);
+        if let Some((.., open)) = here.iter().find(|(_, project, _)| *project == key) {
+            repository.project_key = Some(key.to_string());
+            repository.open = *open;
+        }
+    }
+    repositories
 }
 
 fn detect_dirty(project_root: &Path) -> bool {
@@ -240,6 +292,16 @@ fn prepare_migration_snapshot(target: &ProjectOpenTarget) -> Option<PreparedMigr
     })
 }
 
+/// Before anything is saved for it: only a project gwt has no record of waits
+/// for its first order.
+fn hold_new_project(project_root: &Path) {
+    let known = gwt::workspace_state_path(project_root).exists()
+        || gwt::scheduler_prefs_path_for_repo_path(project_root).exists();
+    if let Err(error) = gwt::hold_until_first_order(project_root, known) {
+        tracing::warn!(%error, "the project's first order could not be recorded");
+    }
+}
+
 fn prepare_project_open(
     path: PathBuf,
     sessions_dir: PathBuf,
@@ -247,13 +309,7 @@ fn prepare_project_open(
     let target = resolve_project_target(&path)?;
     let project_key = gwt_core::paths::resolve_project_scope(&target.project_root).hash;
     if !gwt::overall_pm::is_home(&target.project_root) {
-        // Before anything is saved for it: only a project gwt has no record of
-        // waits for its first order.
-        let known = gwt::workspace_state_path(&target.project_root).exists()
-            || gwt::scheduler_prefs_path_for_repo_path(&target.project_root).exists();
-        if let Err(error) = gwt::hold_until_first_order(&target.project_root, known) {
-            tracing::warn!(%error, "the project's first order could not be recorded");
-        }
+        hold_new_project(&target.project_root);
     }
     let workspace =
         load_restored_workspace_state(&target.project_root).map_err(|error| error.to_string())?;
@@ -284,6 +340,40 @@ fn prepare_project_switch(
         tab_id,
         project_key: gwt_core::paths::resolve_project_scope(&project_root).hash,
     }))
+}
+
+/// What the person chose before the project opens. Saved first, so nothing
+/// starts on an account or a branch it does not use.
+#[derive(Debug, Default)]
+pub(crate) struct OpeningChoices {
+    pub(crate) accounts: Option<Vec<String>>,
+    pub(crate) base_branch: Option<String>,
+    /// It opens stopped, and only a person starts it.
+    pub(crate) stopped: bool,
+}
+
+impl OpeningChoices {
+    fn save(self, project_root: &Path) -> Result<(), String> {
+        if self.accounts.is_some() || self.stopped {
+            // Saving one makes a record of the project, and only a project
+            // without one waits for its first order.
+            hold_new_project(project_root);
+        }
+        if self.stopped {
+            gwt::pm_registry::set_pm_paused(project_root, true)
+                .and_then(|_| gwt::stop_project_for_person(project_root))
+                .map_err(|error| {
+                    format!("Could not save that the project stays stopped: {error}")
+                })?;
+        }
+        if let Some(branch) = &self.base_branch {
+            gwt_git::choose_base_branch(project_root, Some(branch))
+                .map_err(|error| error.to_string())?;
+        }
+        self.accounts.map_or(Ok(()), |chosen| {
+            super::execution_environments::save_opening_accounts(project_root, chosen)
+        })
+    }
 }
 
 impl AppRuntime {
@@ -415,7 +505,7 @@ impl AppRuntime {
                     events.extend(self.open_project_path_with_request_events(
                         path,
                         Some(format!("picker:{request_id}")),
-                        None,
+                        OpeningChoices::default(),
                     ));
                 }
                 selected
@@ -451,7 +541,7 @@ impl AppRuntime {
         self.request_project_open(
             path,
             ProjectNavigationSource::Open { request_id: None },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -470,11 +560,12 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client = client_id.to_string();
         let search_query = query.to_string();
+        let projects = self.projects_here();
         if let Err(message) = self.blocking_tasks.try_spawn(move || {
             let event = match search_github_repositories(&search_query, 20) {
                 Ok(repositories) => BackendEvent::GithubRepositorySearchResults {
                     query: search_query,
-                    repositories,
+                    repositories: with_projects_here(repositories, projects),
                 },
                 Err(message) => BackendEvent::GithubRepositorySearchError {
                     query: search_query,
@@ -496,12 +587,62 @@ impl AppRuntime {
         Vec::new()
     }
 
+    /// The folders under Git where this computer keeps projects.
+    pub(crate) fn project_folders_events(&self, client_id: String) -> Vec<OutboundEvent> {
+        let projects = self.projects_here();
+        let last_used = self.last_used_project();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let place = gwt::machine_settings::projects_folder(
+                &gwt_core::paths::gwt_config_path(),
+                last_used.as_deref(),
+                gwt_config::home::user_home().as_deref(),
+            );
+            let known = projects
+                .all()
+                .map(|(path, key, open)| (path, key.to_string(), open))
+                .collect::<Vec<_>>();
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectFolders {
+                    folders: gwt::project_finder::project_folders(place, &known),
+                },
+            )]));
+        });
+        Vec::new()
+    }
+
+    fn projects_here(&self) -> ProjectsHere {
+        ProjectsHere {
+            open: self
+                .project_tab_incarnations
+                .values()
+                .map(|incarnation| {
+                    (
+                        incarnation.project_root.clone(),
+                        incarnation.project_key.clone(),
+                    )
+                })
+                .collect(),
+            recent: self
+                .recent_projects
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.path.clone(),
+                        self.recent_project_key(&entry.path).cloned(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn clone_project_start_events(
         &mut self,
         client_id: &str,
         url: &str,
         parent_path: &str,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() {
@@ -529,30 +670,14 @@ impl AppRuntime {
         let url = trimmed_url.to_string();
         let parent = PathBuf::from(trimmed_parent);
         let project_key = gwt_core::repo_hash::compute_repo_hash(trimmed_url);
-        let registered_keys = self
-            .project_tab_incarnations
-            .values()
-            .map(|incarnation| incarnation.project_key.clone())
-            .collect::<Vec<_>>();
-        let recent_projects = self
-            .recent_projects
-            .iter()
-            .map(|entry| {
-                (
-                    entry.path.clone(),
-                    self.recent_project_key(&entry.path).cloned(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let projects = self.projects_here();
         let worker_client_id = client_id.clone();
         self.blocking_tasks.spawn(move || {
             // Recent identities may not be hydrated yet. Resolve them here,
             // before clone creates directories or starts Git, off the tao thread.
-            let existing_project_key = registered_keys
-                .into_iter()
-                .chain(recent_projects.into_iter().map(|(path, key)| {
-                    key.unwrap_or_else(|| gwt_core::paths::resolve_project_scope(&path).hash)
-                }))
+            let existing_project_key = projects
+                .all()
+                .map(|(_, key, _)| key)
                 .find(|key| key == &project_key);
             if let Some(existing_project_key) = existing_project_key {
                 proxy.send(UserEvent::CloneProjectError {
@@ -571,12 +696,11 @@ impl AppRuntime {
                 .and_then(|outcome| {
                     // Before the project opens, so nothing starts on one it
                     // does not use.
-                    accounts.map_or(Ok(()), |chosen| {
-                        super::execution_environments::save_opening_accounts(
-                            &outcome.workspace_home,
-                            chosen,
-                        )
-                    })?;
+                    choices.save(&outcome.workspace_home)?;
+                    proxy.send(UserEvent::CloneProjectProgress {
+                        client_id: worker_client_id.clone(),
+                        message: "Opening the project...".to_string(),
+                    });
                     Ok(outcome)
                 });
             match cloned {
@@ -604,7 +728,7 @@ impl AppRuntime {
         self.request_project_open(
             path,
             ProjectNavigationSource::Open { request_id: None },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -618,16 +742,16 @@ impl AppRuntime {
             project_key,
             path: path.clone(),
         };
-        self.request_project_open(path, source, None)
+        self.request_project_open(path, source, OpeningChoices::default())
     }
 
     pub(crate) fn open_project_path_with_request_events(
         &mut self,
         path: PathBuf,
         request_id: Option<String>,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
-        self.request_project_open(path, ProjectNavigationSource::Open { request_id }, accounts)
+        self.request_project_open(path, ProjectNavigationSource::Open { request_id }, choices)
     }
 
     pub(crate) fn handle_clone_project_done(
@@ -641,7 +765,7 @@ impl AppRuntime {
                 client_id: client_id.to_string(),
                 workspace_home: workspace_home.to_path_buf(),
             },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -667,14 +791,18 @@ impl AppRuntime {
 
     /// Create the overall PM's place when it is not there yet, and open it.
     pub(super) fn request_overall_pm_home(&mut self) -> Vec<OutboundEvent> {
-        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm, None)
+        self.request_project_open(
+            PathBuf::new(),
+            ProjectNavigationSource::OverallPm,
+            OpeningChoices::default(),
+        )
     }
 
     fn request_project_open(
         &mut self,
         path: PathBuf,
         source: ProjectNavigationSource,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
         let request = self.reserve_project_navigation(source, None);
         tracing::info!(request_id = request.id, path = %path.display(), "project-open preparation started");
@@ -693,10 +821,8 @@ impl AppRuntime {
                     .map_err(|error| error.to_string())
                     .and_then(|home| prepare_project_open(home, sessions_dir))
             } else {
-                accounts
-                    .map_or(Ok(()), |chosen| {
-                        super::execution_environments::save_opening_accounts(&path, chosen)
-                    })
+                choices
+                    .save(&path)
                     .and_then(|()| prepare_project_open(path, sessions_dir))
             };
             let folder = explained
@@ -1079,9 +1205,10 @@ impl AppRuntime {
                 title,
                 kind: prepared.target.kind,
                 project_key: Some(prepared.project_key.to_string()),
+                opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             },
         );
-        self.recent_projects.truncate(12);
+        self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
         self.remember_recent_project_key(
             prepared.recent_path.clone(),
             prepared.project_key.clone(),
@@ -1136,11 +1263,10 @@ impl AppRuntime {
                 title: gwt::project_title_from_path(&canonical_home),
                 kind: gwt::ProjectKind::Git,
                 project_key,
+                opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             },
         );
-        if self.recent_projects.len() > 12 {
-            self.recent_projects.truncate(12);
-        }
+        self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
     }
 
     fn migration_detected_event_for(&self, tab: &ProjectTabRuntime) -> BackendEvent {
@@ -1583,5 +1709,46 @@ mod first_order_tests {
         gwt::save_scheduler_prefs(&path, &gwt::SchedulerPrefs::default()).unwrap();
         prepare(&root);
         assert!(!waits(&target));
+
+        // FR-048: a choice made before Start is saved first, and the project
+        // is new all the same.
+        let (root, target) = open("stopped");
+        let choices = OpeningChoices {
+            stopped: true,
+            ..OpeningChoices::default()
+        };
+        choices.save(&root).unwrap();
+        prepare(&root);
+        assert!(waits(&target));
+        let path = gwt::scheduler_prefs_path_for_repo_path(&target);
+        let prefs = gwt::load_scheduler_prefs(&path).unwrap();
+        assert!(!prefs.enabled);
+        assert!(prefs.person_stops.refusal(Some(true), None).is_some());
+        let pm = gwt::pm_registry::pm_prefs_path_for_repo_path(&target);
+        let pm = gwt::pm_registry::load_pm_prefs(&pm).unwrap();
+        assert!(pm.settings.paused);
+    }
+
+    #[test]
+    fn a_repository_of_this_computer_is_told_apart() {
+        let list = r#"[{"full_name": "me/open", "html_url": "https://github.com/me/open",
+            "default_branch": "main", "visibility": "private", "pushed_at": "2026-12-25T01:00:00Z"},
+            {"full_name": "me/closed", "html_url": "https://github.com/me/closed"},
+            {"full_name": "me/other", "html_url": "https://github.com/me/other"}]"#;
+        let found = parse_github_repository_search_results(list).unwrap();
+        assert_eq!(found[0].updated_at.as_deref(), Some("2026-12-25T01:00:00Z"));
+        assert_eq!(found[0].default_branch.as_deref(), Some("main"));
+        let key = |name: &str| {
+            gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/me/{name}"))
+        };
+        let projects = ProjectsHere {
+            open: vec![(PathBuf::from("open"), key("open"))],
+            recent: vec![(PathBuf::from("closed"), Some(key("closed")))],
+        };
+        let marks = with_projects_here(found, projects)
+            .into_iter()
+            .map(|repository| (repository.project_key.is_some(), repository.open))
+            .collect::<Vec<_>>();
+        assert_eq!(marks, [(true, true), (true, false), (false, false)]);
     }
 }

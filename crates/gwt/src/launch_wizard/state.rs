@@ -78,6 +78,7 @@ impl LaunchWizardState {
             agent_update: None,
             branch_name: String::new(),
             initial_prompt: String::new(),
+            start_note: String::new(),
             completion: None,
             error: None,
             model_fallback_notice: None,
@@ -101,6 +102,7 @@ impl LaunchWizardState {
             issue_tools: Vec::new(),
             issue_tool: None,
             issue_place: None,
+            one_go: None,
         };
         state.branch_name = state.context.normalized_branch_name.clone();
         state.sync_selected_agent_options();
@@ -410,6 +412,7 @@ impl LaunchWizardState {
         self.runtime_confirmed = false;
         self.settings_revisited = false;
         self.resolved_branch_name = Some(self.branch_name.clone());
+        self.place_one_go();
     }
 
     pub fn set_hydration_error(&mut self, error: String) {
@@ -803,7 +806,9 @@ impl LaunchWizardState {
         match target {
             WizardPhase::Path => {
                 self.start_method_selected = false;
-                self.settings_revisited = false;
+                // What was resolved is kept, as when Back leads here, and must
+                // not bring its own step back over the first choice.
+                self.settings_revisited = self.runtime_context_resolved;
                 self.runtime_confirmed = false;
                 self.completion = None;
             }

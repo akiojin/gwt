@@ -313,7 +313,8 @@ test.describe("Project Hub and routes", () => {
       expect.soft(box!.y + box!.height).toBeCloseTo(600, 0);
       const content = await main.boundingBox();
       expect(content!.y + content!.height).toBeLessThanOrEqual(box!.y);
-      await expect(end ? main.locator('[data-hub-action="open-project"]') : first).toBeInViewport({ ratio: 1 });
+      await expect(end ? rows.last() : first).toBeInViewport({ ratio: 1 });
+      if (!end) await expect(main.locator('[data-hub-action="open-project"]'), "the way in stands above the lists").toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: testInfo.outputPath(end ? "bottom.png" : "top.png") });
     }
   });
@@ -394,6 +395,11 @@ test.describe("Project Hub and routes", () => {
     await say({ kind: "today", request_id: 1, finished: { count: 5, unread_projects: 0 }, landed: { count: 4, unread_projects: 1 } });
     await say({ kind: "update_state", state: "available", current: "9.9.9", latest: "9.9.10" });
     await expect(view.locator("[data-today]")).toHaveText(["5 tasks finished", "4+ pull requests landed"]);
+    await expect(view.locator("[data-hours]")).toHaveCount(0);
+    await say({ kind: "provider_usage", accounts: [], consumption: [{ provider: "codex", today: { input: 1_500, output: 0, cached: 0 },
+      today_hours: Array.from({ length: 24 }, (_, hour) => hour === 8 ? 300 : hour === 9 ? 1_200 : 0) }] });
+    await expect(view.locator("[data-hours]")).toHaveAccessibleName("Tokens by hour. Most were used from 09:00 to 10:00.");
+    await expect(view.locator("[data-hours] i")).toHaveCount(24);
     await expect(view.locator("[data-at-once]")).toContainText("3 more can start");
     const next = view.locator('[data-hub-list="next"] a');
     await expect(next).toHaveCount(3);
@@ -401,10 +407,25 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator('[data-destination="updates"] .app-head__pill')).toHaveText("Update");
     await expect(page.locator('[data-destination="pm"] .app-head__state')).toHaveText("Running");
     await expect(page.locator(`[data-side-project="${projectB.project_key}"] .task-mark`)).toHaveAttribute("title", "The PM stopped with an error");
+    // project-list-screen FR-012: a row has the mark, the errors and the PM of
+    // the navigation, and pressing it anywhere opens the project.
+    await say({ kind: "hub_state", hub: { app_version: "9.9.9", orphan_daemons: [], recent_projects: [],
+      projects: [projectA, projectB].map(project => ({ ...project, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 2 } })) } });
+    const task = (id: string, state: string) => ({ id, project_key: projectA.project_key, issue_number: null, title: id, state, started_at_ms: null, window_id: null });
+    await say({ ...side, full: false, tasks: [task("a", "error"), task("b", "running"), task("c", "waiting")] });
+    const rowOf = (project: typeof projectA) => view.locator(`[data-project-row="${project.project_key}"]`);
+    await expect(rowOf(projectA).locator("[data-fact]")).toHaveText(["1 error", "2 working"]);
+    await expect(rowOf(projectB).locator('[data-fact="trouble"]')).toHaveText("The PM stopped with an error");
+    await expect(page.locator("[data-foot-tasks] .op-status-strip__value")).toHaveText(["1", "1", "1"]);
+    const icon = (await rowOf(projectA).locator(".side-row__icon").boundingBox())!;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("a")?.getAttribute("href"), [icon.x + 8, icon.y + 8]))
+      .toBe(`/p/${projectA.project_key}`);
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: testInfo.outputPath(`projects-today-${theme}.png`), fullPage: true });
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await fits()).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`projects-rows-phone-${theme}.png`) });
     await next.last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`projects-today-phone-${theme}.png`) });
 
@@ -516,7 +537,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-route-not-found]");
     await expect(view).toBeVisible();
     await expect(page).toHaveTitle("gwt — Project not found");
-    await expect(view.locator("a")).toHaveAttribute("href", "/");
+    await expect(view.getByRole("link")).toHaveText(["Go to Projects", "Open a project…", "Go to Home"]);
     await expect(page.locator("#app")).toHaveCount(0);
     expect(await view.textContent()).not.toMatch(/\/fixture|secret|[A-Z]:\\/);
     const sockets = await page.evaluate(() => (window as any).__gwtRouteSockets.map((socket: any) => socket.readyState));
@@ -526,8 +547,11 @@ test.describe("Project Hub and routes", () => {
     expect(await page.evaluate(() => (window as any).__gwtRouteSockets.length)).toBe(sockets.length);
     await expect(page.locator('.connection-overlay')).toHaveCount(0);
     await expect(page.locator('.render-degradation-banner')).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath("project-not-found-state.png") });
-    await view.getByRole('link', { name: 'Go to Hub' }).click();
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.screenshot({ path: testInfo.outputPath(`project-not-found-${width}.png`) });
+    }
+    await view.getByRole('link', { name: 'Go to Home' }).click();
     await expect(page.locator('[data-hub]')).toBeVisible();
     await expect(page).toHaveTitle('gwt — Home');
     expect(errors).toEqual([]);
@@ -559,7 +583,6 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
     await expect(page.locator('[data-open-source="github"]')).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("[data-open-input]")).toBeVisible();
-    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("tray-clone.png") });
     expect(errors).toEqual([]);
   });
@@ -688,7 +711,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-route-not-found]");
     await expect(view).toBeVisible();
     await expect(page).toHaveTitle("gwt — Project not found");
-    await expect(view.locator("a")).toHaveAttribute("href", "/");
+    await expect(view.getByRole("link", { name: "Go to Home" })).toHaveAttribute("href", "/");
     await expect(page.locator("#app")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
@@ -731,12 +754,19 @@ test.describe("shared header and footer", () => {
           nodes.map(node => node.getBoundingClientRect().height));
         if (!dimensions.has(width)) dimensions.set(width, heights);
         expect(heights, `shared header and footer heights at ${width}px on ${path}`).toEqual(dimensions.get(width));
+        // server-url-surface FR-015: one line with the address on every page. A
+        // phone shows its address itself and has no room for it here.
+        await expect(footer.locator("[data-server-url]")).toBeVisible({ visible: width === 1280 });
+        await expect(footer.locator("[data-server-url]")).toHaveText(await page.evaluate(() => location.origin));
+        expect((await footer.boundingBox())!.height).toBe(width === 1280 ? 32 : 30);
         const cells = footer.locator(".op-status-strip__cell:visible");
-        if (path === `/p/${projectA.project_key}` && width === 390) {
+        if (path === `/p/${projectA.project_key}`) {
           await expect(cells.first()).toBeVisible();
           expect(await cells.evaluateAll(nodes => nodes.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true);
-          await cells.last().scrollIntoViewIfNeeded();
           await expect(cells.last()).toBeInViewport({ ratio: 1 });
+          await page.screenshot({ path: testInfo.outputPath(`foot-project-${width}.png`) });
+        } else if (path === "/?view=projects") {
+          await page.screenshot({ path: testInfo.outputPath(`foot-projects-${width}.png`) });
         }
         // Beside the page: the PM rests at the bottom. On a phone: the tabs do.
         await expect(entry(page, width === 390 ? "tab-home" : "notifications")).toBeInViewport({ ratio: 1 });

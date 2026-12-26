@@ -4,13 +4,14 @@ import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { ProjectCleanup } from "../surfaces/ProjectCleanup.jsx";
 import { ProjectContainers } from "../surfaces/ProjectContainers.jsx";
 import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
 import { UpdateCta } from "../surfaces/UpdateCta.jsx";
-import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
+import { ProviderUsage } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
@@ -23,20 +24,20 @@ import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalPar
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
+export { typesByTouch } from "../hosts/keys.js";
 export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, keepKeyboardOnScreen, loadPageModule, markPageRoute, markPageView, nameMain, replacePage, setCovered, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
-import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";
-import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
+import { GithubSignIn } from "../surfaces/GithubSignIn.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { mountInPage } from "./PageRoot.jsx";
@@ -47,7 +48,6 @@ import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
-import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
@@ -57,13 +57,13 @@ import { Guide } from "../surfaces/Guide.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
-import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomeScreen } from "../surfaces/HomeScreen.jsx";
 import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
 import { FooterInfo } from "../surfaces/FooterInfo.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
+import { ProjectRequest } from "../surfaces/ProjectRequest.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { AgentHistory } from "../surfaces/AgentHistory.jsx";
@@ -72,6 +72,8 @@ import { RegistrationNotice } from "../surfaces/RegistrationNotice.jsx";
 import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
+import { ConfirmSheet } from "../surfaces/ConfirmSheet.jsx";
+import { StartByHand } from "../surfaces/StartByHand.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
@@ -88,7 +90,6 @@ const islands = Object.freeze({
   "manual-update-check": ManualUpdateCheck,
   "update-cta": UpdateCta,
   "provider-usage": ProviderUsage,
-  "usage-settings": UsageSettings,
   "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
   "notification-settings": NotificationSettings,
@@ -109,7 +110,6 @@ const islands = Object.freeze({
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,
   "issue-other": IssueOther,
-  "open-project-path-dialog": OpenProjectPathDialog,
   "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
@@ -124,7 +124,6 @@ const islands = Object.freeze({
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
-  "home-tasks": HomeTasks,
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
@@ -136,6 +135,7 @@ const islands = Object.freeze({
   "project-execution-environments": ProjectExecutionEnvironments,
   "home-conversation": HomeScreen,
   "project-specs": ProjectSpecs,
+  "project-request": ProjectRequest,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
   "agent-history": AgentHistory,
@@ -154,16 +154,18 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "pm-overview": PmOverview,
+  "project-cleanup": ProjectCleanup,
   "project-containers": ProjectContainers,
   "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
-  "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
-  "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
   "launch-wizard": LaunchWizard,
+  "github-sign-in": GithubSignIn,
   "close-project-modal": CloseProjectModal,
+  "confirm-sheet": ConfirmSheet,
+  "start-by-hand": StartByHand,
 });
 
 export function mountIsland(name, container, props) {

@@ -96,6 +96,7 @@ fn themes_reply(fixture: &mut ThemesFixture, event: serde_json::Value) -> serde_
                 "theme_error",
                 "finished_work",
                 "follow_up_task_result",
+                "task_tokens",
             ]
             .contains(&value["kind"].as_str().unwrap())
         })
@@ -285,6 +286,25 @@ fn finished_work_is_read_from_the_records_with_its_titles() {
     assert_eq!(reply["finished"][0]["title"], "Shared status bar");
     assert_eq!(reply["finished"][0]["minutes"], 30);
     assert_eq!(reply["rows"][0]["done"], 1);
+    assert!(reply.get("error").is_none());
+}
+
+#[test]
+fn the_tokens_of_a_task_are_answered_to_the_screen_that_asked() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+
+    let reply = themes_reply(
+        &mut fixture,
+        serde_json::json!({"kind": "load_task_tokens", "request_id": 4, "issue_number": 9}),
+    );
+
+    assert_eq!(reply["kind"], "task_tokens");
+    assert_eq!(reply["request_id"], 4);
+    assert_eq!(reply["issue_number"], 9);
+    assert_eq!(reply["tokens"]["conversations"], 0);
+    assert_eq!(reply["tokens"]["agents"], serde_json::json!({}));
     assert!(reply.get("error").is_none());
 }
 

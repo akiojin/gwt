@@ -75,7 +75,7 @@ test("this computer and this project have a screen each, and a link leads to the
   document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
   body.querySelector("[data-settings-switch]").click();
   assert.deepEqual(at(), ["machine", "general"]);
-  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends", "usage"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"]);
   assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
   openTab(body, "metrics");
   open({ section: "team" });
@@ -128,11 +128,11 @@ test("the project's state stands below its stop and start", () => {
   show(body);
   const row = body.querySelector('[data-settings-launch-action="project-autonomy"]');
   const line = row.querySelector("[data-project-execution-status]");
-  assert.equal(line?.textContent, "Project · Project A: Unknown · Saved choice: Unknown · Observation unavailable · Observed Not observed");
+  assert.equal(line?.textContent, "Project A: Unknown · Not known yet");
   assert.ok([...row.querySelectorAll('[role="status"]')].at(-1) === line, "below the control's own state");
   surface.applyIssueSettingsStatus({ enabled: true, active_count: 0 }, "/projects/A");
   policy.applyStatus({ project_key: "0123456789abcdef", generation: 1, revision: 1, choice: "continue", effective_state: "running", start_reason: "user_continue" });
-  assert.match(row.textContent, /Project A: Running · Saved choice: Continue/);
+  assert.match(row.textContent, /Project A: Running · Continued by you/);
   assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
@@ -147,7 +147,7 @@ test("this project starts, stops and works without asking, and never writes a ca
   show(body);
   const project = panel(body, "issues"), [control] = controls;
   assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Run automatically", "Work without asking", "At the same time"]);
+  assert.deepEqual(rowTitles(project).slice(0, 5), ["Folder of this project", "Project Manager", "Run automatically", "Work without asking", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
   assert.equal(control.switchLabel, "Run automatically");
@@ -169,9 +169,9 @@ test("this project starts, stops and works without asking, and never writes a ca
   assert.deepEqual(sent.at(-1), { kind: "set_project_autonomy", running: false, force_stop: true });
   for (const [status, note] of [
     [{ max_active_agents_override: null }, "Not known yet."],
-    [{ max_active_agents: 2, max_active_agents_override: 8 }, "Up to 2 things, the limit of this computer."],
-    [{ agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 }, "Up to 2 things: the lower of 5 agents and this computer's limit of 2."],
-    [{ agent_roster_capacity: 1, max_active_agents: 4 }, "Up to 1 thing: the lower of 1 agent and this computer's limit of 4."],
+    [{ max_active_agents: 2, max_active_agents_override: 8 }, "Up to 2 tasks, the limit of this computer. All projects share it."],
+    [{ agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 }, "Up to 2 tasks, the limit of this computer. All projects share it."],
+    [{ agent_roster_capacity: 1, max_active_agents: 4 }, "Up to 4 tasks, the limit of this computer. All projects share it."],
   ]) {
     surface.applyIssueSettingsStatus({ ...status, autonomous_mode: true }, "/projects/A");
     assert.equal(project.querySelector("[data-project-capacity] .settings-help").textContent, note);
@@ -248,7 +248,7 @@ test("the environment variable set of a project waits for its answer", async () 
 
 const UPDATE = { auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null };
 
-test("the update settings show what is saved, what is in effect and what an update waits for", () => {
+test("the update settings show how the last update ended and what the next one waits for", () => {
   const { surface, body, show, flush, sent } = createSettings();
   show(body);
   const shown = body.querySelector("[data-update-settings-status]"), toggle = body.querySelector('[aria-label="Auto-apply updates"]');
@@ -263,13 +263,20 @@ test("the update settings show what is saved, what is in effect and what an upda
     ] } });
   assert.deepEqual([toggle.disabled, toggle.checked], [false, false], "the switch follows at once");
   flush();
-  assert.match(shown.textContent, /Saved: Default \(Off\).*Effective: Off.*Update 9\.120\.0 pending/);
+  assert.match(shown.textContent, /^Version 9\.120\.0 waits for these to finish:/);
   assert.deepEqual([...shown.querySelectorAll("li")].map(item => item.textContent),
-    ["Agent: Fix #4271 (Running)", "Pending claim: #12", "Active execution: /work/issue-13", "Verification: verification-14"]);
+    ["Agent: Fix #4271 (Running)", "Task #12, which is about to start", "A change being made in /work/issue-13", "A check of finished work"]);
   answer(UPDATE, "/projects/B");
   answer(UPDATE);
   flush();
-  assert.match(shown.textContent, /Saved: On.*Effective: On.*Last update: none recorded.*No update pending/);
+  assert.equal(shown.textContent, "", "the switch says the rest");
+  const settled = { from_version: "9.119.0", to_version: "9.120.0", recorded_at: "2026-12-01T00:00:00Z" };
+  answer({ ...UPDATE, last_apply_result: { ...settled, outcome: "success", observed_version: "9.120.0" } });
+  flush();
+  assert.match(shown.textContent, /^Updated from 9\.119\.0 to 9\.120\.0, .+\.$/);
+  answer({ ...UPDATE, last_apply_result: { ...settled, outcome: "failure", observed_version: "9.119.0", message: "The installer stopped." } });
+  flush();
+  assert.match(shown.textContent, /^Could not update to 9\.120\.0, .+\. gwt is still 9\.119\.0\. The installer stopped\./);
   flip(toggle);
   assert.deepEqual(sent.at(-1), { kind: "set_auto_apply_updates", enabled: false });
   assert.equal(toggle.checked, false);
@@ -296,21 +303,22 @@ test("the hours of automatic updates are chosen while they are on", () => {
 
 // Issue #7248 AC-2.
 test("the last update says how it went, and a failure opens its log", () => {
-  const { surface, body, show, flush, sent } = createSettings();
+  let logs = 0;
+  const { surface, body, show, flush } = createSettings({ onOpenLogs: () => { logs += 1; } });
   show(body);
   const shown = body.querySelector("[data-update-settings-status]");
   const answer = last_apply_result => { surface.applyGlobalUpdateSettings({ status: { ...UPDATE, last_apply_result }, project_root: "/projects/A" }); flush(); };
   const result = { outcome: "success", from_version: "1.0.0", to_version: "1.1.0", observed_version: "1.1.0", recorded_at: "today" };
   answer(result);
-  assert.match(shown.textContent, /Succeeded · v1\.0\.0 → v1\.1\.0 · observed v1\.1\.0 · today/);
+  assert.match(shown.textContent, /^Updated from 1\.0\.0 to 1\.1\.0\./);
   assert.equal(shown.querySelector("[data-update-open-log]"), null);
   answer({ ...result, outcome: "failure", observed_version: "1.0.0", message: "Not replaced" });
-  assert.match(shown.querySelector("[data-update-last-apply-result]").textContent, /Failed · .*expected v1\.1\.0, observed v1\.0\.0 · today · Not replaced/);
+  assert.match(shown.querySelector("[data-update-last-apply-result]").textContent, /^Could not update to 1\.1\.0\. gwt is still 1\.0\.0\. Not replaced/);
   surface.applyUpdateApplyFailure({ stage: "Download", reason: "Offline", log_path: "/logs/update.log" });
   flush();
   assert.match(shown.querySelector("[data-update-last-apply-error]").textContent, /Download — Offline/);
   shown.querySelector("[data-update-open-log]").click();
-  assert.deepEqual(sent.at(-1), { kind: "open_update_log", log_path: "/logs/update.log" });
+  assert.equal(logs, 1, "gwt's own log, on the page itself");
   surface.applyUpdateCheckLabel("Up to date");
   assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
   assert.match(readFileSync(new URL("../app.js", import.meta.url), "utf8"), /case "system_settings_error":\s*applyGlobalUpdateSettings\(event\)/);
@@ -409,6 +417,40 @@ test("an explanation stays beside its control and clears the rail", t => {
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
 });
 
+// workspace-initialization FR-070 and AC-057.
+test("the branch changes are merged into can be chosen, and a refusal keeps what holds", async () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  openTab(body, "issues");
+  surface.applyIssueSettingsStatus({ project_root: "/tmp/gwt", enabled: false });
+  assert.ok(sent.some(message => message.kind === "get_project_base_branch"));
+  const select = () => body.querySelector("[data-project-base]"), note = () => body.querySelector("[data-project-base-note]");
+  const options = () => [...select().querySelectorAll("option")].map(option => option.textContent);
+  assert.equal(select().disabled, true, "nothing can be chosen before the answer");
+  const branches = ["develop", "main", "release/next"];
+  surface.applyProjectBaseBranch({ branch: "develop", automatic: "develop", branches });
+  await settle();
+  assert.deepEqual(options(), ["Automatic (develop)", "main", "release/next"]);
+  choose(select(), "release/next");
+  assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: "release/next" });
+  surface.applyProjectBaseBranch({ branch: "develop", automatic: "develop", branches, error: "Tasks are running. Change the branch after they finish." });
+  await settle();
+  assert.equal(note().textContent, "Tasks are running. Change the branch after they finish.");
+  assert.equal(chosen(select()), "");
+
+  choose(select(), "release/next");
+  surface.applyProjectBaseBranch({ branch: "release/next", automatic: "develop", branches });
+  await settle();
+  assert.equal(note().hidden, true);
+  assert.equal(chosen(select()), "release/next");
+  // Gone from GitHub: it is said, and stays until another one is chosen.
+  surface.applyProjectBaseBranch({ branch: "release/next", automatic: "develop", branches: ["develop", "main"] });
+  await settle();
+  assert.match(note().textContent, /release\/next is not on GitHub any more/);
+  choose(select(), "");
+  assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: null });
+});
+
 test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
   const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });
@@ -444,6 +486,32 @@ test("a project's mark can be chosen, may not be another project's, and can go b
   await settle();
   button("Back to automatic").click();
   assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null, picture: null });
+});
+
+test("a mark that the lost connection took says so and can be chosen again", async () => {
+  const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: true, current: true };
+  let delivery = "sent";
+  const { surface, body, show, sent } = createSettings({ sideStore: createUiStateStore({ projects: [mine] }), onSend: () => delivery });
+  show(body);
+  openTab(body, "issues");
+  const mark = () => body.querySelector("[data-settings-mark]");
+  const button = name => [...mark().querySelectorAll("button")].find(button => button.textContent === name);
+  button("Change").click();
+  await settle();
+  button("Back to automatic").click();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, true);
+  surface.resyncSettings();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, false);
+  assert.match(mark().querySelector('[role="alert"]').textContent, /connection was lost, so this change may not have been made/);
+  delivery = "queued";
+  button("Back to automatic").click();
+  surface.resyncSettings();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, true, "one that waited for the connection is on its way now");
+  surface.applyProjectMark({});
+  assert.equal(sent.filter(message => message.kind === "set_project_mark").length, 2);
 });
 
 test("an image of the repository or of this computer can be the mark", async () => {

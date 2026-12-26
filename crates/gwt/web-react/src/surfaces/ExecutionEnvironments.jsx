@@ -6,7 +6,7 @@ import { ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
 import { localTimeLabel } from "./time-labels.js";
 import { AddAccount } from "./AddAccount.jsx";
 import { AccountColumn } from "./AccountColumn.jsx";
-import { Tool, Tools } from "./Tools.jsx";
+import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
 import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
@@ -79,6 +79,14 @@ function Accounts({ model, headingRef, actions }) {
           <p className="exec-env__lead">
             The Project Manager uses them from the top. For tasks, gwt picks one that has enough left.
           </p>
+          <details className="gwt-env__moves">
+            <summary>When the Project Manager moves to another account</summary>
+            <p className="exec-env__hint">{PM_MOVES}</p>
+          </details>
+          {(model.projectAccounts || []).some(project => project.url) ? <p className="exec-env__hint" data-account-projects>
+            {"A project can use only some of them. Choose in the settings of "}
+            {model.projectAccounts.filter(project => project.url).map((project, index) => <span key={project.id}>{index ? ", " : ""}<a href={project.url}>{project.title}</a></span>)}.
+          </p> : null}
         </div>
         <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add account</button>
       </div>
@@ -169,6 +177,7 @@ function Detail({ model, row, headingRef, actions }) {
         {account ? (
           <div className="exec-env__actions">
             {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
+            {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? "See its cost" : "Open the plan's page"}</a> : null}
           </div>
         ) : null}
         {place ? (
@@ -214,6 +223,7 @@ function Detail({ model, row, headingRef, actions }) {
           ) : null}
         </section>
       ) : null}
+      <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} account={account?.id ?? row.id} saving={model.saving} onResume={actions.onResumeNextPoolAccount} />
       {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
       {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
@@ -235,6 +245,9 @@ function Detail({ model, row, headingRef, actions }) {
   );
 }
 
+// monitor/launch-resolver FR-026, in the words of the list.
+const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
+
 // Projects that chose this account and no other.
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 
@@ -249,7 +262,7 @@ function AccountProjects({ id, on, projects }) {
         {projects.map(project => (
           <li key={project.id} data-project={project.id}>
             <span><b>{project.title}</b><span>{project.same ? `Same as this computer, ${used}` : project.accounts.includes(id) ? `Chosen, ${used}` : "Not chosen, so it is not used"}</span></span>
-            {project.url ? <a className="wizard-button" href={project.url} target="_blank" rel="noopener" aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
+            {project.url ? <a className="wizard-button" href={project.url} aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
           </li>
         ))}
       </ul>
@@ -293,7 +306,7 @@ export function ExecutionEnvironments({
   const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
   return (
     <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
-      <ToolNavigation current={inTools ? "tools" : "envs"} detail={!["environments", "tools"].includes(view.name)}
+      <ToolNavigation current={inTools ? "tools" : "envs"} attention={(model.tools || []).filter(needsAttention).length} detail={!["environments", "tools"].includes(view.name)}
         actions={{ ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }} />
       {view.name === "add" ? (
         <AddAccount key={view.key || ""} tool={view.key} model={model} headingRef={headingRef} actions={{ onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer }} />
@@ -305,7 +318,7 @@ export function ExecutionEnvironments({
         <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (

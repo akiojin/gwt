@@ -216,7 +216,7 @@ test.describe("Accounts", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("usage is shown nowhere else: no status-strip summary, Settings only links to the accounts (AC-3)", async ({ page }, info) => {
+  test("usage is shown nowhere else: no status-strip summary, and Settings leads to the accounts (AC-3)", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await expect(page.locator(".op-status-strip")).toBeVisible();
@@ -224,12 +224,9 @@ test.describe("Accounts", () => {
     await expect(page.locator(".op-status-strip")).not.toContainText(/USAGE|% used|\d+%\s*$/);
     await expect(page.locator("#provider-usage-popover")).toHaveCount(0);
 
-    await page.getByRole("tab", { name: "Usage & Limits" }).click();
-    const panel = page.locator('[data-settings-panel="usage"]');
-    await expect(panel.getByRole("checkbox")).toHaveCount(0);
-    await expect(panel.locator(".op-usage-card")).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("settings-usage-link.png"), fullPage: true });
-    await panel.getByRole("button", { name: "Open accounts" }).click();
+    // A link of an earlier version to the section leads to the accounts.
+    await expect(page.getByRole("tab", { name: "Usage & Limits" })).toHaveCount(0);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "usage" } })));
     await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     await expect(surface(page).locator("[data-account]")).toHaveCount(2);
 
@@ -313,7 +310,7 @@ test.describe("Execution environment definitions", () => {
     await expect(settings).toContainText("reads these from its own settings file");
     // Issue #4777: where it runs is gwt's own option, whatever the tool.
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Runs on")).toBeEnabled();
+    await expect(surface(page).getByLabel("Windows shell")).toBeVisible();
     await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
 
     // Once a project lists it, the confirmation names that project.
@@ -334,7 +331,7 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
+  test("where tasks run is not chosen on an account (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
@@ -346,14 +343,10 @@ test.describe("Execution environment definitions", () => {
     await expect(surface(page).getByLabel("Model")).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
-    // Issue #4777: where it runs is saved with the environment.
+    // runtime-environment-model FR-042: each project says where its tasks run.
     await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
-    await surface(page).getByLabel("Runs on").selectOption("Docker");
-    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
-    ]);
+    await expect(surface(page).getByLabel("Runs on")).toHaveCount(0);
+    await expect(surface(page)).toContainText("is chosen for each project, in its settings");
     await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
@@ -361,7 +354,7 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "← Accounts" }).click();
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
+    await expect(surface(page).getByRole("button", { name: "Clear saved place" })).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -373,8 +366,8 @@ test.describe("Execution environment definitions", () => {
     await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page)).toContainText("Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
-    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when the scheduler starts an agent here. An agent's own Speed overrides Fast mode.");
+    await expect(surface(page)).toContainText("gwt chooses the model and the speed now. These were saved here earlier and still apply to the tasks that start here.");
+    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of the one gwt would choose. Skip permissions counts only when gwt starts the task by itself.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
@@ -420,6 +413,12 @@ test.describe("Execution environment definitions", () => {
     await open(page, true);
     await openSettingsTab(page, "issues");
     const settings = page.locator("[data-settings-environments]");
+    // FR-042: the services show while the project runs in Docker.
+    const place = settings.getByLabel("Runs on");
+    await place.selectOption("Host");
+    await expect(settings.getByLabel("Docker service for Codex 1")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("project-runs-on-host.png"), fullPage: true });
+    await place.selectOption("Docker");
     const service = settings.getByLabel("Docker service for Codex 1");
     const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
     await expect(lifecycle).toBeDisabled();
@@ -702,6 +701,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           },
           project: {
             project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"], takes_later: !environmentState.chosen,
+            runs_on: (environmentState as any).runsOn ?? "Docker",
             same: !environmentState.chosen, accounts: environmentState.chosen || environmentState.accounts.map(account => account.id),
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
@@ -727,7 +727,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "update_execution_environment": {
           const environment = environmentState.environments.find(item => item.id === message.environment_id);
-          if (!environment) return { kind: "execution_environment_error", message: "This execution environment no longer exists." };
+          if (!environment) return { kind: "execution_environment_error", message: "This tool and account no longer exist here." };
           if (message.name) environment.name = message.name;
           if (message.runtime) environment.runtime = message.runtime;
           break;
@@ -741,7 +741,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           // The saving side refuses an empty list, whatever the screen allowed.
           if (message.environment_ids.length === 0) {
             return { kind: "execution_environment_error", project_root: "/fixture",
-              message: "Keep at least one execution environment. The Project Manager cannot start a session without one." };
+              message: "Keep at least one tool. The Project Manager cannot start a session without one." };
           }
           environmentState.pmList = message.environment_ids;
           environmentState.pmSaved = true;
@@ -749,6 +749,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
         case "set_project_accounts":
           environmentState.chosen = message.account_ids;
           environmentState.saved = true;
+          break;
+        case "set_project_runs_on":
+          (environmentState as any).runsOn = message.target;
           break;
         case "set_project_environment_docker":
           environmentState.docker[message.environment_id] = {

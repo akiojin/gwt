@@ -28,6 +28,13 @@ fn ids(list: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+fn register_pm(runtime: &mut AppRuntime, root: &std::path::Path) {
+    let state = runtime.project_state_for_root_mut(root).unwrap();
+    state
+        .pm_sessions
+        .insert(root.to_path_buf(), "resident-pm".into());
+}
+
 #[test]
 fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     let temp = tempdir().unwrap();
@@ -76,6 +83,41 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     assert_eq!(moved["projects"][0]["project_key"], b);
 }
 
+/// The Project Manager has its own place. The saved window does not carry
+/// `is_pm`, so the list used to show it as a task named "Claude Code".
+#[test]
+fn a_starting_or_running_project_manager_is_no_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let (tab_id, root) = (tab.id.clone(), tab.project_root.clone());
+    let mut persisted = tab.workspace.persisted().clone();
+    let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Running);
+    pm.session_id = Some("pm-session".into());
+    persisted.windows = vec![pm];
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let window = combined_window_id(&tab_id, "pm");
+    let listed = |runtime: &mut AppRuntime| {
+        runtime.sent_side_list = None;
+        let list = change(runtime).expect("the first list");
+        let tasks = list["tasks"].as_array().unwrap().clone();
+        tasks.iter().any(|task| task["window_id"] == window)
+    };
+    assert!(listed(&mut runtime), "an agent is a task");
+
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state
+        .pending_pm_launches
+        .insert(window.clone(), root.clone());
+    assert!(!listed(&mut runtime), "a starting PM is no task");
+
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state.pending_pm_launches.clear();
+    state.pm_sessions.insert(root, "pm-session".into());
+    assert!(!listed(&mut runtime), "a running PM is no task");
+}
+
 #[test]
 fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     let temp = tempdir().unwrap();
@@ -86,11 +128,12 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     let mut second = sample_window("second", WindowPreset::Agent, WindowProcessStatus::Waiting);
     second.linked_issue_number = Some(42);
     let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
-    pm.is_pm = true;
+    pm.session_id = Some("resident-pm".into());
     persisted.windows[0].linked_issue_number = Some(42);
     persisted.windows.extend([second, pm]);
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
+    register_pm(&mut runtime, &root);
     let mut inbox = [
         (42, gwt::MonitorInboxState::AgentFailed),
         (43, gwt::MonitorInboxState::NeedsHuman),
@@ -131,6 +174,54 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     );
     assert_eq!(list["projects"][0]["error"], true);
     assert_eq!(list["projects"][0]["running"], 0);
+}
+
+/// A rehearsal: a task that was stopped once and finished later stayed
+/// "stopped" in the list for good, because of its first agent's window.
+#[test]
+fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    for (first, later, shown) in [
+        (
+            WindowProcessStatus::Stopped,
+            WindowProcessStatus::Idle,
+            "idle",
+        ),
+        (
+            WindowProcessStatus::Idle,
+            WindowProcessStatus::Stopped,
+            "stopped",
+        ),
+        (
+            WindowProcessStatus::Waiting,
+            WindowProcessStatus::Idle,
+            "waiting",
+        ),
+    ] {
+        for reversed in [false, true] {
+            let mut windows =
+                [("first", first, 1_000), ("later", later, 2_000)].map(|(id, status, started)| {
+                    let mut window = sample_window(id, WindowPreset::Agent, status);
+                    window.linked_issue_number = Some(42);
+                    window.runtime_started_at_ms = Some(started);
+                    window
+                });
+            if reversed {
+                windows.reverse();
+            }
+            let tab = &mut runtime.tabs[0];
+            let mut persisted = tab.workspace.persisted().clone();
+            persisted.windows = windows.to_vec();
+            tab.workspace = WindowRegistry::from_persisted(persisted);
+            runtime.sent_side_list = None;
+            let list = change(&mut runtime).expect("the whole list");
+            let tasks = list["tasks"].as_array().unwrap();
+            let task = tasks.iter().find(|task| task["issue_number"] == 42);
+            assert_eq!(task.unwrap()["state"], shown);
+        }
+    }
 }
 
 #[test]
@@ -215,13 +306,16 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     let tab = &mut runtime.tabs[0];
     let mut persisted = tab.workspace.persisted().clone();
     let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
-    pm.is_pm = true;
+    pm.session_id = Some("resident-pm".into());
     persisted.windows.push(pm);
     tab.workspace = WindowRegistry::from_persisted(persisted);
+    let root = tab.project_root.clone();
+    register_pm(&mut runtime, &root);
     let list = change(&mut runtime).unwrap();
     assert_eq!(list["projects"][0]["pm_error"], true);
     assert_eq!(list["projects"][0]["error"], false);
     assert_eq!(list["projects"][1]["pm_error"], false);
+    assert_eq!(list["projects"][1]["pm"], "stopped");
     assert_eq!(
         list["pm"],
         serde_json::Value::Null,
@@ -368,4 +462,26 @@ fn a_chosen_picture_is_kept_for_its_project_until_another_mark_is_chosen() {
     assert_eq!(copies(), 0);
     let saved = gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path()).unwrap();
     assert!(saved.project_pictures.is_empty());
+}
+
+/// Its reason shows in the PM tab, and the next start takes its place.
+#[test]
+fn a_project_manager_that_could_not_start_is_no_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let mut persisted = tab.workspace.persisted().clone();
+    persisted.windows.push(sample_window(
+        "pm",
+        WindowPreset::Agent,
+        WindowProcessStatus::Error,
+    ));
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let (id, root) = (combined_window_id(&tab.id, "pm"), tab.project_root.clone());
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state.failed_pm_windows.insert(id);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(list["projects"][0]["pm_error"], true);
+    assert!(!list["tasks"].to_string().contains("::pm\""));
 }

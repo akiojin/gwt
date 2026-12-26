@@ -898,6 +898,10 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
     false
 }
 
+/// What Claude Code (seen on 2.1.358) types to itself once a limit has ended.
+/// Nobody said it, so the PM owes no answer to it.
+const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."];
+
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
         PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
@@ -924,6 +928,7 @@ fn single_internal_prompt(text: &str) -> bool {
     }
     if crate::pm_registry::is_pm_bootstrap_prompt(text)
         || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some()
+        || CLAUDE_GOES_ON.contains(&text)
     {
         return true;
     }

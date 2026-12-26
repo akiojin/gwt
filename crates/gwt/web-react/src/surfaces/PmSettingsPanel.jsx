@@ -58,7 +58,7 @@ export function PmSettingsPanel({
           {repair ? <PmRegistrationRepair {...repair.props} key={repair.receipt} /> : null}
         </div>}>
         <button className="wizard-button" type="button" data-role="pm-repair" disabled={!repairEnabled}
-          {...explanation("pm-repair", loading)} onClick={onRepair}>Repair PM registration</button>
+          {...explanation("pm-repair", loading)} onClick={onRepair}>Choose again</button>
       </SettingsRow>
     </div>
     <h3 className="settings-card-title">In every project</h3>

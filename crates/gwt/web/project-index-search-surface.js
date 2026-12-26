@@ -116,7 +116,7 @@ export function createProjectIndexSearchSurface({
   //
   // The events of a rebuild, and a failed repair, carry no table. The table
   // read before stays, and only the rebuilt cell changes (FR-013).
-  function setIndexStatus(projectRoot, status) {
+  function setIndexStatus(projectRoot, status, missingTools = null) {
     if (!projectRoot) {
       return;
     }
@@ -126,6 +126,7 @@ export function createProjectIndexSearchSurface({
       const bare = Object.keys(scopes).length === 0 && ["repairing", "error"].includes(status?.state);
       const next = {
         state: status?.state || "",
+        missing_tools: missingTools || null,
         detail: status?.detail || "",
         repair_started_at: status?.repair_started_at || null,
         progress: status?.progress || null,
@@ -183,6 +184,10 @@ export function createProjectIndexSearchSurface({
         requestId: 0,
         inFlightRequestId: 0,
         inFlightSignature: "",
+        // The search gwt still works on, shown or not, and whether another one
+        // waits for its end (FR-401).
+        runningRequestId: 0,
+        nextWaits: false,
         answeredSignature: "",
         selectedResultIndex: -1,
         expandedResultIndex: -1,
@@ -196,7 +201,9 @@ export function createProjectIndexSearchSurface({
       indexSearchModel.update(snapshot => ({ ...snapshot, [windowId]: EMPTY_RESPONSE }));
       indexSearchStateMap.get(windowId).unsubscribe = indexSearchModel.subscribeFrame(
         snapshot => snapshot[windowId],
-        response => { if (response) renderProjectIndexSearch(windowId); },
+        response => {
+          if (response && !sendWaitingSearch(indexSearchStateMap.get(windowId))) renderProjectIndexSearch(windowId);
+        },
       );
     }
     return indexSearchStateMap.get(windowId);
@@ -231,6 +238,7 @@ export function createProjectIndexSearchSurface({
   function clearProjectIndexSearchState(state) {
     cancelScheduledSearch(state);
     invalidateProjectIndexSearchRequest(state);
+    state.nextWaits = false;
     state.answeredSignature = "";
     state.selectedResultIndex = -1;
     state.expandedResultIndex = -1;
@@ -354,8 +362,18 @@ export function createProjectIndexSearchSurface({
       renderProjectIndexSearch(windowId);
       return;
     }
+    // One search at a time: the words of the moment it ends are sent next, and
+    // what was typed in between never starts.
+    if (state.runningRequestId) {
+      invalidateProjectIndexSearchRequest(state);
+      state.nextWaits = true;
+      updateIndexSearchResponse(state, { searching: true, error: "" });
+      renderProjectIndexSearch(windowId);
+      return;
+    }
     const requestId = ++indexSearchRequestId;
     state.requestId = requestId;
+    state.runningRequestId = requestId;
     state.inFlightRequestId = requestId;
     state.inFlightSignature = signature;
     updateIndexSearchResponse(state, { searching: true, error: "" });
@@ -371,10 +389,31 @@ export function createProjectIndexSearchSurface({
     });
   }
 
+  // Whether an answer is the one to show.
+  function searchEnded(state, requestId) {
+    if (requestId === state.runningRequestId) {
+      state.runningRequestId = 0;
+      // The redraw sends what waited for this end.
+      if (state.nextWaits) updateIndexSearchResponse(state, { searching: true });
+    }
+    return requestId === state.inFlightRequestId;
+  }
+
+  function sendWaitingSearch(state) {
+    // Typing that still goes on sends its own search.
+    if (!state.nextWaits || state.runningRequestId || state.searchTimer) return false;
+    state.nextWaits = false;
+    sendProjectIndexSearch(state.windowId);
+    return true;
+  }
+
   function resyncProjectIndexSearch(windowIds) {
     for (const windowId of windowIds) {
       const state = indexSearchStateMap.get(windowId);
       if (!state) continue;
+      // The answer went with the lost connection.
+      state.runningRequestId = 0;
+      state.nextWaits = false;
       invalidateProjectIndexSearchRequest(state);
       sendProjectIndexSearch(windowId);
     }
@@ -388,9 +427,7 @@ export function createProjectIndexSearchSurface({
 
   function handleProjectIndexSearchResults(event) {
     const state = indexSearchStateMap.get(event.id);
-    if (!state || event.request_id !== state.inFlightRequestId) {
-      return;
-    }
+    if (!state || !searchEnded(state, event.request_id)) return;
     const { query: answered, worktreeHash: worktree } = JSON.parse(state.inFlightSignature);
     state.inFlightRequestId = 0;
     state.answeredSignature = state.inFlightSignature;
@@ -407,9 +444,7 @@ export function createProjectIndexSearchSurface({
 
   function handleProjectIndexSearchError(event) {
     const state = indexSearchStateMap.get(event.id);
-    if (!state || event.request_id !== state.inFlightRequestId) {
-      return;
-    }
+    if (!state || !searchEnded(state, event.request_id)) return;
     state.inFlightRequestId = 0;
     state.inFlightSignature = "";
     state.selectedResultIndex = -1;
@@ -453,7 +488,8 @@ export function createProjectIndexSearchSurface({
       count: cell?.document_count ?? 0,
       // Without a status, the search itself answers which scopes it could read.
       searchable: healthy || !cell,
-      buildable: !isFileScope(scope.id) || Boolean(hash),
+      // While the tools are installed, a build would only wait for them.
+      buildable: (!status?.missing_tools || Boolean(status.missing_tools.failure)) && (!isFileScope(scope.id) || Boolean(hash)),
       failure: rebuild === "failed" ? status.rebuildErrors?.[key] || "" : "",
       hits: response.answered && !response.searching && state.selectedScopes.has(scope.id)
         && !response.unavailable.includes(scope.id)
@@ -492,6 +528,7 @@ export function createProjectIndexSearchSurface({
       expanded: state.expandedResultIndex,
       move: state.move,
       recent: searched ? [] : recentSearches(),
+      missingTools: status?.missing_tools || null,
       index: {
         known: summary.available, checking, ready: summary.scopeReadyCount, total: summary.scopeTotal,
         progress: status?.state === "repairing" && status.progress?.scopes_total > 1
@@ -747,5 +784,7 @@ export function createProjectIndexSearchSurface({
     indexSearchStateMap,
     pendingIndexOpenTargetsByPreset,
     getIndexStatus,
+    openIndexResultTarget,
+    indexResultOpens: resultOpens,
   };
 }

@@ -76,7 +76,8 @@ fn desktop_silence(
         NotificationCategory::Report => settings.report,
         NotificationCategory::Info => settings.info,
     };
-    let quiet = minute.is_some_and(|minute| settings.quiet_hours.contains(minute));
+    let quiet = (category != NotificationCategory::Decision || settings.quiet_hours.decisions)
+        && minute.is_some_and(|minute| settings.quiet_hours.contains(minute));
     (enabled && !quiet).then_some(!(settings.sound && category == NotificationCategory::Decision))
 }
 
@@ -318,11 +319,11 @@ impl AppRuntime {
     /// the shared pool.
     pub(crate) fn native_notification_permission_events(
         &self,
-        context: &super::ProjectContext,
+        context: Option<&super::ProjectContext>,
         client_id: &str,
         ask: bool,
     ) {
-        let proxy = self.proxy.for_project(context.clone());
+        let proxy = self.proxy_for(context);
         let client_id = client_id.to_owned();
         let spawned = std::thread::Builder::new()
             .name("notification-permission".into())
@@ -357,6 +358,8 @@ mod tests {
         assert_eq!(desktop_silence(&settings, Report, night), None);
         assert_eq!(desktop_silence(&settings, Decision, night), Some(true));
         settings.quiet_hours.enabled = true;
+        assert_eq!(desktop_silence(&settings, Decision, night), Some(true));
+        settings.quiet_hours.decisions = true;
         assert_eq!(desktop_silence(&settings, Decision, night), None);
         assert_eq!(desktop_silence(&settings, Info, night), None);
         assert_eq!(desktop_silence(&settings, Info, Some(8 * 60)), Some(true));

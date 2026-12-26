@@ -17,6 +17,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
+type BackendOptions = { refuseDelete?: string; ended?: unknown[]; requests?: unknown[]; requestDetail?: unknown };
 type Sent = { kind?: string; preset?: string; number?: number; request_id?: number };
 
 const issue = (number: number, title: string, state: string, extra: Record<string, unknown> = {}) => ({
@@ -47,8 +48,8 @@ function captureErrors(page: Page): string[] {
   return errors;
 }
 
-async function installThemesBackend(page: Page, themes: unknown[], options: { refuseDelete?: string; ended?: unknown[] } = {}) {
-  await page.addInitScript(({ themes, endedThemes, refuseDelete, appOrigin, theme }) => {
+async function installThemesBackend(page: Page, themes: unknown[], options: BackendOptions = {}) {
+  await page.addInitScript(({ themes, endedThemes, refuseDelete, appOrigin, theme, requests, requestDetail }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
     (window as any).__gwtPlaywrightTestBridge = true;
@@ -66,7 +67,10 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
           workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{
             id: "tab-1::issue", title: "Tasks", preset: "issue", status: "running", persist: true,
             geometry: { x: 0, y: 0, width: 1200, height: 800 }, z_index: 1, tab_group_id: null, tab_group_active: false,
-          }] },
+          }, ...(requests ? [{
+            id: "tab-1::pm", title: "PM", preset: "agent", status: "running", persist: true, is_pm: true, session_id: "pm-session", agent_id: "claude",
+            geometry: { x: 0, y: 0, width: 800, height: 600 }, z_index: 2, tab_group_id: null, tab_group_active: false,
+          }] : [])] },
         }],
         active_tab_id: "tab-1",
         recent_projects: [],
@@ -116,6 +120,13 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
             { number: 7900, title: "Task of its own", state: "open", labels: [], is_spec: false },
           ], selected_number: null, refresh_enabled: true,
         });
+        if (message.kind === "load_pm_reports" && requests) this.emit({
+          kind: "pm_reports", id: message.id, session_id: "pm-session", request_id: message.request_id, version: { epoch: "e", revision: 1 },
+          snapshot: message.version === null, current: { request_tasks: { state: "ready", revision: 1, total: requests.length, pending_intake: 1, tasks: requests } },
+        });
+        if (message.kind === "load_pm_request_task") this.emit({
+          kind: "pm_request_task", id: message.id, request_id: message.request_id, result: { state: "detail", key: message.task_key, revision: 1, detail: requestDetail },
+        });
         if (message.kind === "load_themes") this.emit({ kind: "themes", request_id: message.request_id, view: view() });
         if (message.kind === "change_theme") {
           const at = "2026-12-26T05:00:00Z";
@@ -158,6 +169,7 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
   }, {
     themes, endedThemes: options.ended ?? [], refuseDelete: options.refuseDelete ?? null, appOrigin: new URL(APP_URL).origin,
+    requests: options.requests ?? null, requestDetail: options.requestDetail ?? null,
     theme: test.info().project.name.includes("light") ? "light" : "dark",
   });
 }
@@ -168,7 +180,7 @@ const sentOf = (page: Page, kind: string): Promise<Sent[]> =>
 test.describe("Themes", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  async function open(page: Page, themes: unknown[], options: { refuseDelete?: string; ended?: unknown[] } = {}) {
+  async function open(page: Page, themes: unknown[], options: BackendOptions = {}) {
     await installEmbeddedRoutes(page);
     await installThemesBackend(page, themes, options);
     await page.goto(APP_URL);
@@ -177,7 +189,7 @@ test.describe("Themes", () => {
     await expect(page.locator(".knowledge-row").first()).toBeVisible();
     return { tasks: page.locator(".tasks-screen"), screen: page.locator(".project-themes") };
   }
-  const section = (page: Page, number: number | "none") => page.locator(`[data-task-section="${number}"]`);
+  const section = (page: Page, number: number | string) => page.locator(`[data-task-section="${number}"]`);
 
   test("a theme opens from the Tasks screen and an issue under it opens there (AC-1, AC-2)", async ({ page }, info) => {
     const errors = captureErrors(page);
@@ -206,14 +218,75 @@ test.describe("Themes", () => {
     const issues = screen.locator("[data-theme-issues] [data-theme-issue]");
     await expect(issues).toHaveCount(4);
     await expect(issues.nth(2)).toContainText("Completed");
+    // An open task says what its row on the Tasks screen says; one of another repository only that it is open.
+    await expect(issues.nth(0).locator(".task-row__state")).toHaveText("Not queued");
+    await expect(issues.nth(0).locator(".task-mark")).toHaveAttribute("data-state", "idle");
+    await expect(issues.nth(3).locator(".project-themes__badge")).toHaveText("Open");
     await expect(issues.nth(3)).toHaveAttribute("href", "https://github.com/example/design/issues/12");
     await page.screenshot({ path: info.outputPath("theme-detail.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await issues.nth(0).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("theme-tasks-390.png") });
+    await page.screenshot({ path: info.outputPath("theme-detail-390.png"), fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // A completed issue opens the same way as an open one.
     await issues.nth(2).click();
     await expect(screen).toBeHidden();
     await expect.poll(async () => (await sentOf(page, "select_knowledge_bridge_entry")).at(-1)?.number).toBe(7021);
 
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // issue-window-sole-work-surface FR-083 to FR-085.
+  test("what was asked of the PM stands under the tasks, and one request opens on its page", async ({ page }, info) => {
+    const errors = captureErrors(page);
+    const { tasks } = await open(page, THEMES, {
+      requests: [
+        { key: "report", parent_key: null, title: "Send the sales report every Monday", status: "in_progress", assignee: null, wait_reason: null,
+          next_action: "Check the numbers of last week", review_required: false, child_progress: { total: 2, completed: 1, cancelled: 0 } },
+        { key: "data", parent_key: "report", title: "Collect the sales data", status: "completed", assignee: null, wait_reason: null, next_action: null, review_required: false },
+      ],
+      requestDetail: {
+        status: "in_progress", condition_revision: 1, review_generation: 1, review_required: false,
+        original: { text: "Can you send me the sales report every Monday morning?" }, purpose: { text: "Know last week's sales before the Monday meeting." },
+        editable_draft: { id: "", title: "Send the sales report every Monday", purpose: "Know last week's sales before the Monday meeting.",
+          completion_conditions: ["The report arrives before 9 AM"], issue_numbers: [7015], goal_ids: [], assignee: null },
+        completion_conditions: [{ text: "The report arrives before 9 AM" }], completion_condition_total: 1, evidence: [], evidence_total: 0,
+        history: [{ revision: 1, action: "decompose", actor_kind: "pm", actor_id: { text: "pm" }, at: "2026-12-26T01:00:00Z", reason: { text: "Asked on Home" } }], history_total: 1,
+      },
+    });
+    const asked = section(page, "asked");
+    await expect(asked.locator(".task-tally")).toHaveText("1 open · 1 ended");
+    await expect(asked.locator("[data-request]")).toHaveCount(0);
+    await asked.getByRole("button", { name: "What you asked the PM" }).click();
+    await expect(asked.locator("[data-request]")).toHaveCount(2);
+    await expect(asked).toContainText("1 message is not sorted into requests yet.");
+    await asked.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("requests-list.png") });
+
+    await asked.locator('[data-request="report"] button').click();
+    const request = page.locator("[data-request-page]");
+    await expect(request.getByRole("heading", { level: 1, name: "Send the sales report every Monday" })).toBeFocused();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
+    await expect(request.locator("[data-request-original]")).toContainText("Can you send me the sales report");
+    await page.screenshot({ path: info.outputPath("request-page.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await request.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath("request-page-390.png"), fullPage: true });
+    await request.locator("[data-request-correct]").click();
+    await expect(request.getByLabel("Title")).toBeFocused();
+    await page.screenshot({ path: info.outputPath("request-correct-390.png"), fullPage: true });
+    await request.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await request.locator('[data-request-change="cancel"]').click();
+    const dialog = page.locator("[data-request-dialog]");
+    await expect(dialog.getByRole("button", { name: "Cancel request", exact: true })).toBeDisabled();
+    await page.screenshot({ path: info.outputPath("request-cancel.png") });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await request.locator("[data-request-back]").click();
+    await expect(tasks).toBeVisible();
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -241,7 +314,7 @@ test.describe("Themes", () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await expect(dialog).toContainText('"Full screen refresh" leaves the Tasks screen: GitHub Issue #7007 is closed on GitHub as not planned.');
-    await expect(dialog).toContainText("The 4 issues under it stay as they are.");
+    await expect(dialog).toContainText("The 4 tasks under it stay as they are.");
     await expect(dialog).toContainText("Nothing is erased. Reopen the Issue on GitHub to bring the theme back.");
     await page.screenshot({ path: info.outputPath("theme-delete-dialog.png") });
 
@@ -283,7 +356,7 @@ test.describe("Themes", () => {
     const origin = screen.locator("[data-theme-origin]");
     await expect(origin.getByRole("heading", { name: "Source of this theme" })).toBeVisible();
     await expect(origin).toContainText("Recorded automatically from the conversation on Home");
-    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No issues sit under this theme yet.");
+    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No tasks sit under this theme yet.");
     await page.screenshot({ path: info.outputPath("theme-recorded.png"), fullPage: true });
 
     await origin.getByRole("button", { name: "Show in conversation" }).click();
@@ -298,7 +371,7 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks, screen } = await open(page, THEMES);
     await tasks.locator('[data-open-theme="7007"]').click();
-    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every issue under it is completed.");
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is completed.");
     await screen.getByRole("button", { name: "Edit description and conditions" }).click();
     await expect(screen.getByLabel("What this theme is for")).toBeFocused();
     await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");

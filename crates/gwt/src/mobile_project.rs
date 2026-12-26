@@ -58,6 +58,9 @@ pub struct MobileMessage {
     pub pm: bool,
     pub text: String,
     pub at: Option<String>,
+    /// The PM cannot read it yet; gwt keeps it for the PM.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -197,6 +200,7 @@ fn message(message: &PmConversationMessage) -> MobileMessage {
         pm: message.role == PmConversationRole::Assistant,
         text: shortened(&message.text),
         at: message.timestamp.clone(),
+        waits: false,
     }
 }
 
@@ -226,7 +230,8 @@ fn options(item: &DecisionItem) -> Vec<MobileOption> {
 }
 
 fn question(item: &DecisionItem) -> MobileQuestion {
-    let why = [&item.detail_text, &item.reason]
+    let changed = item.changed.as_ref().map(|card| card.summary());
+    let why = [&item.detail_text, &changed, &item.reason]
         .into_iter()
         .flatten()
         .find(|text| !text.is_empty())
@@ -273,6 +278,18 @@ impl MobileProjectView {
             messages: messages[messages.len().saturating_sub(MESSAGES)..]
                 .iter()
                 .map(|said| message(said))
+                .chain(
+                    view.held
+                        .iter()
+                        .filter(|held| !held.access_ended)
+                        .map(|held| MobileMessage {
+                            id: held.id.clone(),
+                            pm: false,
+                            text: shortened(&held.text),
+                            at: Some(held.at.clone()),
+                            waits: true,
+                        }),
+                )
                 .collect(),
             questions: view.decisions.iter().map(question).collect(),
             problem: view.error.clone(),
@@ -391,6 +408,24 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_waits_for_the_pm_is_shown_as_waiting() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let mut view = view(Vec::new());
+        view.held = [("h1", false), ("h2", true)]
+            .map(|(id, access_ended)| crate::overall_pm::delivery::Held {
+                id: id.into(),
+                at: "2026-12-26T10:00:00Z".into(),
+                text: "Look at the footer".into(),
+                access_ended,
+            })
+            .into();
+        let seen = MobileProjectView::new(&project, &view, &[]).unwrap();
+        let ids: Vec<_> = seen.messages.iter().map(|said| said.id.as_str()).collect();
+        assert_eq!(ids, ["h1"], "what is not sent waits for nobody");
+        assert!(seen.messages[0].waits && !seen.messages[0].pm);
+    }
+
+    #[test]
     fn a_phone_sees_only_its_own_project() {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let other = ProjectKey::parse("fedcba9876543210").unwrap();
@@ -412,6 +447,12 @@ mod tests {
                 "settings",
                 json!({"target": "pm-operation:update.settings.set"}),
             ),
+            item(
+                "newer settings",
+                json!({"target": "pm-operation:update.settings.set", "changed": {"place": "gwt on this computer",
+                    "changes": [{"at": "2026-12-26T06:00:00Z", "attempt_id": "a",
+                        "rows": [{"label": "Update gwt by itself", "before": "Off", "after": "On"}]}]}}),
+            ),
         ];
         let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
         let sent = serde_json::to_value(&seen).unwrap();
@@ -424,8 +465,12 @@ mod tests {
             ])
         );
         assert_eq!(sent["questions"][0]["why"], "It is clearer.");
+        assert_eq!(
+            seen.questions[3].why, "Update gwt by itself: Off → On",
+            "decision-queue FR-033"
+        );
         let places: Vec<_> = seen.questions.iter().map(|item| item.on_computer).collect();
-        assert_eq!(places, [false, true, true]);
+        assert_eq!(places, [false, true, true, true]);
     }
 
     /// FR-034: starting work and one exact operation are allowed at the

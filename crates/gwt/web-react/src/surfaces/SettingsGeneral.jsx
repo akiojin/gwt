@@ -5,6 +5,7 @@ import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { pythonText } from "../../../web/setup-python.js";
+import { formatClockTime } from "../../../web/time-format.js";
 import { lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -28,17 +29,16 @@ function ThemeChoice({ theme }) {
 function UpdateState({ store, projectRoot, onOpenLog }) {
   const state = useStoreSelector(store, selectState, FRAME);
   if (!state.loaded) return null;
-  const { auto_apply_updates: saved, last_apply_result: result, last_apply_error: error } = state;
+  const { last_apply_result: result, last_apply_error: error } = state;
   const drain = state.drains[projectRoot], blocking = drain?.blocking || [];
   return <>
-    <Help>{`Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}`}</Help>
-    <Help data-update-last-apply-result="true" role={result?.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help>
+    {result ? <Help data-update-last-apply-result="true" role={result.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help> : null}
     {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
-      {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
-    {error || result?.outcome === "failure" ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
-      onClick={() => onOpenLog(error?.log_path)}>Open update log</button> : null}
-    <Help>{drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}${blocking.length ? "" : " · waiting for quiet observations"}` : "No update pending"}</Help>
+      {`The update stopped: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${formatClockTime(error.at).text}`}</Help> : null}
+    {onOpenLog && (error || result?.outcome === "failure") ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
+      onClick={onOpenLog}>Open update log</button> : null}
+    {drain ? <Help>{blocking.length ? `Version ${drain.version} waits for these to finish:` : `Version ${drain.version} is ready. gwt updates shortly.`}</Help> : null}
     {drain ? <ul className="settings-help" aria-label="Update blockers">
       {blocking.map((blocker, index) => <li key={index}>{updateBlocker(blocker)}</li>)}
     </ul> : null}
@@ -129,15 +129,15 @@ function SetupChecks({ store, actions }) {
   const read = check => pending && !checks ? { text: "Checking…" } : setupCheckText(check);
   const find = id => checks?.find(check => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter(check => !["github", "git", "python"].includes(check.id)) || [];
+  const tools = checks?.filter(check => !["github", "git", "node", "docker", "python"].includes(check.id)) || [];
   const python = find("python") && pythonText(find("python"));
   return <div className="settings-card" data-setup-checks>
     <SettingsRow title="GitHub" details={<>
       <Help data-setup-part="github" className={`settings-help${github.attention ? " settings-row-attention" : ""}`}>{github.text}</Help>
-      <code className="settings-value" data-setup-part="github-command" hidden={!github.command}>{github.command || ""}</code>
     </>}>
-      <SettingsButton data-setup-part="github-terminal" hidden={!github.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
-      <SettingsButton data-setup-part="check" aria-label="Check what gwt uses again" disabled={pending} onClick={() => actions.checkSetup()}>
+      <SettingsButton data-setup-part="github-sign-in" hidden={!github.signIn} onClick={() => actions.signInToGithub(github.signIn === "permission")}>
+        {github.signIn === "permission" ? "Add permission" : "Sign in to GitHub"}</SettingsButton>
+      <SettingsButton data-setup-part="check" aria-label={`${pending ? "Checking…" : "Check again"} What gwt uses`} disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? "Checking…" : "Check again"}</SettingsButton>
     </SettingsRow>
     <GitIdentity git={find("git")} found={read(find("git"))} pending={pending} error={error} onSave={actions.checkSetup} />
@@ -145,17 +145,20 @@ function SetupChecks({ store, actions }) {
       {tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : read(null).text}</Help>}>
       <SettingsButton data-action="manage-agent-tools" onClick={actions.manageTools}>Manage tools</SettingsButton>
     </SettingsRow>
+    {[["node", "Node.js"], ["docker", "Docker"]].map(([id, title]) => (
+      <SettingsRow key={id} title={title} details={<Help data-setup-part={id}>{read(find(id)).text}</Help>} />
+    ))}
     {python ? <SettingsRow title="Python" details={<>
       <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
       <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
     </>}>
-      <SettingsButton data-setup-part="python-terminal" hidden={!python.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+      <SettingsButton data-setup-part="python-terminal" hidden={!python.command || !actions.openTerminal} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
     </SettingsRow> : null}
     <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
   </div>;
 }
 
-export function SettingsGeneral({ id, active, project, theme, setupSteps, stores, actions, mounts }) {
+export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions, mounts }) {
   return <>
     <div className="settings-card">
       <SettingsRow title="Theme" help="Auto follows this computer's appearance.">
@@ -168,14 +171,14 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       <SettingsRow title="Auto-apply updates"
         help="Applies across all projects when at least one open project works without asking. Updates wait until agents finish."
         details={<>
-          <div data-update-settings-status role="status"><UpdateState store={stores.update} projectRoot={project.root} onOpenLog={actions.openUpdateLog} /></div>
+          <div data-update-settings-status role="status"><UpdateState store={stores.update} projectRoot={project.root} onOpenLog={actions.openLogs} /></div>
           <UpdateCheck store={stores.updateCheck} />
         </>}>
         <SettingsButton data-action="check-for-updates" onClick={actions.checkForUpdates}>Check for updates</SettingsButton>
         <AutoApplyUpdates store={stores.update} onSwitch={actions.setAutoApplyUpdates} />
       </SettingsRow>
       <UpdateHours store={stores.update} onChoose={actions.setUpdateHours} />
-      <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt.">
+      <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt." data-settings-keyboard="">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
       </SettingsRow>
       <SettingsRow title="How to use gwt" help="Answers to what people ask most.">
@@ -184,11 +187,9 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       <SettingsRow title="Report a gwt bug" help="You see everything that is sent before it goes to the developers of gwt.">
         <SettingsButton data-action="report-bug" onClick={actions.reportBug}>Report a bug</SettingsButton>
       </SettingsRow>
-      {/* Issue #7731: every step of the first-run setup stays reachable from here. */}
-      <SettingsRow title="Review first-run setup" help="Open any step of the setup again. It shows this machine's current state." data-first-run-setup-review>
-        <div className="settings-link-row">
-          {setupSteps.map(({ step, label, href }) => <a key={step} className="wizard-button" href={href} data-setup-step={step}>{label}</a>)}
-        </div>
+      {/* Issue #7731: the first-run setup stays reachable from here. */}
+      <SettingsRow title="Review first-run setup" help="Open the setup again. It shows what this computer has now." data-first-run-setup-review>
+        <a className="wizard-button" href={setupUrl}>Open the setup</a>
       </SettingsRow>
     </div>
     <h3 className="settings-card-title">What gwt uses</h3>

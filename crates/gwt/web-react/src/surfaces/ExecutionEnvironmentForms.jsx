@@ -85,7 +85,7 @@ export function ToolSettings({ environment }) {
   );
 }
 
-const RUNS_ON = [["", "Not set"], ["Host", "Host"], ["Docker", "Docker"]];
+const PLACES = { Host: "this computer", Docker: "Docker" };
 const WINDOWS_SHELLS = [
   ["", "Not set"], ["command_prompt", "Command Prompt"],
   ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
@@ -105,16 +105,18 @@ export function WhereItRuns({ runtime, shellSupported, onSave }) {
     <section aria-label="Where it runs">
       <h3>Where it runs</h3>
       <p className="exec-env__hint">
-        These apply only when the scheduler starts an agent here. Launch Agent keeps its own choices.
+        For the tasks that gwt starts by itself. When you start one by hand, you choose there.
+        Whether they run on this computer or in Docker is chosen for each project, in its settings.
       </p>
-      {select("Runs on", "runtime_target", RUNS_ON, false)}
-      <p className="exec-env__hint">
-        An agent&apos;s own Runtime overrides Runs on. A project without a Docker setup runs on the host.
-        Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.
-      </p>
+      {runtime.runtime_target ? (
+        <>
+          <p className="exec-env__hint" data-runs-on-earlier="">{`Saved here earlier: runs on ${PLACES[runtime.runtime_target] || runtime.runtime_target}. It still applies in the projects that have not chosen.`}</p>
+          <button type="button" onClick={() => onSave({ runtime_target: null })}>Clear saved place</button>
+        </>
+      ) : null}
       {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
       <p className="exec-env__hint">
-        {shellSupported ? "Windows shell is used when the agent runs on the host." : "Windows shell can be changed only on Windows."}
+        {shellSupported ? "Windows shell is used when a task runs on this computer itself. Not set keeps what each project saved earlier, or the default shell." : "Windows shell can be changed only on Windows."}
       </p>
     </section>
   );
@@ -130,14 +132,13 @@ export function EnvironmentRuntime({ environment, model, onSave }) {
     <section aria-label="Runtime options">
       <h3>Saved options</h3>
       <p className="exec-env__hint">
-        Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+        gwt chooses the model and the speed now. These were saved here earlier and still apply to the tasks that start here.
       </p>
       <p className="exec-env__hint">
         {[
           `Saved here earlier: ${savedEarlier.join(", ")}.`,
-          runtime.model && "The saved model is used instead of an agent's own Model.",
-          runtime.skip_permissions && "Skip permissions counts only when the scheduler starts an agent here.",
-          runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
+          runtime.model && "The saved model is used instead of the one gwt would choose.",
+          runtime.skip_permissions && "Skip permissions counts only when gwt starts the task by itself.",
         ].filter(Boolean).join(" ")}
       </p>
       <button type="button" disabled={model.saving} onClick={() => onSave({ model: null, skip_permissions: false, fast_mode: false })}>Clear saved options</button>

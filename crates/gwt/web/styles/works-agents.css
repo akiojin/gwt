@@ -8,9 +8,9 @@
   min-width: 0;
   min-height: 0;
   color: var(--color-text);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   container-type: inline-size;
 }
 .agents-surface [hidden],
@@ -64,7 +64,7 @@
   cursor: pointer;
 }
 .agent-history__issue:hover { text-decoration: underline; }
-.roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-2); background: var(--color-success-soft); color: var(--color-state-active); }
+.roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-xs); padding: 0 6px; background: var(--color-success-soft); color: var(--color-state-active); }
 .roster-state::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
 .roster-state { background: var(--color-neutral-soft); }
 .agents-surface { gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow: auto; }
@@ -113,9 +113,10 @@
 .roster-assignments .roster-assignment { max-width: 100%; font-size: var(--type-xs); white-space: normal; overflow-wrap: anywhere; }
 .roster-state { max-width: 100%; color: var(--color-state-idle); font-family: var(--font-body); font-size: var(--type-xs); }
 .agents-surface .roster-current { border-radius: var(--radius-pill); border-color: currentColor; color: var(--color-state-active); text-align: start; }
-.roster-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.roster-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: var(--space-2); }
 .roster-stat { min-width: 0; border: 1px solid var(--color-border); padding: var(--space-2); overflow-wrap: anywhere; }
 .roster-stat b { display: block; font-size: var(--type-lg); font-weight: 600; }
+.roster-stat--unmeasured b { font-family: var(--font-body); font-size: var(--type-xs); font-weight: 400; line-height: calc(var(--type-lg) * 1.5); }
 .roster-stat span { font-size: var(--type-xs); color: var(--color-text-muted); }
 .roster-detail { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; border: 1px solid var(--color-border); padding: var(--space-3) var(--space-4); }
 .roster-detail-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
@@ -157,7 +158,7 @@
 .roster-row-traits { max-width: 100%; color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .roster-traits { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin-top: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
 .roster-traits h4 { margin: 0; font-size: var(--type-sm); }
-.roster-traits textarea { min-width: 0; min-height: 88px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; line-height: 1.5; resize: vertical; }
+.roster-traits textarea { min-width: 0; min-height: 88px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; line-height: 1.5; resize: vertical; }
 .roster-traits textarea:disabled { color: var(--color-text-disabled); }
 .roster-traits > [data-action="save-traits"] { align-self: flex-start; margin-top: var(--space-1); }
 /* Issue 7646: ledger order and deletion controls on every member row. */
@@ -195,7 +196,7 @@
 .agent-plans ol { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .agent-plans li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
 .agent-plans li .roster-plan-reason { flex: 1 1 160px; margin: 0; }
-.agent-plans__badge { border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); padding: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); }
+.agent-plans__badge { border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); padding: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); }
 @container (max-width: 800px) {
   .roster-split { grid-template-columns: minmax(0, 1fr); }
 }
@@ -228,6 +229,7 @@
 .monitor-fact:last-child { border-bottom: 0; }
 .monitor-fact dt { color: var(--color-text-muted); }
 .monitor-fact dd { margin: 0; overflow-wrap: anywhere; }
+.monitor-fact .text-button { padding: 0; font-size: inherit; overflow-wrap: anywhere; text-align: left; text-decoration: underline; }
 .monitor-open { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--color-warning-soft); }
 .monitor-open h3 { margin: 0; font-size: var(--type-caption); }
 .work-results { display: grid; gap: var(--space-2); min-width: 0; }

@@ -93,7 +93,7 @@ test("answers of another project or an earlier look are ignored, and no project 
   assert.deepEqual(none.sent, []);
 });
 
-test("a script is added, refused with its reason, and removed after one question", () => {
+test("a script is added, refused with its reason, and removed after one question", async () => {
   const { hooks, sent, asked, reply, container, window } = fixture();
   hooks.mount(container);
   assert.match(container.textContent, /Loading…/);
@@ -119,19 +119,27 @@ test("a script is added, refused with its reason, and removed after one question
   submit();
   assert.equal(sent.at(-1).request_id, 3, "an added script leaves the field empty");
 
+  // One that is turned off stays on the list.
+  rows()[0].querySelector('[data-action="switch-user-hook"]').click();
+  assert.deepEqual(sent.at(-1).change, { action: "switch", timing: "session_start", script: "/project/missing.sh", on: false });
+  reply(scripts([{ timing: "session_start", script: "/project/missing.sh", on: false, state: "ready" }]));
+  assert.equal(rows()[0].querySelector('[data-action="switch-user-hook"]').checked, false);
+
   rows()[0].querySelector("button").click();
+  await new Promise(setImmediate);
   assert.match(asked[0], /The file stays\./);
   assert.deepEqual(sent.at(-1).change, { action: "remove", timing: "session_start", script: "/project/missing.sh" });
   reply(scripts([]));
   assert.match(container.textContent, /None yet\./);
 });
 
-test("a refused question removes nothing, and a change is never sent twice", () => {
+test("a refused question removes nothing, and a change is never sent twice", async () => {
   const { hooks, sent, reply, container, offline, online } = fixture({ answer: false });
   hooks.mount(container);
   hooks.check();
   reply(scripts([{ timing: "stop", script: "/project/a.sh", state: "ready" }]));
   container.querySelector('[data-action="remove-user-hook"]').click();
+  await new Promise(setImmediate);
   assert.equal(sent.length, 1);
 
   const again = fixture();
@@ -141,10 +149,15 @@ test("a refused question removes nothing, and a change is never sent twice", () 
   again.hooks.check();
   again.reply(scripts([{ timing: "stop", script: "/project/a.sh", state: "ready" }]));
   again.container.querySelector('[data-action="remove-user-hook"]').click();
+  await new Promise(setImmediate);
   again.hooks.connected();
   assert.deepEqual(again.sent.map(message => message.kind), ["get_hook_doctor", "update_user_hooks", "get_hook_doctor"]);
   assert.match(again.container.querySelector('[role="alert"]').textContent, /may not have been made/);
   again.reply(scripts([]));
+  assert.match(again.container.querySelector('[role="alert"]').textContent, /may not have been made/, "it stands beside the list that was read again");
+  again.hooks.check();
+  again.reply(scripts([]));
+  assert.equal(again.container.querySelector('[role="alert"]'), null, "it goes with the next look");
   again.offline();
   again.hooks.check();
   assert.equal(again.hooks.store.read().pending, 0, "a lost connection leaves nothing waiting");

@@ -53,15 +53,23 @@
 }
 
 :root[data-theme="dark"] {
+  /* The page, what stands beside and below it, a card on it, and what floats
+     above it (mock v4 canvas / rail / surface / raised). */
   --color-canvas: #0d0e10;
+  --color-rail: #0d0e10;
   --color-surface: #141518;
+  --color-raised: #1b1c20;
   --color-surface-elevated: #1b1c20;
-  --color-overlay: rgba(4, 7, 12, 0.72);
+  /* What a person writes into: a hollow in a card and in the page (mock v4 inset). */
+  --color-field: #0a0b0c;
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(0, 0, 0, 0.55);
 
   --color-text: #ededef;
   --color-text-strong: #fafafa;
   --color-text-muted: #a0a0a8;
+  /* Times, counts and the line under a name: one step below muted (mock v4 ink-3). */
+  --color-text-faint: #8b8b95;
   --color-text-disabled: #8a8a94;
 
   --color-display-fg: #ededef;
@@ -126,6 +134,7 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
@@ -140,20 +149,28 @@
 }
 
 :root[data-theme="light"] {
+  /* The mock's #fafafa and #f4f4f5, darkened until a white card is told apart
+     from the page (operator-design-system FR-054). */
   --color-canvas: #f3f3f4;
+  --color-rail: #ededef;
   --color-surface: #ffffff;
+  --color-raised: #ffffff;
   --color-surface-elevated: #ebebed;
-  --color-overlay: rgba(20, 22, 26, 0.62);
+  /* What a person writes into: a hollow in a card (mock v4 inset). */
+  --color-field: #f4f4f5;
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(20, 22, 26, 0.45);
 
   --color-text: #18181b;
   --color-text-strong: #18181b;
   --color-text-muted: #55555e;
+  /* Times, counts and the line under a name: one step below muted (mock v4 ink-3). */
+  --color-text-faint: #696972;
   --color-text-disabled: #6b6b74;
 
   --color-display-fg: #18181b;
 
-  --color-status-strip-bg: #ffffff;
+  --color-status-strip-bg: #ededef;
   --color-status-strip-fg: #18181b;
   --color-status-strip-divider: #dadade;
 
@@ -213,6 +230,7 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
@@ -241,14 +259,18 @@
   :root[data-theme="dark"],
   :root[data-theme="light"] {
     --color-canvas: Canvas;
+    --color-rail: Canvas;
     --color-surface: Canvas;
+    --color-raised: Canvas;
     --color-surface-elevated: Canvas;
+    --color-field: Field;
     --color-overlay: Canvas;
     --color-scrim: Canvas;
 
     --color-text: CanvasText;
     --color-text-strong: CanvasText;
     --color-text-muted: GrayText;
+    --color-text-faint: GrayText;
     --color-text-disabled: GrayText;
     --color-display-fg: CanvasText;
 
@@ -308,11 +330,13 @@
     --color-border: rgba(232, 234, 237, 0.30);
     --color-border-strong: rgba(232, 234, 237, 0.55);
     --color-text-muted: #d4dce4;
+    --color-text-faint: #d4dce4;
   }
 
   :root[data-theme="light"] {
     --color-border: rgba(26, 29, 36, 0.30);
     --color-border-strong: rgba(26, 29, 36, 0.55);
     --color-text-muted: #2a2f37;
+    --color-text-faint: #2a2f37;
   }
 }

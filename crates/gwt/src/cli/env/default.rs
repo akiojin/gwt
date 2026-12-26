@@ -423,11 +423,13 @@ impl CliEnv for DefaultCliEnv {
             labels: labels.to_vec(),
             draft,
         };
-        crate::cli::pr::create_pr_via_gh(
+        let created = crate::cli::pr::create_pr_via_gh(
             &format!("{}/{}", self.owner, self.repo),
             &self.repo_path,
             &request,
-        )
+        )?;
+        gwt_git::pr_status::forget_open_pr_list(&self.repo_path);
+        Ok(created)
     }
     fn fetch_ci_delivery_snapshot(
         &mut self,

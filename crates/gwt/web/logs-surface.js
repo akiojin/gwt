@@ -79,9 +79,6 @@ export function createLogsSurface({
           const open = state.entries.find((entry) => entry.id === state.selectedEntryId);
           state.entries = entries;
           state.error = "";
-          // Snapshot ids differ from live ids; the jump falls back to the
-          // latest alert.
-          state.unreadEntryId = null;
           state.selectedEntryId = (open && (entries.find((entry) => entry.id === open.id)
             || entries.find((entry) => entry.timestamp === open.timestamp && entry.message === open.message)))?.id ?? null;
         }
@@ -105,7 +102,7 @@ export function createLogsSurface({
             // Every alert this window has received in the current scope.
             seenAlerts: new Set(),
             error: "",
-            scope: "project",
+            scope: opensMachineLog ? "global" : "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
             // Another open project whose log is shown; "" for the page's own.
             otherProject: "",
@@ -121,8 +118,8 @@ export function createLogsSurface({
             selectedEntryId: null,
             copyResult: null,
             unreadAlerts: 0,
-            unreadEntryId: null,
           });
+          opensMachineLog = false;
         }
         return logStateMap.get(windowId);
       }
@@ -158,6 +155,13 @@ export function createLogsSurface({
           if (!logs) continue;
           logs.loading = false;
           logs.pendingScope = null;
+          // One that waited for the connection goes out now; one that was on
+          // its way is never answered.
+          if (logs.exported?.queued) logs.exported = { busy: true, requestId: logs.exported.requestId };
+          else if (logs.exported?.busy) {
+            logs.exported = { error: "The connection was lost. Try again." };
+            renderLogs(windowId);
+          }
           requestLogs(windowId);
         }
       }
@@ -190,7 +194,6 @@ export function createLogsSurface({
         state.seenAlerts.clear();
         state.selectedEntryId = null;
         state.unreadAlerts = 0;
-        state.unreadEntryId = null;
         state.exported = null;
       }
 
@@ -276,7 +279,7 @@ export function createLogsSurface({
         const requestId = ++exportRequests;
         const sent = send({ kind: "export_logs", id: windowId, request_id: requestId, ...shownList(state) });
         state.exported = sent === "unavailable"
-          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId };
+          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId, queued: sent === "queued" };
         renderLogs(windowId);
       }
 
@@ -320,6 +323,26 @@ export function createLogsSurface({
         wantedMessageId = messageId || null;
         for (const windowId of logStateMap.keys()) showWantedMessage(windowId);
         focusOrSpawnPreset("logs");
+      }
+
+      // gwt's own log, where updates are recorded (FR-010). A window that is
+      // made for it starts there.
+      let opensMachineLog = false;
+      function openMachineLog() {
+        opensMachineLog = logStateMap.size === 0;
+        for (const windowId of logStateMap.keys()) showScope(windowId, "global");
+        focusOrSpawnPreset("logs");
+      }
+
+      function showScope(windowId, scope) {
+        const state = logStateMap.get(windowId);
+        if (state.scope !== scope) {
+          state.scope = scope;
+          resetLogSlice(state);
+          state.error = "";
+          requestLogs(windowId);
+        }
+        renderLogs(windowId);
       }
 
       function showWantedMessage(windowId) {
@@ -428,7 +451,6 @@ export function createLogsSurface({
           }
           if (isLogAlert(entry) && recordAlert(state, entry)) {
             state.unreadAlerts += 1;
-            state.unreadEntryId = entry.id;
           }
           scheduleLiveLogRender(windowId);
         }
@@ -452,22 +474,26 @@ export function createLogsSurface({
         Object.assign(state, { severity: "debug", processKind: "", query: "" });
       }
 
+      // The errors and warnings nobody opened yet are the newest ones.
+      const unreadEntries = state => (state.unreadAlerts ? state.entries.filter(isLogAlert).slice(-state.unreadAlerts) : []);
+
+      function unreadCounts(state) {
+        const unread = unreadEntries(state);
+        const errors = unread.filter(entry => logSeverityRank(entry.severity) >= logSeverityRank("error")).length;
+        return { errors, warnings: unread.length - errors };
+      }
+
       function jumpToUnreadLogs(windowId) {
         const state = ensureLogState(windowId);
-        const unreadEntry =
-          (state.unreadEntryId &&
-            state.entries.find((entry) => entry.id === state.unreadEntryId)) ||
-          [...state.entries]
-            .reverse()
-            .find((entry) => logSeverityRank(entry.severity) >= logSeverityRank("warn"));
-        if (unreadEntry) {
-          state.selectedEntryId = unreadEntry.id;
+        // The oldest first; each press reads one, so none is passed over.
+        const [unread] = unreadEntries(state);
+        state.unreadAlerts = Math.max(0, unreadEntries(state).length - 1);
+        if (unread) {
+          state.selectedEntryId = unread.id;
           state.revealSelected = true;
-          if (!matchingLogEntries(state).includes(unreadEntry)
-            || logSeverityRank(unreadEntry.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
+          if (!matchingLogEntries(state).includes(unread)
+            || logSeverityRank(unread.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
         }
-        state.unreadAlerts = 0;
-        state.unreadEntryId = null;
         renderLogs(windowId);
       }
 
@@ -486,7 +512,7 @@ export function createLogsSurface({
           total: listedLogEntries(state).length,
           error: state.error,
           messagesError: state.scope === "project" ? state.messagesError : "",
-          unreadAlerts: state.unreadAlerts,
+          unread: unreadCounts(state),
           scope: state.scope,
           severity: state.severity,
           levelCounts: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
@@ -534,11 +560,7 @@ export function createLogsSurface({
             jumpToUnreadLogs(id);
           },
           onScope(scope) {
-            state.scope = scope;
-            resetLogSlice(state);
-            state.error = "";
-            requestLogs(id);
-            renderLogs(id);
+            showScope(id, scope);
           },
           onProject(key) {
             showProject(id, key);
@@ -576,7 +598,6 @@ export function createLogsSurface({
             state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
               state.unreadAlerts = 0;
-              state.unreadEntryId = null;
             }
             renderLogs(id);
           },
@@ -638,6 +659,7 @@ export function createLogsSurface({
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,

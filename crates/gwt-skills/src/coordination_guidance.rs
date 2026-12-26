@@ -278,6 +278,17 @@ settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
 is reported as `stalled`: register a decision instead of arguing on.
 `board.show` with `{"discussion":true,"owner":"2338"}` lists both.
 
+When you work something out together with other agents, state it once with
+`params.conclusion`, naming what proves it and what is still open:
+`{"type":"propose","evidence":["crates/a.rs:10"],"open_points":["..."]}`.
+Another agent checks it from the sources, not from your text, and says
+`{"type":"check","conclusion_id":"<id>","result":"agrees","evidence":["..."]}`
+(`agrees`, `differs` or `cannot_check`). You cannot check your own. In
+`board.show` with `discussion:true` a conclusion is `alone` until somebody
+else confirms it, then `agreed`, or `disputed`. Never call one `agreed`
+that is `alone` or `disputed`. A corrected one names the old one in
+`replaces`.
+
 To call one agent into the discussion, mention its `session:<id>` or
 `branch:<name>` in the post that opens the thread or in a reply. It is told
 during its turn, interrupts its implementation, answers under `params.parent`
@@ -550,6 +561,9 @@ it a Draft" is no longer a valid state.
 **Never enable auto-merge yourself**, at PR creation or afterwards, and never
 disable it. Merging belongs to the repository: its CI, its protection rules and
 its own merge automation decide. Not being able to enable it is not a blocker.
+Where it has no merge automation, the Project Manager merges a PR of an
+autonomous launch once the independent review of its head passed: keep watching
+it, and do not report that a human must merge.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -895,6 +909,17 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 `settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
 `stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
 `board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
+
+ほかの担当と一緒に答えを出した時は、`params.conclusion` で結論を 1 回だけ
+書き、根拠と、まだ決まっていないことを付けます:
+`{"type":"propose","evidence":["crates/a.rs:10"],"open_points":["..."]}`。
+別の担当が、結論の文からではなく元のコードやデータから確かめて、
+`{"type":"check","conclusion_id":"<id>","result":"agrees","evidence":["..."]}`
+（`agrees` / `differs` / `cannot_check`）と書きます。自分の結論は自分では
+確かめられません。`board.show` の `discussion:true` では、別の担当が確かめる
+までは `alone`、確かめて同意すると `agreed`、食い違うと `disputed` です。
+`alone` と `disputed` を、合意したことのように伝えません。直した結論では、
+前の結論を `replaces` に書きます。
 
 特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
 `session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
@@ -1345,6 +1370,9 @@ mod tests {
         assert!(contract.contains("**Never enable auto-merge yourself**"));
         assert!(contract.contains("Merging belongs to the repository"));
         assert!(!contract.contains("armed by gwt Issues"));
+        assert!(contract.contains(
+            "the Project Manager merges a PR of an\nautonomous launch once the independent review of its head passed"
+        ));
         assert!(!contract.contains("enable `auto-merge` on it"));
     }
 

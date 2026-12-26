@@ -85,6 +85,7 @@ mod tests {
                 ProviderConsumption {
                     provider,
                     today,
+                    today_hours: [0; 24],
                     this_week: today,
                     days: vec![DayConsumption {
                         date: date.into(),

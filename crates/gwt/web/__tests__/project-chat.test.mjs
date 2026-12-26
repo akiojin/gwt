@@ -49,6 +49,17 @@ test("a project's conversation is read only while one of its two tabs is on the 
   assert.equal(reads(sent).length, before);
 });
 
+test("AC-041: the chat reads again when the PM starts or stops, and only while it shows", () => {
+  const { chat, sent, chatHost } = page();
+  chat.pmChanged();
+  assert.deepEqual(reads(sent), []);
+  chat.setHost("chat", chatHost);
+  answer({ chat, sent }, { pm_hold: { why: "stopped" } });
+  const before = reads(sent).length;
+  chat.pmChanged();
+  assert.equal(reads(sent).length, before + 1, "“The PM is not running” does not stay for a PM that runs");
+});
+
 test("the two tabs share one conversation, and leaving the other tab keeps it", () => {
   const { chat, chatHost, needsHost } = page();
   chat.setHost("chat", chatHost);
@@ -133,7 +144,7 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   await click(chatHost.querySelector("[data-home-reply$='m-1']"));
   const chip = chatHost.querySelector("[data-home-replychip]");
   assert.match(chip.textContent, /Replying to.*Tests pass\. Merge it\?/);
-  assert.ok(chatHost.querySelector('input[type="file"]'), "a reply can carry files");
+  assert.ok(chatHost.querySelector('[data-action="add-files"]'), "a reply can carry files");
   await write(chatHost, "Yes, go on");
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);
@@ -255,4 +266,101 @@ test("the PM says what it is on under its name, and how old that is", async () =
   shown.chat.setHost("needs", shown.needsHost);
   await settle();
   assert.equal(shown.needsHost.querySelector("[data-pm-present]"), null, "Needs you holds decisions alone");
+});
+
+test("a message further back than what was read is looked for page by page", async () => {
+  const shown = page(), { chat, sent, chatHost } = shown;
+  const said = n => ({ id: `m${n}`, role: "user", text: `Said ${n}`, timestamp: `2026-12-26T0${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}:00Z` });
+  const pageOf = (from, to) => Array.from({ length: to - from }, (_, index) => said(from + index));
+  const latest = { availability: "ready", conversation_id: "c", messages: pageOf(100, 150), has_older: true };
+  chat.setHost("chat", chatHost);
+  answer(shown, { conversation: { ...latest, older_messages: [] } });
+  await settle();
+  chat.openMessage("m30");
+  await settle();
+  assert.match(chatHost.textContent, /Looking for that message/);
+  assert.deepEqual(reads(sent).at(-1).history, { [KEY]: "m100" });
+  answer(shown, { conversation: { ...latest, older_messages: pageOf(50, 100) } });
+  await settle();
+  assert.deepEqual(reads(sent).at(-1).history, { [KEY]: "m50" });
+  answer(shown, { conversation: { ...latest, older_messages: pageOf(0, 50), has_older: false } });
+  await settle();
+  assert.match(chatHost.textContent, /Said 30(?!\d)/);
+  assert.doesNotMatch(chatHost.textContent, /Looking for that message/);
+
+  // A message that is nowhere says so, once everything was read.
+  chat.openMessage("gone");
+  await settle();
+  assert.match(chatHost.querySelector("[role=alert]").textContent, /can no longer be opened/);
+  chat.setHost("chat", null);
+  chat.setHost("chat", chatHost);
+  await settle();
+  assert.equal(chatHost.querySelector("[role=alert]"), null, "the tab opened again is the chat as it is");
+});
+
+test("a message of a conversation the PM left is read from its own Session", async () => {
+  const asked = [];
+  const shown = page({ sendToProject: message => { asked.push(message); return "sent"; } }), { chat, chatHost } = shown;
+  const now = { availability: "ready", conversation_id: "now", messages: [{ id: "n1", role: "user", text: "Said today", timestamp: "2026-12-26T09:00:00Z" }], has_older: false, older_messages: [] };
+  const reply = (conversation, extra = {}) => chat.receiveSession({ kind: "session_history", request_id: asked.at(-1).request_id, session_id: "pm-before",
+    history: conversation && { record: {}, conversation }, ...extra });
+  const before = (from, to) => Array.from({ length: to - from }, (_, index) => ({ id: `b${from + index}`, role: index % 2 ? "assistant" : "user", text: `Before ${from + index}.`, timestamp: `2026-12-20T09:${String(from + index).padStart(2, "0")}:00Z` }));
+  chat.setHost("chat", chatHost);
+  answer(shown, { conversation: now });
+  await settle();
+  chat.openMessage("b20", "pm-before");
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, "load_session_history");
+  assert.equal(asked[0].session_id, "pm-before");
+  reply({ availability: "ready", conversation_id: "before", messages: before(30, 40), older_messages: [], has_older: true });
+  assert.equal(asked.at(-1).before, "b30");
+  reply({ availability: "ready", conversation_id: "before", messages: before(30, 40), older_messages: before(10, 30), has_older: true });
+  await settle();
+  const text = chatHost.textContent;
+  assert.match(text, /Before 20\./);
+  assert.match(text, /Before 26\./);
+  assert.doesNotMatch(text, /Before 1[0-6]\.|Before 27\./, "only the part around it");
+  assert.ok(text.indexOf("Before 26.") < text.indexOf("This part is from an earlier conversation"));
+  assert.ok(text.indexOf("This part is from an earlier conversation") < text.indexOf("Said today"));
+
+  // The Session goes on in the present conversation: the chat itself is read.
+  chat.setHost("chat", null);
+  chat.setHost("chat", chatHost);
+  await settle();
+  assert.doesNotMatch(chatHost.textContent, /Before 20\./);
+  chat.openMessage("n1", "pm-before");
+  await settle();
+  assert.equal(asked.length, 2, "it is already here");
+
+  chat.setHost("chat", null);
+  chat.setHost("chat", chatHost);
+  chat.openMessage("b20", "pm-gone");
+  reply(null, { error: "unreadable" });
+  await settle();
+  assert.match(chatHost.querySelector("[role=alert]").textContent, /can no longer be opened/);
+});
+
+// agent-interruption-lifecycle FR-073.
+test("what is typed into the terminal of an ended PM goes on in its message box", () => {
+  const { chat, chatHost } = page();
+  const { prototype } = chatHost.ownerDocument.defaultView.HTMLTextAreaElement, { focus } = prototype;
+  const focused = [];
+  prototype.focus = function() { focused.push(this.className); };
+  try {
+    chat.continueDraft("P");
+    assert.deepEqual(focused, ["gwt-home__draft"]);
+  } finally { prototype.focus = focus; }
+});
+
+// pm-conversation-home FR-062.
+test("a project's own chat does not repeat the project's name", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  answer(shown, { waiting_count: 1, decisions: [decision("d-1", "Merge it?")],
+    conversation: conversation([{ id: "u-1", role: "user", text: "Check it" }, { id: "m-1", role: "assistant", text: "Done." }]) });
+  await settle();
+  const metas = [...shown.chatHost.querySelectorAll("article:not([data-home-greeting]) .gwt-home__meta")].map(node => node.textContent);
+  assert.equal(metas.length, 3);
+  for (const meta of metas) assert.doesNotMatch(meta.replace("Alpha PM", ""), /Alpha/);
 });

@@ -15,6 +15,15 @@ pub(super) enum SetupSave {
     Crew(Box<setup::SetupCrew>),
 }
 
+/// A folder goes under Git before it is read, also on GitHub under this name.
+pub(super) struct PutUnderGit {
+    pub(super) github_name: Option<String>,
+}
+
+/// Making the first record of a large folder and sending it takes longer than
+/// a check.
+const PUT_UNDER_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 impl AppRuntime {
     /// Answer with the setup view, after saving `save` when the screen sent
     /// one.
@@ -100,13 +109,16 @@ impl AppRuntime {
         }
     }
 
-    /// Read a project the person is about to open. Nothing changes.
+    /// Read a project the person is about to open. Nothing changes, except that
+    /// a folder they chose to put under Git goes under it first.
     pub(super) fn project_inspection_events(
         &self,
         client_id: ClientId,
         request_id: String,
         repository: Option<String>,
         path: Option<String>,
+        base_branch: Option<String>,
+        put_under_git: Option<PutUnderGit>,
     ) -> Vec<OutboundEvent> {
         let last_used = self.last_used_project();
         let name = repository
@@ -127,7 +139,7 @@ impl AppRuntime {
         };
         let answer = |request_id: String,
                       result: Result<_, String>,
-                      environments_chosen: bool,
+                      (environments_chosen, runs): (bool, Option<bool>),
                       (clone_parent, clone_exists): (Option<String>, bool)| {
             let (inspection, error) = match result {
                 Ok(inspection) => (Some(Box::new(inspection)), None),
@@ -136,6 +148,7 @@ impl AppRuntime {
             BackendEvent::ProjectInspected {
                 request_id,
                 environments_chosen,
+                runs,
                 inspection,
                 error,
                 clone_parent,
@@ -145,16 +158,40 @@ impl AppRuntime {
         let config = self.profile_config_path();
         let proxy = self.proxy.clone();
         let (reply_to, id) = (client_id.clone(), request_id.clone());
+        let (steps, steps_to, steps_id) = (proxy.clone(), client_id.clone(), request_id.clone());
         match self.blocking_tasks.try_spawn(move || {
             let result = ProjectSource::from_request(repository, path).and_then(|source| {
                 let home = gwt_config::home::user_home()
                     .ok_or("Could not find your home folder. Check the HOME setting.")?;
-                inspect(&source, &checks::host_probe(&config?, &home)?)
-                    .map(|found| (found, environments_chosen(&source)))
+                let config = config?;
+                if let (Some(put), ProjectSource::Folder(folder)) = (&put_under_git, &source) {
+                    let probe = checks::host_probe_within(&config, &home, PUT_UNDER_GIT_TIMEOUT)?;
+                    gwt::first_record::start(folder, put.github_name.as_deref(), probe.as_ref())?;
+                }
+                let step = |step| {
+                    steps.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                        steps_to.clone(),
+                        BackendEvent::ProjectInspectionStep {
+                            request_id: steps_id.clone(),
+                            step,
+                        },
+                    )]));
+                };
+                inspect(
+                    &source,
+                    base_branch.as_deref(),
+                    &checks::host_probe(&config, &home)?,
+                    &step,
+                )
+                .map(|found| {
+                    let prefs = prefs_path(&source);
+                    let chosen = super::execution_environments::environments_chosen(&prefs);
+                    (found, (chosen, runs(&prefs)))
+                })
             });
             let (result, chosen) = match result {
                 Ok((found, chosen)) => (Ok(found), chosen),
-                Err(message) => (Err(message), false),
+                Err(message) => (Err(message), (false, None)),
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to,
@@ -164,7 +201,12 @@ impl AppRuntime {
             Ok(_) => Vec::new(),
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
-                answer(request_id, Err(error.to_string()), false, (None, false)),
+                answer(
+                    request_id,
+                    Err(error.to_string()),
+                    (false, None),
+                    (None, false),
+                ),
             )],
         }
     }
@@ -184,8 +226,9 @@ impl AppRuntime {
             installed: installed.to_vec(),
         };
         let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
+        checks::settle_github_sign_in(&found);
         Ok(BackendEvent::SetupChecks {
-            can_continue: checks::can_continue(&found, gwt::github_apps::set_up_here()),
+            can_continue: checks::can_continue(&found, gwt::github_apps::settled_here()),
             checks: found,
         })
     }
@@ -277,16 +320,22 @@ impl AppRuntime {
     }
 }
 
-/// Whether the project already has its own choice of execution environments.
-fn environments_chosen(source: &ProjectSource) -> bool {
-    let path = match source {
+fn prefs_path(source: &ProjectSource) -> PathBuf {
+    match source {
         ProjectSource::Github(repository) => gwt_core::paths::gwt_project_dir(
             &gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/{repository}")),
         )
         .join("project-state/issue-monitor.json"),
         ProjectSource::Folder(path) => gwt::scheduler_prefs_path_for_repo_path(path),
-    };
-    super::execution_environments::environments_chosen(&path)
+    }
+}
+
+/// Whether tasks go on by themselves, for a project with a record.
+fn runs(prefs: &std::path::Path) -> Option<bool> {
+    prefs.exists().then(|| {
+        gwt::load_scheduler_prefs(prefs)
+            .is_ok_and(|prefs| prefs.enabled && prefs.person_stops.project.is_none())
+    })
 }
 
 #[cfg(test)]

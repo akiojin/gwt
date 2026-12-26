@@ -2,7 +2,7 @@
 id: pm-self-completion-operations
 title: PM が自律的に完結できない操作の棚卸しと実装 — 人間に投げている作業を機能に落とす
 area: pm
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -74,6 +74,7 @@ supersedes_issues:
 - **FR-009**: （#7361、元は ID なし・転記時に付番）FR-003 の公開カタログから、現在の登録済み PM が共通名簿に有効な実装メンバーを 1 人追加できる。PM が表示名とツールを指定すると、追加したメンバーの ID が返る。登録には既存の名簿と同じ名前・ツールの検証を適用し、現在の割当と起動候補を保持する。
 - **FR-010**: （#4800、元は ID なし・転記時に付番）`release.status` は保存済み manifest の `pending_update_version`（payload 消失時も版を保持し、`update_stage: payload_missing` と再ダウンロードを案内）、staged/drain 待機状態、観測時刻・次評価時刻・理由、および直近 apply result を別フィールドで返す。存在しない payload の適用を owner_action で案内しない。apply-result の attempt は直近 marker 内の値であり通算試行回数として扱わない。失敗後の再試行は認め、同時進行中の要求と graceful commit は一度に収束させる。待機や拒否は update ログに stage/reason を記録する。再起動なし・仮想時刻の回帰テストで確認する。remote の未配信 bump（`pending_version`）と、この端末に download 済みの pending update は異なるものであり、`pending_version` の既存意味は維持する。
 - **FR-016**: 操作の一覧は 1 つだけにする。1 行ごとに、区分（読むだけ・変える・消す）、範囲（端末・プロジェクト）、必須の引数、読むだけの操作を書き込みに変える引数を持たせる。`pm.capabilities` はこれを `class`・`scope`・`required_params`・`changes_with` として返し、今ある欄は変えない。画面でしかできない、人だけの操作には付けない。フックが「読むだけ」とみなす操作も同じ一覧から引く。書き込みに変える引数が付いた呼び出しは、読むだけとみなさない。（#9168。pm-agent FR-087・FR-088 の一部）
+- **FR-017**: 独立レビューに合格したコミットのままで、GitHub が今取り込める PR（非 Draft、同じリポジトリ、`MERGE-CANDIDATE`、自動の取り込みの予約なし）は、`pr.list` の行に `pr.auto_merge.enable` を名指しする。取り込む仕組みを持たないリポジトリでは、ほかに取り込む者がいないので、PM がこの操作で取り込む。使うのは既存の操作（FR-7501-01）だけで、必須の検査・保護・SHA の一致の確かめは変えない。gwt 自身は取り込みを有効にも無効にもしない（[[issue-monitor-autonomous-mode]] FR-018）。レビューの前、レビューの後に新しいコミットが載った PR、Draft、外部の fork には名指ししない。
 - **FR-5353-1**: （#5353）raw GitHub write の拒否は timeout、env、nice、command、xargs、bash/sh/pwsh の command 本文、subshell、pipeline の後段、loop 本体に適用する。quoted data と read-only gh の利用は維持する。任意 shell の汎用 sandbox を新設しない。
 - **FR-5353-2**: （#5353）外部 fork PR 専用の `pr.auto_merge.enable` は既存 PM 権限基盤を利用し、同一 repository、exact PR number、レビュー済み head SHA に結び付いた instruction_id または native approval_id を要求する。caller の自己申告で承認を生成しない。既存の正規 source verification/Ready 経路は変更しない。
 - **FR-5353-3**: （#5353）mutation 直前の fresh PR snapshot が OPEN・非 Draft・外部 fork・SHA 一致・mergeable・既知で成功した CI・承認済み review・未解決 thread ゼロであることを確かめる。unknown、不一致、CI/review 不足は拒否する。既存 SHA 固定 auto-merge adapter と GitHub native protection を利用し、force/admin merge を提供しない。監査に repo、PR number、SHA、委任根拠と結果を残す。
@@ -162,6 +163,7 @@ supersedes_issues:
 - **AC-026**: `pm.capabilities` は 3 つの操作だけを新しく実行できないものとして、`owner_action` と一緒に出す。PM の指示文、hook の案内、スケジューラーの理由の文、README の両言語が同じ説明になる（検証方法：各部の既存テスト）。
 - **AC-027**: FR-015 の 5 つの確認が、入口を開ける変更に入っている。入口はまだ開いていないので未達（検証方法：その変更の自動テストと、検証用リポジトリでの確認）。
 - **AC-028**: 区分の無い操作は組み立てられない。前からフックが読むだけとしていた操作は、すべて読むだけのまま通る。名前が書き込みや削除を表す操作、確認の要る画面の操作、リポジトリの管理の操作は、読むだけに入っていない。必須の引数は、受け付ける側が実際に求めるものと一致する。`pm.capabilities` の各操作に、区分、範囲、必須の引数がある。（検証方法：自動テスト）（FR-016）
+- **AC-029**: レビューに合格したコミットのままの PR だけに `pr.auto_merge.enable` が名指しされ、新しいコミットが載った物、予約済みの物、Draft、外部の fork、検査に落ちた物、レビュー中の物には出ない（FR-017。検証方法：自動テスト）
 
 ## 非機能要件
 
@@ -191,7 +193,8 @@ B1 FR-005 / FR-B1-002 recovery clarification の第 2 段落（原典）: The tw
 
 ## 変更履歴
 
-- v6 r1（2026-12-26、#9043）：意味変更。FR-004 に、空の待ち行列の裏にある準備不足の件数と、`spec` の節の無い SPEC の扱いを足した。
+- v6 r1（2026-12-26、#4249）：意味変更。レビューに合格した PR を PM が取り込むこと（FR-017、AC-029）を足した。本物の gwt と代わりの相手で通した時に、取り込む仕組みの無いリポジトリでは、合格した PR が誰にも取り込まれず、タスクが終わらなかったため。
+- v7 r1（2026-12-26、#9043）：意味変更。FR-004 に、空の待ち行列の裏にある準備不足の件数と、`spec` の節の無い SPEC の扱いを足した。
 - v5 r1（2026-12-25、#9168）：意味変更。操作の一覧を 1 つにし、区分、範囲、必須の引数を持たせる FR-016・AC-028 を足した。
 - v4 r1（2026-12-25、#8617）：意味変更。FR-014 に、いまの値を読めなかったときに GitHub の理由を返すことを足した。
 - v3 r1（2026-12-24、#8617）：オーナー裁定 57〜63（2026-12-14）と裁定 63 の追記（2026-12-15）を反映し、PM に任せるリポジトリの管理の変更の範囲を狭めた。FR-011〜FR-015、AC-024〜AC-027 を追加し、FR-7311-1・FR-7311-2・AC-015・AC-018 に置き換えの注記を付けた。管理権限を隔離する身元がまだ無いので、いまは 3 つの操作をすべて断り、利用者が GitHub で行う。あわせて、AC-018 の承認の段を、実行して後で確かめるいまの動き（#8083）に合わせた。

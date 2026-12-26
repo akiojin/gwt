@@ -35,7 +35,7 @@ function fixture({ first = view(), found = checks(), search = "", app = appReady
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" },
+    location: { href: `http://127.0.0.1:4545/${search}`, hostname: "127.0.0.1", pathname: "/" },
     WebSocket: FakeSocket,
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     requestAnimationFrame: callback => { callback(); return 1; }, cancelAnimationFrame() {},
@@ -80,6 +80,13 @@ test("AC-022: a ready machine goes to Home with one press, with what is proposed
   assert.equal(document.body.classList.contains("route-body--setup"), false);
 });
 
+test("the setup names the computer it is for", () => {
+  const { socket, setup, find } = fixture();
+  assert.equal(find("[data-setup-computer]"), null);
+  socket.deliver({ kind: "hub_state", hub: { device_name: "Studio Mac", projects: [], recent_projects: [] } });
+  assert.equal(setup().querySelector("[data-setup-computer]").textContent, "Studio Mac");
+});
+
 test("AC-027: what every machine needs comes first and in order, then the tools", () => {
   const { find, setup } = fixture({ found: checks({
     git: { id: "git", state: "missing", reason: "identity_needed" },
@@ -120,13 +127,16 @@ test("a missing Python is named with how to get it, and gwt starts without it", 
 // who the person is, and nothing starts before this computer can use it.
 test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {
   const found = checks();
-  const { find, sent, socket } = fixture({ found: { ...found, can_continue: false }, app: mine("not_created") });
+  const { document, find, press, sent, socket } = fixture({ found: { ...found, can_continue: false }, app: mine("not_created") });
   const row = () => find('[data-setup-check="github-app"]');
   assert.equal(row().querySelector(".gwt-initial__mark").textContent, "3");
   assert.deepEqual(sent("github_apps").map(message => [message.action.kind, Boolean(message.person)]), [["read", false], ["find", true]]);
   assert.equal(find("[data-setup-reason]").textContent, "1 left: gwt's GitHub App.");
   socket.deliver(mine("not_created"));
   assert.match(row().textContent, /Create/);
+  press("[data-github-app-start]");
+  assert.ok(document.querySelector("[data-github-app-sheet=not_created]"), "its dialog is on the page");
+  document.querySelector("[data-github-app-close]").click();
   assert.equal(find("[data-setup-start]").disabled, true);
   assert.equal(sent("get_setup_checks").length, 1);
 
@@ -135,6 +145,18 @@ test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {
   assert.equal(sent("get_setup_checks").length, 2, "only the backend says that everything is there");
   assert.equal(find("[data-setup-start]").disabled, true);
   socket.deliver(found);
+  assert.equal(find("[data-setup-start]").disabled, false);
+});
+
+// github-identity-separation FR-051: on Linux gwt has nowhere to keep the key.
+test("AC-033: where no App can be used, the setup starts without it", () => {
+  const none = mine("not_created");
+  none.view.unavailable = "This computer has no credential store.";
+  const { find } = fixture({ app: none });
+  const row = find('[data-setup-check="github-app"]');
+  assert.equal(row.dataset.state, "skipped");
+  assert.equal(row.querySelector(".gwt-initial__mark").textContent, "–");
+  assert.match(row.textContent, /gwt writes with your own login/);
   assert.equal(find("[data-setup-start]").disabled, false);
 });
 
@@ -390,6 +412,15 @@ test("AC-026: where projects go is shown with a value in force, and changing it 
   picker("picker_selected", { request_id: 8, path: "/data/code" });
   assert.equal(find("[data-projects-folder-input]").value, "/data/code");
   assert.match(find(".gwt-folder__inside").textContent, /code\/.*my-project\//, "it shows what is made there");
+  // settings-and-profiles FR-036: what to know of it is said before it is saved.
+  assert.deepEqual(sent("look_at_projects_folder"), [{ kind: "look_at_projects_folder", folder: "/data/code" }]);
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/other", error: "this is a file, not a folder" });
+  assert.ok(!find("[data-projects-folder-look]") && !find(".gwt-folder__error"), "an answer for another folder says nothing");
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/code", error: "gwt cannot write there; choose another folder" });
+  assert.match(find(".gwt-folder__error").textContent, /cannot write there/);
+  assert.equal(find("[data-projects-folder-save]").disabled, true);
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/code", note: "This folder is not there yet. gwt makes it with the first project." });
+  assert.match(find("[data-projects-folder-look]").textContent, /not there yet/);
   assert.equal(sent("update_machine_settings").length, 0, "choosing alone changes nothing");
   submit("[data-projects-folder-save]");
   assert.deepEqual(sent("update_machine_settings"), [{ kind: "update_machine_settings", projects_folder: "/data/code" }]);

@@ -759,7 +759,7 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
+    pub fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
         Ok(self.with_accounts_of(&prefs))
     }
@@ -942,7 +942,7 @@ impl Store {
             .retain(|environment| environment.id != environment_id);
         if self.environments.len() == before {
             return Err(Refusal(
-                "This execution environment no longer exists.".into(),
+                "This tool and account no longer exist here.".into(),
             ));
         }
         self.pm_environment_ids.retain(|id| id != environment_id);
@@ -1065,7 +1065,7 @@ impl Store {
     pub fn set_pm_list(&mut self, environment_ids: &[String]) -> Result<(), Refusal> {
         if environment_ids.is_empty() {
             return Err(Refusal(
-                "Keep at least one execution environment. The Project Manager cannot start a session without one."
+                "Keep at least one tool. The Project Manager cannot start a session without one."
                     .into(),
             ));
         }
@@ -1089,14 +1089,12 @@ impl Store {
         for (index, id) in environment_ids.iter().enumerate() {
             if self.environment(id).is_none() {
                 return Err(Refusal(
-                    "An execution environment on the list no longer exists. Reload and try again."
-                        .into(),
+                    "A tool on the list no longer exists. Reload and try again.".into(),
                 ));
             }
             if environment_ids[..index].contains(id) {
                 return Err(Refusal(
-                    "An execution environment is on the list more than once. Keep one of them."
-                        .into(),
+                    "A tool is on the list more than once. Keep one of them.".into(),
                 ));
             }
         }
@@ -1142,7 +1140,7 @@ impl Store {
             .environments
             .iter_mut()
             .find(|environment| environment.id == environment_id)
-            .ok_or_else(|| Refusal("This execution environment no longer exists.".into()))?;
+            .ok_or_else(|| Refusal("This tool and account no longer exist here.".into()))?;
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
             environment.name = name.to_string();
         }
@@ -1273,6 +1271,22 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
 
 /// The definitions as the project at `root` uses them: without the sign-ins it
 /// turned off. Nothing is removed from this computer.
+impl Store {
+    /// The account a conversation goes on with when a person asks for another
+    /// one: the first of the same tool that is signed in.
+    pub fn account_after_asking(
+        &self,
+        current: &str,
+        signed_in: impl Fn(&Account) -> bool,
+    ) -> Option<&str> {
+        let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
+        self.accounts
+            .iter()
+            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
+            .map(|item| item.id.as_str())
+    }
+}
+
 pub fn load_for_project(root: &Path) -> io::Result<Store> {
     load()?.for_project(root)
 }
@@ -1541,6 +1555,9 @@ pub fn candidate_as_started(
             error = %error,
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
+    }
+    if let Some(target) = prefs.runs_on {
+        profile.runtime_target = target;
     }
     if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);
@@ -2928,6 +2945,28 @@ mod tests {
             started("own", "Host").0,
             Host,
             "the agent's own Runtime wins"
+        );
+        // FR-042: what the project chose wins over both, and is what its
+        // settings show.
+        let list = [crate::scheduler::ProjectExecutionEnvironment {
+            environment_id: "claude".into(),
+            tool: "claude".into(),
+            ..Default::default()
+        }];
+        let store = load().unwrap();
+        assert_eq!(prefs.where_tasks_run(&store, &list), Some(Docker));
+        let prefs = crate::SchedulerPrefs {
+            runs_on: Some(Host),
+            ..prefs.clone()
+        };
+        assert_eq!(prefs.where_tasks_run(&store, &list), Some(Host));
+        let candidate = serde_json::from_value(serde_json::json!({
+            "agent_id": "claude", "runtime_target": "Docker",
+        }))
+        .unwrap();
+        assert_eq!(
+            candidate_as_started(&prefs, candidate, None).runtime_target,
+            Host
         );
     }
 

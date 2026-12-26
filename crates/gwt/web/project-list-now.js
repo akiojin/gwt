@@ -13,12 +13,28 @@ const atLeast = ({ count, unread_projects: unread }) => unread ? (count ? `${cou
 function tokensToday(consumption) {
   const known = (consumption || []).filter(entry => entry.today);
   if (!known.length) return null;
-  return AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
+  const amount = AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
+  return known.some(entry => entry.partial) ? `${amount}+` : amount;
 }
 
-function nowView({ tokens, daily, today, limit, running }) {
+const clock = hour => `${String(hour % 24).padStart(2, "0")}:00`;
+
+// The tokens of today by hour, over all tools. A day without any has no bars.
+function hoursOf(consumption) {
+  const sums = Array.from({ length: 24 }, (_, hour) => (consumption || []).reduce((sum, entry) => sum + (entry.today_hours?.[hour] || 0), 0));
+  const most = Math.max(...sums);
+  if (!most) return null;
+  const busiest = sums.indexOf(most);
+  return {
+    label: `Tokens by hour. Most were used from ${clock(busiest)} to ${clock(busiest + 1)}.`,
+    bars: sums.map((sum, hour) => ({ share: Math.round(sum / most * 100), label: `${clock(hour)} to ${clock(hour + 1)}: ${AMOUNT.format(sum)} tokens` })),
+  };
+}
+
+function nowView({ tokens, hours, daily, today, limit, running }) {
   const count = Number(running);
   return {
+    hours,
     today: [
       ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
       ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
@@ -30,7 +46,7 @@ function nowView({ tokens, daily, today, limit, running }) {
 }
 
 export function createProjectListNow({ send }) {
-  let known = { tokens: null, daily: null, today: null, limit: null, running: null };
+  let known = { tokens: null, hours: null, daily: null, today: null, limit: null, running: null };
   const store = createUiStateStore(nowView(known));
   let request = 0, shown = false, connected = false;
   // The tasks of the navigation, once the whole list came.
@@ -73,7 +89,7 @@ export function createProjectListNow({ send }) {
           break;
         }
         case "provider_usage":
-          know({ tokens: tokensToday(event.consumption) });
+          know({ tokens: tokensToday(event.consumption), hours: hoursOf(event.consumption) });
           break;
         case "machine_settings":
           know({ limit: Number.isSafeInteger(event.worker_count) && event.worker_count > 0 ? event.worker_count : null,

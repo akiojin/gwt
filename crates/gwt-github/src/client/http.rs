@@ -1021,6 +1021,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         };
         let quota = gwt_core::github_quota::classify_gh_args(args);
         let now = SystemTime::now().into();
+        self.settle_sign_in(budget, &result);
         match &result {
             Ok(_) => {
                 gate.record_success(quota);
@@ -1038,6 +1039,24 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             Err(_) => {}
         }
         result
+    }
+
+    /// Remember what the answer showed about the person's own sign-in.
+    fn settle_sign_in<V>(
+        &self,
+        budget: &gwt_core::github_budget::BudgetLedger,
+        result: &Result<V, ApiError>,
+    ) {
+        use gwt_core::github_sign_in::{self as sign_in, SignInProblem};
+        if !sign_in::is_persons_token(&self.token) || sign_in::environment_has_token() {
+            return;
+        }
+        match result {
+            Ok(_) => sign_in::accepted(budget),
+            Err(ApiError::Unauthorized) => sign_in::record(budget, Some(SignInProblem::SignedOut)),
+            Err(ApiError::PermissionDenied { message }) => sign_in::refused(budget, message),
+            Err(_) => {}
+        }
     }
 
     /// Point an explicitly test-mode debug client at loopback endpoints.
@@ -5082,6 +5101,48 @@ mod check_status_tests {
             "the sent call was counted: {:?}",
             snapshot.local
         );
+    }
+
+    /// github-api-budget FR-012: a sign-in GitHub no longer accepts is
+    /// remembered for the pages, and forgotten once it works again. A GitHub
+    /// App's token says nothing about the person.
+    #[test]
+    fn an_answer_settles_the_persons_sign_in_and_never_an_apps() {
+        use gwt_core::github_sign_in::{problem, SignInProblem};
+        let _no_token =
+            gwt_core::github_identity::TOKEN_VARIABLES.map(gwt_core::env::ScopedEnvOverride::unset);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
+        let gate: &'static gwt_core::github_quota::QuotaGate =
+            Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
+        let answered = |token: &str, status: u16, body: &str| {
+            let client = HttpIssueClient::with_transport(
+                super::FakeTransport::new(),
+                token.to_string(),
+                "octo",
+                "gwt",
+            )
+            .with_budget(ledger.clone(), gate);
+            client.transport().enqueue(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body: body.to_string(),
+            });
+            let _ = client.list_spec_issues(&SpecListFilter::default());
+            problem(&ledger)
+        };
+        assert_eq!(answered("ghs_app", 401, ""), None);
+        assert_eq!(answered("gho_person", 404, ""), None);
+        assert_eq!(
+            answered("gho_person", 401, ""),
+            Some(SignInProblem::SignedOut)
+        );
+        let none = r#"{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#;
+        assert_eq!(
+            answered("ghs_app", 200, none),
+            Some(SignInProblem::SignedOut)
+        );
+        assert_eq!(answered("gho_person", 200, none), None);
     }
 
     #[test]

@@ -1707,6 +1707,9 @@ pub struct MonitorWorkingSetPass {
     pub delta_requests: usize,
     pub delta_rows: usize,
     pub filled: Vec<u64>,
+    /// Issues that changed while this pass read them. That is no failure: the
+    /// next pass reads them, and need not wait its whole interval.
+    pub changed_while_read: Vec<u64>,
     pub failures: Vec<String>,
     /// The last generation this pass published, if it published.
     pub published_generation: Option<u64>,
@@ -2345,6 +2348,7 @@ pub fn refresh_monitor_working_set(
                 row.scope,
             );
             pass.rows_changed = true;
+            pass.changed_while_read.push(*number);
             publish_pass(
                 cache_root,
                 &mut set,
@@ -2355,9 +2359,9 @@ pub fn refresh_monitor_working_set(
             continue;
         }
         if row.number != *number || !row.same_revision(&snapshot) {
-            pass.failures.push(format!(
-                "launch evidence #{number}: Issue changed during observation"
-            ));
+            // GitHub's times have whole seconds, so a change in the same second
+            // looks as old as the row.
+            pass.changed_while_read.push(*number);
             continue;
         }
         let result = crate::scheduler_worker::read_launch_evidence(

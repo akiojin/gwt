@@ -72,6 +72,67 @@ test("GitHub's limit is told once, and ends by itself at its time", () => {
   assert.match(store.read().past[0].text, /limit is over/);
 });
 
+test("AC-054: a GitHub sign-in that ended is told once, with the way back, until it works again", () => {
+  const { store, setGithubSignIn } = createChatNotices(clock().options);
+  setGithubSignIn(undefined);
+  assert.deepEqual(store.read().live, []);
+  setGithubSignIn({ problem: "signed_out" });
+  const first = store.read();
+  setGithubSignIn({ problem: "signed_out" });
+  assert.equal(store.read(), first, "the same problem draws nothing");
+  assert.equal(first.live[0].action.label, "Sign in to GitHub");
+  assert.deepEqual(noticeMark(first.live), { tone: "error", label: "gwt is signed out of GitHub" });
+  setGithubSignIn({ problem: "permission_missing", missing: ["workflow"] });
+  assert.equal(store.read().live.length, 1);
+  assert.match(store.read().live[0].text, /lacks: workflow\./);
+  assert.deepEqual(store.read().live[0].action, { id: "github-permission", label: "Add permission" });
+  setGithubSignIn(null);
+  assert.deepEqual(store.read().live, []);
+  assert.match(store.read().past[0].text, /signed in to GitHub again/);
+});
+
+test("github-identity-separation AC-027: the App's install is offered in the project alone, and put away without a trace", () => {
+  const { store, setAppGuide } = createChatNotices(clock().options);
+  setAppGuide(null);
+  setAppGuide({ done: "gwt-octo[bot]" });
+  assert.deepEqual(store.read(), { live: [], past: [] }, "an App in use was never offered");
+  setAppGuide({ repository: "octo/tool" });
+  assert.match(store.read().live[0].title, /octo\/tool$/);
+  assert.equal(noticeMark(store.read().live), null);
+  setAppGuide(null);
+  assert.deepEqual(store.read(), { live: [], past: [] });
+  setAppGuide({ repository: "octo/tool" });
+  setAppGuide({ done: "gwt-octo[bot]" });
+  assert.match(store.read().past[0].text, /gwt writes here as gwt-octo\[bot\] now/);
+});
+
+test("github-identity-separation AC-028: why the App cannot write is told once, and a check says what came of it", () => {
+  const { store, setAppStop, setAppCheck } = createChatNotices(clock().options);
+  setAppStop(null);
+  setAppCheck({ error: "" });
+  assert.deepEqual(store.read(), { live: [], past: [] });
+  const stop = { reason: "GitHub answered 503.", retry_at: START / 1000 + 60, projects: ["p"] };
+  setAppStop(stop);
+  const first = store.read();
+  setAppStop({ ...stop });
+  assert.equal(store.read(), first, "the same stop draws nothing");
+  assert.match(first.live[0].text, /^GitHub answered 503\. .*It tries again by itself after /);
+  assert.equal(noticeMark(first.live), null, "it is told in the projects that use the App");
+  setAppCheck({ asking: true });
+  assert.match(store.read().live[0].text, /^Asking GitHub…/);
+  assert.equal(store.read().live[0].action, undefined);
+  setAppCheck({ error: "GitHub answered 502." });
+  assert.match(store.read().live[0].text, /^Asked GitHub again: GitHub answered 502\./);
+  assert.equal(store.read().live[0].action.id, "github-app-retry");
+  setAppCheck({ error: "" });
+  assert.deepEqual(store.read().live, []);
+  assert.match(store.read().past[0].text, /can write to GitHub again/);
+  setAppStop({ ...stop });
+  assert.deepEqual(store.read().live, [], "the page that lists the old stop once more says nothing");
+  setAppStop(null);
+  assert.equal(store.read().past.length, 1);
+});
+
 test("the chat holds the notice at its end, then the past one where it happened, and nothing to press", async () => {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div></body></html>');
   Object.assign(window, { location: new URL("http://localhost/p/aaaaaaaaaaaaaaaa"), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
@@ -219,6 +280,10 @@ test("the project's chat puts a PM right that does not answer, and says why a st
   assert.deepEqual(pressed, [["pm-start", null], ["pm-terminal", "tab-1::pm"]]);
   await read({ pm_hold: { why: "no_account", detail: "other tools only." } });
   assert.deepEqual(actions(), ["pm-accounts", "pm-settings"]);
+
+  await read({ pm_hold: { why: "signed_out", tool: "Claude Code" } });
+  assert.deepEqual(actions(), ["pm-accounts", "pm-terminal"]);
+  assert.match(notice().textContent, /signed out of Claude Code/);
 
   await read({ pm_limit: { returns_at: null } });
   assert.match(notice().textContent, /It answers when the limit resets/);

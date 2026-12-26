@@ -288,6 +288,7 @@ impl LaunchWizardState {
             runtime_resolution_message: self.runtime_resolution_message.clone(),
             launch_materialization_pending: self.launch_materialization_pending,
             answered_actions: self.answered_actions,
+            one_go: self.one_go.is_some(),
             launch_materialization_message: self.launch_materialization_message.clone(),
             primary_action_label: self.primary_action_label(),
             primary_action_enabled: self.primary_action_enabled(),
@@ -2999,6 +3000,33 @@ mod tests {
             state.completion.is_none(),
             "SC-082: unchanged branch must not re-resolve on rail jump",
         );
+    }
+
+    #[test]
+    fn the_first_step_of_the_rail_returns_to_the_first_choice() {
+        for from in [
+            WizardPhase::Settings,
+            WizardPhase::Runtime,
+            WizardPhase::Confirm,
+        ] {
+            let mut state = manual_setup_to_runtime_step("feature/current");
+            state.apply(LaunchWizardAction::GotoStep { phase: from });
+            assert_eq!(state.view().phase, from);
+            state.apply(LaunchWizardAction::GotoStep {
+                phase: WizardPhase::Path,
+            });
+            let view = state.view();
+            assert_eq!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_start_methods, "from {from:?}");
+
+            // The way forward is still there.
+            state.apply(LaunchWizardAction::UseStartMethod {
+                method: LaunchWizardStartMethodKind::ConfigureAndStart,
+            });
+            let view = state.view();
+            assert_ne!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_back_button, "from {from:?}");
+        }
     }
 
     #[test]

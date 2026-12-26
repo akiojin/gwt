@@ -77,6 +77,18 @@ pub struct IssueWorkSettings {
     pub reasoning_decided: bool,
 }
 
+/// The settings of one Issue as its screen shows them, with who decided them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueWorkView {
+    #[serde(flatten)]
+    pub settings: IssueWorkSettings,
+    /// `None` while nobody decided anything for the Issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<WorkSettingsAuthor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+}
+
 /// The first level of a kind. Work starts low and the Project Manager raises it
 /// when the work is returned; only design starts at the top (the agent-presets
 /// specification, FR-031). Small and clear work gets Level 1 from the Project
@@ -172,6 +184,15 @@ impl SchedulerPrefs {
             reasoning_decided: reasoning.is_some(),
         }
     }
+
+    pub fn issue_work_view(&self, issue_number: u64) -> IssueWorkView {
+        let record = self.work_settings.get(&issue_number);
+        IssueWorkView {
+            settings: self.issue_work_settings(issue_number),
+            decided_by: record.map(|record| record.decided_by),
+            decided_at: record.map(|record| record.decided_at.clone()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +237,11 @@ mod tests {
             (Proficiency::Level1, TraitReasoningLevel::Low, true)
         );
         assert_eq!(prefs.issue_work_settings(7), first, "another Issue");
+        let shown = prefs.issue_work_view(42);
+        assert_eq!(shown.settings, kept);
+        assert_eq!(shown.decided_by, Some(WorkSettingsAuthor::Pm));
+        assert!(shown.decided_at.is_some());
+        assert_eq!(prefs.issue_work_view(7).decided_by, None);
 
         let named = decide(&mut prefs, serde_json::json!({"tool": "Codex"}));
         assert_eq!(named.tool.as_deref(), Some("codex"));

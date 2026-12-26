@@ -338,6 +338,33 @@ impl SchedulerPrefs {
                 .is_none_or(BTreeSet::is_empty)
     }
 
+    /// Where the tasks of the project run: its own choice, else what the
+    /// environments of `list` and the saved candidates say. `None` when those
+    /// differ.
+    pub fn where_tasks_run(
+        &self,
+        store: &Store,
+        list: &[ProjectExecutionEnvironment],
+    ) -> Option<gwt_agent::LaunchRuntimeTarget> {
+        if self.runs_on.is_some() {
+            return self.runs_on;
+        }
+        let mut places = list.iter().map(|entry| {
+            store
+                .environment(&entry.environment_id)
+                .and_then(|environment| environment.runtime.runtime_target)
+                .or_else(|| {
+                    self.launch_profiles
+                        .iter()
+                        .find(|profile| profile.agent_id == entry.tool)
+                        .map(|profile| profile.runtime_target)
+                })
+                .unwrap_or_default()
+        });
+        let first = places.next().unwrap_or_default();
+        places.all(|place| place == first).then_some(first)
+    }
+
     /// Whether what is added to this computer later is used here too.
     pub fn takes_later_environments(&self) -> bool {
         self.environments_known.is_none()
@@ -1000,6 +1027,11 @@ impl SchedulerState {
         }
         self.execution_environments = list;
         true
+    }
+
+    /// Choose where the tasks that start from now on run.
+    pub fn set_runs_on(&mut self, target: gwt_agent::LaunchRuntimeTarget) {
+        self.runs_on = Some(target);
     }
 
     /// Replace what the project uses of this computer. Its Docker values stay.

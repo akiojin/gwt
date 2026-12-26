@@ -19,7 +19,7 @@ async function openProject(page: Page, path = "") {
   await page.addInitScript(({ key }) => {
     const all: any[] = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
-      writeText: async (text: string) => { (window as any).__taskScreenCopied = text; } } });
+      writeText: async (text: string) => { (window as any).__taskScreenCopied = text; }, readText: async () => "pnpm test output-tabs" } });
     (window as any).__taskScreenSent = all;
     const agent = { id: "mika-window", title: "Mika", preset: "agent", geometry: { x: 80, y: 80, width: 560, height: 340 }, geometry_revision: 0, z_index: 1,
       status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, purpose_title: null, dynamic_title: null, dynamic_title_detail: null,
@@ -67,7 +67,8 @@ async function openProject(page: Page, path = "") {
         const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
           record: agent.status === "running" ? { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }
             : { running: false, continuation: { available: true, keeps_conversation: true } },
-          conversation: message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
+          conversation: (window as any).__taskScreenUnreadable ? { conversation_id: null, availability: "unsupported", messages: [], older_messages: [], has_older: false, work: [] }
+            : message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
             messages: [{ id: "e1", role: "user", text: "Find out why the panel jumps.", timestamp: "2026-12-24T01:00:00Z" },
               { id: "e2", role: "assistant", text: "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
           : message.kind === "load_session_work" ? { kind: "session_work", work: { id: message.work_id, has_older: false,
@@ -118,6 +119,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       });
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
+      // gui-full-refresh AC-019: the navigation marks the open task, and only it.
+      await expect(page.locator('[data-side-task][aria-current="page"]')).toHaveCount(1);
+      await expect(page.locator('[data-side-task="t1"]')).toHaveAttribute("aria-current", "page");
       const notes = screen.locator("[data-note]");
       await expect(notes).toHaveCount(2);
       await expect(notes.first()).toContainText("One tab for each command");
@@ -148,7 +152,11 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
           related_owners: ["#8231"], created_at: `2026-12-25T01:1${minute}:00Z`, updated_at: `2026-12-25T01:1${minute}:00Z`, ...extra });
         (window as any).__taskScreenNotes = { entries: [
           post("d1", "Codex", 0, "The tabs cannot keep the old output and stay fast.", { title: "Keep the old output, or stay fast", discussion: { type: "open_disagreement", finding_ids: ["a", "b"] } }),
-          post("d2", "Claude Code", 1, "They can: the output is cut at 5,000 lines.", { parent_id: "d1" })], disagreements: [{ entry_id: "d1", stalled: true }] };
+          post("d2", "Claude Code", 1, "They can: the output is cut at 5,000 lines.", { parent_id: "d1" }),
+          post("c1", "Codex", 2, "The scroll position is lost only when the tab is closed.", { title: "Why the scroll position is lost" }),
+          post("c2", "Codex", 3, "Two tabs with one name share their output.", { title: "Two tabs can share their output" }),
+          post("c3", "Claude Code", 4, "Read tabs.js and tried it: the same.", { parent_id: "c1" })], disagreements: [{ entry_id: "d1", stalled: true }],
+          conclusions: [{ entry_id: "c1", state: "agreed", agreed: ["Claude Code"], differed: [], open_points: ["Windows was not tried"] }, { entry_id: "c2", state: "alone", agreed: [], differed: [], open_points: [] }] };
       });
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
@@ -157,8 +165,47 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(screen.locator("[data-progress=Next] dd")).toContainText("Add the keyboard");
       await expect(screen.locator(".task-talk__stalled")).toContainText("Keep the old output, or stay fast");
       await expect(screen.locator("[data-note=d1]")).toContainText("Stuck");
+      // multi-agent-discussion-mode FR-061 (AC-033).
+      await expect(screen.locator("[data-note=c2]")).toContainText("Said by one agent");
+      const agreed = screen.locator("[data-note=c1]");
+      await expect(agreed).toContainText("Agreed");
+      await agreed.locator("button, summary").first().click();
+      await expect(agreed.locator("[data-checks]")).toContainText("Checked by Claude Code");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-progress");
+      // task-conversation-screen FR-063.
+      await page.evaluate(() => {
+        (window as any).__taskScreenNotes.paused = [{ session_id: "session-mika", asked_by: "Codex", about: "Does closing a tab stop its command?" }];
+        (window as any).__taskScreenEmit({ kind: "task_notes_changed" });
+      });
+      const paused = screen.locator("[data-paused]");
+      await expect(paused).toContainText("Paused to answer Codex: “Does closing a tab stop its command?”");
+      await expect(paused).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-paused");
+    });
+
+    test("names the tasks its agent does too, and a model that stands in for the one asked for", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      await page.evaluate(() => {
+        const emit = (window as any).__taskScreenEmit, project = location.pathname.split("/")[2];
+        const row = (number: number, title: string, dependency: object) => ({ state: "launched", dependency: { blocked_by: [], cycle: false, bundle_with: [], ...dependency },
+          issue: { number, title, state: "open", labels: [], url: `https://github.com/example/repo/issues/${number}` } });
+        emit({ kind: "issue_monitor_inbox", items: [row(8231, "Split the output panel into tabs", { bundle_with: [8232, 8233] }),
+          row(8232, "Name each tab", { bundled_with: 8231 }), row(8233, "Close a tab with the keyboard", { bundled_with: 8231 })] });
+        emit({ kind: "local_agent_activity", activity: { project_key: project, host_id: "h", observed_at: new Date().toISOString(),
+          agents: [{ window_id: "mika-window", session_id: "session-mika", issue_number: 8231, runtime_incarnation: 1 }] } });
+        emit({ kind: "provider_usage", sessions: [{ session_id: "session-mika", project_path: "/fixture", provider: "claude", state: { kind: "ok" }, model: "Sonnet 5", substituted_for: "Opus 5.6" }] });
+      });
+      await expect(screen.locator("[data-together]")).toContainText("One agent does this task together with #8232, #8233.");
+      const standIn = screen.getByRole("status", { name: "Claude Code runs another model" });
+      await expect(standIn).toContainText("gwt asked for Opus 5.6, and it runs Sonnet 5.");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-shared-agent");
+      await standIn.getByRole("button", { name: "Start again with Opus 5.6…" }).click();
+      await expect(screen.getByRole("form", { name: "Stop task #8231?" }).getByRole("radio", { name: /^Put it at the front of the queue/ })).toBeChecked();
     });
 
     test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
@@ -206,6 +253,18 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const held = screen.getByRole("alert").filter({ hasText: "Waiting for you" });
       await expect(held).toContainText("The tool ended with code 1.");
       await expect(waits.or(stuck)).toHaveCount(0);
+      // What is left of it, and that no other task waits for it.
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "active_work_projection", projection: { id: "p", active_works: [{ id: "w1", title: "work/8231", status_category: "idle", status_text: "",
+        branch: "work/issue-8231", worktree_path: "/fixture/work/issue-8231", pr_number: 8240, agents: [{ session_id: "session-mika" }], works: [] }] } }));
+      await expect(held).toContainText("The branch work/issue-8231, its folder, PR #8240 and the conversation.");
+      await expect(held).toContainText("None waits for this one.");
+      // Each try that failed, from the second one on (FR-080).
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 0, max_active_agents: 2,
+        autonomous_issues: [{ issue_number: 8231, attempts: 2, tries: [{ number: 1, failed_at: "2026-12-25T00:30:00Z", reason: "The checks failed: the tabs keep their scroll position." },
+          { number: 2, failed_at: "2026-12-25T01:30:00Z", reason: "The tool ended with code 1." }] }] } }));
+      const tries = held.getByRole("list", { name: "Each try that failed" }).getByRole("listitem");
+      await expect(tries).toHaveCount(2);
+      await expect(tries.first()).toContainText("The checks failed: the tabs keep their scroll position.");
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();
@@ -224,6 +283,16 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const facts = screen.locator(".task-talk__facts");
       await expect(facts).toContainText("Waiting for its turn since");
       await expect(facts).toContainText("every check slot of this computer is taken. It waits up to 5 minutes.");
+      const [asked] = (await sent(page)).filter(message => message.kind === "load_task_tokens");
+      expect(asked.issue_number).toBe(8231);
+      await page.evaluate(request_id => (window as any).__taskScreenEmit({ kind: "task_tokens", request_id, issue_number: 8231,
+        tokens: { input: 240_000, cached: 3_100_000, output: 52_000, conversations: 4, unknown: 1, restarts: 2, read_again: 62_000, agents: {} } }), asked.request_id);
+      const used = facts.getByRole("region", { name: "The whole task" });
+      await used.scrollIntoViewIfNeeded();
+      await expect(used).toContainText("240K in · 3.1M cached · 52K out");
+      await expect(used).toContainText("1 of 4 conversations used more than gwt can read.");
+      await photo(page, info, "task-tokens");
+      await facts.evaluate(node => { node.scrollTop = 0; });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-check-waits");
       await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }, [{ session_id: "session-mika", reason: "place_missing",
@@ -380,6 +449,122 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await chooseInNavigation(page, '[data-side-task="t1"]');
       await expect(screen.locator("[data-message=m2]")).toBeVisible();
     });
+  });
+}
+
+// What the task itself is doing, and what can be done about it.
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test.describe(`where a task stands at ${viewport.width}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+    const issue = (number: number, title: string) => ({ number, title, state: "open", labels: [], url: `https://github.com/example/repo/issues/${number}` });
+    const emit = (page: Page, event: object) => page.evaluate(event => (window as any).__taskScreenEmit(event), event);
+    const mark = (page: Page) => page.locator(".task-talk__head .task-talk__status");
+    const fits = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+    test("the conversation and its composer share one centred column", async ({ page }, info) => {
+      const screen = await openProject(page, "?issue=8231");
+      await expect(screen.locator("[data-message=m2]")).toBeVisible();
+      const edges = () => screen.evaluate(root => {
+        const all = root.getBoundingClientRect(), list = root.querySelector(".task-talk__list")!, style = getComputedStyle(list), box = list.getBoundingClientRect();
+        const composer = root.querySelector(".task-talk__composer")!.getBoundingClientRect(), side = root.querySelector(".task-talk__facts")?.getBoundingClientRect();
+        return { list: [box.left + parseFloat(style.paddingLeft), box.right - parseFloat(style.paddingRight)], composer: [composer.left, composer.right],
+          free: [all.left, side && side.top === box.top ? side.left : all.right] };
+      });
+      const check = async () => {
+        const { list, composer, free } = await edges();
+        expect(Math.abs(list[0] - composer[0])).toBeLessThanOrEqual(1);
+        expect(Math.abs(list[1] - composer[1])).toBeLessThanOrEqual(1);
+        expect(Math.abs((composer[0] - free[0]) - (free[1] - composer[1]))).toBeLessThanOrEqual(1);
+        expect(composer[1] - composer[0]).toBeLessThanOrEqual(761);
+        return composer[1] - composer[0];
+      };
+      const width = await check();
+      if (viewport.width > 1000) expect(width).toBeGreaterThan(700);
+      await photo(page, info, "task-column");
+      if (viewport.width > 1000) {
+        await screen.locator('[data-action="facts"]').click();
+        await check();
+        await photo(page, info, "task-column-session");
+      }
+      await fits(page);
+    });
+
+    test("a task that waits again shows its turn, its neighbours and what helps", async ({ page }, info) => {
+      const screen = await openProject(page, "?issue=8231");
+      await expect(screen.locator("[data-message=m2]")).toBeVisible();
+      await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }));
+      const queue = (numbers: number[]) => emit(page, { kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: numbers.length, active_count: 2, max_active_agents: 2,
+        terminal_queue: numbers.map(number => ({ number, queued_by: "pm", queued_at: "2026-12-25T01:00:00Z" })) } });
+      await emit(page, { kind: "issue_monitor_inbox", items: [{ state: "queued", issue: issue(8228, "Keep the scroll position when the panel changes its height") },
+        { state: "queued", issue: issue(8231, "Split the output panel into tabs"), start_waits: [{ code: "dependency", message: "Waiting for #8228 to finish.", blocked_by: [8228] },
+          { code: "auto_start_stopped", message: "Tasks do not start by themselves, because Run automatically is off." }] },
+        { state: "queued", issue: issue(8240, "Remember which tab was open") }] });
+      await queue([8228, 8231, 8240]);
+      await expect(mark(page)).toHaveText("Queued · 2");
+      const place = screen.getByRole("region", { name: "Where this task stands" });
+      await expect(place.getByRole("heading")).toHaveText("2 in line to start");
+      await expect(place.locator("[data-near-task]")).toHaveCount(3);
+      await expect(place.getByRole("button", { name: "Open #8228" })).toBeVisible();
+      await expect(place.getByRole("button", { name: "Turn it on in Tasks" })).toBeVisible();
+      await place.getByRole("button", { name: "Remove from queue" }).scrollIntoViewIfNeeded();
+      await photo(page, info, "task-place");
+      // A long title ends in "…" and does not make the box scroll sideways.
+      expect(await place.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await fits(page);
+      await place.getByRole("button", { name: "Move to top" }).click();
+      expect((await sent(page)).filter(message => message.kind === "issue_monitor_queue_move")).toMatchObject([{ issue_number: 8231, position: 0 }]);
+      await queue([8231, 8228, 8240]);
+      await expect(place.getByRole("heading")).toHaveText("Next to start");
+      await expect(place.getByRole("button", { name: "Move to top" })).toBeDisabled();
+      await place.getByRole("button", { name: "Turn it on in Tasks" }).click();
+      await expect(screen).toHaveCount(0);
+    });
+
+    test("the mark at the top is the task's, and a task that stopped can be reported", async ({ page }, info) => {
+      const screen = await openProject(page, "?issue=8231");
+      await expect(mark(page)).toHaveText("Running");
+      await page.evaluate(() => (window as any).__taskScreenMerged());
+      await expect(mark(page)).toHaveText("Done");
+      await photo(page, info, "task-done");
+      await emit(page, { kind: "issue_monitor_inbox", items: [{ state: "agent_failed", error_message: "The tool ended with code 1.", issue: issue(8231, "Split the output panel into tabs") }] });
+      await expect(mark(page)).toHaveText("Error");
+      await screen.getByRole("button", { name: "Report a gwt bug" }).scrollIntoViewIfNeeded();
+      await photo(page, info, "task-stopped-report");
+      await fits(page);
+      await screen.getByRole("button", { name: "Report a gwt bug" }).click();
+      await expect(page.locator(".bug-report__notice").first()).toContainText("Task #8231 stopped part-way: The tool ended with code 1.");
+      await photo(page, info, "task-report-sheet");
+    });
+
+    for (const unreadable of [false, true]) {
+      test(`a question stands above the terminal${unreadable ? " of a tool without a conversation, and is answered there" : ", with a way to its answers"}`, async ({ page }, info) => {
+        await page.addInitScript(unreadable => {
+          (window as any).__taskScreenUnreadable = unreadable;
+          (window as any).__taskScreenNotes = { entries: [], question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?",
+            options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" } };
+        }, unreadable);
+        const screen = await openProject(page, "?issue=8231");
+        if (!unreadable) await screen.getByRole("button", { name: "Terminal", exact: true }).click();
+        const asked = screen.locator(".task-talk__terminal [data-question=d1]");
+        await expect(asked).toContainText("Should a finished command keep its tab?");
+        await expect(mark(page)).toHaveText("Needs you");
+        await expect(screen.locator(".xterm-rows")).toContainText("6 passed");
+        await photo(page, info, unreadable ? "task-terminal-answer" : "task-terminal-question");
+        await fits(page);
+        if (unreadable) {
+          expect((await screen.locator(".terminal-root").boundingBox())!.height, "the terminal keeps room to be read").toBeGreaterThan(120);
+          await asked.getByRole("button", { name: "Keep it until it is closed" }).click();
+          await expect(asked).toHaveCount(0);
+          expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([{ decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+          await screen.getByRole("button", { name: "Paste", exact: true }).click();
+          await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").at(-1)?.data).toContain("pnpm test output-tabs");
+        } else {
+          await asked.getByRole("button", { name: "Answer in the conversation" }).click();
+          await expect(screen.locator(".task-talk__list [data-question=d1]")).toBeVisible();
+          await expect(screen.getByRole("button", { name: "Ask the PM about this" })).toBeVisible();
+        }
+      });
+    }
   });
 }
 

@@ -231,7 +231,7 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
       cache_tokens: usage ? cache(usage.provider, usage.cache_read_tokens, usage.cache_creation_tokens) : null,
       output_tokens: usage?.output_tokens ?? null, context_remaining_percent: usage?.reported_context_left_pct ?? null,
       tokens_per_minute: usage?.telemetry?.minute_buckets?.map(bucket => bucket.tokens) ?? null,
-      branch: recorded?.branch ?? work?.branch ?? null, ahead_of_develop: null,
+      branch: recorded?.branch ?? work?.branch ?? null, ahead_of_base: null,
       verification,
       last_action: recorded?.last_board_entry_kind && recorded?.updated_at
         ? `${recorded.last_board_entry_kind} · ${recorded.updated_at}` : null,

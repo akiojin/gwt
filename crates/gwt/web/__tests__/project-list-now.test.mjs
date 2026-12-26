@@ -50,6 +50,9 @@ test("a number nobody knows is left out, and one that is partly known is a minim
   assert.deepEqual(said(), ["1.2M tokens", "1 task finished", "1+ pull requests landed"]);
   now.receive({ kind: "machine_settings", daily_tokens_millions: 500 });
   assert.equal(said()[0], "1.2M of 500M tokens", "the amount the person set stands beside it");
+  now.receive({ kind: "provider_usage", consumption: [
+    { provider: "claude_code", partial: true, today: { input: 1_000_000, output: 200_000, cached: 40_000 } }] });
+  assert.equal(said()[0], "1.2M+ of 500M tokens", "older conversations were left out");
 });
 
 test("the tasks at once need both the limit and the list, and never count below no place", () => {
@@ -81,4 +84,22 @@ test("today is read again when a whole list comes without a task it had", () => 
   now.connected();
   list(true, ["a"]);
   assert.equal(sent.length, 3, "a new connection reads it anyway");
+});
+
+test("the hours of today are the tokens of all tools together, and nothing is drawn without them", () => {
+  const { now } = fixture();
+  const hours = at => Array.from({ length: 24 }, (_, hour) => at[hour] ?? 0);
+  const entry = (provider, at) => ({ provider, today: { input: 1, output: 0, cached: 0 }, today_hours: hours(at) });
+  assert.equal(now.store.read().hours, null);
+  now.receive({ kind: "provider_usage", consumption: [entry("codex", {}), entry("claude_code", {})] });
+  assert.equal(now.store.read().hours, null, "a day without tokens has no bars");
+  now.receive({ kind: "provider_usage", consumption: [entry("codex", { 9: 1_000, 12: 500 }), entry("claude_code", { 12: 1_500 })] });
+  const { label, bars } = now.store.read().hours;
+  assert.equal(label, "Tokens by hour. Most were used from 12:00 to 13:00.");
+  assert.equal(bars.length, 24);
+  assert.deepEqual(bars[12], { share: 100, label: "12:00 to 13:00: 2K tokens" });
+  assert.deepEqual(bars[9], { share: 50, label: "09:00 to 10:00: 1K tokens" });
+  assert.deepEqual(bars[0], { share: 0, label: "00:00 to 01:00: 0 tokens" });
+  now.receive({ kind: "provider_usage", consumption: [{ provider: "codex", today: { input: 1, output: 0, cached: 0 } }] });
+  assert.equal(now.store.read().hours, null, "an older gwt does not say the hours");
 });

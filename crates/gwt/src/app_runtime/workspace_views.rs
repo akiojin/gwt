@@ -1078,6 +1078,10 @@ fn active_work_projection_from_live_sessions(
 ) -> Option<gwt::ActiveWorkProjectionView> {
     let first = sessions.first()?;
     let active_agents = sessions.len();
+    let working = sessions
+        .iter()
+        .filter(|session| !gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path))
+        .collect::<Vec<_>>();
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut agents = sessions
         .iter()
@@ -1091,22 +1095,22 @@ fn active_work_projection_from_live_sessions(
             .cmp(&right.display_name)
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    let active_works = vec![gwt::ActiveWorkItemView {
+    let active_works = working.first().map(|first| gwt::ActiveWorkItemView {
         linked_issue_numbers: Vec::new(),
         id: tab_id.to_string(),
         title: format!("{tab_title} Work"),
         status_category: "active".to_string(),
-        status_text: if active_agents == 1 {
+        status_text: if working.len() == 1 {
             "1 active agent".to_string()
         } else {
-            format!("{active_agents} active agents")
+            format!("{} active agents", working.len())
         },
         summary: None,
         progress_summary: None,
         work_summary: None,
         owner: None,
         next_action: Some("Check Board for latest updates".to_string()),
-        active_agents,
+        active_agents: working.len(),
         blocked_agents: 0,
         branch: Some(first.branch_name.clone()),
         worktree_path: Some(first.worktree_path.display().to_string()),
@@ -1133,7 +1137,8 @@ fn active_work_projection_from_live_sessions(
         cleanup_candidate: None,
         cleanup_blocked_reason: None,
         updated_at: now.to_rfc3339_seconds(),
-    }];
+    });
+    let active_works = active_works.into_iter().collect::<Vec<_>>();
     Some(gwt::ActiveWorkProjectionView {
         board_predecessors: Default::default(),
         id: tab_id.to_string(),
@@ -2508,6 +2513,7 @@ pub(super) fn workspace_work_agent_view_from_ref(
         .or_else(|| ledger.map(|session| session.agent_id.command().to_string()));
     gwt::WorkspaceHistoryAgentView {
         session_id: agent.session_id.clone(),
+        agent_color: agent_id.as_deref().and_then(agent_color),
         agent_id,
         display_name,
         updated_at: agent.updated_at.to_rfc3339_seconds(),
@@ -2897,6 +2903,10 @@ fn blocked_agent_stuck_reason(
     })
 }
 
+fn agent_color(agent_id: &str) -> Option<gwt_agent::AgentColor> {
+    gwt_agent::resolve_agent_id(agent_id).map(|id| id.default_color())
+}
+
 fn active_work_agent_view_from_summary(
     agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
 ) -> gwt::ActiveWorkAgentView {
@@ -2909,6 +2919,7 @@ fn active_work_agent_view_from_summary(
         session_id: agent.session_id.clone(),
         window_id: agent.window_id.clone(),
         agent_id: agent.agent_id.clone(),
+        agent_color: agent_color(&agent.agent_id),
         agent_name: None,
         display_name: agent.display_name.clone(),
         affiliation_status: affiliation_status.to_string(),
@@ -3712,6 +3723,7 @@ fn paused_work_agent_view_from_history(
         session_id: agent.session_id.clone(),
         window_id: None,
         agent_id: agent.agent_id.clone().unwrap_or_default(),
+        agent_color: agent.agent_color,
         agent_name: None,
         display_name: agent.display_name.clone().unwrap_or_default(),
         affiliation_status: "assigned".to_string(),
@@ -3743,6 +3755,19 @@ pub(super) fn active_agent_session_matches_work(
 
 #[cfg(test)]
 pub(super) use gwt::project_runtime::installation::agent_launch_purpose_title;
+
+/// The Project Manager talks and decides; what it does is no work of its own
+/// (issue-window-sole-work-surface FR-082). Listed as "Work without a task" it
+/// could be continued, finished or discarded like one.
+fn drop_pm_works(view: &mut gwt::ActiveWorkProjectionView) {
+    view.active_works.retain(|work| {
+        !work
+            .worktree_path
+            .as_deref()
+            .is_some_and(|path| gwt::pm_registry::is_canonical_pm_worktree(Path::new(path)))
+    });
+    view.active_work_count = view.active_works.len();
+}
 
 fn prepare_active_work_projection(
     input: ActiveWorkProjectionPrepareInput,
@@ -3994,6 +4019,7 @@ fn prepare_active_work_projection_with_identities(
         }
         view.unwrap_or_else(|| empty_active_work_projection_view(&input.tab_id, &input.tab.title))
     };
+    drop_pm_works(&mut view);
     view.board_predecessors = board_predecessors(&work_items.work_items);
     attach_active_work_issue_numbers(
         &mut view.active_works,
@@ -4119,6 +4145,7 @@ fn bounded_active_work_agent_snapshot(
         session_id: cached.session_id.clone(),
         window_id: cached.window_id.clone(),
         agent_id: cached.agent_id.clone(),
+        agent_color: cached.agent_color,
         agent_name: cached.agent_name.clone(),
         display_name: cached.display_name.clone(),
         affiliation_status: cached.affiliation_status.clone(),
@@ -5337,6 +5364,8 @@ fn agent_roster_view_from_snapshot(
     }
     let inventory = gwt::session_inventory::observe_sessions(&context.project_root, sessions_dir);
     let mut by_session = BTreeMap::new();
+    // One answer for the project, asked for only when there is a session.
+    let base = std::cell::OnceCell::new();
     for observed in inventory.sessions {
         let Some(&index) = sessions_by_id.get(observed.session_id.as_str()) else {
             continue;
@@ -5344,17 +5373,23 @@ fn agent_roster_view_from_snapshot(
         let session = sessions[index];
         let posts = posts_for(&session.id);
         let last = posts.iter().max_by_key(|entry| entry.created_at);
+        let base_branch = base
+            .get_or_init(|| gwt_git::known_integration_base_branch(&context.project_root))
+            .clone();
         by_session.insert(
             session.id.clone(),
             gwt::AgentWorkFactsView {
                 branch: current_git_branch(&session.worktree_path).ok(),
-                ahead_of_develop: gwt_git::git_divergence(
-                    &session.worktree_path,
-                    "HEAD",
-                    "refs/remotes/origin/develop",
-                )
-                .ok()
-                .map(|divergence| divergence.ahead),
+                ahead_of_base: base_branch.as_ref().and_then(|base| {
+                    gwt_git::git_divergence(
+                        &session.worktree_path,
+                        "HEAD",
+                        &format!("refs/remotes/origin/{base}"),
+                    )
+                    .ok()
+                    .map(|divergence| divergence.ahead)
+                }),
+                base_branch,
                 model: session.model.clone(),
                 provider: session.agent_id.command().to_string(),
                 last_action: last.map(|entry| {
@@ -7690,6 +7725,7 @@ fn build_active_work_projection(
             &sessions,
             live_process_branches,
         );
+        drop_pm_works(&mut view);
         view.board_predecessors = board_predecessors(&work_items.0.work_items);
         attach_active_work_issue_numbers(
             &mut view.active_works,
@@ -9157,7 +9193,12 @@ mod bounded_cache_merge_tests {
                 "-qm",
                 "initial",
             ],
-            vec!["update-ref", "refs/remotes/origin/develop", "HEAD"],
+            vec!["update-ref", "refs/remotes/origin/trunk", "HEAD"],
+            vec![
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
         ] {
             let output = gwt_core::process::hidden_command("git")
                 .args(args)
@@ -9219,7 +9260,11 @@ mod bounded_cache_merge_tests {
             facts["branch"], "pm/resident",
             "read the branch from the same worktree as divergence"
         );
-        assert_eq!(facts["ahead_of_develop"], 0);
+        assert_eq!(
+            (&facts["ahead_of_base"], &facts["base_branch"]),
+            (&serde_json::json!(0), &serde_json::json!("trunk")),
+            "a repository without develop is measured against its default branch"
+        );
         assert_eq!(facts["started_at"], source_session.created_at.to_rfc3339());
         assert!(facts.get("environment").is_none(), "none is registered");
         std::fs::remove_dir_all(context.project_root.join(".git")).unwrap();
@@ -9228,7 +9273,7 @@ mod bounded_cache_merge_tests {
             unavailable["branch"].is_null(),
             "unknown Git state must not use the stale Session branch"
         );
-        assert!(unavailable["ahead_of_develop"].is_null());
+        assert!(unavailable["ahead_of_base"].is_null());
         let mut candidate = LocalAgentActivityCandidate {
             owner: gwt::daemon_subscriber::ProjectOwnerIdentity {
                 pid: host_pid,

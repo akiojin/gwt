@@ -1983,6 +1983,11 @@ const SCHEDULER_WORKING_SET_INTERVAL: Duration = Duration::from_secs(60);
 const SCHEDULER_WORKING_SET_PASS_BUDGET: Duration = Duration::from_secs(120);
 /// How long the reader lets a changed queue settle before it reads.
 const SCHEDULER_QUEUE_SETTLE: Duration = Duration::from_secs(1);
+/// How soon the reader looks again at an Issue that changed under its eyes, as
+/// a task does right after it was made. A task waited the whole interval for it.
+const SCHEDULER_CHANGED_ISSUE_PAUSE: Duration = Duration::from_secs(2);
+/// An Issue that keeps changing is read at the ordinary interval again.
+const SCHEDULER_CHANGED_ISSUE_PASSES: u32 = 3;
 
 /// Issue #8651 (FR-8651-8): the per-project signal a published working-set
 /// change sends to that project's Issues scan.
@@ -2084,14 +2089,32 @@ fn queue_version_read_by(
     pass.as_ref().and(version)
 }
 
-/// Wait for the next pass: the interval, or a queue other than the one the
-/// last pass read. `false` on shutdown.
+/// How long the reader rests after `pass`. `early` counts the passes in a row
+/// that came before their interval.
+fn pause_after_working_set_pass(
+    pass: Option<&crate::issue_cache::MonitorWorkingSetPass>,
+    early: &mut u32,
+) -> Duration {
+    let changed = pass.is_some_and(|pass| !pass.changed_while_read.is_empty());
+    if changed && *early < SCHEDULER_CHANGED_ISSUE_PASSES {
+        *early += 1;
+        return SCHEDULER_CHANGED_ISSUE_PAUSE;
+    }
+    if !changed {
+        *early = 0;
+    }
+    SCHEDULER_WORKING_SET_INTERVAL
+}
+
+/// Wait for the next pass: `pause`, or a queue other than the one the last
+/// pass read. `false` on shutdown.
 async fn wait_for_next_working_set_pass(
     project_root: &Path,
     read_version: Option<&str>,
+    pause: Duration,
     shutdown: &DaemonShutdown,
 ) -> bool {
-    let interval = tokio::time::sleep(SCHEDULER_WORKING_SET_INTERVAL);
+    let interval = tokio::time::sleep(pause);
     tokio::pin!(interval);
     let queue_wake = scheduler_queue_wake(project_root);
     loop {
@@ -2123,9 +2146,11 @@ fn spawn_scheduler_working_set_reader(
     shutdown: Arc<DaemonShutdown>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut early = 0;
         loop {
             let project_root = scope.project_root.clone();
             let mut read_version = None;
+            let mut pause = SCHEDULER_WORKING_SET_INTERVAL;
             match spawn_blocking_with_caller_env(move || {
                 let version = scheduler_queue_version(&project_root);
                 let pass = run_scheduler_working_set_pass(&project_root);
@@ -2134,7 +2159,10 @@ fn spawn_scheduler_working_set_reader(
             })
             .await
             {
-                Ok((version, Ok(pass))) => read_version = queue_version_read_by(version, &pass),
+                Ok((version, Ok(pass))) => {
+                    read_version = queue_version_read_by(version, &pass);
+                    pause = pause_after_working_set_pass(pass.as_ref(), &mut early);
+                }
                 Ok((version, Err(error))) => {
                     read_version = version;
                     tracing::warn!(
@@ -2154,6 +2182,7 @@ fn spawn_scheduler_working_set_reader(
             if !wait_for_next_working_set_pass(
                 &scope.project_root,
                 read_version.as_deref(),
+                pause,
                 &shutdown,
             )
             .await
@@ -2214,6 +2243,7 @@ fn run_scheduler_working_set_pass(
         delta_requests = pass.delta_requests,
         delta_rows = pass.delta_rows,
         filled = ?pass.filled,
+        changed_while_read = ?pass.changed_while_read,
         failures = ?pass.failures,
         generation = ?pass.published_generation,
         rows_changed = pass.rows_changed,
@@ -4043,6 +4073,7 @@ enum SchedulerControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::scheduler::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::scheduler::ProjectEnvironmentChoice),
+    RunsOn(gwt_agent::LaunchRuntimeTarget),
     DeliveryLimits(crate::scheduler::DeliveryLimitsChange),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
@@ -5374,6 +5405,10 @@ fn apply_routine_scheduler_control(
         }
         SchedulerControl::EnvironmentChoice(choice) => {
             monitor.set_environment_choice(choice);
+            true
+        }
+        SchedulerControl::RunsOn(target) => {
+            monitor.set_runs_on(target);
             true
         }
         SchedulerControl::DeliveryLimits(change) => monitor.set_delivery_limits(change).is_ok(),
@@ -8743,6 +8778,11 @@ fn decode_scheduler_control_in_repo(
                 return serde_json::from_value(choice.clone())
                     .ok()
                     .map(SchedulerControl::EnvironmentChoice);
+            }
+            if let Some(target) = payload.get("runs_on") {
+                return serde_json::from_value(target.clone())
+                    .ok()
+                    .map(SchedulerControl::RunsOn);
             }
             if let Some(change) = payload.get("delivery_limits") {
                 return serde_json::from_value(change.clone())
@@ -21781,7 +21821,7 @@ exit 0
             );
             assert_eq!(result.cursor.as_ref().unwrap().through, cursor);
             assert_eq!(result.queue, set.queue);
-            result
+            (result, pass.changed_while_read)
         };
         let selected = |set| {
             crate::scheduler_worker::CandidateSnapshot::select(
@@ -21791,12 +21831,14 @@ exit 0
                 gwt_core::timestamp::UtcTimestamp::now(),
             )
         };
-        let updated = run();
+        let (updated, changed) = run();
+        assert_eq!(changed, [44], "the next pass follows soon");
         assert_eq!(selected(&updated).deferred, Some(44));
         let head = &updated.rows[&44];
         assert_eq!(head.updated_at, "2026-12-16T09:00:00Z");
         assert!(head.evidence.launch.is_none() && head.evidence.linked_prs.is_none());
-        let ready = run();
+        let (ready, changed) = run();
+        assert!(changed.is_empty());
         assert!(selected(&ready).rows.contains_key(&44));
         let head = &ready.rows[&44];
         assert_eq!(
@@ -21938,6 +21980,30 @@ exit 0
         assert_eq!(reading.unread_head_error(Some(46), start), None);
     }
 
+    /// A task that the Project Manager had just made waited a whole minute, and
+    /// a failure was shown, when its Issue changed while it was read.
+    #[test]
+    fn an_issue_that_changed_while_it_was_read_is_read_again_soon() {
+        let pass = |changed: &[u64]| crate::issue_cache::MonitorWorkingSetPass {
+            changed_while_read: changed.to_vec(),
+            ..Default::default()
+        };
+        let mut early = 0;
+        let mut after = |pass: Option<&_>| super::pause_after_working_set_pass(pass, &mut early);
+        let (soon, interval) = (
+            super::SCHEDULER_CHANGED_ISSUE_PAUSE,
+            super::SCHEDULER_WORKING_SET_INTERVAL,
+        );
+        assert_eq!(after(None), interval);
+        assert_eq!(after(Some(&pass(&[]))), interval);
+        for _ in 0..super::SCHEDULER_CHANGED_ISSUE_PASSES {
+            assert_eq!(after(Some(&pass(&[44]))), soon);
+        }
+        assert_eq!(after(Some(&pass(&[44]))), interval, "it keeps changing");
+        assert_eq!(after(Some(&pass(&[]))), interval);
+        assert_eq!(after(Some(&pass(&[44]))), soon);
+    }
+
     /// A changed queue leaves no Issue with a permission to start until the
     /// reader has read it, so the reader does not wait for its interval.
     #[tokio::test(start_paused = true)]
@@ -21967,7 +22033,12 @@ exit 0
             // test-hygiene: allow-wall-clock-deadline The runtime's clock is paused, so no real time passes.
             let early = tokio::time::timeout(
                 super::SCHEDULER_WORKING_SET_INTERVAL / 2,
-                super::wait_for_next_working_set_pass(&repo, read.as_deref(), &shutdown),
+                super::wait_for_next_working_set_pass(
+                    &repo,
+                    read.as_deref(),
+                    super::SCHEDULER_WORKING_SET_INTERVAL,
+                    &shutdown,
+                ),
             )
             .await;
             assert_eq!(early.ok(), changed.then_some(true));

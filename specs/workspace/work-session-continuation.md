@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 8
-revision: 2
+version: 10
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -1839,7 +1839,7 @@ Acceptance scenarios:
 
 - **FR-351**: サイドバーから `Active Works` セクションを撤去し、Work の正本一覧は Canvas の Work surface に集約する。サイドバーは Layers / Quick を維持する。
 
-- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】
+- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】【追記（v6 r1）：Done と Discard を押した画面は、返事が来るまで待ちの形にし、断られた時は、その画面に理由と次にすることを出す】
 
 - **FR-353**: Work 永続コア（FR-353 列挙のフィールド）は repo-local（`.gwt/` 配下）に git 追跡で保存し、揮発ランタイム（focus / next / runtime / live window / usage）は home 配下に非追跡で保存しなければならない。
 
@@ -3652,5 +3652,6 @@ Acceptance scenarios:
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
 - v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
 - v7 r1（2026-12-26、#8153）：意味変更。FR-386、FR-391、SC-262 を、PR の取り込みを完了と記録する今の動きと #5041 に合わせた。Git だけで分かった時は、これまでどおり表示だけにする。
-- v8 r1（2026-12-26、#8509）：意味変更。identity のゲートが、PowerShell から渡す 1 つの envelope と `gwtd.exe` を読むようにした（Issue #8509 の節、AC-8509-1〜4）。
-- v8 r2（2026-12-27、#8153）：FR-386、FR-391 に、完了と記録する条件（#5041）と、記録した完了は branch の更新だけでは戻らないことを書いた。動きは変えていない。
+- v8 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v9 r1（2026-12-26、#8509）：意味変更。identity のゲートが、PowerShell から渡す 1 つの envelope と `gwtd.exe` を読むようにした（Issue #8509 の節、AC-8509-1〜4）。
+- v10 r1（2026-12-27、#8153）：FR-386、FR-391 に、完了と記録する条件（#5041）と、記録した完了は branch の更新だけでは戻らないことを書いた。動きは変えていない。

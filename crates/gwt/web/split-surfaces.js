@@ -1,10 +1,10 @@
-import { mountIsland, parkLiveView, showLiveView } from "./react/islands.js";
+import { keepKeyboardOnScreen, mountIsland, nameMain, parkLiveView, showLiveView } from "./react/islands.js";
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Tasks", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", request: "What you asked the PM", task: "Task", issues: "Tasks", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
 const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "specs", "branches", "updates", "notifications"];
+const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "request", "specs", "branches", "updates", "notifications"];
 
 // A client-local layout: one pane shows one surface (#7007 dropped the second
 // pane). It moves live views, never clones terminals or persists geometry;
@@ -12,10 +12,10 @@ const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "sp
 // checks keep their state alive.
 export function createSplitSurfaces({
   document, windowCatalogModel, getWindows, getElement, isRead = () => true, openSurface, onChange, onLayout, sendKey = () => {},
-  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
+  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onRequestHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
   onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
-  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, request: onRequestHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
   let active = null;
   let activeWindowId = null;
   let renderedCatalog = null;
@@ -73,6 +73,9 @@ export function createSplitSurfaces({
     if (active === "pm" && !activeWindowId) activeWindowId = windows.find(data => data.is_pm)?.id || null;
     const data = selectedWindow(windows);
     const missing = !HOSTED.includes(active) && !data;
+    // The agent on screen has gone, and none can be opened in its place.
+    if (missing && active === "agent" && isRead(catalog)) return void show("issues");
+    nameMain(document, SURFACES[active]);
     draw({
       surface: active, catalogVersion: catalog.version,
       message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
@@ -104,9 +107,11 @@ export function createSplitSurfaces({
 
   function show(surface) {
     if (!SURFACES[surface]) return false;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = null;
     sync();
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 
@@ -114,9 +119,11 @@ export function createSplitSurfaces({
     const data = getWindows(windowCatalogModel.read().catalog).find(data => data.id === id);
     const surface = surfaceForWindow(data);
     if (!surface) return false;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = HOSTED.includes(surface) ? null : id;
     sync();
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 

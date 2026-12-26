@@ -52,6 +52,27 @@ export function updateApplyResultNotice(result) {
   };
 }
 
+const TOLD_KEY = "gwt:update-told";
+const TELL_WITHIN_MS = 24 * 60 * 60 * 1000;
+
+/** Notification-center row for an update that worked. This browser is told once,
+ * and not about one of long ago. */
+export function updateDoneNotice(result, { storage, now = Date.now() }) {
+  if (!result || result.outcome === "failure" || !(now - Date.parse(result.recorded_at) < TELL_WITHIN_MS)) return null;
+  try {
+    if (storage.getItem(TOLD_KEY) === result.recorded_at) return null;
+    storage.setItem(TOLD_KEY, result.recorded_at);
+  } catch {
+    // Without a storage it would be told on every page.
+    return null;
+  }
+  return {
+    key: `update-apply-result:${result.recorded_at}`,
+    title: `gwt was updated to v${result.to_version}`,
+    message: "What changed is under gwt updates.",
+  };
+}
+
 /** What a manual check found, for the header menu and Settings > General. */
 export function updateCheckLabel(payload) {
   if (payload?.checking) return "Checking…";
@@ -74,9 +95,6 @@ export function updateCheckLabel(payload) {
 export function createUpdateCtaController({
   document,
   send,
-  // Phase 14's window.confirm gating is gone; the modal supersedes it.
-  // The option survives only so existing callers do not break.
-  confirmUpdate: _confirmUpdate,
   setVersionState = () => {},
   // SPEC #2780 — when present, the "View release notes" button in the
   // ready/failed modal calls this with the latest version, letting the
@@ -85,6 +103,10 @@ export function createUpdateCtaController({
   // Called when the backend staged, put off or discarded a release, so an
   // open updates screen can read the staged release again.
   onStagedChange = () => {},
+  // False where the page marks an update in another place.
+  showNotice = true,
+  // Shows gwt's own log. Without one, the file opens where gwt runs.
+  showLog = null,
   // The task in one window of any open project, as the navigation lists it.
   findTask = () => null,
   // Opens what an update waits for.
@@ -373,6 +395,7 @@ export function createUpdateCtaController({
   }
 
   function paintCta(props) {
+    if (!showNotice) return null;
     const shell = ensureUpdateShell(ctaMountParent());
     if (shell !== ctaShell) {
       ctaIsland?.unmount();
@@ -439,11 +462,11 @@ export function createUpdateCtaController({
       case "active_pane":
         return `${blocker.label} (${blocker.state})`;
       case "pending_acquire_claim":
-        return `claim for #${blocker.issue_number}`;
+        return `task #${blocker.issue_number}, which is about to start`;
       case "active_execution":
-        return `execution in ${blocker.worktree}`;
+        return `a change being made in ${blocker.worktree}`;
       case "held_verification_lease":
-        return `verification lease ${blocker.lease_id}`;
+        return "a check of finished work";
       default:
         return null;
     }
@@ -468,7 +491,7 @@ export function createUpdateCtaController({
 
   function waitingForText() {
     const names = drainBlockers.map(describeBlocker).filter(Boolean);
-    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting for the host to go quiet.";
+    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting until nothing is running.";
   }
 
   function showDraining(drain) {
@@ -635,7 +658,7 @@ export function createUpdateCtaController({
       }
       case "postponed":
         pendingVersion = version;
-        renderCta("draining", `Update v${version} pending — waiting for the host to go quiet`);
+        renderCta("draining", `Update v${version} pending — waiting until nothing is running`);
         return;
       case "cancelled":
         pendingVersion = version;
@@ -773,6 +796,7 @@ export function createUpdateCtaController({
   }
 
   function openUpdateLog(logPath) {
+    if (showLog) return showLog();
     send({ kind: "open_update_log", ...(logPath ? { log_path: logPath } : {}) });
   }
 
@@ -780,7 +804,7 @@ export function createUpdateCtaController({
     restartPreview = null;
     paintModal({
       state: "failed", stage, reason: reason || message, logPath: log_path,
-      onOpenLog: () => openUpdateLog(log_path),
+      onOpenLog: () => { if (showLog) onCloseFailed(); openUpdateLog(log_path); },
       onRetry: onRetryFailed, onClose: onCloseFailed,
     });
   }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { isComposing, sendsOnEnter } from "../hosts/keys.js";
 import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -18,6 +19,8 @@ const COPY = {
   unknownHint: "Some questions could not be read, so this list may be incomplete.",
   changed: "The PM changed these first",
   toCheck: count => `${count} to check`,
+  asking: "Waiting in a terminal",
+  openTerminal: "Open its terminal",
   checks: "Merged, ready for you to check",
   answered: "Answered",
   find: "Find an earlier answer",
@@ -40,9 +43,16 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   decide: "Decide this myself",
+  times: count => `Changed ${count} times, the newest first. Your answer counts for all of them.`,
+  why: "Why",
+  where: "Where",
+  when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   openTask: number => `Open task #${number}`,
 };
+
+// More runs of one operation than this wait behind Details.
+const SHOWN_CHANGES = 3;
 
 // A short list needs no search.
 const FIND_FROM = 5;
@@ -58,6 +68,19 @@ function Time({ iso }) {
 
 const Facts = ({ facts }) => <dl className="need-facts">{facts.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 
+// What the PM changed, or asks to change: the value before, then the one after.
+function Changes({ changes: { list, place }, all }) {
+  const shown = all ? list : list.slice(0, SHOWN_CHANGES);
+  return shown.map(({ id, at, reason, rows }) => (
+    <dl className="need-facts need-change" data-need-change key={id}>
+      {rows.map(({ label, before, after }, index) => <div key={index}><dt>{label}</dt><dd>{before === null ? null : <><s>{before}</s>{" → "}</>}<b>{after}</b></dd></div>)}
+      {reason ? <div><dt>{COPY.why}</dt><dd>{reason}</dd></div> : null}
+      {place ? <div><dt>{COPY.where}</dt><dd>{place}</dd></div> : null}
+      {at ? <div><dt>{COPY.when}</dt><dd><time dateTime={at}>{localTimeLabel(at)}</time></dd></div> : null}
+    </dl>
+  ));
+}
+
 // The line a card or a closed row starts with. It opens the task while there is one.
 function Head({ row, mark, note, actions }) {
   const inside = <>
@@ -65,8 +88,8 @@ function Head({ row, mark, note, actions }) {
     <span className="need-head__text"><b>{row.question}</b><small>{[note, row.issue ? `#${row.issue}` : null].filter(Boolean).join(" · ")}</small></span>
     <Time iso={row.at ?? row.createdAt} />
   </>;
-  return row.issue
-    ? <button type="button" className="need-head" data-need-task={row.issue} title={COPY.openTask(row.issue)} onClick={() => actions.openTask(row.projectKey, row.issue)}>{inside}<Chevron /></button>
+  return row.issue || row.windowId
+    ? <button type="button" className="need-head" data-need-task={row.issue ?? ""} title={row.windowId ? COPY.openTerminal : COPY.openTask(row.issue)} onClick={() => actions.openTask(row.projectKey, row.issue, row.windowId)}>{inside}<Chevron /></button>
     : <div className="need-head">{inside}</div>;
 }
 
@@ -86,15 +109,16 @@ export function Answer({ card, busy, onAsk, actions }) {
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
+      {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}
+      {card.changes ? <Changes changes={card.changes} all={open} /> : null}
       {card.balance.length ? <Facts facts={card.balance} /> : null}
       <DecisionOptions options={card.options} busy={busy} onAnswer={index => actions.answer(card.id, index)} />
       {writing ? (
         <form className="need-own" onSubmit={send}>
           <textarea rows={2} autoFocus aria-label={COPY.ownLabel} value={text} readOnly={busy} onInput={event => setText(event.currentTarget.value)}
             onKeyDown={event => {
-              if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-              if (event.key === "Escape") close();
-              else if (event.key === "Enter" && !event.shiftKey) send(event);
+              if (event.key === "Escape" && !isComposing(event)) close();
+              else if (sendsOnEnter(event)) send(event);
             }} />
           <button type="submit" className="wizard-button primary" disabled={busy || !text.trim()}>{COPY.send}</button>
           <button type="button" className="text-button" onClick={close}>{COPY.cancel}</button>
@@ -205,10 +229,14 @@ export function NeedsYou({ view, actions }) {
       </header>
       {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
       {needs.waiting.length ? <div className="need-cards" aria-label={COPY.waiting}>{cards(needs.waiting)}</div>
-        : view.loaded && !needs.changed.length && !needs.checks.length ? <div className="task-empty" data-needs-empty>
+        : view.loaded && !needs.changed.length && !needs.checks.length && !needs.asking.length ? <div className="task-empty" data-needs-empty>
           <h2>{view.waiting === null ? COPY.unknown : COPY.empty}</h2>
           <p>{view.waiting === null ? COPY.unknownHint : COPY.emptyHint}</p>
         </div> : null}
+      {needs.asking.length ? <Section id="asking" title={COPY.asking} count={needs.asking.length}>
+        <div className="need-rows">{needs.asking.map(row => <div className="need-answered" key={row.id} data-need-asking={row.windowId}>
+          <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>
+      </Section> : null}
       {needs.checks.length ? <Section id="checks" title={COPY.checks} count={needs.checks.length}>
         <div className="need-rows">{needs.checks.map(row => <div className="need-answered" key={row.id} data-need-check={row.issue}>
           <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>

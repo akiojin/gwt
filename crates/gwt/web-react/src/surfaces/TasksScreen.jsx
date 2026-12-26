@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { KeepRunning, ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
@@ -15,6 +17,7 @@ const COPY = {
   searchLabel: "Find a task",
   filters: "Filter tasks by state",
   add: "Task",
+  start: "Start by hand",
   views: "Other views",
   split: "Terminals side by side",
   results: "Results",
@@ -23,15 +26,18 @@ const COPY = {
   terminals: "Open terminals",
   open: "Open",
   close: "Close",
+  resume: "Resume",
+  resuming: "Resuming…",
+  putBack: "Put it back in the queue",
   reload: "Read from GitHub again",
+  again: "Try again",
   back: "Tasks",
   theme: "View theme",
   clear: "Clear",
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
   fewer: "Show fewer",
-  queueAnyway: "Add here anyway",
-  queueAnywayHelp: "and take the place in the queue from the other computer.",
+  notSorted: count => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
@@ -89,32 +95,17 @@ function SearchBox({ query, onQuery, inputRef }) {
 
 function ViewsMenu({ capacity, reloaded, reloading, actions }) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
   const buttonRef = useRef(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const { ownerDocument: document } = rootRef.current;
-    const onClick = event => { if (!rootRef.current?.contains(event.target)) setOpen(false); };
-    const onKeyDown = event => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setOpen(false);
-      focusElement(buttonRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [open]);
-  const choose = run => () => { setOpen(false); run(); };
+  const menuRef = useRef(null);
+  useMenu({ open, close: () => setOpen(false), button: buttonRef, menu: menuRef });
+  // The menu closes over its focused item: the button it came from takes the focus.
+  const choose = run => () => { focusElement(buttonRef.current); setOpen(false); run(); };
   return (
-    <span className="task-views" ref={rootRef}>
+    <span className="task-views">
       <button type="button" className="wizard-button is-compact" ref={buttonRef} data-action="task-views" aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpen(!open)}>{COPY.views}<Chevron open /></button>
       {open ? (
-        <div className="task-menu" role="menu" aria-label={COPY.views}>
+        <div className="task-menu" role="menu" aria-label={COPY.views} ref={menuRef}>
           <button type="button" role="menuitem" data-issue-view="split" onClick={choose(() => actions.setView("split"))}>{COPY.split}</button>
           <button type="button" role="menuitem" data-issue-view="results" onClick={choose(() => actions.setView("results"))}>{COPY.results}</button>
           {actions.openShell ? <button type="button" role="menuitem" data-action="open-shell" onClick={choose(actions.openShell)}>{COPY.terminal}</button> : null}
@@ -170,7 +161,7 @@ function Section({ section, selected, actions }) {
           <>
             <span className="task-tally"><span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
               {`${section.progress.done} / ${section.progress.total}`}</span>
-            <button type="button" className="wizard-button is-compact" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
+            <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
       </div>
@@ -183,6 +174,38 @@ function Section({ section, selected, actions }) {
           {section.less ? <button type="button" className="task-more" data-action="show-fewer" onClick={() => actions.show(section.id)}>{COPY.fewer}</button> : null}
         </div>
       )}
+    </section>
+  );
+}
+
+// What did not go on by itself stands first, each with its reason and the ways on.
+function NotResumed({ view, actions }) {
+  return (
+    <section className="task-section task-left" data-task-section="not-resumed" aria-label={view.title}>
+      <div className="task-section__head"><h2>{view.title}</h2></div>
+      <div className="task-rows" role="list" aria-label={view.title}>
+        {view.rows.map(row => {
+          const name = row.number ? `#${row.number}` : row.title;
+          return (
+            <div key={row.key} className="knowledge-row task-terminal" role="listitem" data-not-resumed={row.key}>
+              <span className="task-row__text">
+                <span className="task-row__title">{row.number ? <span className="knowledge-row-number">{name}</span> : null}{row.title}</span>
+                <small><span data-key="reason">{row.reason}</span></small>
+              </span>
+              <span className="task-left__ways">
+                {row.resume ? <button type="button" className="wizard-button is-compact" data-action="resume-left" aria-label={`${COPY.resume} ${name}`} disabled={row.resume.busy}
+                  onClick={() => actions.resume(row.resume.session)}>{row.resume.busy ? COPY.resuming : COPY.resume}</button> : null}
+                {row.putBack ? <button type="button" className="wizard-button is-compact" data-action="put-back-left" aria-label={`${COPY.putBack}: ${name}`}
+                  onClick={() => actions.putBack(row)}>{COPY.putBack}</button> : null}
+                <button type="button" className="wizard-button is-compact" data-action="open-left" aria-label={`${COPY.open} ${name}`}
+                  onClick={() => row.number ? actions.open(row.number) : actions.openLoneAgent(row.windowId)}>{COPY.open}</button>
+              </span>
+            </div>
+          );
+        })}
+        {view.more ? <button type="button" className="task-more" data-action="show-left" onClick={() => actions.show("left", view.more.next)}>
+          <Chevron open />{COPY.more(view.more.rest)}</button> : null}
+      </div>
     </section>
   );
 }
@@ -230,6 +253,39 @@ function LooseWork({ loose, actions }) {
   );
 }
 
+// What the person asked the PM, folded until it is wanted (FR-083).
+function Asked({ asked, actions }) {
+  return (
+    <section className="task-section" data-task-section="asked" aria-label={asked.title}>
+      <div className="task-section__head">
+        <button type="button" className="task-section__fold" aria-expanded={!asked.folded} onClick={() => actions.fold("asked", !asked.folded)}>
+          <Chevron open={!asked.folded} /><h2>{asked.title}</h2></button>
+        <span className="task-tally">{asked.tally}</span>
+      </div>
+      {asked.folded ? null : (
+        <div className="task-rows" role="list" aria-label={asked.title}>
+          {asked.problem ? <p className="task-note" role="status">{asked.problem}</p> : null}
+          {asked.pending ? <p className="task-note">{COPY.notSorted(asked.pending)}</p> : null}
+          {asked.rows.map(row => (
+            <div key={row.key} className="knowledge-row" role="listitem" data-request={row.key}>
+              <button type="button" className="knowledge-row-select" onClick={() => actions.openRequest(row.key)}>
+                <span className="task-row__text">
+                  <span className="task-row__title">{row.title}</span>
+                  {row.notes.length ? <small>{row.notes.map(note => <span key={note}>{note}</span>)}</small> : null}
+                </span>
+                <span className="task-row__state">{row.state}</span>
+              </button>
+            </div>
+          ))}
+          {asked.more ? <button type="button" className="task-more" data-action="show-asked" onClick={() => actions.show("asked", asked.more.next)}>
+            <Chevron open />{COPY.more(asked.more.rest)}</button> : null}
+          {asked.unlisted ? <p className="task-note">{asked.unlisted}</p> : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function SelectionBar({ selection, actions }) {
   return (
     <div className="issue-bulk-bar" role="toolbar" aria-label="Selected tasks">
@@ -263,19 +319,23 @@ function List({ view, selected, actions }) {
           ))}
         </div>
         <span className="task-bar__actions">
+          {actions.startByHand ? <button type="button" className="wizard-button is-compact" data-action="start-by-hand" aria-haspopup="dialog" onClick={() => actions.startByHand()}>{COPY.start}</button> : null}
           <button type="button" className="wizard-button is-compact" data-action="issue-new" aria-haspopup="dialog" onClick={actions.create}>＋ {COPY.add}</button>
           <ViewsMenu capacity={view.run.capacity} reloaded={view.reloaded} reloading={view.reloading} actions={actions} />
         </span>
       </div>
-      <p className="issue-queue-feedback" role="status">{view.feedback}</p>
-      {view.held ? <p className="task-note"><button type="button" className="task-link" data-action="queue-anyway" onClick={() => act.change(view.held)}>{COPY.queueAnyway}</button>{" "}{COPY.queueAnywayHelp}</p> : null}
+      <p className="issue-queue-feedback" role="status">{withTaskLinks(view.feedback, actions.open)}</p>
+      {view.held ? <QueueAnyway onAdd={() => act.change(view.held)} /> : null}
       {view.otherNames.map(note => <p key={note.name} className="task-note" data-other-name={note.name}>{note.text}{" "}
         <button type="button" className="task-link" data-action="queue-adopt" onClick={() => act.change(note.change)}>{COPY.adopt}</button>{" "}{COPY.adoptHelp}</p>)}
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}
       {view.failure ? <button type="button" className="task-link" data-action="load-failure" data-tone="blocked" aria-haspopup="dialog" onClick={actions.openFailure}>{view.failure}</button> : null}
-      {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}
+      {view.failure ? <p className="task-note"><button type="button" className="task-link" data-action="load-again" onClick={actions.retry}>{COPY.again}</button></p> : null}
+      {view.progress ? <><p className="task-note" role="status">{view.progress}</p>
+        <div className="task-section task-unread" aria-hidden="true">{[70, 52, 63, 45].map(width => <span key={width} style={{ width: `${width}%` }} />)}</div></> : null}
       {view.searchNote ? <p className="task-note issue-search-gap" role="status">{view.searchNote}</p> : null}
       {view.themeNote ? <p className="task-note">{view.themeNote}</p> : null}
+      {view.notResumed ? <NotResumed view={view.notResumed} actions={actions} /> : null}
       {view.empty ? (
         <div className="task-empty issue-list-empty" data-kind={view.empty.kind}>
           <h2>{view.empty.title}</h2>
@@ -297,6 +357,7 @@ function List({ view, selected, actions }) {
         onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
       {view.sections.map(section => <Section key={section.id} section={section} selected={selected} actions={actions} />)}
       <LooseWork loose={view.loose} actions={actions} />
+      {view.asked ? <Asked asked={view.asked} actions={actions} /> : null}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
         <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>What is sent</button></p> : null}
     </>

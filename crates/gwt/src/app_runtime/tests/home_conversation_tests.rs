@@ -392,8 +392,121 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
     assert_eq!(replies[0]["request_id"], 4);
     assert_eq!(
         replies[0]["projects"],
-        serde_json::json!([{"project_key": project_key, "waiting_count": 3, "checks_count": 1}])
+        serde_json::json!([{"project_key": project_key, "waiting_count": 3, "checks_count": 1, "asking_count": 0}])
     );
+}
+
+/// decision-queue AC-010: an agent that asks in its terminal waits for the
+/// person as a decision does, and is not counted twice.
+#[test]
+fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    queue::register(
+        temp.path(),
+        &queue::Registration {
+            issue: Some(1),
+            kind: Some("product".into()),
+            target: Some("name".into()),
+            question: Some("Which name?".into()),
+            materials: Some("Both fit.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Keep".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
+            reason: None,
+            session_id: Some("asked-the-queue".into()),
+            from_pm: false,
+        },
+    )
+    .unwrap();
+    let (mut runtime, recorded, tasks, _) = home_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    let mut persisted = empty_workspace_state();
+    let waiting = WindowProcessStatus::Waiting;
+    for (id, session, status) in [
+        ("asks", "asks", waiting),
+        ("names-what", "names-what", waiting),
+        ("in-the-queue", "asked-the-queue", waiting),
+        ("on-its-quota", "on-its-quota", waiting),
+        ("goes-on-elsewhere", "goes-on-elsewhere", waiting),
+        ("pm", "resident-pm", waiting),
+        ("works", "works", WindowProcessStatus::Running),
+        ("done", "done", WindowProcessStatus::Idle),
+    ] {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.session_id = Some(session.into());
+        window.purpose_title = Some(format!("Task of {id}"));
+        window.linked_issue_number = (id == "asks").then_some(42);
+        persisted.windows.push(window);
+        runtime
+            .window_hook_states
+            .insert(format!("tab-1::{id}"), status);
+    }
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state.pm_sessions.insert(root, "resident-pm".into());
+    for (id, detail) in [
+        ("names-what", "Approval needed"),
+        (
+            "on-its-quota",
+            "Claude usage limit reached — resumes after 2026-12-27T09:00:00Z",
+        ),
+        ("goes-on-elsewhere", "Resuming with another account"),
+    ] {
+        runtime
+            .window_details
+            .insert(format!("tab-1::{id}"), detail.into());
+    }
+    runtime.rebuild_window_lookup();
+
+    hub_event(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+    );
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    runtime.handle_frontend_event_in_scope(
+        "project".into(),
+        serde_json::from_value(
+            serde_json::json!({"kind": "load_decision_counts", "request_id": 2}),
+        )
+        .unwrap(),
+        &scope,
+    );
+    runtime.scan_waiting_decisions();
+    tasks.lock().unwrap().drain(..).for_each(|task| task());
+
+    let recorded = recorded.lock().unwrap();
+    let replies: Vec<serde_json::Value> = recorded
+        .iter()
+        .filter_map(|event| match event {
+            UserEvent::Dispatch(events) => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .collect();
+    let project =
+        |kind: &str| &replies.iter().find(|reply| reply["kind"] == kind).unwrap()["projects"][0];
+    assert_eq!(
+        project("home_conversation")["asking"],
+        serde_json::json!([
+            {"window_id": "tab-1::asks", "issue_number": 42, "title": "Task of asks"},
+            {"window_id": "tab-1::names-what", "title": "Task of names-what", "detail": "Approval needed"},
+        ])
+    );
+    let counts = project("decision_counts");
+    assert_eq!(
+        (&counts["waiting_count"], &counts["asking_count"]),
+        (&serde_json::json!(1), &serde_json::json!(2))
+    );
+    let menu = recorded.iter().find_map(|event| match event {
+        UserEvent::WaitingDecisionsCounted { waiting, .. } => Some(waiting.count),
+        _ => None,
+    });
+    assert_eq!(menu, Some(3), "the menu bar counts the same");
 }
 
 /// Issue #6476 AC-032: a phone's answer goes the way Home's does, checked

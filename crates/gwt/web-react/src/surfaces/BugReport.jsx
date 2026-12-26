@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -46,6 +47,16 @@ const COPY = {
   issue: number => `Open #${number}`,
   check: "Check whether it arrived",
   checking: "Checking…",
+  follow: "See what became of it",
+  followAgain: "Check again",
+  outcome: {
+    open: () => "It is open on GitHub. The developers have not taken it up yet.",
+    working: ({ owner }) => `The developers work on it in #${owner}.`,
+    finished: ({ owner }) => `The work in #${owner} is done and waits for a release.`,
+    released: ({ version, installed }) => `gwt ${version} has a change for it. ${installed ? "You already have that version." : "Update gwt to get it."}`,
+    closed: () => "It was closed on GitHub, and no release is recorded for it.",
+  },
+  checkedAt: time => `Checked ${time}`,
   sendAgain: "Send again",
   reading: "Reading the report…",
 };
@@ -69,14 +80,18 @@ function ExactText({ text }) {
   return <pre className="bug-report__exact" tabIndex={0} aria-label="Exact text on GitHub">{`${text.title}\n\n${text.body}`}</pre>;
 }
 
+// What gwt took out reads as a mark in the text, not as the person's words.
+const MASK = /(\[REDACTED[^\]]*\])/;
+const Masked = ({ text }) => text.split(MASK).map((part, index) => (index % 2 ? <mark key={index} className="bug-report__hidden">{part}</mark> : part));
+
 function Preview({ preview, current }) {
   return (
     <div className="bug-report__preview" data-bug-preview data-current={current} aria-busy={!current}>
       <h4>{COPY.headline}</h4>
-      <p>{preview.title}</p>
+      <p><Masked text={preview.title} /></p>
       <h4>{COPY.what}</h4>
-      <p className="bug-report__words">{preview.what}</p>
-      {preview.error ? <><h4>{COPY.error}</h4><p className="bug-report__words is-code">{preview.error}</p></> : null}
+      <p className="bug-report__words"><Masked text={preview.what} /></p>
+      {preview.error ? <><h4>{COPY.error}</h4><p className="bug-report__words is-code"><Masked text={preview.error} /></p></> : null}
       <h4>{COPY.about}</h4>
       <p>{COPY.environment(preview)}</p>
       <details>
@@ -119,6 +134,21 @@ function NewReport({ state, actions, what }) {
   );
 }
 
+// What the developers did with a report that arrived. Read once, on a press.
+function Outcome({ report, busy, actions }) {
+  const { outcome } = report;
+  return (
+    <>
+      <p className="bug-report__meta bug-report__outcome" data-bug-outcome={outcome?.stage} role="status">
+        {outcome ? <><strong>{COPY.outcome[outcome.stage](outcome)}</strong> <span title={outcome.time.title}>{COPY.checkedAt(outcome.time.text)}</span></> : null}
+      </p>
+      <button type="button" className="wizard-button is-compact" data-bug-follow disabled={Boolean(busy)} onClick={() => actions.follow(report.id)}>
+        {busy === report.id ? COPY.checking : outcome ? COPY.followAgain : COPY.follow}
+      </button>
+    </>
+  );
+}
+
 function Report({ report, detail, busy, actions }) {
   const open = detail?.id === report.id;
   const reason = report.reason || COPY.why[report.state];
@@ -135,6 +165,7 @@ function Report({ report, detail, busy, actions }) {
       <div className="bug-report__row-foot">
         {report.state !== "sent" && reason ? <p className="bug-report__meta">{reason}</p> : null}
         {report.issue_url ? <a href={report.issue_url} target="_blank" rel="noreferrer noopener">{COPY.issue(report.issue_number)}</a> : null}
+        {report.state === "sent" && report.issue_number ? <Outcome report={report} busy={busy} actions={actions} /> : null}
         {report.state === "uncertain" ? (
           <button type="button" className="wizard-button" data-bug-check disabled={Boolean(busy)} onClick={() => actions.check(report.id)}>{busy === report.id ? COPY.checking : COPY.check}</button>
         ) : null}
@@ -190,6 +221,7 @@ export function BugReport({ store, actions }) {
               <button type="button" aria-pressed={isNew} onClick={actions.showNew}>{COPY.tabs.new}</button>
               <button type="button" aria-pressed={!isNew} onClick={actions.showHistory}>{COPY.tabs.history}{state.reports?.length ? <span className="bug-report__count">{state.reports.length}</span> : null}</button>
             </div>
+            <SheetClose onClose={actions.close} />
           </header>
           <div className="bug-report__body" key={view}>
             {state.notice ? <p className="bug-report__notice" data-tone={state.notice.tone} role={state.notice.tone === "error" ? "alert" : "status"} data-bug-notice><Icon name={state.notice.tone === "ok" ? "sent" : state.notice.tone === "error" ? "not_sent" : "waiting"} /><span>{state.notice.text}</span></p> : null}

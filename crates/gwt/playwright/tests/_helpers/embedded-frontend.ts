@@ -28,6 +28,8 @@ const ROOT_MODULES = new Set([
   "pm-chat.js",
   // Monitor: why work does not start, and addresses in terminal output.
   "monitor-issues.js",
+  "start-notes.js",
+  "issue-talk.js",
   "terminal-links.js",
   "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
@@ -43,6 +45,7 @@ const ROOT_MODULES = new Set([
   "task-answers.js",
   "composer-files.js",
   "side-list.js",
+  "screen-history.js",
   "project-picture.js",
   "project-list-now.js",
   "all-notices.js",
@@ -53,8 +56,6 @@ const ROOT_MODULES = new Set([
   "chat-notices.js",
   "pm-notices.js",
   "pm-reply.js",
-  "home-tasks.js",
-  "home-tasks-model.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
@@ -66,6 +67,7 @@ const ROOT_MODULES = new Set([
   "registration-notice.js",
   "project-specs.js",
   "project-themes.js",
+  "project-requests.js",
   "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
@@ -97,7 +99,9 @@ const ROOT_MODULES = new Set([
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
   "phone-connection.js",
+  "hub-machine-screens.js",
   "github-apps.js",
+  "github-sign-in.js",
   "supported-agents.js",
   "project-autonomy.js",
   "qr-code.js",
@@ -124,6 +128,8 @@ const ROOT_MODULES = new Set([
   "launch-pending-controller.js",
   // SPEC-3064 Phase 3 (E5) — Launch Wizard surface.
   "launch-wizard-surface.js",
+  "confirm-sheet.js",
+  "start-by-hand.js",
   "connection-overlay.js",
   // Issue #2698 PR 1 (B7) — defer destructive wizard re-renders.
   // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface.
@@ -131,7 +137,7 @@ const ROOT_MODULES = new Set([
   "control-explanations.js",
   "migration-modal.js",
   "operator-shell.js",
-  "project-clone-modal.js",
+  "folder-picker.js",
   // SPEC-3064 Phase 3 (E6e) — Profile window surface.
   "profile-window-surface.js",
   // SPEC-3064 Phase 3 (E3) — Project Index window surface.
@@ -156,6 +162,7 @@ const ROOT_MODULES = new Set([
   "developer-mode.js",
   "team-settings.js",
   "pm-overview.js",
+  "project-cleanup.js",
   "project-containers.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
@@ -185,7 +192,6 @@ const ROOT_MODULES = new Set([
   "update-cta.js",
   "issue-other-surface.js",
   // SPEC-2359 US-42 — Workspace Resume Picker modal renderer.
-  "workspace-resume-picker-modal.js",
 ]);
 
 /** `origin` stands for the address the person reached gwt at. */

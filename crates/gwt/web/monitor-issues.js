@@ -35,6 +35,30 @@ export function startWaitLabel(wait) {
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
+// What a person can do about a reason, as an operation or a screen that exists
+// (task-conversation-screen FR-069, issue-window-sole-work-surface FR-078).
+// Nothing for one that lifts by itself. `here` is what the task's Issue does in
+// its own place instead of going to another screen.
+const ask = (label, request = "") => ({ kind: "ask", label, request });
+const go = (to, label) => ({ kind: "go", to, label });
+const START_WAIT_HELP = {
+  criteria_missing: ask("Ask the PM to write it", "Please write what counts as done for this task."),
+  not_ready: ask("Ask the PM about this"), groups_issues: ask("Ask the PM about this"), unassigned: ask("Ask the PM about this"),
+  first_order: go("needs", "Open Needs you"), source_review: go("needs", "Open Needs you"),
+  auto_start_stopped: { ...go("tasks", "Turn it on in Tasks"), here: { run: true } }, queued_under_other_name: go("tasks", "Open Tasks"),
+  settings_missing: go("accounts", "Open Tools and accounts"), tool_sign_in: go("accounts", "Open Tools and accounts"),
+  usage_limit: go("accounts", "Open Tools and accounts"), member_unavailable: go("accounts", "Open Tools and accounts"),
+  github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change how many run at once"),
+};
+export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) {
+  if (code === "branch_protection") return link ? { kind: "link", label: "Open the branch settings on GitHub", href: link } : null;
+  if (["dependency", "bundled_with"].includes(code)) return numbers.length === 1 ? { kind: "task", label: `Open #${numbers[0]}`, number: numbers[0] } : null;
+  // The gate names the computer whose queue holds the task.
+  if (code === "queued_under_other_name" && text(detail)) return { ...START_WAIT_HELP[code],
+    here: { label: "Move that queue to this computer", message: { kind: "issue_monitor_queue_adopt", terminal: detail } } };
+  return Object.hasOwn(START_WAIT_HELP, code ?? "") ? START_WAIT_HELP[code] : null;
+}
+
 // What a stuck task waits for (work-item-model-unification FR-015): the kind in
 // words, and the reason beside it. A kind this page does not know, and a post
 // from before agents named one, keep the reason alone.
@@ -73,11 +97,19 @@ const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? p
 
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
+// Every other task that shares one agent with this one, whichever of them
+// holds the agent (task-conversation-screen FR-082).
+export function sharedAgentOf(number, inbox) {
+  const lead = inbox?.[number]?.dependency?.bundled_with ?? number;
+  const members = Object.entries(inbox || {}).filter(([, item]) => item?.dependency?.bundled_with === lead).map(([member]) => Number(member));
+  return members.length ? [lead, ...members].filter(other => other !== number) : [];
+}
+
 export function issueRecord(status, number) {
   const record = (status?.autonomous_issues || []).find(item => item?.issue_number === number);
   if (!record) return null;
   const hold = record.gate_hold, since = clockTime(hold?.since);
-  return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0,
+  return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0, ...(record.tries?.length ? { tries: record.tries } : {}),
     gate: text(hold?.reason) && `${holdText(hold.reason)}${since ? ` (since ${since})` : ""}`,
     review: (record.review_failure?.findings || []).map(text).filter(Boolean).join("; ")
       || (record.review_failure?.criteria?.length ? `${record.review_failure.criteria.length} criteria not met` : "") || text(record.review_dispatch_hold?.reason) };

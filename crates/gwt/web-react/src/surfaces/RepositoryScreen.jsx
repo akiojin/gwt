@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // The Branches screen of a project: its local branches, those that are only on
@@ -14,18 +15,19 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 // Every string this surface shows.
 const COPY = {
   title: "Branches",
-  lead: "The local branches and worktrees of this project on this computer. A work/issue-… branch is the place where one issue is worked on. An issue that has not started yet has at most a branch, and no worktree.",
+  lead: "The local branches and worktrees of this project on this computer. A work/issue-… branch is the place where one task is worked on. A task that has not started yet has at most a branch, and no worktree.",
   loading: "Reading the repository…",
   refresh: "Refresh",
   retry: "Try again",
   branches: {
     title: "Branches",
     lead: "↑ counts the commits that are not pushed yet, ↓ the commits that are not pulled yet. Choose a branch with a worktree to see its files below.",
-    head: ["Name", "Upstream", "Ahead / behind", "Issue", ""],
+    head: ["Name", "Upstream", "Ahead / behind", "Task", ""],
     noUpstream: "No upstream (not pushed yet)",
     gone: "Upstream is gone",
     noWorktree: "No worktree",
     shared: "Shared branch",
+    pm: "The PM's own",
     viewing: "Showing files",
     empty: "This repository has no local branches yet.",
     start: "Start here",
@@ -33,7 +35,7 @@ const COPY = {
     conversation: "Open conversation",
     updated: at => `Last commit ${at}`,
     view: name => `Show the files of ${name}`,
-    issue: number => `Open issue #${number}`,
+    issue: number => `Open task #${number}`,
   },
   github: {
     title: "On GitHub only",
@@ -49,6 +51,7 @@ const COPY = {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
     selectMerged: count => `Select ${count} merged`,
+    picked: count => `${count} selected`,
     clear: "Clear selection",
     cleanUp: count => `Clean up ${count}…`,
     checking: ({ done, total }) => `Checking ${Math.min(done + 1, total)} of ${total}…`,
@@ -60,12 +63,12 @@ const COPY = {
   },
   auto: {
     title: "When a task is completed",
-    lead: "What gwt does with the worktrees of a task once its issue is closed. It checks the same things as a cleanup by hand and keeps whatever it cannot prove safe to delete.",
+    lead: "What gwt does with the worktrees of a task once it is closed. It checks the same things as a cleanup by hand and keeps whatever it cannot prove safe to delete.",
     follow: device => `Follow this computer (${COPY.auto.modes[device].toLowerCase()})`,
     modes: { off: "Off", propose: "Only tell me", auto: "Clean up automatically" },
     unknown: "This project has no repository on origin, so it follows this computer.",
     confirmTitle: "Clean up without asking each time?",
-    confirm: "Once an issue is closed, gwt deletes its worktree and its local branch by itself. It keeps a worktree with uncommitted changes, commits that are not merged, files such as .env, or an agent at work, and it copies the task's own records first. Tasks that are already completed are left alone.",
+    confirm: "Once a task is closed, gwt deletes its worktree and its local branch by itself. It keeps a worktree with uncommitted changes, commits that are not merged, files such as .env, or an agent at work, and it copies the task's own records first. Tasks that are already completed are left alone.",
     confirmYes: "Turn on",
     cancel: "Cancel",
     saving: "Saving…",
@@ -148,6 +151,7 @@ function BranchRow({ branch, view, actions, onView }) {
             ? <button type="button" className="repo-screen__open" title={copy.view(branch.name)} onClick={() => onView(branch.worktree)}>{name}</button>
             : name}
           {branch.shared ? <span className="repo-screen__pill" data-tone="accent">{copy.shared}</span> : null}
+          {branch.pm ? <span className="repo-screen__pill">{copy.pm}</span> : null}
           {viewing ? <span className="repo-screen__pill">{copy.viewing}</span> : null}
           {branch.worktree ? null : <span className="repo-screen__faint">{copy.noWorktree}</span>}
         </span>
@@ -172,7 +176,8 @@ function BranchRow({ branch, view, actions, onView }) {
       <span className="repo-screen__cell-action">
         {agent
           ? <button type="button" data-repo-conversation onClick={() => actions.openConversation(agent.window_id)}>{copy.conversation}</button>
-          : <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
+          : branch.pm ? null
+            : <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
       </span>
     </li>
   );
@@ -252,7 +257,13 @@ function OnGithub({ view, actions }) {
   );
 }
 
-function WorktreeRow({ worktree, view, actions, onView }) {
+// What the task in an agent's window does now, as the navigation shows it.
+function AgentMark({ side, windowId }) {
+  const task = useStoreSelector(side, ({ tasks, more }) => [...tasks, ...more].find(entry => entry.windowId === windowId) ?? null);
+  return task ? <TaskMark state={task.state} label={task.stateLabel} /> : null;
+}
+
+function WorktreeRow({ worktree, view, side, actions, onView }) {
   const copy = COPY.worktrees;
   const viewing = worktree.path === view.files.worktree;
   const place = <span className="repo-screen__mono repo-screen__name">{worktree.place}</span>;
@@ -272,7 +283,7 @@ function WorktreeRow({ worktree, view, actions, onView }) {
       </span>
       <span className="repo-screen__cell-agents repo-screen__faint">
         {worktree.agents.length ? worktree.agents.map(agent => (
-          <button key={agent.window_id} type="button" className="repo-screen__link" title={COPY.branches.conversation} onClick={() => actions.openConversation(agent.window_id)}>{agent.name}</button>
+          <button key={agent.window_id} type="button" className="repo-screen__link" title={COPY.branches.conversation} onClick={() => actions.openConversation(agent.window_id)}><AgentMark side={side} windowId={agent.window_id} />{agent.name}</button>
         )) : copy.idle}
       </span>
       <span className="repo-screen__cell-state" data-kept={worktree.kept ? true : undefined}>{worktree.kept || copy.merged}</span>
@@ -280,11 +291,10 @@ function WorktreeRow({ worktree, view, actions, onView }) {
   );
 }
 
-function Worktrees({ view, actions, onView }) {
+function Worktrees({ view, side, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter(row => row.branch && !row.kept).length;
-  const count = view.selected.length;
   return (
     <section className="repo-screen__section" aria-label={copy.title}>
       <div className="repo-screen__bar">
@@ -293,26 +303,40 @@ function Worktrees({ view, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
-          {count ? (
-            <>
-              <button type="button" disabled={Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
-              <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={Boolean(view.checking) || view.loading} onClick={actions.check}>
-                {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
-              </button>
-            </>
-          ) : merged ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
+          {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>
-      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
-      {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
       {rows.length ? (
         <ul className="repo-screen__table">{firstRows(rows, view.showAll.worktrees).map(worktree => (
-          <WorktreeRow key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
+          <WorktreeRow side={side} key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
         ))}</ul>
       ) : <p className="repo-screen__empty">{copy.empty}</p>}
       <ShowAll rows={rows} open={view.showAll.worktrees} onOpen={() => actions.showAll("worktrees")} />
       <AutoCleanup view={view} actions={actions} />
     </section>
+  );
+}
+
+// What the ticked rows lead to. Rows are ticked in two lists, so this stays at
+// the foot of the screen, in sight from each of them.
+function Picked({ view, actions }) {
+  const copy = COPY.worktrees;
+  const count = view.selected.length;
+  return (
+    <>
+      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
+      {count || view.checkError ? (
+        <div className="repo-screen__picked" data-repo-picked>
+          <span className="repo-screen__picked-count">{copy.picked(count)}</span>
+          <button type="button" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
+          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || view.loading}
+            aria-disabled={Boolean(view.checking) || undefined} onClick={() => { if (!view.checking) actions.check(); }}>
+            {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
+          </button>
+          {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -469,7 +493,7 @@ function Files({ view, actions, sectionRef, viewerRef }) {
   );
 }
 
-export function RepositoryScreen({ store, actions }) {
+export function RepositoryScreen({ store, side, actions }) {
   const view = useStoreSelector(store, selectView);
   const rootRef = useRef(null);
   const filesRef = useRef(null);
@@ -511,8 +535,9 @@ export function RepositoryScreen({ store, actions }) {
         <>
           <Branches view={view} actions={actions} onView={onView} />
           <OnGithub view={view} actions={actions} />
-          <Worktrees view={view} actions={actions} onView={onView} />
+          <Worktrees side={side} view={view} actions={actions} onView={onView} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
+          <Picked view={view} actions={actions} />
         </>
       ) : null}
     </section>

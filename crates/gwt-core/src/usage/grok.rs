@@ -12,6 +12,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use super::{
+    cache::{AnswerUsage, ConversationUsage},
+    consumption::ConsumptionBreakdown,
+};
+use crate::timestamp::UtcTimestamp;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrokSessionMetadata {
     pub id: String,
@@ -182,6 +188,80 @@ fn has_resumable_updates(path: &Path, session_id: &str) -> io::Result<bool> {
     Ok(false)
 }
 
+/// What each turn of one conversation used, or `None` without a log that says
+/// so. Grok closes a turn in `updates.jsonl` with the sums of its model calls,
+/// those of its subagents included; `inputTokens` holds the cached ones too
+/// (`PromptUsage` in xai-org/grok-build, read on 2026-12-26).
+pub(super) fn conversation_usage(home: &Path, session_id: &str) -> Option<ConversationUsage> {
+    let mut components = Path::new(session_id).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return None;
+    }
+    let mut usage = ConversationUsage {
+        answers: Vec::new(),
+        complete: true,
+    };
+    for group in fs::read_dir(home.join("sessions")).ok()?.flatten() {
+        let Ok(log) = fs::File::open(group.path().join(session_id).join("updates.jsonl")) else {
+            continue;
+        };
+        for line in io::BufReader::new(log).lines() {
+            let line = line.ok()?;
+            if !line.contains("turn_completed") {
+                continue;
+            }
+            let Ok(update) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let Some(turn) = update.pointer("/params/update").filter(|turn| {
+                turn.get("sessionUpdate").and_then(|kind| kind.as_str()) == Some("turn_completed")
+            }) else {
+                continue;
+            };
+            match turn_usage(&update, turn) {
+                Some((answer, complete)) => {
+                    usage.complete &= complete;
+                    usage.answers.push(answer);
+                }
+                None => usage.complete = false,
+            }
+        }
+    }
+    (!usage.answers.is_empty()).then_some(usage)
+}
+
+fn turn_usage(update: &serde_json::Value, turn: &serde_json::Value) -> Option<(AnswerUsage, bool)> {
+    let at = update.get("timestamp")?.as_i64().filter(|at| *at > 0)?;
+    let usage = turn.get("usage")?;
+    let tokens = |field: &str| usage.get(field).and_then(serde_json::Value::as_u64);
+    let cache_read = tokens("cachedReadTokens");
+    let cached = cache_read.unwrap_or(0);
+    let complete = !["usageIsIncomplete", "usage_is_incomplete"]
+        .iter()
+        .any(|flag| usage.get(*flag).and_then(serde_json::Value::as_bool) == Some(true));
+    let answer = AnswerUsage {
+        at: UtcTimestamp::from_timestamp(at, 0)?,
+        used: ConsumptionBreakdown {
+            input: tokens("inputTokens")?.saturating_sub(cached),
+            output: tokens("outputTokens")?,
+            cached,
+            cache_read,
+            cache_creation: None,
+        },
+        // A copied conversation keeps the turns it came from.
+        answer: turn
+            .get("prompt_id")
+            .and_then(serde_json::Value::as_str)
+            .map(|id| {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&("grok", id), &mut hasher);
+                std::hash::Hasher::finish(&hasher)
+            }),
+        subagent: false,
+    };
+    Some((answer, complete))
+}
+
 fn paths_match(left: &Path, right: &Path) -> bool {
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
@@ -205,6 +285,46 @@ mod tests {
                 },
             })
         )
+    }
+
+    #[test]
+    fn a_conversation_tells_what_each_turn_used() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let log = home.path().join("sessions/%2Frepo/s-1/updates.jsonl");
+        fs::create_dir_all(log.parent().expect("parent")).expect("create session dir");
+        let turn = |at: u64, id: &str, usage: serde_json::Value| {
+            serde_json::json!({"timestamp": at, "method": "_x.ai/session/update", "params": {
+                "sessionId": "s-1", "update": {"sessionUpdate": "turn_completed", "prompt_id": id,
+                    "stop_reason": "end_turn", "usage": usage}}})
+            .to_string()
+                + "\n"
+        };
+        let used =
+            serde_json::json!({"inputTokens": 100, "cachedReadTokens": 40, "outputTokens": 7});
+        let first = official_session_update("s-1") + &turn(1_787_208_600, "p-1", used.clone());
+        fs::write(&log, &first).expect("write log");
+        let read = conversation_usage(home.path(), "s-1").expect("usage");
+        assert!(read.complete);
+        assert_eq!(read.answers.len(), 1);
+        let answer = read.answers[0];
+        assert_eq!(answer.at.timestamp(), 1_787_208_600);
+        assert_eq!(
+            (answer.used.input, answer.used.cached, answer.used.output),
+            (60, 40, 7)
+        );
+
+        // A turn whose use nobody recorded is not a turn that used nothing.
+        fs::write(
+            &log,
+            first + &turn(1_787_208_700, "p-2", serde_json::Value::Null),
+        )
+        .expect("write log");
+        let read = conversation_usage(home.path(), "s-1").expect("usage");
+        assert_eq!((read.answers.len(), read.complete), (1, false));
+        fs::write(&log, official_session_update("s-1")).expect("write log");
+        assert_eq!(conversation_usage(home.path(), "s-1"), None);
+        assert_eq!(conversation_usage(home.path(), "../s-1"), None);
+        assert_eq!(conversation_usage(home.path(), "elsewhere"), None);
     }
 
     #[test]
