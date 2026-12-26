@@ -6113,6 +6113,9 @@ pub struct AutonomousIssueSummary {
     /// Issue #7810 AC-2: the inputs keeping the reviewed PR's gate closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
+    /// The failed tries that make up `attempts`, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<AutonomousTry>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -7067,6 +7070,10 @@ pub struct AutonomousIssueRecord {
     /// FR-173: the review or delivery that turning unattended work off halted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_halt: Option<AutonomousSwitchHalt>,
+    /// Every counted try that failed since the count last started over, the
+    /// oldest first: a person asks what went wrong each time, not only last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<AutonomousTry>,
 }
 
 /// FR-173: a review or delivery halted by the switch, not by its own outcome.
@@ -7089,6 +7096,19 @@ pub struct AutonomousWorkFailure {
     pub message: String,
 }
 
+/// One counted try that failed (task-conversation-screen FR-080).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutonomousTry {
+    /// The attempt it was, counted from 1.
+    pub number: u32,
+    pub failed_at: String,
+    pub reason: String,
+}
+
+/// The newest failed tries an Issue keeps, and how much of each reason.
+const AUTONOMOUS_TRIES_KEPT: usize = 10;
+const AUTONOMOUS_TRY_REASON_CHARS: usize = 500;
+
 /// Issue #7810 AC-2: consecutive gate evaluations that kept a reviewed PR
 /// unmerged, and the inputs that closed the gate on the last one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7098,6 +7118,9 @@ pub struct AutonomousGateHold {
     pub since: String,
     /// Closed evaluations in a row, this one included.
     pub scans: u32,
+    /// Where GitHub shows each required check that failed, by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed_checks: BTreeMap<String, String>,
 }
 
 /// Issue #7810 AC-2: closed gate evaluations in a row before the Issue is
@@ -7935,6 +7958,7 @@ impl AutonomousIssueRecord {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         }
@@ -11368,9 +11392,26 @@ impl SchedulerState {
         &mut self,
         issue_number: u64,
         classification: SchedulerFailureClass,
+        reason: &str,
+        now: &str,
     ) -> u32 {
         let previous = self.attempt_count(issue_number);
         let attempt = self.record_attempt(issue_number);
+        let tries = &mut self.autonomous_record_mut(issue_number).tries;
+        // The count started over, or the same try is reported again.
+        tries.retain(|earlier| earlier.number < attempt);
+        tries.push(AutonomousTry {
+            number: attempt,
+            failed_at: now.to_string(),
+            reason: reason
+                .trim()
+                .chars()
+                .take(AUTONOMOUS_TRY_REASON_CHARS)
+                .collect(),
+        });
+        if tries.len() > AUTONOMOUS_TRIES_KEPT {
+            tries.remove(0);
+        }
         if classification != SchedulerFailureClass::Agent {
             let record = self.autonomous_record_mut(issue_number);
             record.non_agent_attempts = record
@@ -11573,7 +11614,12 @@ impl SchedulerState {
             self.record_autonomous_failure(issue_number, reason, now);
             return;
         }
-        let attempt = self.record_classified_attempt(issue_number, SchedulerFailureClass::Agent);
+        let attempt = self.record_classified_attempt(
+            issue_number,
+            SchedulerFailureClass::Agent,
+            &reason,
+            now,
+        );
         let criteria = crate::scheduler_gate::classify_acceptance_criteria(current_issue_body);
         if criteria.machine_checkable {
             self.capture_acceptance_snapshot(issue_number, criteria.snapshot());
@@ -11612,7 +11658,7 @@ impl SchedulerState {
         now: &str,
     ) -> AutonomousFailureOutcome {
         let message = message.into();
-        let attempt = self.record_classified_attempt(issue_number, classification);
+        let attempt = self.record_classified_attempt(issue_number, classification, &message, now);
         let max = self.autonomous_tuning.max_attempts;
         // Issue #8526: a host, network or window fault retries by itself
         // inside the budget. A failure of the work goes to the PM, who decides
@@ -12432,6 +12478,7 @@ impl SchedulerState {
                 .as_ref()
                 .map_or_else(|| now.to_string(), |hold| hold.since.clone()),
             scans: previous.map_or(0, |hold| hold.scans).saturating_add(1),
+            failed_checks: BTreeMap::new(),
         };
         let scans = hold.scans;
         let since = hold.since.clone();
@@ -12457,6 +12504,21 @@ impl SchedulerState {
             ),
         );
         true
+    }
+
+    /// The pages of the required checks that failed on the last look at the gate.
+    pub(crate) fn note_failed_checks(
+        &mut self,
+        issue_number: u64,
+        failed_checks: BTreeMap<String, String>,
+    ) {
+        if let Some(hold) = self
+            .autonomous_records
+            .get_mut(&issue_number)
+            .and_then(|record| record.gate_hold.as_mut())
+        {
+            hold.failed_checks = failed_checks;
+        }
     }
 
     /// Whether the last look at the gate found it closed by a reviewer who
@@ -12494,6 +12556,7 @@ impl SchedulerState {
                 reason: "checking: GitHub has not said whether the PR can merge".to_string(),
                 since: now.to_string(),
                 scans: 0,
+                failed_checks: BTreeMap::new(),
             });
         }
     }
@@ -17926,6 +17989,13 @@ impl SchedulerState {
                                 findings: attempts.findings.clone(),
                             }),
                         gate_hold: record.gate_hold.clone(),
+                        // A count that started over has no tries yet.
+                        tries: record
+                            .tries
+                            .iter()
+                            .filter(|failed| failed.number <= record.attempts)
+                            .cloned()
+                            .collect(),
                         pending_question: handoff.map(|handoff| AutonomousPendingQuestion {
                             handoff_id: handoff.handoff_id.clone(),
                             question: handoff.question.clone(),
@@ -31051,7 +31121,12 @@ impl SchedulerState {
         // Retire this closed window before clearing the identity used by revoke.
         // Other live windows retain their ledger entries for verified readoption.
         self.revoke_launch_binding(issue_number);
-        let attempt = self.record_classified_attempt(issue_number, classification);
+        let attempt = self.record_classified_attempt(
+            issue_number,
+            classification,
+            "its window closed before the work was complete",
+            now,
+        );
         let max = self.autonomous_tuning.max_attempts;
         // The budget is one per Issue, so a window that keeps closing parks in
         // every mode (Issue #8526).
@@ -31266,7 +31341,12 @@ impl SchedulerState {
         let max = self.autonomous_tuning.max_attempts;
         if self.attempt_count(issue_number).saturating_add(1) >= max {
             let attempt = if self.attempt_count(issue_number) < max {
-                self.record_classified_attempt(issue_number, SchedulerFailureClass::Infrastructure)
+                self.record_classified_attempt(
+                    issue_number,
+                    SchedulerFailureClass::Infrastructure,
+                    &message,
+                    now,
+                )
             } else {
                 self.attempt_count(issue_number)
             };
@@ -35672,6 +35752,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -35809,6 +35890,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -35892,6 +35974,7 @@ mod tests {
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -35975,6 +36058,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -36047,6 +36131,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -44392,6 +44477,49 @@ mod tests {
 
     /// Issue #8526: with registered members, a failure of the work ends the
     /// assignment, and a fault of the host keeps it.
+    /// task-conversation-screen FR-080: each failed try keeps when and why, and
+    /// a count that starts over begins a new list.
+    #[test]
+    fn every_failed_try_is_told_until_the_count_starts_over() {
+        let mut monitor = launched_monitor(7, "tab-1::agent-7");
+        monitor.set_autonomous_mode(true);
+        monitor.autonomous_tuning.max_attempts = 20;
+        let told = |monitor: &SchedulerState| {
+            let row = monitor.status_view().autonomous_issues.into_iter();
+            let row = row.into_iter().find(|row| row.issue_number == 7);
+            row.map_or_else(Vec::new, |row| row.tries)
+                .into_iter()
+                .map(|failed| (failed.number, failed.failed_at, failed.reason))
+                .collect::<Vec<_>>()
+        };
+        for (at, reason) in [
+            ("01", "tests failed"),
+            ("02", "tests failed"),
+            ("03", "crashed"),
+        ] {
+            monitor.record_autonomous_failure(7, reason, &format!("2026-07-02T{at}:00:00Z"));
+        }
+        let first = (
+            1,
+            "2026-07-02T01:00:00Z".to_string(),
+            "tests failed".to_string(),
+        );
+        assert_eq!(told(&monitor).len(), 3);
+        assert_eq!(told(&monitor)[0], first);
+        assert_eq!(told(&monitor)[2].2, "crashed");
+
+        // They are kept across a restart.
+        let restored = SchedulerState::with_prefs(Default::default(), monitor.prefs());
+        assert_eq!(told(&restored), told(&monitor));
+
+        monitor.autonomous_record_mut(7).attempts = 0;
+        assert!(told(&monitor).is_empty());
+        monitor.record_autonomous_failure(7, "x".repeat(9000), "2026-07-02T05:00:00Z");
+        let tries = told(&monitor);
+        assert_eq!((tries.len(), tries[0].0), (1, 1));
+        assert_eq!(tries[0].2.len(), AUTONOMOUS_TRY_REASON_CHARS);
+    }
+
     #[test]
     fn issue_8526_only_a_work_failure_waits_for_the_pm() {
         let now = "2026-12-24T00:00:00Z";

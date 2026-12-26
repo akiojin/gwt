@@ -4961,7 +4961,15 @@ fn advance_one_autonomous_issue(
                         reason = %reason,
                         "Issues: autonomous gate closed"
                     );
-                    if monitor.record_gate_closed(issue_number, reason, now) {
+                    let parked = monitor.record_gate_closed(issue_number, reason, now);
+                    monitor.note_failed_checks(
+                        issue_number,
+                        crate::scheduler_gate::failed_check_links(
+                            &inputs.branch_protection,
+                            &rollup,
+                        ),
+                    );
+                    if parked {
                         return Ok(());
                     }
                 }
