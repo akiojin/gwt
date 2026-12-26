@@ -1900,7 +1900,7 @@ mod tests {
         assert_eq!(store, before);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn copilot_enrollment_stores_only_the_verified_identity_in_definitions() {
         const TOKEN: &str = "github_pat_FIXTURE_ONLY";

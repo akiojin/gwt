@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -357,7 +357,7 @@ gwt 経由で開始していない worktree も「場」として列挙され、
 
 1. Given PR を持つ Workspace, when 一覧を表示する, then 各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定が自動表示される。
 2. Given merged な Workspace, when kanban 表示する, then 「Done 相当」の列/グループに表示され、未完了の Active/Paused と視覚的に区別される。
-3. Given merged 表示の Workspace, when ユーザーが close しない, then record は未 close のまま一覧に残る（自動 Done 遷移はしない。US-61 の手動 close 原則を維持）。
+3. Given merged 表示の Workspace, when ユーザーが close しない, then PR が取り込まれた Workspace は完了と記録され、完了のグループに残る。続きは、同じ作業を開き直して書ける（2026-12-26 に FR-386 と合わせた）。
 
 #### 前提整備（本 Update のスコープ外、plain Issue 管理）
 
@@ -1902,7 +1902,7 @@ Acceptance scenarios:
 
 - **FR-385**: 過去の home 側 event log（`~/.gwt/projects/<hash>/project-state/work-events.jsonl` 等）からの一括 backfill は行わない。過去作業の参照は branch / PR 履歴を正とする。
 
-- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
+- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。PR が取り込まれたことを gwt が確かめ、その後に続きの作業が無い時は、その作業を完了と記録する（#5041 の Amendment と同じ。2026-12-26、#8153）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
 
 - **FR-392**（2026-06-10 ユーザー検証指摘）: 統合サーフェスのユーザー向け表記は「Workspace」を正としなければならない。サイドバー QUICK の「Work」ラベルを「Workspace」へ変更し、3 層モデル（Workspace = 場 / Work = launch / Session = 会話）の用語と一致させる。
 
@@ -1924,7 +1924,7 @@ Acceptance scenarios:
 
 - **FR-403**（2026-06-10 ユーザー指示）: Workspace 一覧は更新日時の降順で並べなければならない。並べ替えキーは `max(record の updated_at, 表示 agents の updated_at)` とし、最近活動した branch（live agent を含む）が常に上位に来る。
 
-- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。これは表示・分類上の derived 状態であり、永続コアへ自動で Done close event を記録してはならない（US-61 の手動 close 原則を維持）。merge 後に新しい Work event または branch 更新が検出された場合は完了分類を解除し Active/Paused の判定へ戻す。
+- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。PR の取り込みを確かめた作業は、FR-386 のとおり完了と記録する。Git だけで取り込み済みと分かった作業は、表示の分類だけを変え、記録はしない。merge 後に新しい Work event または branch 更新が検出された場合は完了分類を解除し Active/Paused の判定へ戻す。
 
 ### 2026-06-15 Update: Workspace cleanup live-agent guard follow-up (US-78)
 
@@ -2838,7 +2838,7 @@ Acceptance scenarios:
 
 - **SC-261**: session・揮発 runtime が復元されない（FR-365 維持）。
 
-- **SC-262**: merged かつ以降更新なしの Workspace が Done 相当として分類され、Active/Paused 一覧から外れる（close event の自動記録なしで）。
+- **SC-262**: merged かつ以降更新なしの Workspace が Done 相当として分類され、Active/Paused 一覧から外れる（PR の取り込みを確かめた時は完了と記録し、Git だけで分かった時は記録しない）。
 
 ### 2026-06-15 Update: Workspace cleanup live-agent guard follow-up (US-78)
 
@@ -3631,3 +3631,4 @@ Acceptance scenarios:
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
 - v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
 - v7 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v8 r1（2026-12-26、#8153）：意味変更。FR-386、FR-391、SC-262 を、PR の取り込みを完了と記録する今の動きと #5041 に合わせた。Git だけで分かった時は、これまでどおり表示だけにする。

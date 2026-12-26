@@ -585,6 +585,24 @@ pub(super) fn rejected_member_settings_events(
     Some(vec![OutboundEvent::reply(client_id, event)])
 }
 
+impl ProjectRuntimeState {
+    /// Whether a window holds the project's Project Manager: the running one,
+    /// one that starts or could not start, or the one saved from last time.
+    pub(super) fn window_is_pm(
+        &self,
+        project_root: &Path,
+        id: &str,
+        window: &gwt::PersistedWindowState,
+    ) -> bool {
+        self.pending_pm_launches.contains_key(id)
+            || self.failed_pm_windows.contains(id)
+            || window.session_id.as_ref().is_some_and(|session| {
+                self.pm_sessions.get(project_root) == Some(session)
+                    || self.saved_pm_session.as_ref() == Some(session)
+            })
+    }
+}
+
 impl AppRuntime {
     /// Ensure the resident PM pane for this project. Focus the existing pane,
     /// resume a stale registration when materializable, or start one PM.
@@ -3380,23 +3398,15 @@ impl AppRuntime {
         }
     }
 
-    /// Whether a window holds the project's Project Manager: the running one,
-    /// one that starts or could not start, or the one saved from last time.
+    /// [`ProjectRuntimeState::window_is_pm`] of the project at `project_root`.
     pub(super) fn window_is_pm(
         &self,
         project_root: &Path,
         id: &str,
         window: &gwt::PersistedWindowState,
     ) -> bool {
-        let Some(state) = self.project_state_for_root(project_root) else {
-            return false;
-        };
-        state.pending_pm_launches.contains_key(id)
-            || state.failed_pm_windows.contains(id)
-            || window.session_id.as_ref().is_some_and(|session| {
-                state.pm_sessions.get(project_root) == Some(session)
-                    || state.saved_pm_session.as_ref() == Some(session)
-            })
+        self.project_state_for_root(project_root)
+            .is_some_and(|state| state.window_is_pm(project_root, id, window))
     }
 
     pub(super) fn pm_session_for_root(&self, project_root: &Path) -> Option<&String> {
