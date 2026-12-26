@@ -5759,7 +5759,7 @@ summary.profile-group-title:focus-visible {
   padding: 0 var(--space-2);
   font-size: var(--type-xs);
 }
-@media (max-width: 860px) {
+@media (max-width: 600px) {
   .wizard-button, .update-modal__btn, .gwt-updates__button { min-height: 40px; }
   .wizard-button.is-compact { min-height: 34px; }
 }
