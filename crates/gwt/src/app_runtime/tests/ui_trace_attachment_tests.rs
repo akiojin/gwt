@@ -588,7 +588,7 @@ fn app_runtime_active_work_projection_preserves_blocked_agent_board_state() {
         AuthorKind::Agent,
         "Codex",
         BoardEntryKind::Blocked,
-        "Waiting for API credentials",
+        "事象: 401\n原因: API の鍵がまだ無い\n依頼: 鍵の用意\n再開条件: 鍵があること\n待ちの種類: 環境",
         None,
         None,
         vec!["start-work".to_string()],
@@ -611,7 +611,12 @@ fn app_runtime_active_work_projection_preserves_blocked_agent_board_state() {
         .iter()
         .any(|agent| agent.session_id == "session-1"
             && agent.status_category == "blocked"
-            && agent.last_board_entry_id.as_deref() == Some(blocked.id.as_str())));
+            && agent.last_board_entry_id.as_deref() == Some(blocked.id.as_str())
+            && agent.stuck
+                == Some(gwt_core::stuck_reason::StuckReason::new(
+                    gwt_core::stuck_reason::StuckKind::Environment,
+                    "API の鍵がまだ無い"
+                ))));
     assert_eq!(projection.board_refs, vec![blocked.id.clone()]);
     assert_eq!(projection.next_action.as_deref(), Some("Resolve blocker"));
 }

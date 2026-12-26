@@ -126,7 +126,8 @@ jobs:
           Write-Host "logical processors: $([Environment]::ProcessorCount)"
           1..3 | ForEach-Object {
             Write-Host "default-parallel run $_ of 3"
-            cargo test -p gwt --lib --bin gwt --all-features
+            # One failing library test must not hide the whole binary suite.
+            cargo test -p gwt --lib --bin gwt --all-features --no-fail-fast
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }

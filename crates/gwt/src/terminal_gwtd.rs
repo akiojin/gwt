@@ -25,6 +25,7 @@ use crate::{
         check_server_identity, cleanup_stale_bind, prepare_bind_parent, IpcListener, IpcReadHalf,
         IpcStream, IpcWriteHalf,
     },
+    project_lanes::{ProjectLanes, ProjectSight},
     usage_collection::Poller,
 };
 
@@ -74,13 +75,34 @@ enum Request {
         force: bool,
         project_roots: Vec<PathBuf>,
     },
+    /// Read these projects, each in its own lane. They are all that the client
+    /// has open.
+    Projects { project_roots: Vec<PathBuf> },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 enum Answer {
     Usage { snapshot: UsageSnapshot },
+    Projects { projects: Vec<ProjectSight> },
     Failed { reason: String },
+}
+
+impl Answer {
+    /// Why this is not the answer that was asked for.
+    fn into_reason(self) -> String {
+        match self {
+            Self::Failed { reason } => reason,
+            _ => "the terminal gwtd answered something else".into(),
+        }
+    }
+}
+
+/// What the process holds for its clients.
+#[derive(Default)]
+struct Work {
+    usage: tokio::sync::Mutex<Poller>,
+    lanes: ProjectLanes,
 }
 
 fn directory() -> PathBuf {
@@ -195,7 +217,8 @@ impl Server {
     }
 
     async fn serve(mut self, first_client: Duration) {
-        let usage = std::sync::Arc::new(tokio::sync::Mutex::new(Poller::default()));
+        let work = std::sync::Arc::new(Work::default());
+        let mut next_client = 0;
         let mut clients = tokio::task::JoinSet::new();
         let mut served = false;
         while !(served && clients.is_empty()) {
@@ -227,7 +250,8 @@ impl Server {
             match welcome {
                 Welcome::Accepted => {
                     served = true;
-                    clients.spawn(answer_client(reader, writer, usage.clone()));
+                    clients.spawn(answer_client(next_client, reader, writer, work.clone()));
+                    next_client += 1;
                 }
                 Welcome::Leaving => break,
                 Welcome::Refused { .. } => {}
@@ -262,13 +286,24 @@ impl Drop for Server {
 }
 
 async fn answer_client(
+    client: u64,
+    reader: BufReader<IpcReadHalf>,
+    writer: IpcWriteHalf,
+    work: std::sync::Arc<Work>,
+) {
+    answer_requests(client, reader, writer, &work).await;
+    work.lanes.forget(client);
+}
+
+async fn answer_requests(
+    client: u64,
     mut reader: BufReader<IpcReadHalf>,
     mut writer: IpcWriteHalf,
-    usage: std::sync::Arc<tokio::sync::Mutex<Poller>>,
+    work: &Work,
 ) {
     while let Ok(request) = read_line::<Request>(&mut reader).await {
         let answer = tokio::select! {
-            answer = answer(request, &usage) => answer,
+            answer = answer(client, request, work) => answer,
             // The client left, or broke the turn-taking. Its answer is void.
             _ = reader.fill_buf() => return,
         };
@@ -278,13 +313,13 @@ async fn answer_client(
     }
 }
 
-async fn answer(request: Request, usage: &tokio::sync::Mutex<Poller>) -> Answer {
+async fn answer(client: u64, request: Request, work: &Work) -> Answer {
     match request {
         Request::Usage {
             force,
             project_roots,
         } => {
-            let mut poller = usage.lock().await;
+            let mut poller = work.usage.lock().await;
             let collected = std::mem::take(&mut *poller)
                 .poll_in_background(UtcTimestamp::now(), force, project_roots.clone())
                 .await;
@@ -299,6 +334,12 @@ async fn answer(request: Request, usage: &tokio::sync::Mutex<Poller>) -> Answer 
                 },
             }
         }
+        Request::Projects { project_roots } => match work.lanes.look(client, project_roots).await {
+            Ok(projects) => Answer::Projects { projects },
+            Err(error) => Answer::Failed {
+                reason: error.to_string(),
+            },
+        },
     }
 }
 
@@ -365,7 +406,19 @@ impl Client {
         };
         match self.ask(&request).await? {
             Answer::Usage { snapshot } => Ok(snapshot),
-            Answer::Failed { reason } => Err(reason),
+            answer => Err(answer.into_reason()),
+        }
+    }
+
+    /// What the lane of each project reads now. A project without an answer is
+    /// named as such, and the others answer all the same.
+    pub async fn projects(
+        &mut self,
+        project_roots: Vec<PathBuf>,
+    ) -> Result<Vec<ProjectSight>, String> {
+        match self.ask(&Request::Projects { project_roots }).await? {
+            Answer::Projects { projects } => Ok(projects),
+            answer => Err(answer.into_reason()),
         }
     }
 
@@ -475,6 +528,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_lanes::Sight;
 
     struct Terminal {
         temp: tempfile::TempDir,
@@ -570,6 +624,111 @@ mod tests {
         ));
         serving.await.unwrap();
         assert!(terminal.server(THIS).await.is_some());
+    }
+
+    /// Saves a queue for a new project and returns its folder.
+    fn project_with_queue(terminal: &Terminal, name: &str, waiting: &[u64]) -> PathBuf {
+        let root = terminal.temp.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let mut state = crate::SchedulerState::with_prefs(
+            Default::default(),
+            crate::SchedulerPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        state.terminal_queue_push(waiting, "owner", "2026-12-26T00:00:00Z");
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::save_scheduler_prefs(&path, &state.prefs()).unwrap();
+        root
+    }
+
+    fn read(project_root: &Path, waiting: &[u64]) -> ProjectSight {
+        ProjectSight {
+            project_root: project_root.into(),
+            sight: Sight::Read {
+                enabled: true,
+                waiting: waiting.into(),
+            },
+        }
+    }
+
+    /// AC-009, AC-011: nothing of a lane exists until a project is asked for,
+    /// and a client sees each of its projects as saved.
+    #[tokio::test]
+    async fn each_project_is_read_in_its_own_lane_and_only_when_asked() {
+        let terminal = Terminal::new();
+        let work = Work::default();
+        let ask = |client, request| answer(client, request, &work);
+        ask(
+            0,
+            Request::Usage {
+                force: false,
+                project_roots: Vec::new(),
+            },
+        )
+        .await;
+        let nothing = Request::Projects {
+            project_roots: Vec::new(),
+        };
+        assert!(
+            matches!(ask(0, nothing).await, Answer::Projects { projects } if projects.is_empty())
+        );
+        assert!(!work.lanes.is_running());
+
+        let one = project_with_queue(&terminal, "one", &[7, 3]);
+        let two = project_with_queue(&terminal, "two", &[]);
+        let sights = |projects: Vec<PathBuf>, client| work.lanes.look(client, projects);
+        assert_eq!(
+            sights(vec![two.clone(), one.clone()], 0).await.unwrap(),
+            [read(&one, &[7, 3]), read(&two, &[])]
+        );
+        // Another window keeps a project that this one closes.
+        assert_eq!(
+            sights(vec![two.clone()], 1).await.unwrap(),
+            [read(&two, &[])]
+        );
+        work.lanes.forget(0);
+        assert_eq!(work.lanes.names(), [two]);
+        work.lanes.forget(1);
+        assert!(work.lanes.names().is_empty());
+    }
+
+    /// AC-010: one project whose file does not answer holds up neither the
+    /// other projects nor the usage.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_that_does_not_answer_holds_up_nothing_else() {
+        let terminal = Terminal::new();
+        let stuck = project_with_queue(&terminal, "stuck", &[1]);
+        let other = project_with_queue(&terminal, "other", &[2]);
+        let saved = crate::scheduler_prefs_path_for_repo_path(&stuck);
+        let content = std::fs::read(&saved).unwrap();
+        std::fs::remove_file(&saved).unwrap();
+        gwt_core::test_support::make_fifo(&saved);
+
+        let server = terminal.server(THIS).await.unwrap();
+        let serving = tokio::spawn(server.serve(FIRST_CLIENT_TIMEOUT));
+        let (mut lanes, mut usage) = (terminal.client(), terminal.client());
+        let roots = vec![stuck.clone(), other.clone()];
+        let no_answer = ProjectSight {
+            project_root: stuck.clone(),
+            sight: Sight::NoAnswer,
+        };
+        assert_eq!(
+            lanes.projects(roots.clone()).await.unwrap(),
+            [read(&other, &[2]), no_answer]
+        );
+        usage.usage(false, Vec::new()).await.unwrap();
+
+        // The file answers after all: the lane goes on from where it was.
+        std::fs::write(&saved, content).unwrap();
+        std::fs::remove_file(&saved).unwrap();
+        let sights = lanes.projects(roots).await.unwrap();
+        assert_eq!(sights[0], read(&other, &[2]));
+        assert!(matches!(sights[1].sight, Sight::Read { .. }));
+        drop((lanes, usage));
+        serving.await.unwrap();
     }
 
     #[tokio::test]

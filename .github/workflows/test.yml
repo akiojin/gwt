@@ -152,8 +152,10 @@ jobs:
             [ -n "$files" ] || files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           fi
           # Documentation is Markdown anywhere plus docs/. Markdown the binaries
-          # embed is code: CHANGELOG.md (include_str! in gwt-core) and
-          # .claude/ + .codex/ (include_dir! in gwt-skills).
+          # embed is code: CHANGELOG.md (include_str! in gwt-core),
+          # .claude/ + .codex/ (include_dir! in gwt-skills) and the starter
+          # design catalogs (include_str! in gwt). A gwt test reads the design
+          # catalog of this repository.
           docs_only=true
           flake_targets=""
           add_target() {
@@ -166,6 +168,7 @@ jobs:
             [ -z "$file" ] && continue
             case "$file" in
               CHANGELOG.md|.claude/*|.codex/*) docs_only=false ;;
+              crates/gwt/src/design_catalog/*|docs/design-catalog.md) docs_only=false ;;
               docs/*|*.md) ;;
               *) docs_only=false ;;
             esac
@@ -1012,6 +1015,12 @@ jobs:
         run: |
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1
         timeout-minutes: 15
+      # Issue #4777 AC-85: files dropped on or pasted into a terminal are
+      # staged on this host, so Windows paths and receipts need a native run.
+      - name: Run terminal attachment regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt attachment -- --test-threads=1
+        timeout-minutes: 5
       - name: Run priority roundtrip from Normal and BelowNormal launchers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/ci-windows-tests.mjs run-runtime gwt-core test process_priority_roundtrip -- --nocapture

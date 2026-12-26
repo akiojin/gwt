@@ -20,12 +20,13 @@ const GWT_REPO_HASH_ENV: &str = "GWT_REPO_HASH";
 const GWT_WORKTREE_HASH_ENV: &str = "GWT_WORKTREE_HASH";
 const CODEX_THREAD_ID_ENV: &str = "CODEX_THREAD_ID";
 const INHERITED_TERMINAL_COLOR_SUPPRESSOR_ENV_KEYS: &[&str] = &["NO_COLOR"];
+const CLAUDE_CODE_SESSION_ID_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 const INHERITED_LAUNCH_ENV_KEYS: &[&str] = &[
     // Independent agents must not inherit Claude's parent-session identity or
     // child marker, which can disable their own transcript persistence.
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
+    CLAUDE_CODE_SESSION_ID_ENV,
     "CLAUDE_CODE_SESSION_ATTENDED",
     CODEX_THREAD_ID_ENV,
     "GWT_AGENT_MEMBER_ID",
@@ -53,6 +54,21 @@ const PARENT_ACCOUNT_ENV_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
 ];
+
+/// The ID an agent CLI gives its own conversation, as the commands it runs see
+/// it. Its hooks carry the same ID, so what a command recorded can be told
+/// apart by conversation without a gwt session or a process proof.
+///
+/// A CLI started inside another one sees both; the ID of Codex is the inner
+/// one then, because Claude Code sets its own for every command it runs.
+#[must_use]
+pub fn ambient_conversation_id() -> Option<String> {
+    [CODEX_THREAD_ID_ENV, CLAUDE_CODE_SESSION_ID_ENV]
+        .into_iter()
+        .filter_map(|name| gwt_core::env::var(name).ok())
+        .map(|id| id.trim().to_owned())
+        .find(|id| !id.is_empty())
+}
 
 /// Return the current host process environment with GUI-launch PATH gaps filled.
 pub fn host_process_env() -> HashMap<String, String> {

@@ -971,6 +971,107 @@ fn a_settings_window_joins_environment_set_updates_once_its_tab_was_opened() {
     assert_eq!(activate(&mut runtime, "default"), 1);
 }
 
+/// gui-gwtd-operation-parity AC-010: the PM has no window. It changes the same
+/// sets, hears their names without a variable, and every open window follows.
+#[test]
+fn the_pm_changes_environment_sets_without_a_window_and_reads_no_variable() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config_path = temp.path().join("profile-config.toml");
+    let mut settings = Settings::default();
+    settings
+        .profiles
+        .add(Profile::new("dev").with_env("API_KEY", "private-value"))
+        .expect("add profile");
+    write_profile_config(&config_path, &settings);
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "profile-1",
+        repo,
+        WindowPreset::Profile,
+        WindowProcessStatus::Ready,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let id = gwt::host_operations::NO_WINDOW.to_string();
+    let mut answered = |event: FrontendEvent, windows: usize| {
+        let events = runtime.handle_frontend_event("client-1".to_string(), event);
+        assert_eq!(events.len(), windows + 1, "{events:?}");
+        let OutboundEvent {
+            target: DispatchTarget::Client(client),
+            event: BackendEvent::ProfileSnapshot { id, snapshot },
+            ..
+        } = &events[0]
+        else {
+            panic!("the PM is answered first: {events:?}");
+        };
+        assert_eq!((client.as_str(), id.as_str()), ("client-1", "pm-operation"));
+        let told = serde_json::to_string(snapshot).unwrap();
+        assert!(!told.contains("API_KEY") && !told.contains("private-value"));
+        assert!(snapshot.os_env.is_empty() && snapshot.merged_preview.is_empty());
+        let names: Vec<_> = snapshot
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect();
+        (names.join(" "), snapshot.active_profile.clone())
+    };
+    let is = |names: &str, active: &str| (names.to_string(), active.to_string());
+
+    assert_eq!(
+        answered(FrontendEvent::LoadProfile { id: id.clone() }, 0),
+        is("default dev", "default")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::CreateProfile {
+                id: id.clone(),
+                name: "review".into()
+            },
+            1
+        ),
+        is("default dev review", "default")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::SetActiveProfile {
+                id: id.clone(),
+                profile_name: "review".into()
+            },
+            1
+        ),
+        is("default dev review", "review")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::DeleteProfile {
+                id: id.clone(),
+                profile_name: "dev".into()
+            },
+            1
+        ),
+        is("default review", "review")
+    );
+    let refused = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::DeleteProfile {
+            id,
+            profile_name: "default".into(),
+        },
+    );
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent {
+            event: BackendEvent::ProfileError { .. },
+            ..
+        }]
+    ));
+    assert!(!runtime
+        .profile_selections
+        .contains_key(gwt::host_operations::NO_WINDOW));
+}
+
 #[test]
 fn app_runtime_select_and_save_profile_broadcasts_snapshot_to_profile_windows() {
     let temp = tempdir().expect("tempdir");

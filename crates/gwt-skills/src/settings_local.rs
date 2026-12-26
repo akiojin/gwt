@@ -8,6 +8,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 pub(crate) const POWERSHELL_ENCODED_COMMAND_PREFIX: &str = "powershell -NoProfile -EncodedCommand ";
@@ -127,7 +128,7 @@ impl ManagedHookTarget {
 ///
 /// Replaces gwt-managed Claude hook entries while preserving user-defined
 /// hook entries and unrelated top-level Claude settings.
-pub fn generate_settings_local(worktree: &Path) -> io::Result<()> {
+pub fn generate_settings_local(worktree: &Path) -> io::Result<HookConfigWrite> {
     generate_hook_config(worktree, ManagedHookTarget::Claude)
 }
 
@@ -135,14 +136,14 @@ pub fn generate_settings_local(worktree: &Path) -> io::Result<()> {
 ///
 /// Existing hook files are merged on every refresh: gwt-managed hook entries
 /// are replaced, while user hooks and unrelated top-level settings are kept.
-pub fn generate_codex_hooks(worktree: &Path) -> io::Result<()> {
+pub fn generate_codex_hooks(worktree: &Path) -> io::Result<Vec<HookConfigWrite>> {
     generate_codex_hooks_for_mode(worktree, CodexHookDiscoveryMode::WorkspaceHome)
 }
 
 pub fn generate_codex_hooks_for_mode(
     worktree: &Path,
     mode: CodexHookDiscoveryMode,
-) -> io::Result<()> {
+) -> io::Result<Vec<HookConfigWrite>> {
     let mut paths = codex_hooks_paths_for_codex_discovery(worktree, mode);
     // Launch trust inspects both discovery locations. Refresh an older copy
     // that is already present so it cannot retain a previous generated command.
@@ -151,24 +152,87 @@ pub fn generate_codex_hooks_for_mode(
             paths.push(path);
         }
     }
-    for hooks_path in paths {
-        generate_hook_config_at_path(&hooks_path, ManagedHookTarget::Codex)?;
-    }
-    Ok(())
+    paths
+        .iter()
+        .map(|path| generate_hook_config_at_path(path, ManagedHookTarget::Codex))
+        .collect()
 }
 
-fn generate_hook_config(worktree: &Path, target: ManagedHookTarget) -> io::Result<()> {
+/// One hook in exactly a form gwt writes, and where it sits. The form alone
+/// never says who wrote it (hook-registration-ownership FR-013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedHook {
+    pub event: String,
+    pub matcher: String,
+    /// The whole handler as it stands in the file.
+    pub definition: Value,
+    pub group: usize,
+    pub handler: usize,
+}
+
+impl GeneratedHook {
+    /// The same registration, wherever it moved to.
+    pub fn same_registration(&self, other: &Self) -> bool {
+        self.event == other.event
+            && self.matcher == other.matcher
+            && self.definition == other.definition
+    }
+}
+
+/// The hooks in gwt's own form before and after one regeneration of a file.
+/// Together they tell a hook gwt added from one it found there.
+#[derive(Debug, Clone)]
+pub struct HookConfigWrite {
+    pub path: PathBuf,
+    pub before: Vec<GeneratedHook>,
+    pub after: Vec<GeneratedHook>,
+}
+
+pub fn generated_hooks(root: &Value) -> Vec<GeneratedHook> {
+    generated_hooks_in(root.get("hooks"))
+}
+
+fn generated_hooks_in(events: Option<&Value>) -> Vec<GeneratedHook> {
+    let mut found = Vec::new();
+    for (event, groups) in events.and_then(Value::as_object).into_iter().flatten() {
+        for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
+            let handlers = entry.get("hooks").and_then(Value::as_array);
+            for (handler, definition) in handlers.into_iter().flatten().enumerate() {
+                let generated = definition["type"] == "command"
+                    && definition["command"]
+                        .as_str()
+                        .is_some_and(|command| is_generated_hook_command(command, event));
+                if generated {
+                    found.push(GeneratedHook {
+                        event: event.clone(),
+                        matcher: entry["matcher"].as_str().unwrap_or_default().to_string(),
+                        definition: definition.clone(),
+                        group,
+                        handler,
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+fn generate_hook_config(worktree: &Path, target: ManagedHookTarget) -> io::Result<HookConfigWrite> {
     let settings_path = target.config_path(worktree);
     generate_hook_config_at_path(&settings_path, target)
 }
 
-fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget) -> io::Result<()> {
+fn generate_hook_config_at_path(
+    settings_path: &Path,
+    target: ManagedHookTarget,
+) -> io::Result<HookConfigWrite> {
     if let Some(parent) = settings_path.parent() {
         crate::asset_io::create_dir_all(parent)?;
     }
 
     crate::observe_hook_operation("config", settings_path);
     let mut root = read_existing_settings(settings_path)?;
+    let before = generated_hooks_in(root.get("hooks"));
     let shell = managed_hook_shell(target);
     let bin = managed_hook_bin_for_config_path(settings_path);
     match target {
@@ -192,15 +256,20 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
     }
 
     let root = Value::Object(root);
+    let write = HookConfigWrite {
+        path: settings_path.to_path_buf(),
+        before,
+        after: generated_hooks(&root),
+    };
     // Every linked worktree watches the workspace-home copy of the Codex
     // hooks, so replacing it with identical bytes still moves its mtime and
     // voids the cached hook surface audit of every worktree (Issue #8121).
     if hook_config_is_current(settings_path, &root)? {
-        return Ok(());
+        return Ok(write);
     }
     write_settings_atomically(settings_path, &root)?;
     crate::observe_hook_operation("write", settings_path);
-    Ok(())
+    Ok(write)
 }
 
 /// Whether `path` already holds exactly what [`write_settings_atomically`]
@@ -1283,6 +1352,30 @@ mod tests {
             sanitize_hook_bin_for_config_path(&worktree_config, &bin.to_string_lossy()),
             CANONICAL_HOOK_BIN
         );
+    }
+
+    /// The report is all that tells a hook gwt added from one it found
+    /// (hook-registration-ownership FR-011).
+    #[test]
+    fn a_write_reports_the_generated_hooks_before_and_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = generate_settings_local(dir.path()).unwrap();
+        assert!(first.before.is_empty());
+        let root: Value = serde_json::from_str(&fs::read_to_string(&first.path).unwrap()).unwrap();
+        assert_eq!(first.after, generated_hooks(&root));
+        for hook in &first.after {
+            let place = &root["hooks"][&hook.event][hook.group]["hooks"][hook.handler];
+            assert_eq!(place, &hook.definition);
+        }
+
+        let mut root = root;
+        root["hooks"]["Stop"].as_array_mut().unwrap().push(json!({
+            "hooks": [{"type": "command", "command": "./notify.sh"}]
+        }));
+        fs::write(&first.path, root.to_string()).unwrap();
+        let again = generate_settings_local(dir.path()).unwrap();
+        assert_eq!(again.before, first.after);
+        assert_eq!(again.after, first.after);
     }
 
     /// Every linked worktree watches the workspace-home `.codex/hooks.json`.

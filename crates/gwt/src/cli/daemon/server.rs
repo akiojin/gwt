@@ -3958,6 +3958,7 @@ enum SchedulerControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::scheduler::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::scheduler::ProjectEnvironmentChoice),
+    DeliveryLimits(crate::scheduler::DeliveryLimitsChange),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
     ScanNow,
@@ -5273,6 +5274,7 @@ fn apply_routine_scheduler_control(
             monitor.set_environment_choice(choice);
             true
         }
+        SchedulerControl::DeliveryLimits(change) => monitor.set_delivery_limits(change).is_ok(),
         SchedulerControl::TerminalQueueRemove(issue_numbers) => {
             monitor.terminal_queue_remove(
                 &issue_numbers,
@@ -8621,6 +8623,11 @@ fn decode_scheduler_control_in_repo(
                     .ok()
                     .map(SchedulerControl::EnvironmentChoice);
             }
+            if let Some(change) = payload.get("delivery_limits") {
+                return serde_json::from_value(change.clone())
+                    .ok()
+                    .map(SchedulerControl::DeliveryLimits);
+            }
             if let Some(remove) = payload.get("terminal_queue_remove") {
                 let issue_numbers = remove
                     .get("issue_numbers")?
@@ -8719,6 +8726,7 @@ fn spawn_scheduler_scan_with_deadline(
     Result<crate::SchedulerState, crate::scheduler_worker::SchedulerScanFailure>,
 > {
     spawn_blocking_with_caller_env(move || {
+        let mut monitor = monitor;
         // Automatic scans and their retries share the bounded Monitor cache.
         let _read_max_age = read_max_age.map(gwt_git::gh_rest::ScopedMonitorReadMaxAge::enter);
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -8753,6 +8761,10 @@ fn spawn_scheduler_scan_with_deadline(
                 native_owner.as_ref(),
                 false,
             );
+        }
+        // Unit tests must not reach GitHub.
+        if !cfg!(test) {
+            crate::scheduler::queue_places::maintain(&scope.project_root, &mut monitor);
         }
         scan_scheduler_with_runtime_reconciliation(
             scope,
@@ -15972,6 +15984,7 @@ exit 0
             merged_evidence: None,
             linked_issue_kind: crate::LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         });
         monitor.set_autonomous_mode(true);
         monitor.escalate_to_needs_human(

@@ -32,6 +32,7 @@ fn hook_below(chain: &[&str], conversation: &str, event: &str, tool: Option<&str
         &repo,
         "plan-spec",
         &skill_state::SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(1),

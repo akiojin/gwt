@@ -3,6 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gwt_core::{
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::{interruption, VerificationCallerAuthority};
 use crate::cli::trusted_store;
+use crate::protocol::{AgentVerificationState, AgentVerificationView, AgentVerificationWaitReason};
 
 const ADMISSION_INTERRUPTED: &str = "external termination during admission wait: runner pipe closed before admission; rerun required";
 const DEFERRAL_CLEANUP: &str = "admission deadline reached; completing deferral cleanup";
@@ -32,6 +34,21 @@ pub(super) enum AttemptStatus {
 struct AdmissionWait {
     command: String,
     started_at: UtcTimestamp,
+    /// Why it still waits, once the wait has outlived a poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<AgentVerificationWaitReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_secs: Option<u64>,
+}
+
+/// How a finished run ended, kept here so that a reader need not open the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AttemptOutcome {
+    Passed,
+    Failed,
+    /// The code changed while it ran, so its result says nothing.
+    Outdated,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +64,14 @@ pub(super) struct AttemptRecord {
     pub record_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     admission_wait: Option<AdmissionWait>,
+    /// The wait that reached its limit. A deferred attempt keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deferred_wait: Option<AdmissionWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<AttemptOutcome>,
+    /// When the attempt entered its status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_since: Option<UtcTimestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     external_termination: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +87,12 @@ pub(super) struct AttemptRecord {
 impl AttemptRecord {
     fn key(&self) -> TargetKey {
         TargetKey::verification(&self.repo_hash, &self.worktree_hash)
+    }
+    fn enter(&mut self, status: AttemptStatus) {
+        if self.status != status || self.status_since.is_none() {
+            self.status_since = Some(UtcTimestamp::now());
+        }
+        self.status = status;
     }
 }
 
@@ -94,24 +125,44 @@ impl Attempt {
         trusted_store::with_write_lease(&self.worktree, || {
             self.ensure_active()?;
             let mut record = required(&self.worktree, &self.id)?;
-            record.status = AttemptStatus::Running;
+            record.enter(AttemptStatus::Running);
             record.record_id = Some(record_id.to_string());
             save(&self.worktree, &mut record)
         })
     }
-    pub fn set_admission_waiting(&self, command: Option<&str>) -> io::Result<()> {
+    /// `limit` is how long this command may wait before it is deferred.
+    pub fn set_admission_waiting(
+        &self,
+        command: Option<&str>,
+        limit: Option<Duration>,
+    ) -> io::Result<()> {
         trusted_store::with_write_lease(&self.worktree, || {
             self.ensure_active()?;
             let mut record = required(&self.worktree, &self.id)?;
-            record.status = if command.is_some() || record.record_id.is_none() {
+            record.enter(if command.is_some() || record.record_id.is_none() {
                 AttemptStatus::Waiting
             } else {
                 AttemptStatus::Running
-            };
+            });
             record.admission_wait = command.map(|command| AdmissionWait {
                 command: command.to_owned(),
                 started_at: UtcTimestamp::now(),
+                reason: None,
+                limit_secs: limit.map(|limit| limit.as_secs()),
             });
+            record.deferred_wait = None;
+            save(&self.worktree, &mut record)
+        })
+    }
+    /// Say why the current wait goes on. Written once per reason.
+    pub fn set_wait_reason(&self, reason: AgentVerificationWaitReason) -> io::Result<()> {
+        trusted_store::with_write_lease(&self.worktree, || {
+            self.ensure_active()?;
+            let mut record = required(&self.worktree, &self.id)?;
+            let Some(wait) = record.admission_wait.as_mut() else {
+                return Ok(());
+            };
+            wait.reason = Some(reason);
             save(&self.worktree, &mut record)
         })
     }
@@ -119,17 +170,18 @@ impl Attempt {
         trusted_store::with_write_lease(&self.worktree, || {
             self.ensure_active()?;
             let mut record = required(&self.worktree, &self.id)?;
-            record.status = AttemptStatus::Running;
-            record.admission_wait = None;
+            record.enter(AttemptStatus::Running);
+            record.deferred_wait = record.admission_wait.take();
             record.reason = Some(DEFERRAL_CLEANUP.to_string());
             save(&self.worktree, &mut record)
         })
     }
     /// Caller already owns the trusted write lease, shared with the VRR commit.
-    pub fn complete_under_lease(&self) -> io::Result<()> {
+    pub fn complete_under_lease(&self, outcome: AttemptOutcome) -> io::Result<()> {
         self.ensure_active()?;
         let mut record = required(&self.worktree, &self.id)?;
-        record.status = AttemptStatus::Completed;
+        record.enter(AttemptStatus::Completed);
+        record.outcome = Some(outcome);
         save(&self.worktree, &mut record)
     }
     /// Preserve retry history before the final VRR drops its lifecycle.
@@ -149,8 +201,10 @@ impl Attempt {
                 return Ok(());
             }
             if error.is_some_and(|error| error.contains("verify: deferred")) {
-                record.status = AttemptStatus::Deferred;
-                record.admission_wait = None;
+                record.enter(AttemptStatus::Deferred);
+                if let Some(wait) = record.admission_wait.take() {
+                    record.deferred_wait = Some(wait);
+                }
                 record.reason = error.map(str::to_owned);
                 save(&self.worktree, &mut record)
             } else {
@@ -314,6 +368,9 @@ pub(super) fn begin_for_caller(
             reason: None,
             record_id: None,
             admission_wait: None,
+            deferred_wait: None,
+            outcome: None,
+            status_since: Some(UtcTimestamp::now()),
             external_termination: false,
             external_terminations: None,
             created_at: UtcTimestamp::now(),
@@ -350,8 +407,9 @@ fn interrupt(
     external: bool,
     coordinator: &IndexCoordinator,
 ) -> io::Result<()> {
-    record.status = AttemptStatus::Interrupted;
+    record.enter(AttemptStatus::Interrupted);
     record.admission_wait = None;
+    record.deferred_wait = None;
     record.reason = Some(reason.to_string());
     record.external_termination = external;
     // Persist the cancellation fence before touching queue metadata. Admission
@@ -466,6 +524,9 @@ pub(super) fn status(
         "watchdog_token_hash",
         "content_hash",
         "admission_wait",
+        "deferred_wait",
+        "outcome",
+        "status_since",
     ] {
         value.as_object_mut().expect("record object").remove(name);
     }
@@ -476,6 +537,12 @@ pub(super) fn status(
             .whole_seconds()
             .max(0)
             .into();
+        if let Some(reason) = wait.reason {
+            value["wait_reason"] = serde_json::to_value(reason)?;
+        }
+        if let Some(limit) = wait.limit_secs {
+            value["command_wait_limit_secs"] = limit.into();
+        }
     }
     value["reservation"] = coordinator
         .heavy_lease_status()
@@ -488,6 +555,62 @@ pub(super) fn status(
         })
         .into();
     Ok(value)
+}
+
+/// What this Session's newest attempt is doing, for the screens. Only fixed
+/// words, times and the limit leave the store (FR-7348): the command, the
+/// process and whoever holds the slot stay in `verify.status`. `None` when the
+/// Session never ran a check or its record can't be read.
+pub(super) fn session_view(worktree: &Path, session: &str) -> Option<AgentVerificationView> {
+    let id = read(worktree, &latest_filename(session)).ok()??;
+    let record = load(worktree, id.trim()).ok()??;
+    if record.session_id != session {
+        return None;
+    }
+    let open = matches!(
+        record.status,
+        AttemptStatus::Waiting | AttemptStatus::Running
+    );
+    // A runner that is gone can't be waiting, whatever its last record says.
+    let gone = open
+        && !interruption::runner_is_alive(
+            record.runner_pid,
+            record.runner_started_at,
+            record.created_at,
+        );
+    let wait = record.admission_wait.or(record.deferred_wait);
+    let (state, wait) = match (record.status, record.outcome) {
+        _ if gone => (AgentVerificationState::Interrupted, None),
+        (AttemptStatus::Waiting, _) if wait.is_some() => (AgentVerificationState::Waiting, wait),
+        (AttemptStatus::Waiting | AttemptStatus::Running, _) => {
+            (AgentVerificationState::Running, None)
+        }
+        (AttemptStatus::Deferred, _) => (AgentVerificationState::Deferred, wait),
+        (AttemptStatus::Interrupted, _) => (AgentVerificationState::Interrupted, None),
+        (AttemptStatus::Completed, Some(AttemptOutcome::Passed)) => {
+            (AgentVerificationState::Passed, None)
+        }
+        (AttemptStatus::Completed, Some(AttemptOutcome::Failed)) => {
+            (AgentVerificationState::Failed, None)
+        }
+        (AttemptStatus::Completed, Some(AttemptOutcome::Outdated)) => {
+            (AgentVerificationState::Outdated, None)
+        }
+        // An attempt of an older gwt did not keep how it ended.
+        (AttemptStatus::Completed, None) => return None,
+    };
+    Some(AgentVerificationView {
+        state,
+        since: record
+            .status_since
+            .filter(|_| !gone)
+            .map(|since| since.to_rfc3339_millis()),
+        wait_reason: wait.as_ref().and_then(|wait| wait.reason),
+        waiting_since: wait
+            .as_ref()
+            .map(|wait| wait.started_at.to_rfc3339_millis()),
+        limit_seconds: wait.and_then(|wait| wait.limit_secs),
+    })
 }
 
 /// The hash-covered VRR binding survives replacement of the latest-attempt
@@ -726,7 +849,10 @@ mod tests {
             Some(commands),
             "a live admitted attempt may still wake an idle caller"
         );
-        trusted_store::with_write_lease(repo.path(), || attempt.complete_under_lease()).unwrap();
+        trusted_store::with_write_lease(repo.path(), || {
+            attempt.complete_under_lease(AttemptOutcome::Passed)
+        })
+        .unwrap();
         assert!(
             admitted_resume_candidate(repo.path(), attempt.id(), "token", "mine")
                 .unwrap()
@@ -795,8 +921,10 @@ mod tests {
                 |commands| {
                     assert_eq!(commands, ["cargo test --workspace"]);
                     let _lease = guard.acquire_heavy(Duration::from_secs(10)).unwrap();
-                    trusted_store::with_write_lease(repo.path(), || attempt.complete_under_lease())
-                        .unwrap();
+                    trusted_store::with_write_lease(repo.path(), || {
+                        attempt.complete_under_lease(AttemptOutcome::Passed)
+                    })
+                    .unwrap();
                     completed += 1;
                     Ok(true)
                 }
@@ -1104,6 +1232,138 @@ mod tests {
     }
 
     #[test]
+    fn a_session_shows_why_its_check_waits_and_how_it_ended() {
+        let repo = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(runtime.path());
+        let coordinator = IndexCoordinator::open(runtime.path()).unwrap();
+        let key = TargetKey::verification("mine", "worktree");
+        let view = || session_view(repo.path(), "mine");
+        let begin =
+            || begin_for_caller(repo.path(), "mine", &authority(), &key, &[], "token").unwrap();
+        assert_eq!(view(), None, "it never ran a check");
+
+        let attempt = begin();
+        assert_eq!(view().unwrap().state, AgentVerificationState::Running);
+        attempt
+            .set_admission_waiting(Some("cargo test"), Some(Duration::from_secs(300)))
+            .unwrap();
+        let waiting = view().unwrap();
+        assert_eq!(waiting.state, AgentVerificationState::Waiting);
+        assert_eq!(waiting.limit_seconds, Some(300));
+        assert!(waiting.waiting_since.is_some());
+        assert_eq!(waiting.wait_reason, None, "a short wait has no reason yet");
+
+        attempt
+            .set_wait_reason(AgentVerificationWaitReason::HostAdmission)
+            .unwrap();
+        let told = view().unwrap();
+        assert_eq!(
+            told,
+            AgentVerificationView {
+                wait_reason: Some(AgentVerificationWaitReason::HostAdmission),
+                ..waiting
+            },
+            "nothing but the reason changes while it waits"
+        );
+        assert!(
+            !serde_json::to_string(&told).unwrap().contains("cargo"),
+            "the command stays in the local tool output"
+        );
+        let id = attempt.id().to_string();
+        let shown = status(repo.path(), "mine", Some(&id), &coordinator).unwrap();
+        assert_eq!(shown["wait_reason"], "host_admission");
+        assert_eq!(shown["command_wait_limit_secs"], 300);
+
+        // The turn did not come within the limit: the reason stays known.
+        attempt.mark_deferral_cleanup().unwrap();
+        attempt
+            .returned(Some("verify: deferred, host busy"), &coordinator)
+            .unwrap();
+        let deferred = view().unwrap();
+        assert_eq!(deferred.state, AgentVerificationState::Deferred);
+        assert_eq!(deferred.waiting_since, told.waiting_since);
+        assert_eq!(deferred.wait_reason, told.wait_reason);
+
+        for (outcome, state) in [
+            (AttemptOutcome::Passed, AgentVerificationState::Passed),
+            (AttemptOutcome::Failed, AgentVerificationState::Failed),
+            (AttemptOutcome::Outdated, AgentVerificationState::Outdated),
+        ] {
+            let attempt = begin();
+            attempt
+                .set_admission_waiting(Some("cargo test"), None)
+                .unwrap();
+            attempt.set_admission_waiting(None, None).unwrap();
+            attempt.mark_running("vr-test").unwrap();
+            let running = view().unwrap();
+            assert_eq!(running.state, AgentVerificationState::Running);
+            assert_eq!(running.waiting_since, None);
+            trusted_store::with_write_lease(repo.path(), || attempt.complete_under_lease(outcome))
+                .unwrap();
+            let ended = view().unwrap();
+            assert_eq!(ended.state, state);
+            assert!(ended.since.is_some());
+        }
+        assert_eq!(session_view(repo.path(), "other"), None);
+    }
+
+    #[test]
+    fn a_check_whose_runner_is_gone_does_not_look_like_it_waits() {
+        let repo = tempfile::tempdir().unwrap();
+        let key = TargetKey::verification("mine", "worktree");
+        let attempt =
+            begin_for_caller(repo.path(), "mine", &authority(), &key, &[], "token").unwrap();
+        attempt
+            .set_admission_waiting(Some("cargo test"), None)
+            .unwrap();
+        let mut record = load(repo.path(), attempt.id()).unwrap().unwrap();
+        record.runner_pid = 0;
+        save(repo.path(), &mut record).unwrap();
+        assert_eq!(
+            session_view(repo.path(), "mine").unwrap(),
+            AgentVerificationView {
+                state: AgentVerificationState::Interrupted,
+                since: None,
+                wait_reason: None,
+                waiting_since: None,
+                limit_seconds: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_attempt_of_an_older_gwt_is_still_read() {
+        let repo = tempfile::tempdir().unwrap();
+        let key = TargetKey::verification("mine", "worktree");
+        let attempt =
+            begin_for_caller(repo.path(), "mine", &authority(), &key, &[], "token").unwrap();
+        attempt
+            .set_admission_waiting(Some("cargo test"), None)
+            .unwrap();
+        let mut document =
+            serde_json::to_value(load(repo.path(), attempt.id()).unwrap().unwrap()).unwrap();
+        let old = document.as_object_mut().unwrap();
+        old.remove("status_since");
+        assert!(!old.contains_key("deferred_wait") && !old.contains_key("outcome"));
+        assert_eq!(
+            old["admission_wait"].as_object().unwrap().len(),
+            2,
+            "an unknown reason and limit are not written"
+        );
+        let mut record: AttemptRecord = serde_json::from_value(document).unwrap();
+        save(repo.path(), &mut record).unwrap();
+        let waiting = session_view(repo.path(), "mine").unwrap();
+        assert_eq!(waiting.state, AgentVerificationState::Waiting);
+        assert_eq!((waiting.since, waiting.wait_reason), (None, None));
+
+        // It did not keep how it ended, so nothing is claimed.
+        record.status = AttemptStatus::Completed;
+        save(repo.path(), &mut record).unwrap();
+        assert_eq!(session_view(repo.path(), "mine"), None);
+    }
+
+    #[test]
     fn successor_recovers_reused_runner_attempt_and_its_reservation() {
         let repo = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
@@ -1131,7 +1391,7 @@ mod tests {
             attempt.mark_running("vr-test").unwrap();
             if waiting {
                 attempt
-                    .set_admission_waiting(Some("git --version"))
+                    .set_admission_waiting(Some("git --version"), None)
                     .unwrap();
             }
             let mut control = load(repo.path(), attempt.id()).unwrap().unwrap();
