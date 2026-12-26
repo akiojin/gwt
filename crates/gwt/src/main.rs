@@ -4417,6 +4417,7 @@ mod tests {
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,

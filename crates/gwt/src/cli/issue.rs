@@ -1061,6 +1061,9 @@ fn run_monitor_status<E: CliEnv>(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
             .map_err(io_as_api_error)?;
+    if !prefs.person_stops.is_empty() {
+        output["person_stops"] = serde_json::json!(prefs.person_stops);
+    }
     output["delivery_limits"] = serde_json::json!(crate::scheduler::DeliveryLimitsView::of(
         &prefs.autonomous_tuning
     ));
@@ -5839,6 +5842,7 @@ fn apply_monitor_config_set(
         update_drain.as_ref(),
         caller_is_resident_pm,
     )?;
+    refuse_person_stop(prefs, enabled, autonomous_mode)?;
     let mut candidate =
         crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if let Some(enabled) = enabled {
@@ -5900,6 +5904,18 @@ pub(crate) fn apply_update_drain(
         }) => monitor.set_update_drain_with_origin(reason, &version, &now, automatic),
         Some(crate::SchedulerUpdateDrainControl::Toggle(false)) => monitor.clear_update_drain(),
         None => {}
+    }
+}
+
+/// pm-agent FR-175: what a person turned off, only a person turns on again.
+fn refuse_person_stop(
+    prefs: &crate::SchedulerPrefs,
+    enabled: Option<bool>,
+    autonomous_mode: Option<bool>,
+) -> io::Result<()> {
+    match prefs.person_stops.refusal(enabled, autonomous_mode) {
+        Some(reason) => Err(io::Error::new(io::ErrorKind::PermissionDenied, reason)),
+        None => Ok(()),
     }
 }
 
@@ -5992,6 +6008,12 @@ fn run_monitor_config_set<E: CliEnv>(
         caller_is_resident_pm,
     )
     .map_err(io_as_api_error)?;
+    if enabled == Some(true) || autonomous_mode == Some(true) {
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+                .map_err(io_as_api_error)?;
+        refuse_person_stop(&prefs, enabled, autonomous_mode).map_err(io_as_api_error)?;
+    }
     crate::agent_registry::preflight_write(&crate::scheduler_prefs_path_for_repo_path(
         &project_root,
     ))
@@ -19447,7 +19469,7 @@ command = "my-agent-cli"
         run(
             &mut env,
             IssueCommand::MonitorStatus {
-                project_root: Some(repo),
+                project_root: Some(repo.clone()),
             },
             &mut status_out,
         )
@@ -19458,6 +19480,67 @@ command = "my-agent-cli"
         assert_eq!(
             status["autonomous_mode"], true,
             "the PM's autonomous ON must persist"
+        );
+
+        // pm-agent FR-175: a person's stop is not the PM's to take back, and
+        // the PM reads in the status who stopped it.
+        for (enabled, autonomous_mode) in [(Some(false), None), (None, Some(false))] {
+            crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+                let mut monitor = crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
+                    prefs.clone(),
+                );
+                if enabled.is_some() {
+                    monitor.begin_project_drain().expect("project stop");
+                } else {
+                    monitor
+                        .set_autonomous_mode_with_effect_revocation(false)
+                        .expect("automatic off");
+                }
+                monitor.note_person_switch(enabled, autonomous_mode, "2026-12-26T00:00:00Z");
+                *prefs = monitor.prefs();
+                Ok(())
+            })
+            .expect("a person's stop");
+        }
+        let stopped = std::fs::read(&prefs_path).expect("prefs bytes");
+        for (enabled, autonomous_mode) in [(Some(true), None), (None, Some(true))] {
+            let error = run(
+                &mut env,
+                IssueCommand::MonitorConfigSet {
+                    expected_config_token: None,
+                    project_root: Some(repo.clone()),
+                    enabled,
+                    autonomous_mode,
+                    max_active: Some(4),
+                    max_active_auto: false,
+                    auto_close_merged_issues: None,
+                    launch_agent: None,
+                    update_drain: None,
+                },
+                &mut String::new(),
+            )
+            .expect_err("a person stopped it");
+            assert!(error.to_string().contains("person_stopped"), "{error}");
+        }
+        assert_eq!(
+            std::fs::read(&prefs_path).expect("prefs bytes after refusal"),
+            stopped
+        );
+        let mut status_out = String::new();
+        run(
+            &mut env,
+            IssueCommand::MonitorStatus {
+                project_root: Some(repo),
+            },
+            &mut status_out,
+        )
+        .expect("status after the person's stop");
+        let status: serde_json::Value =
+            serde_json::from_str(status_out.trim()).expect("status JSON");
+        assert_eq!(
+            status["person_stops"],
+            serde_json::json!({"project": "2026-12-26T00:00:00Z", "automatic": "2026-12-26T00:00:00Z"})
         );
     }
 

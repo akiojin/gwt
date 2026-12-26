@@ -241,6 +241,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
     let event = BackendEvent::SchedulerStatus {
         status: Box::new(SchedulerStatusView {
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             verification_capacity: None,
             event_history: Vec::new(),
             agent_roster_capacity: None,
