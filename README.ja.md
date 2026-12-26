@@ -1993,11 +1993,16 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
   手動 close が許可され、その Work の稼働 agent がいないことを確認します。
   終了履歴を記録し、branch と worktree は保持します。
 
-PM に Board Discussion 共有の有効化や単独 Discussion の作成、
-全プロジェクト共通の Auto-apply updates 変更を依頼できます。操作対象を明確にした
-指示の記録、または OS ネイティブの承認ダイアログで許可します。**Approve once** で
-今回だけ許可するか、同じリポジトリ・操作種別の許可を記憶できます。保存した許可の確認・
-取り消しは PM に `pm.approval.status` / `pm.approval.revoke` で依頼できます。
+PM に、Discussions での Board の共有、単独 Discussion の作成、全プロジェクト共通の
+Auto-apply updates の変更を依頼できます。
+
+- **Board の共有は、あなたの許可を待ちます。** **Needs you** に変更の内容が出て、許可するまで
+  何も写しません。消す、入れる、上限を変えるといった画面の操作も同じです。
+- **単独 Discussion の作成と Auto-apply updates の変更は、先に聞かずに実行します。** PM は実行した
+  内容を記録に残し、そのままにするか元に戻すかを **Needs you** で聞きます。
+
+前の版で記憶した許可の確認と取り消しは、PM に `pm.approval.status` / `pm.approval.revoke` で
+依頼できます。
 
 リポジトリの設定、branch protection、必須チェックは、GitHub で自分で変更します。
 PM は変更の差分を用意して結果を確かめますが、`repository.settings.set`、

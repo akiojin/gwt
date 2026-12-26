@@ -2217,11 +2217,17 @@ unchanged.
   checks apply: manual close must be allowed and that Work must have no active
   agents. Closing records terminal history and retains its branch and worktree.
 
-You can ask the PM to enable Board Discussion sharing, create a standalone Discussion,
-or change global Auto-apply updates. These actions use a
-recorded instruction scoped to the requested action or an OS-native approval
-dialog. Choose **Approve once** or remember approval for that repository and
-operation kind; ask the PM to inspect or revoke saved approvals through
+You can ask the PM to share the Board through Discussions, create a standalone
+Discussion, or change global Auto-apply updates.
+
+- **Sharing the Board waits for you.** A question under **Needs you** shows the exact
+  change, and nothing is copied until you approve it. The same holds for the
+  screen actions that delete, install or change limits.
+- **A standalone Discussion and Auto-apply updates run without asking first.** The PM
+  records what it ran and leaves a question under **Needs you**, where you keep the
+  change or have it undone.
+
+Ask the PM to inspect or revoke approvals remembered by an earlier version through
 `pm.approval.status` / `pm.approval.revoke`.
 
 You change repository settings, branch protection and required checks yourself on
