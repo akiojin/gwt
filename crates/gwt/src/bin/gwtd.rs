@@ -221,6 +221,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
         "Free quota reset proposals and native user consent",
     ),
     (
+        "container",
+        "List the Docker Compose containers of a project and change one",
+    ),
+    (
         "workspace",
         "Update Work current projection and summary journal",
     ),
