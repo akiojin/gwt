@@ -3316,7 +3316,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
 
     assert!(
         picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\":\"resume\""),
+            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\": \"resume\""),
         "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
     );
     let start_methods = include_str!("../web-react/src/surfaces/LaunchWizard.jsx");
@@ -3580,6 +3580,7 @@ fn embedded_web_react_bundle_is_self_contained() {
     for primitive in [
         "import(",
         "from\"",
+        "from \"",
         "from '",
         "fetch(",
         "XMLHttpRequest",
