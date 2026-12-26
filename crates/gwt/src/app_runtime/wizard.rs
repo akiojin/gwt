@@ -1031,10 +1031,11 @@ fn scheduler_codex_config_error(
     }
 }
 
-/// Issue #9052 (launch-resolver FR-024): the session this launch takes over
-/// from, when the work goes on with `tool` only because the tool before it
-/// reached its usage limit.
-fn limited_predecessor(
+/// The session this launch takes over from, when the work goes on with `tool`
+/// only because the tool before it reached its usage limit (Issue #9052,
+/// launch-resolver FR-024), or in a new conversation because the one before was
+/// full (agent-seat-and-conversation FR-005).
+fn unfinished_predecessor(
     prefs: &gwt::SchedulerPrefs,
     cache: &LaunchWizardMemoryCache,
     project_root: &Path,
@@ -1044,7 +1045,27 @@ fn limited_predecessor(
 ) -> Option<gwt_agent::Session> {
     cache
         .latest_resumable_branch_session(project_root, branch)
-        .filter(|session| left_at_its_limit(prefs, session, issue_number, tool))
+        .filter(|session| {
+            left_at_its_limit(prefs, session, issue_number, tool)
+                || left_when_full(prefs, session, issue_number, tool)
+        })
+}
+
+fn left_when_full(
+    prefs: &gwt::SchedulerPrefs,
+    session: &gwt_agent::Session,
+    issue_number: u64,
+    tool: &str,
+) -> bool {
+    session.linked_issue_number == Some(issue_number)
+        && prefs.conversation_was_renewed(&session.id)
+        && (!runs_on_a_private_model(session)
+            || session.agent_id.command().eq_ignore_ascii_case(tool.trim()))
+}
+
+/// What was said on the user's own model server is told to no one else.
+fn runs_on_a_private_model(session: &gwt_agent::Session) -> bool {
+    (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server())
 }
 
 fn left_at_its_limit(
@@ -1054,10 +1075,7 @@ fn left_at_its_limit(
     tool: &str,
 ) -> bool {
     let before = session.agent_id.command();
-    // What was said on the user's own model server is told to no one else.
-    let private =
-        (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server());
-    !private
+    !runs_on_a_private_model(session)
         && session.linked_issue_number == Some(issue_number)
         && !before.eq_ignore_ascii_case(tool.trim())
         && prefs
@@ -1066,16 +1084,51 @@ fn left_at_its_limit(
             .any(|held| held.eq_ignore_ascii_case(before))
 }
 
-/// A conversation cannot move to another tool, so the next session is told
-/// where the work stands instead.
-fn append_limit_handover(prompt: String, before: Option<&gwt_agent::Session>) -> String {
+/// The next session has a conversation of its own, so it is told where the work
+/// stands instead.
+fn append_handover(prompt: String, before: Option<&gwt_agent::Session>, was_full: bool) -> String {
     let Some(before) = before else {
         return prompt;
     };
+    let why = if was_full {
+        "saved its work on this Issue when its conversation was nearly full"
+    } else {
+        "reached its usage limit while it was working on this Issue"
+    };
     format!(
-        "{prompt}\n\nThis session takes over unfinished work. {} reached its usage limit while it was working on this Issue (gwt Session {}), and its conversation cannot be carried over. Before you change anything, run `handover.read` for that conversation, and read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
+        "{prompt}\n\nThis session takes over unfinished work. {} {why} (gwt Session {}), and its conversation cannot be carried over. Before you change anything, run `handover.read` for that conversation, and read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
         before.agent_id.display_name(),
         before.id,
+    )
+}
+
+/// The launch prompt of an implementation, with the design rules of the project
+/// and what the Issues it takes on decided about their design. Rules that
+/// cannot be read do not keep the work from starting: the review reads them
+/// again.
+fn issue_launch_prompt(
+    kind: gwt::LinkedIssueKind,
+    project_root: &Path,
+    base: &str,
+    issue_number: u64,
+    bundle: &[u64],
+    delivery: gwt::scheduler::OwnerBranchDelivery,
+) -> String {
+    let mut numbers = vec![issue_number];
+    numbers.extend_from_slice(bundle);
+    let brief = gwt::design_catalog::brief_for_issues(
+        project_root,
+        base,
+        &gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root),
+        &numbers,
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(issue_number, %error, "the launch prompt carries no design rules");
+        None
+    });
+    gwt::design_catalog::append_to_launch_prompt(
+        gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery),
+        brief.as_ref(),
     )
 }
 
@@ -1246,28 +1299,33 @@ fn prepare_scheduler_launch(
         request.issue_number,
         request.delivery_id.as_deref(),
     );
-    let took_over_from = gwt::load_scheduler_prefs(&prefs_path)
+    let (took_over_from, was_full) = gwt::load_scheduler_prefs(&prefs_path)
         .ok()
         .and_then(|prefs| {
-            limited_predecessor(
+            let before = unfinished_predecessor(
                 &prefs,
                 cache,
                 project_root,
                 &session.wizard.branch_name,
                 request.issue_number,
                 &profile.agent_id,
-            )
-        });
+            )?;
+            let was_full = prefs.conversation_was_renewed(&before.id);
+            Some((before, was_full))
+        })
+        .unzip();
     session
         .wizard
         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-            value: append_limit_handover(
+            value: append_handover(
                 append_scheduler_completed_slice_handoff(
                     gwt::append_scheduler_delivery_notes(
-                        gwt::scheduler_launch_prompt_for_base(
+                        issue_launch_prompt(
                             request.linked_issue_kind,
-                            request.issue_number,
+                            project_root,
                             &base_branch,
+                            request.issue_number,
+                            &notes.bundle,
                             delivery,
                         ),
                         request.issue_number,
@@ -1279,6 +1337,7 @@ fn prepare_scheduler_launch(
                     request.launch_session_strategy,
                 ),
                 took_over_from.as_ref(),
+                was_full == Some(true),
             ),
         });
     record_scheduler_worker_phase("monitor_prompt", &mut phase_started);
@@ -1329,6 +1388,9 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
             "{base}\n\n{}",
             gwt::scheduler_review::build_slice_review_prompt(dispatch.issue_number, scope)
         );
+    }
+    if let Some(design) = &dispatch.design {
+        base = format!("{base}\n\n{}", gwt::design_catalog::review_prompt(design));
     }
     let prompt = format!(
         "{base}\n\nReview completion order for PR #{pr}: inspect the diff now, but before \
@@ -1577,6 +1639,14 @@ impl AppRuntime {
     /// affordance and its in-pane launcher — is descriptor-driven.
     fn apply_agent_configuration_state(wizard: &mut gwt::LaunchWizardState) {
         wizard.set_hermes_launch_choices(gwt_skills::hermes_launch_choices_global());
+        // Accounts that cannot be read leave the choice out: gwt picks then.
+        let accounts = gwt::execution_environments::model_servers::launch_accounts(
+            &wizard.context.quick_start_root,
+        );
+        wizard.set_accounts(accounts.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the accounts to choose at a launch could not be read");
+            Vec::new()
+        }));
         wizard.set_agent_needs_configuration("hermes", !gwt_skills::hermes_is_configured_global());
         wizard.set_agent_needs_configuration(
             "opencode",
@@ -1632,7 +1702,7 @@ impl AppRuntime {
                         Some(self.agent_settings_sets_view(&sets, &session.wizard));
                 }
             }
-        } else if view.selected_launch_target == "agent" {
+        } else if view.selected_launch_target == "agent" && view.selected_account.is_empty() {
             // Issue #7652: a launch that starts an agent names the execution
             // environment it runs on. Definitions or settings that cannot be
             // read leave the row out, so they never stop a launch.
@@ -3545,10 +3615,12 @@ impl AppRuntime {
                     session
                         .wizard
                         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-                            value: gwt::scheduler_launch_prompt_for_base(
+                            value: issue_launch_prompt(
                                 linked_issue_kind,
-                                issue_number,
+                                &project_root,
                                 &base_branch_name,
+                                issue_number,
+                                &[],
                                 delivery,
                             ),
                         });
@@ -6293,10 +6365,12 @@ impl AppRuntime {
                     );
                     append_scheduler_completed_slice_handoff(
                         gwt::append_scheduler_delivery_notes(
-                            gwt::scheduler_launch_prompt_for_base(
+                            issue_launch_prompt(
                                 linked_issue_kind,
-                                issue_number,
+                                &project_root,
                                 &base_branch_name,
+                                issue_number,
+                                &notes.bundle,
                                 delivery,
                             ),
                             issue_number,
@@ -8583,6 +8657,7 @@ mod review_dispatch_tests {
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
             slice: None,
+            design: None,
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(
@@ -8616,6 +8691,28 @@ mod review_dispatch_tests {
         assert!(
             prompt.contains("re-evaluate"),
             "refreshes the verdict after CI"
+        );
+        assert!(!prompt.contains("Design check"));
+
+        // design-phase-agent FR-013: a project with a design catalog.
+        let design = gwt::design_catalog::DesignBrief {
+            reference: "origin/develop".into(),
+            rules: "- UI-1 One state model: draw from it".into(),
+            decisions: None,
+            playbooks: Vec::new(),
+        };
+        let judged = build_review_dispatch_prompt(&gwt::AutonomousReviewDispatch {
+            design: Some(design.clone()),
+            ..dispatch
+        });
+        let check = judged
+            .find(&gwt::design_catalog::review_prompt(&design))
+            .expect("the design check");
+        assert!(
+            check
+                < judged
+                    .find("After producing the refreshed verdict")
+                    .unwrap()
         );
     }
 }
@@ -9154,8 +9251,49 @@ mod limit_handover_tests {
         private.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
         assert!(!left_at_its_limit(&prefs, &private, 42, "codex"));
 
-        assert_eq!(append_limit_handover("Do it.".into(), None), "Do it.");
-        let prompt = append_limit_handover("Do it.".into(), Some(&session));
+        assert_eq!(append_handover("Do it.".into(), None, false), "Do it.");
+    }
+
+    /// agent-seat-and-conversation AC-017: the next session of a full
+    /// conversation goes on from it, with the same tool too.
+    #[test]
+    fn work_of_a_full_conversation_is_handed_to_the_next_one() {
+        let mut session =
+            gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
+        session.linked_issue_number = Some(42);
+        let mut prefs = gwt::SchedulerPrefs::default();
+        assert!(!left_when_full(&prefs, &session, 42, "claude"));
+        prefs.agent_switch_intents = serde_json::from_value(serde_json::json!({ "operation": {
+            "request": {"operation_id": "operation", "member_id": "member",
+                "expected_roster_revision": 1, "disposition": "save_and_return"},
+            "source": {"assignment": {"role": "implementation", "reservation_id": "reservation",
+                    "session_id": session.id, "issue_number": 42, "spec_number": null,
+                    "delivery_id": "delivery", "host_id": "host", "host_pid": 1, "host_started_at": 2},
+                "window_id": "window", "claim_id": "claim",
+                "confirmation": {"window_id": "window", "claim_id": "claim",
+                    "delivery_id": "delivery", "confirmed_at": "2026-12-26T00:00:00Z"}},
+            "stage": "completed",
+            "stop": {"reason": "full", "next": "queue_front", "renews": true}
+        }}))
+        .unwrap();
+        assert!(left_when_full(&prefs, &session, 42, "claude"));
+        assert!(left_when_full(&prefs, &session, 42, "codex"));
+        assert!(!left_when_full(&prefs, &session, 7, "claude"));
+        let mut private = session.clone();
+        private.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
+        assert!(left_when_full(&prefs, &private, 42, "claude"));
+        assert!(!left_when_full(&prefs, &private, 42, "codex"));
+
+        let full = append_handover("Do it.".into(), Some(&session), true);
+        assert!(full.contains("conversation was nearly full"), "{full}");
+        assert!(full.contains("Do not start over"), "{full}");
+    }
+
+    #[test]
+    fn the_next_tool_is_told_what_was_left_at_a_limit() {
+        let session =
+            gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
+        let prompt = append_handover("Do it.".into(), Some(&session), false);
         assert!(prompt.starts_with("Do it."), "{prompt}");
         for part in [
             "Claude Code reached its usage limit",
@@ -9886,14 +10024,16 @@ fn prepare_scheduler_resume(
         let base_branch = gwt::scheduler::scheduler_implementation_base_branch(project_root)?;
         let delivery =
             gwt::scheduler_owner_branch_delivery(project_root, &base_branch, target_branch);
-        let prompt = gwt::scheduler_launch_prompt_for_base(
-            linked_issue_kind,
-            issue_number,
-            &base_branch,
-            delivery,
-        );
         let mut notes =
             gwt::scheduler_launch_delivery_notes(&prefs_path, issue_number, delivery_id);
+        let prompt = issue_launch_prompt(
+            linked_issue_kind,
+            project_root,
+            &base_branch,
+            issue_number,
+            &notes.bundle,
+            delivery,
+        );
         if !saved_switch {
             notes.requeue_reason = None;
         }

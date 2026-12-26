@@ -120,6 +120,8 @@ test("FR-027: what keeps messages from GitHub is named with the way out", async 
   assert.equal(again().textContent, "Trying…");
   assert.match(await shown({ problem: "rate_limited", retry_at: "2026-12-26T01:00:00Z" }), /request limit.*tries again at/);
   assert.equal(again(), null, "a limit has to pass");
+  assert.match(await shown({ elsewhere: 2 }), /2 messages written while this project pointed to another repository stay on this computer/);
+  assert.equal(again(), null, "trying again would not move them");
   assert.match(await shown({ repository: undefined, problem: "no_repository" }), /no GitHub repository, so its messages stay/);
   assert.equal(again(), null);
 });
@@ -136,4 +138,21 @@ test("a press while the connection is gone, and a setting that was not saved, sa
   storage.receive(config({ sharing: SHARED, message: "The setting was not saved: read-only" }));
   await settle();
   assert.match(host.textContent, /not saved: read-only/);
+});
+
+test("FR-036: a repository that became public gets nothing until the person agrees", async () => {
+  const { sent, storage, host } = fixture();
+  storage.mount(host);
+  storage.receive(config({ sharing: { ...SHARED, visibility: "PUBLIC", problem: "became_public", retry_at: "2026-12-26T01:00:00Z", unsent: 2 } }));
+  await settle();
+  const shown = host.querySelector("[data-project-messages]").textContent;
+  assert.match(shown, /octo\/app is public now, and was not before\. gwt stopped sending/);
+  assert.match(shown, /2 messages written before go out too/);
+  assert.doesNotMatch(shown, /tries again at/);
+  assert.equal(host.querySelector('[data-action="share-again"]'), null, "trying again is not the answer");
+  assert.equal(sent.length, 1);
+  press(host.querySelector('[data-action="share-public"]'));
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "retry_board_sharing", project_root: "/repo", allow_public: "octo/app" });
+  assert.equal(host.querySelector('[data-action="share-public"]').disabled, true);
 });

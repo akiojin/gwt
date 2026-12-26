@@ -1225,6 +1225,15 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
     error:"Queue change rejected: queue is unavailable" });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Task #1.*Queue change rejected: queue is unavailable/);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'));
+  assert.equal(body.querySelector('[data-action="queue-anyway"]'), null);
+  // issue-auto-improve-monitor FR-256: the queue of another computer gives way, its work does not.
+  surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1,2], error:"not added.",
+    held:[{issue_number:1,machine:"studio",until:"2026-12-26T15:00:00Z",working:false},{issue_number:2,machine:"laptop",until:"2026-12-26T10:00:00Z",working:true}] });
+  assert.equal(body.querySelector(".issue-queue-feedback").textContent,
+    "Not added. Issue #1 is in the queue of studio. laptop is working on Issue #2.");
+  body.querySelector('[data-action="queue-anyway"]').click();
+  assert.deepEqual(sent.at(-1), {kind:"issue_monitor_queue_push",issue_numbers:[1],force:true});
+  assert.equal(body.querySelector('[data-action="queue-anyway"]'), null, "it is asked once");
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1], error:null });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Task #1.*added to.*queue/i);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'), "the receipt does not invent membership");

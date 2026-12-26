@@ -131,7 +131,7 @@ async function mount(reported, {
     onMove: (id, to) => calls.pool.push(["move", id, to]),
     onUse: (id, on) => calls.pool.push(["on", id, on]),
     onSaveApiKey: (tool, key) => calls.pool.push(["api-key", tool, key]),
-    onLook: (address, key) => calls.server.push(["look", address, key]),
+    onLook: asked => calls.server.push(["look", asked]),
     onForgetLook: () => calls.server.push(["forget"]),
     onAddServer: input => calls.server.push(["add", input]),
     onChangeServer: action => calls.server.push(["change", action]),
@@ -338,7 +338,7 @@ test("a local model is looked at first, then added with one of its models", asyn
   await type(document.querySelector('[name="address"]'), "http://192.168.0.20:1234");
   document.querySelector('[name="key"]').value = "fixture-key";
   await click(button("Check the connection"));
-  assert.deepEqual(calls.server.at(-1), ["look", "http://192.168.0.20:1234", "fixture-key"]);
+  assert.deepEqual(calls.server.at(-1), ["look", { address: "http://192.168.0.20:1234", key: "fixture-key" }]);
   const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
   await look({ error: "The server did not answer." });
   assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
@@ -348,6 +348,48 @@ test("a local model is looked at first, then added with one of its models", asyn
   await change(document.querySelector('[name="model"]'), "two");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);
+});
+
+// tools-and-accounts FR-034
+const ZAI = { id: "zai", name: "Z.ai", product: "GLM", tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: false }] };
+
+test("the key of another company needs no address, and a model of it is chosen", async () => {
+  const definitions = { ...DEFAULT_DEFINITIONS, other_companies: [ZAI, { ...ZAI, id: "deepseek", name: "DeepSeek", product: "DeepSeek", refusal: "This computer keeps no keys." }] };
+  const { document, model, click, change, type, button, calls } = await mount({ accounts: [] }, { definitions, view: { name: "add", key: null } });
+  assert.equal(makerOf(document, "company:deepseek").disabled, true);
+  assert.match(makerOf(document, "company:deepseek").textContent, /^DeepSeekThis computer keeps no keys\./);
+  await click(makerOf(document, "company:zai"));
+  assert.equal(document.querySelector("h1").textContent, "Add a Z.ai GLM account");
+  assert.match(document.body.textContent, /Used by Claude Code, Codex\./);
+  assert.match(document.body.textContent, /Z\.ai bills you for what gwt uses with it, or takes it from the plan/);
+  assert.match(document.body.textContent, /gwt does not start work with it by itself/);
+  assert.equal(document.querySelector('[name="address"]'), null);
+  assert.deepEqual([button("Check the key").disabled, button("Add").disabled], [true, true]);
+  document.querySelector('[name="key"]').value = "fixture-key";
+  await type(document.querySelector('[name="key"]'), "fixture-key");
+  await click(button("Check the key"));
+  assert.deepEqual(calls.server.at(-1), ["look", { company: "zai", key: "fixture-key" }]);
+  const look = found => act(async () => model.update(state => ({ ...state, look: { address: "", company: "zai", checking: false, found: null, error: null, ...found } })));
+  await look({ found: { tools: ZAI.tools } });
+  assert.match(document.body.textContent, /Z\.ai did not list its models, so gwt cannot tell whether it accepts this key/);
+  assert.doesNotMatch(document.body.textContent, /accepts this key$/m);
+  await look({ found: { models: ["glm-5.4", "glm-5.3-flash"], tools: ZAI.tools } });
+  assert.match(document.body.textContent, /Z\.ai accepts this key/);
+  await change(document.querySelector('[name="model"]'), "glm-5.3-flash");
+  await submit(document);
+  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.3-flash", key: "fixture-key" }]);
+});
+
+test("a key of another company is replaced, not taken away", async () => {
+  const server = { id: "model-server-2", name: "Z.ai …9c1d", address: "", company: ZAI, model: "glm-5.4", models: ["glm-5.4"], key_end: "9c1d", tools: ZAI.tools };
+  const { document, click, button } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-2") });
+  assert.equal(document.querySelector("h1").textContent, "API key ••••9c1d");
+  assert.match(document.body.textContent, /API key of Z\.ai/);
+  assert.doesNotMatch(document.body.textContent, /Address/);
+  assert.ok(button("Replace"));
+  assert.equal([...document.querySelectorAll("button")].some(item => item.textContent === "Remove"), false);
+  await click(button("Delete…"));
+  assert.match(document.body.textContent, /It stays valid at Z\.ai until you delete it there/);
 });
 
 test("a local model's key, model and name change on its own page", async () => {

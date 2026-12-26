@@ -28,11 +28,17 @@ export function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose
   const { open, title, body, theme, queue, similar, themes, adding, error } = useStoreSelector(store, selectState);
   const dialog = useFocusTrap(open);
   const input = useRef(null);
+  const register = useRef(null);
   useLayoutEffect(() => { if (open) focusElement(input.current); }, [open]);
   const add = event => {
     event.preventDefault();
     if (!title.trim()) focusElement(input.current);
-    else if (!adding) onAdd();
+    else if (!adding) {
+      // Add is off until the answer comes, and a button that is off drops the
+      // focus. The dialog keeps it, so Escape still closes.
+      if (register.current === register.current.ownerDocument.activeElement) focusElement(dialog.current);
+      onAdd();
+    }
   };
   const onKeyDown = event => {
     if (event.key !== "Escape") return;
@@ -81,7 +87,7 @@ export function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose
         </div>
         <footer className="modal-footer">
           <button type="button" className="wizard-button" data-action="issue-new-cancel" onClick={onClose}>{COPY.cancel}</button>
-          <button type="submit" className="wizard-button primary" data-action="issue-new-register" disabled={adding}>{adding ? COPY.adding : COPY.add}</button>
+          <button ref={register} type="submit" className="wizard-button primary" data-action="issue-new-register" disabled={adding}>{adding ? COPY.adding : COPY.add}</button>
         </footer>
       </form>
     </div>

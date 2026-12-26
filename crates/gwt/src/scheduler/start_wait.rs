@@ -200,7 +200,16 @@ impl SchedulerState {
         }
         let mut waits = Vec::new();
         match item.state {
-            MonitorInboxState::Queued => {}
+            MonitorInboxState::Queued => {
+                // The start would find the same claim and give way to it.
+                if let Some(held) = self.held_elsewhere(number, now) {
+                    waits.push(
+                        IssueStartWait::new(Code::ClaimedElsewhere, held.sentence())
+                            .until(Some(held.until.clone()))
+                            .detail(Some(held.machine.clone())),
+                    );
+                }
+            }
             MonitorInboxState::NotReady => {
                 let reason = item.exclusion_reason.clone();
                 let wait = if reason

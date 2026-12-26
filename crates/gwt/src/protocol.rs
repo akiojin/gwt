@@ -886,6 +886,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         spec: Option<String>,
     },
+    /// docker-devcontainer-ui FR-030: read the containers of this project.
+    LoadContainers {
+        request_id: u64,
+    },
+    /// docker-devcontainer-ui FR-031: start, stop, restart or make one again.
+    ChangeContainer {
+        request_id: u64,
+        #[serde(flatten)]
+        change: crate::containers::ContainerChange,
+    },
     /// SPEC lessons-semantic-search FR-036: read what this project's agents
     /// learned, after the `change` the person made to it, if any.
     ProjectMemory {
@@ -1233,6 +1243,10 @@ pub enum FrontendEvent {
     /// Board. [`BackendEvent::ProjectBoardConfig`] follows once GitHub answered.
     RetryBoardSharing {
         project_root: String,
+        /// `owner/name` of a repository that became public, once the person
+        /// agreed that this project's messages go there.
+        #[serde(default)]
+        allow_public: Option<String>,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1583,7 +1597,8 @@ pub enum FrontendEvent {
         tool: String,
         key: SecretInput,
     },
-    /// Look at, add or change a local model. A look answers with
+    /// Look at, add or change a local model or a key of another
+    /// company. A look answers with
     /// [`BackendEvent::ModelServerLook`], a change with the list of accounts.
     ModelServer {
         action: ModelServerAction,
@@ -1697,6 +1712,13 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
+    /// How long a pull request may wait for its merge, and how often gwt lets
+    /// the agent correct one. A limit left out stays as it is.
+    #[serde(rename = "set_issue_monitor_delivery_limits")]
+    SetSchedulerDeliveryLimits {
+        #[serde(flatten)]
+        change: crate::scheduler::DeliveryLimitsChange,
+    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
@@ -1712,6 +1734,9 @@ pub enum FrontendEvent {
     #[serde(rename = "issue_monitor_queue_push")]
     SchedulerQueuePush {
         issue_numbers: Vec<u64>,
+        /// The person was told that another machine has them and takes them.
+        #[serde(default)]
+        force: bool,
     },
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     /// A launch already running for them is not stopped.
@@ -2120,6 +2145,9 @@ pub struct WorkspaceView {
     /// Windows whose agent is still being started, or never started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<crate::launch_stage::WindowLaunchView>,
+    /// Stopped windows whose agent gwt did not bring back, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_resumed: Vec<crate::session_history::SessionNotResumedView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -2474,6 +2502,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// When the PM went on without its earlier conversation, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2519,6 +2550,7 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -3024,6 +3056,54 @@ pub struct LocalAgentActivityAgentView {
     pub review_dispatch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// What its newest check is doing. Absent when it never ran one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<AgentVerificationView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationState {
+    /// It waits for its turn.
+    Waiting,
+    Running,
+    /// Its turn did not come within the limit, so it has to be run again.
+    Deferred,
+    /// It was cancelled, or whatever ran it is gone.
+    Interrupted,
+    Passed,
+    Failed,
+    /// The code changed while it ran, so its result says nothing.
+    Outdated,
+}
+
+/// Why a check waits. These fixed reasons are all that is shared: who holds the
+/// slot stays in the local tool output (FR-7348).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationWaitReason {
+    /// Another check runs in the same worktree.
+    WorktreeClaim,
+    /// Another check or a clean-up uses the same build folder.
+    CargoTarget,
+    /// Every check slot of this computer is taken.
+    HostAdmission,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentVerificationView {
+    pub state: AgentVerificationState,
+    /// When it entered this state, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<AgentVerificationWaitReason>,
+    /// When the wait began. The page counts from it, so nothing is sent while
+    /// the wait goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3429,12 +3509,34 @@ pub struct ModelServerToolView {
     pub installed: bool,
 }
 
-/// A local model among the accounts (tools-and-accounts FR-015 to FR-018).
+/// A company whose API key gwt can use in place of a tool's own maker
+/// (tools-and-accounts FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherCompanyView {
+    pub id: String,
+    /// Who gives out the keys and bills their use.
+    pub name: String,
+    /// What its models are called.
+    pub product: String,
+    pub tools: Vec<ModelServerToolView>,
+    /// Why no key can be added on this computer, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// A local model or a key of another company among the accounts
+/// (tools-and-accounts FR-015 to FR-018 and FR-034).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelServerView {
     pub id: String,
     pub name: String,
+    /// Empty for a company, whose address the person never needs.
     pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<OtherCompanyView>,
+    /// The name the person gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
     /// The end of its key, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_end: Option<String>,
@@ -3462,14 +3564,21 @@ pub struct ModelServerLookView {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelServerAction {
-    /// Ask a server what it offers. Nothing is saved.
+    /// Ask a server or a company what it offers. Nothing is saved.
     Look {
+        #[serde(default)]
         address: String,
+        /// The id of an [`OtherCompanyView`], in place of the address.
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         key: Option<SecretInput>,
     },
     Add {
+        #[serde(default)]
         address: String,
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         name: String,
         #[serde(default)]
@@ -3624,6 +3733,8 @@ pub struct ExecutionEnvironmentsView {
     pub accounts_off: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
+    /// The companies whose keys can be added beside the makers of the tools.
+    pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
     pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
@@ -4146,6 +4257,13 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: Box<crate::repository_screen::RepositoryReply>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadContainers`] and
+    /// [`FrontendEvent::ChangeContainer`].
+    Containers {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::containers::ContainersReply>,
+    },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
     /// The list, one spec in full, or why it could not be read.
     Specs {
@@ -4236,6 +4354,8 @@ pub enum BackendEvent {
     ModelServerLook {
         address: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        company: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         look: Option<ModelServerLookView>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
@@ -4271,6 +4391,10 @@ pub enum BackendEvent {
         operation: String,
         issue_numbers: Vec<u64>,
         error: Option<String>,
+        /// Issues that stayed out of the queue, because another machine has
+        /// them. The same push with `force` takes them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        held: Vec<crate::scheduler::queue_places::QueuedElsewhere>,
     },
     #[serde(rename = "issue_monitor_launch_failed")]
     SchedulerLaunchFailed {
@@ -5267,6 +5391,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "containers",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "specs_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -6102,6 +6231,7 @@ impl BackendEvent {
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
+            BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
@@ -6898,6 +7028,7 @@ mod tests {
             operation: "move".into(),
             issue_numbers: vec![42],
             error: None,
+            held: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&event).expect("queue result wire shape"),

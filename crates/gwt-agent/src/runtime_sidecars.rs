@@ -102,6 +102,39 @@ pub fn runtime_sidecars(sessions_dir: &Path, session_id: &str) -> io::Result<Vec
     Ok(snapshot.get(&name).cloned().unwrap_or_default())
 }
 
+/// The sidecars that can be found while some of the directories cannot be
+/// read, and whether that is all of them. For a caller that must not take a
+/// live Session for one that ended: what is found is evidence, and an
+/// incomplete answer is not "none".
+pub fn sidecars_found(sessions_dir: &Path, session_id: &str) -> (Vec<RuntimeSidecar>, bool) {
+    if let Ok(sidecars) = runtime_sidecars(sessions_dir, session_id) {
+        return (sidecars, true);
+    }
+    let root = sessions_dir.join("runtime");
+    let name = OsString::from(format!("{session_id}.json"));
+    let Ok(entries) = fs::read_dir(&root) else {
+        return (Vec::new(), false);
+    };
+    let (mut found, mut all) = (Vec::new(), true);
+    for entry in entries {
+        let Ok(entry) = entry else {
+            all = false;
+            continue;
+        };
+        let candidate = sidecar(&root, &entry.file_name(), &name);
+        match fs::metadata(&candidate.path) {
+            Ok(_) => found.push(candidate),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(_) => all = false,
+        }
+    }
+    (found, all)
+}
+
 fn sidecar(root: &Path, namespace: &OsString, name: &OsString) -> RuntimeSidecar {
     RuntimeSidecar {
         host_pid: namespace.to_str().and_then(|pid| pid.parse().ok()),
@@ -257,5 +290,22 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join("runtime"), "").unwrap();
         assert!(runtime_sidecars(temp.path(), "a").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_hides_no_other_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path();
+        write(sessions, "10", "a");
+        assert_eq!(sidecars_found(sessions, "b"), (Vec::new(), true));
+        // A link to itself fails for everybody, whoever runs the test.
+        let broken = sessions.join("runtime").join("11");
+        std::os::unix::fs::symlink(&broken, &broken).unwrap();
+        assert!(runtime_sidecars(sessions, "a").is_err());
+        let (found, all) = sidecars_found(sessions, "a");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].host_pid, all), (Some(10), false));
+        assert_eq!(sidecars_found(sessions, "b"), (Vec::new(), false));
     }
 }

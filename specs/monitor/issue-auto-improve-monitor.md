@@ -2,8 +2,8 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 22
-revision: 1
+version: 23
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -361,6 +361,10 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-172: 他端末保持の判定は、まずラベルの有無で絞り、**ラベルが付いている Issue についてのみ** claim コメントを取得する。ラベルが無い Issue に対して claim 取得を行わない。
 - FR-173: **ラベルと claim が食い違った場合は claim を正とする。** ラベルはキャッシュであり、権威ではない。ラベルだけが付いていて claim が無い（または期限切れ）Issue は、保持されていないものとして扱い、投入を妨げない。
 - FR-174: ラベル付与・削除の失敗は投入操作を失敗させない。ラベルは最適化であり、**失敗しても claim による正しさは損なわれない**（degrade never block）。
+- FR-254: queued claim の期限は 6 時間とし、残りが 2 時間を切ったら、積んだ端末が同じコメントを更新して延ばす。スケジューラーが動いている間だけ延ばすので、止めた端末や電源を切った端末の予約は 6 時間以内に外れる。画面から積んだもの、起動のやり直しで残ったものにも、見回りの時に claim とラベルを付ける。積んだ Issue をキューから外したら、claim を解放し、ほかの端末が持っていなければラベルも外す。
+- FR-255: 2 つの端末が同時に積んだ時は、コメントが後の端末が降りる（自分の claim を解放する）。起動の取り合いでも、先に積んだ端末は、後の端末の queued claim では止まらない。`force` で積む時は、ほかの端末の queued claim を解放してから自分の claim を書く。ほかの端末が実行中（active）の Issue は `force` でも奪わない。人に渡すと申し出た Issue（引き渡し）は、申し出た端末のキューの claim を外してから申し出る。
+- FR-256: 画面から積む時（`issue_monitor_queue_push`）も FR-163 と同じに扱う。ほかの端末が持つ Issue だけを積まずに、残りは積む。積まなかった Issue は、積めた分とは別の答えで返す。`error` にどの端末が持つかの文を、`held` に番号、端末の名前、期限、実行中かどうかを入れる。`force` を付けた同じ依頼で積める。タスクの画面は、どの端末が持つかの文の下に「Add here anyway」を 1 度だけ出し、押すと、キューにあるだけの Issue を `force` で積む。ほかの端末が実行中の Issue は対象にしない（2026-12-26 追記）。確かめるのはラベルの付いた Issue だけとし、GitHub が 10 秒で答えない時は積む。スケジューラーの状態の `queued_elsewhere` に、ほかの端末が持つ Issue を同じ形で出し、FR-166 の件数もこれで数える。自分のキューにもある Issue の始まらない理由は `claimed_elsewhere` とする。
+- FR-257: ほかの端末の予約を読むのは、一覧で `gwt-queued` の付いた Issue だけとし、見回りとは別の裏の仕事で、5 分に 1 回、1 回に 10 件までとする。同じ Issue を読み直すのは、実行中と分かったものは 30 分、キューにあると分かったものは 2 時間（期限が先ならその時）、だれも持たないものは 3 時間、読めなかったものは 30 分たってからとする。読めない間も、起動と投入は止めない。
 
 ### 起動・立て直しの決定者の一本化（#7007 項目219、2026-12-05 バッチ B11 で統合）
 
@@ -1024,6 +1028,8 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AC-157: Issue #6968 AC-1 through AC-3 are the direct slice criteria. Parent SPEC #3165 stays open.（補完 2026-12-10：原典 spec コメント 7215201147 103 行、「Issue #6968 — quota release and neutral capacity admission」の「Acceptance:」段落。直前の ID は FR-6968。元は ID なし、補完時に付番）
 - AC-158: Issue #7040 AC-1 through AC-3 are authoritative. Tests cover network-hostname variation, canonical retired queue adoption/rescheduling, active launch protection, unrelated host preservation and status diagnostics. Main delivery remains outstanding until the source reaches origin/main.（補完 2026-12-10：原典 spec コメント 7215201147 109 行、「Issue #7040 — hostname source and retired queue recovery」の「Acceptance:」段落。直前の ID は FR-7040。元は ID なし、補完時に付番）
 - AC-159: Issue #7524 remains the direct execution owner. Verify process RSS parsing/serialization, backend and GUI projection, measured zero/refresh/unavailable rendering, removal of unsupported Works metrics, and actual headed Chromium dark/light with zero console/page errors. Delivery target is develop per PM; main promotion remains Release-owned. Parent SPEC remains open.（補完 2026-12-10：原典 spec コメント 7215201147 175 行、「Issue #7524 — live observation metrics」の「Acceptance:」段落。直前の ID は FR-7524-3。元は ID なし、補完時に付番）
+- AC-160: ほかの端末がキューに入れた Issue を画面から積むと、その Issue だけがキューに入らず、端末の名前が返る。`force` では積め、前の端末の予約が外れる。前の端末は次の更新で降りる。キューから外すと、ほかの端末が積める。電源を切った端末の予約は期限で外れる（FR-254〜FR-256。検証方法：`cargo test -p gwt-github --test issue_auto_claim_test`、`cargo test -p gwt --lib queue_places`、frontend のテスト）。
+- AC-161: 新しい答えがある間は GitHub に尋ねず、1 回に尋ねるのは 10 件までである。GitHub が続けて 2 回答えなければ、その回はそこでやめる（FR-257。検証方法：自動テスト）。
 
 ## 非機能要件
 
@@ -1075,3 +1081,5 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v10 r1（2026-12-24、#8169）：open の sub-issue を持ち受け入れ基準の無い親を自動補充に入れないこと（FR-8169-1、AC-8169-1）と、配送の状態が分からないときの起動文（FR-8169-2、AC-8169-2）を足した。
 - v17 r1（2026-12-25、#7007、オーナー決定）：意味変更。FR-7524-2 の表示の場所を、課題の画面の上から Monitor に移した。
 - v22 r1（2026-12-25、#7007）：FR-7524-2 の表示の場所を、Monitor から「Tasks」の「Results」へ移した。
+- v23 r1（2026-12-26、#7007）：意味変更。ほかの端末のキューの予約を、期限を延ばしながら保ち、画面から積む時も確かめるようにした（FR-254〜FR-257、AC-160、AC-161）。
+- v23 r2（2026-12-26、#7007）：FR-256 に、画面で「それでも積む」を選ぶ所を書いた。

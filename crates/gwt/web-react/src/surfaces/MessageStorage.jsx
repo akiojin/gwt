@@ -28,6 +28,7 @@ const SHARING_PROBLEMS = {
   discussions_disabled: ({ repository }) => `Discussions are off in ${repository}. Turn them on in the repository settings on GitHub, then try again.`,
   category_missing: ({ repository, category }) => `${repository} has no Discussions category named ${category}. Add it on GitHub, or choose another one below.`,
   remote_error: () => "GitHub answered something unexpected.",
+  became_public: ({ repository }) => `${repository} is public now, and was not before. gwt stopped sending: everybody on the internet could read the messages.`,
   local_error: () => "This computer could not save what it sent or received. Check that the disk has room, then try again.",
 };
 
@@ -87,18 +88,30 @@ function Problem({ sharing }) {
   const known = SHARING_PROBLEMS[problem];
   return <p className="settings-status error" role="alert" title={detail}>
     {known ? known(sharing) : "Some messages could not be sent."}
-    {retryAt ? ` gwt tries again at ${time(retryAt)}.` : ""}
+    {retryAt && problem !== "became_public" ? ` gwt tries again at ${time(retryAt)}.` : ""}
   </p>;
 }
 
-function Shared({ sharing }) {
-  const { repository, url, problem, unsent, refused, last_checked: checked } = sharing;
+// The place changed since the person agreed, so it is asked once more.
+function NowPublic({ sharing: { repository, unsent }, busy, onAllow }) {
+  return <div className="settings-ask" role="group" aria-label="Share in a public repository" data-public-ask>
+    <Help>{`Messages from now on go out again only after you agree.${unsent > 0 ? ` ${messages(unsent)} written before ${unsent === 1 ? "goes" : "go"} out too.` : ""} To share none of them, turn sharing off above.`}</Help>
+    <div className="settings-link-row">
+      <SettingsButton data-action="share-public" disabled={busy} onClick={() => onAllow(repository)}>Share them with everybody</SettingsButton>
+    </div>
+  </div>;
+}
+
+function Shared({ sharing, busy, onAllowPublic }) {
+  const { repository, url, problem, unsent, refused, elsewhere, last_checked: checked } = sharing;
   if (!repository) return <Help>{whoReads(sharing)}</Help>;
   return <>
     <Help>Shared in the <a href={url} target="_blank" rel="noopener noreferrer">Discussions of {repository}</a>. {whoReads(sharing)}</Help>
     {problem ? <Problem sharing={sharing} /> : <Help>{checked ? `Last checked ${time(checked)}.` : "GitHub was not asked yet. That happens with the next message, or within some minutes."}</Help>}
+    {problem === "became_public" ? <NowPublic sharing={sharing} busy={busy} onAllow={onAllowPublic} /> : null}
     {unsent > 0 ? <Help role="status">{`${messages(unsent)} not on GitHub yet.`}</Help> : null}
     {refused > 0 ? <Help role="status" className="settings-help settings-row-attention">{`${messages(refused)} could not be sent, and ${refused === 1 ? "stays" : "stay"} on this computer. Try again sends ${refused === 1 ? "it" : "them"} once more.`}</Help> : null}
+    {elsewhere > 0 ? <Help role="status">{`${messages(elsewhere)} written while this project pointed to another repository ${elsewhere === 1 ? "stays" : "stay"} on this computer.`}</Help> : null}
   </>;
 }
 
@@ -117,12 +130,12 @@ export function MessageStorage({ store, root, actions }) {
   const { sharing, busy } = config;
   const retired = RETIRED_PLACES[config.resolvedProvider];
   // A rate limit has to pass; asking again would not help.
-  const canRetry = sharing.enabled && sharing.repository && sharing.problem !== "rate_limited" && (sharing.problem || sharing.refused > 0 || sharing.unsent > 0);
+  const canRetry = sharing.enabled && sharing.problem !== "became_public" && sharing.repository && sharing.problem !== "rate_limited" && (sharing.problem || sharing.refused > 0 || sharing.unsent > 0);
   return <>
     <ShareSwitch sharing={sharing} busy={Boolean(busy)} onShare={actions.share} />
     <SettingsRow title="This project" data-project-messages details={<>
       {retired ? <Help>{`The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.`}</Help>
-        : sharing.enabled ? <Shared sharing={sharing} /> : <Help>Kept on this computer.</Help>}
+        : sharing.enabled ? <Shared sharing={sharing} busy={Boolean(busy)} onAllowPublic={actions.allowPublic} /> : <Help>Kept on this computer.</Help>}
       {config.discussion && !sharing.enabled && <DiscussionCopy discussion={config.discussion} />}
       {config.message && <Help role="status">{config.message}</Help>}
     </>}>

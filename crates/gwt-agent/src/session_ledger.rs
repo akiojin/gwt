@@ -254,8 +254,6 @@ impl SessionLedgerCache {
     ) -> Option<Arc<crate::Session>> {
         let (result, candidate, attempts) = parsed;
         self.parse_count += attempts;
-        self.settled = None;
-        self.changes += 1;
         let session = match result {
             Ok(session) => session.map(Arc::new),
             Err(error) => {
@@ -273,10 +271,18 @@ impl SessionLedgerCache {
             session.clone()
         };
         let name = path.file_name()?;
-        let listed_by = self
-            .entries
-            .get(name)
-            .map_or(0, |entry| entry.listed_by.load(Ordering::Relaxed));
+        let known = self.entries.get(name);
+        // Another reader read the same file meanwhile. The last listing holds
+        // that very entry and marks it for the next sweeps, so a second one in
+        // its place would be dropped as a file that is gone (Issue #8121).
+        if known.is_some_and(|known| {
+            known.stamp == stamp && known.session.is_some() == session.is_some()
+        }) {
+            return result;
+        }
+        let listed_by = known.map_or(0, |entry| entry.listed_by.load(Ordering::Relaxed));
+        self.settled = None;
+        self.changes += 1;
         self.entries.insert(
             name.to_owned(),
             Arc::new(CachedSession {
@@ -745,16 +751,28 @@ fn sweep_shared(
                 known
             } else {
                 let path = entry.path();
-                let parsed = SessionLedgerCache::parse_entry(&path, false);
-                let (committed, held, waited, attempts) = with_ledger(&ledger, |cache| {
-                    cache.commit_entry(&path, stamp, parsed, false);
-                    cache.listed_entry(&name, sweep, |_| true)
+                // Two first sweeps often overlap. What the other one has read
+                // by now need not be read again.
+                let (read_meanwhile, held, waited, _) = with_ledger(&ledger, |cache| {
+                    cache.listed_entry(&name, sweep, |hit| hit.stamp == stamp)
                 });
                 hold += held;
                 wait += waited;
-                parse_attempts += attempts;
-                own_changes += 1;
-                committed
+                read_meanwhile.or_else(|| {
+                    let parsed = SessionLedgerCache::parse_entry(&path, false);
+                    let ((committed, changes), held, waited, attempts) =
+                        with_ledger(&ledger, |cache| {
+                            let before = cache.changes;
+                            cache.commit_entry(&path, stamp, parsed, false);
+                            let committed = cache.listed_entry(&name, sweep, |_| true);
+                            (committed, cache.changes - before)
+                        });
+                    hold += held;
+                    wait += waited;
+                    parse_attempts += attempts;
+                    own_changes += changes;
+                    committed
+                })
             };
             if let Some(known) = known {
                 sessions.extend(known.session.clone());
@@ -967,6 +985,59 @@ mod tests {
             assert!(stats <= 2 * round + 2, "round {round} stat'ed {stats}");
             #[cfg(not(unix))]
             let _ = stats;
+        }
+    }
+
+    /// Issue #8121: gwt starts with several readers of the ledger at once. Each
+    /// read every record, and the one that finished last put its own entries in
+    /// place of those that the next sweeps mark. Those were then dropped: a
+    /// settled directory answered without them, and the next full sweep read
+    /// tens of thousands of records again.
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_first_sweeps_keep_one_entry_for_each_record() {
+        let tmp = tempdir().unwrap();
+        for number in 0..4 {
+            let session = write_session(tmp.path(), &format!("work/{number}"));
+            std::fs::File::open(tmp.path().join(format!("{}.toml", session.id)))
+                .unwrap()
+                .set_modified(SystemTime::now() - SETTLED_FILE_AGE * 2)
+                .unwrap();
+        }
+        let state =
+            || with_shared_cache(tmp.path(), |cache| (cache.parse_count, cache.entries.len())).0;
+        let mut overlapped = false;
+        let first = sweep_shared(tmp.path(), true, |_| {
+            if !std::mem::replace(&mut overlapped, true) {
+                assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 4);
+            }
+        });
+        assert_eq!(first.unwrap().len(), 4);
+        assert_eq!(state(), (4, 4), "each record is read once");
+
+        // The listing vouches for the records of this sweep.
+        age_directory(tmp.path(), 10);
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 4);
+        // The settled directory answers this one from the entries.
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 4);
+        assert_eq!(state(), (4, 4));
+    }
+
+    /// Startup reads one record afresh, whatever the shared entry says.
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_read_of_a_known_record_leaves_its_entry_in_place() {
+        let tmp = tempdir().unwrap();
+        let session = write_session(tmp.path(), "work/known");
+        std::fs::File::open(tmp.path().join(format!("{}.toml", session.id)))
+            .unwrap()
+            .set_modified(SystemTime::now() - SETTLED_FILE_AGE * 2)
+            .unwrap();
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 1);
+        assert!(load_session_candidate(tmp.path(), &session.id).is_some());
+        age_directory(tmp.path(), 10);
+        for _ in 0..3 {
+            assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 1);
         }
     }
 

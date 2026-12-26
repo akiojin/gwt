@@ -8,7 +8,7 @@ import { createProjectAutonomyControl } from "../project-autonomy.js";
 import { createProjectExecutionPolicyModel, projectExecutionStatus } from "../project-execution-policy-model.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { typeInto } from "./type-into.mjs";
-import { choose, createSettings, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
+import { choose, chosen, createSettings, enterNumber, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
 const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
 
@@ -181,6 +181,34 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   assert.equal(body.querySelector(".settings-root").dataset.settingsSection, "work");
   surface.disposeSettingsBody(body);
   assert.equal(control.ended, true);
+});
+
+// issue-monitor-autonomous-mode FR-177.
+test("the wait for a merge and the corrections are read and changed for one project", () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const limit = name => body.querySelector(`[data-project-limit="${name}"]`);
+  const status = limits => surface.applyIssueSettingsStatus({ autonomous_mode: false,
+    delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } }, "/projects/A");
+  surface.applyIssueSettingsStatus({ autonomous_mode: false }, "/projects/A");
+  assert.equal(limit("merge-wait"), null, "a backend that says nothing about them shows none");
+  status({ merge_wait_minutes: 60, fix_rounds: 5 });
+  assert.equal(chosen(limit("merge-wait")), "60");
+  assert.equal(limit("fix-rounds").value, "5");
+  sent.length = 0;
+  choose(limit("merge-wait"), "1440");
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { merge_wait_minutes: 1440 } });
+  enterNumber(limit("fix-rounds"), "0");
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { fix_rounds: 0 } });
+  enterNumber(limit("fix-rounds"), "-1");
+  enterNumber(limit("fix-rounds"), "");
+  assert.equal(sent.length, 2, "what is no count is not sent");
+  status({ merge_wait_minutes: 95, fix_rounds: 0 });
+  assert.equal(limit("merge-wait").querySelector('[value="95"]').textContent, "95 minutes", "a value set elsewhere has a choice of its own");
+  assert.equal(chosen(limit("merge-wait")), "95");
+  assert.equal(limit("fix-rounds").value, "0");
+  assert.deepEqual([...limit("merge-wait").querySelectorAll("option")].map(option => option.textContent),
+    ["30 minutes", "1 hour", "95 minutes", "3 hours", "6 hours", "12 hours", "1 day", "3 days", "7 days"]);
 });
 
 test("a window left from another project changes nothing in the open one", () => {

@@ -7,6 +7,15 @@ Design the solution using Software Design Document methodology before decomposin
 1. **Component design.** Identify new and modified components, their responsibilities,
    and ownership boundaries. Keep the design minimal — no unnecessary abstractions.
 
+   **Design decisions.** Run `design.catalog.read`. When the project has a
+   design catalog, write a `Design decisions` section into `plan`: the layers
+   and boundaries the change touches, the catalog items it applies by id, each
+   new abstraction with its reason, and each departure with its reason and the
+   alternative. Choose with the
+   [gwt-techniques skill](../../gwt-techniques/references/choosing.md).
+   `design.check` reports what the design still owes; planning is not finished
+   while it is not `ready`.
+
 2. **Interface contracts.** Define public APIs, message formats, and protocol boundaries
    between components. Write stable contracts to `contracts/*` when interfaces cross
    module or crate boundaries.

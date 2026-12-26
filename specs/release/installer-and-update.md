@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -238,14 +238,14 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 
 ### 2026-07-06 追補: macOS authorization identity hardening
 
-- **FR-078**: macOS DMG / app bundle 更新の primary path は `/usr/bin/osascript` を呼び出してはならない。GWT に同梱された署名済み helper 経由で privileged install を実行しなければならない。
-- **FR-079**: `GWT Update Helper` は `GWT.app` 内に bundle され、Developer ID 署名、notarization、staple、Gatekeeper 検証の release gate に含まれなければならない。
+- **FR-078**: macOS DMG / app bundle 更新の primary path は `/usr/bin/osascript` を呼び出してはならない。GWT に同梱された署名済み helper 経由で privileged install を実行しなければならない。（置き換え、2026-12-26、#2041：`/usr/bin/osascript` を起動しない規則は有効。helper は別の app として同梱せず、gwt の更新役のプロセスが、その中で管理者の許可を求める（FR-2041-4））
+- **FR-079**: `GWT Update Helper` は `GWT.app` 内に bundle され、Developer ID 署名、notarization、staple、Gatekeeper 検証の release gate に含まれなければならない。（廃止済み：2026-12-26、#2041。別の helper app は作らない。常駐する特権の部品と、署名する対象を増やさないためである。代わりは FR-2041-4）
 - **FR-080**: helper が実行できる操作は GWT update install に必要な検証済み source / target / backup path の copy-then-swap と restart 支援に限定し、任意 shell command を受け取ってはならない。
 - **FR-081**: macOS の権限要求は GWT / `GWT Update Helper` から開始され、認証ダイアログが `osascript` ではなく GWT または GWT Update Helper と識別できる状態で表示されなければならない。
-- **FR-082**: helper の登録、認証、実行が失敗した場合、backend は silent に `osascript` fallback を実行してはならない。`legacy_fallback_available`、失敗 stage、理由、log path を含む update error を frontend に返さなければならない。
-- **FR-083**: legacy `osascript` fallback は、frontend が「旧方式の macOS 認証ダイアログでは osascript と表示される可能性がある」と明示した GWT modal を表示し、ユーザーが `apply_update_legacy_fallback_confirmed` を送った場合にのみ実行してよい。
+- **FR-082**: helper の登録、認証、実行が失敗した場合、backend は silent に `osascript` fallback を実行してはならない。`legacy_fallback_available`、失敗 stage、理由、log path を含む update error を frontend に返さなければならない。（置き換え、2026-12-26、#2041：黙って `osascript` に戻らない規則は有効。戻る先が無いので `legacy_fallback_available` は返さず、理由を適用の結果に書いて、今の版を残す）
+- **FR-083**: legacy `osascript` fallback は、frontend が「旧方式の macOS 認証ダイアログでは osascript と表示される可能性がある」と明示した GWT modal を表示し、ユーザーが `apply_update_legacy_fallback_confirmed` を送った場合にのみ実行してよい。（廃止済み：2026-12-26、#2041。旧方式へ戻る道を持たない）
 - **FR-084**: helper 搭載前の旧バージョンから helper 搭載版へ更新する最初の 1 回は既存 `osascript` prompt が表示されうる。この migration limitation は release note または update UI / manual update guidance で説明されなければならない。
-- **FR-085**: macOS 実機の視覚検証で、helper primary path の認証ダイアログが GWT / GWT Update Helper と識別でき、`osascript` prompt ではないことを screenshot または同等 evidence で確認するまで、Ready PR / merge してはならない。
+- **FR-085**: macOS 実機の視覚検証で、helper primary path の認証ダイアログが GWT / GWT Update Helper と識別でき、`osascript` prompt ではないことを screenshot または同等 evidence で確認するまで、Ready PR / merge してはならない。（置き換え、2026-12-26、#2041：新しい入れ替えの道で、確かめる所は同じ）
 
 ### 2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト
 
@@ -284,6 +284,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-2041-1**（Issue #2041、更新の失敗からの復帰）: 元の gwt が終了した後に、置き換えまたは installer が失敗した場合、ヘルパーは元の実行ファイルを元の引数で起動し直す。起動した版は FR-6757-2 のとおり失敗を記録し、同じ更新を繰り返さない。元の gwt が期限までに終了しない場合と、`gwt update` による更新では起動しない。
 - **FR-2041-2**（Issue #2041、遅い回線での取得）: 更新 payload の取得は、転送の全体の時間では打ち切らない。何も受信しない時間が 30 秒続いた場合に失敗とする。取消はいつでもできる。
 - **FR-2041-3**（新しい版が動くかの確認）: ヘルパーは、置き換えの前に、新しい gwt と gwtd に `--version` を尋ねる。起動できない、または失敗で終わったときは、置き換えずに失敗とし、FR-2041-1 で元の実行ファイルに戻る。30 秒以内に終わらないときは、遅いだけとみなして進む。macOS の dmg と、実行ファイルをそのまま置き換える更新が対象で、installer が中身を取り出す更新（pkg と msi）は対象にしない。
+- **FR-2041-4**: Mac で、利用者が書けない場所の gwt を手で更新する時は、更新役のプロセス（ファイルの名前は `GWT Update Helper`）が、自分の中で管理者の許可を求める。窓には、何のための許可かを 1 文で出す。管理者の権利で動かすのは、gwt が組み立てた 1 つの決まった命令（写してから入れ替える、または pkg を入れる）だけで、外から命令を受け取らない。許可は 1 回で終わり、管理者の権利を持つ部品をパソコンに残さない。断られた時と失敗した時は、今の版を残し、理由を適用の結果に書き、別の方法で求め直さない。
 
 ### Part 2: Issue 参照型追補（参照のみ記録するもの）
 
@@ -387,9 +388,9 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-029**: Release workflow の macOS DMG job が実行されると、arm64 target から `GWT.app` が作成され、`gwt` / `gwtd` の `lipo -archs` が `arm64` のみであることを CI が確認し、`gwt-macos-arm64.dmg` が署名・notarize・staple・mount 検証後に upload される。Apple Silicon ユーザーがこの DMG から起動しても Intel app support warning が表示されない。（原典シナリオ 29：Apple Silicon には arm64-only DMG が配布される）
 - **AC-030**: Release workflow の macOS DMG job が x86_64 target から `GWT.app` を作成すると、`gwt` / `gwtd` の `lipo -archs` が `x86_64` のみであることを CI が確認し、`gwt-macos-x86_64.dmg` が署名・notarize・staple・mount 検証後に upload される。Intel Mac ユーザーは従来どおり DMG installer から GUI を起動できる。（原典シナリオ 30：Intel Mac には x86_64-only DMG が配布される）
 - **AC-031**: GitHub Release に `gwt-macos-arm64.dmg`、`gwt-macos-x86_64.dmg`、portable tarball がある状態で Apple Silicon の `.app` bundle から update check が走ると、updater は `gwt-macos-arm64.dmg` を選び、`gwt-macos-x86_64.dmg` や legacy universal DMG を選ばない。Intel Mac では `gwt-macos-x86_64.dmg` を選ぶ。（原典シナリオ 31：updater は host arch の macOS DMG を選ぶ）
-- **AC-032**: helper 搭載済みの署名・notarize 済み `GWT.app` を `/Applications` から起動し、更新 modal で `Restart now` を選ぶと macOS の認証ダイアログが表示され、ダイアログ上の要求元は `osascript` ではなく GWT または `GWT Update Helper` と識別できる。更新処理は helper primary path で copy-then-swap を完了し、新しい GWT が起動する。（原典シナリオ 32：macOS update の認証ダイアログが GWT と識別できる）
-- **AC-033**: helper の登録または実行をテストで失敗させると、backend は `legacy_fallback_available=true` の `UpdateApplyError` を返し、frontend は GWT modal で、旧方式 fallback では macOS prompt が `osascript` と表示される可能性を説明する。ユーザーが確認しない場合 `osascript` は実行されず更新は failed state のまま維持され、ユーザーが fallback を確認した場合だけ legacy `osascript` path が実行される。（原典シナリオ 33：helper 失敗時は明示確認なしに osascript fallback しない）
-- **AC-034**: macOS release workflow が arch 別 DMG を作成すると、`GWT.app` 内に `GWT Update Helper` が含まれ、CI は helper の存在、architecture、codesign、notarization / staple、Gatekeeper 検証を upload 前に確認する。helper が missing / unsigned / wrong arch の場合、release job は失敗する。（原典シナリオ 34：release artifact は signed helper を必ず含む）
+- **AC-032**: helper 搭載済みの署名・notarize 済み `GWT.app` を `/Applications` から起動し、更新 modal で `Restart now` を選ぶと macOS の認証ダイアログが表示され、ダイアログ上の要求元は `osascript` ではなく GWT または `GWT Update Helper` と識別できる。更新処理は helper primary path で copy-then-swap を完了し、新しい GWT が起動する。（原典シナリオ 32：macOS update の認証ダイアログが GWT と識別できる）（置き換え、2026-12-26、#2041：「helper 搭載済み」は、FR-2041-4 の更新役を持つ版と読む）
+- **AC-033**: helper の登録または実行をテストで失敗させると、backend は `legacy_fallback_available=true` の `UpdateApplyError` を返し、frontend は GWT modal で、旧方式 fallback では macOS prompt が `osascript` と表示される可能性を説明する。ユーザーが確認しない場合 `osascript` は実行されず更新は failed state のまま維持され、ユーザーが fallback を確認した場合だけ legacy `osascript` path が実行される。（原典シナリオ 33：helper 失敗時は明示確認なしに osascript fallback しない）（廃止済み：2026-12-26、#2041。FR-079、FR-083 と同じ。代わりは AC-2041-4）
+- **AC-034**: macOS release workflow が arch 別 DMG を作成すると、`GWT.app` 内に `GWT Update Helper` が含まれ、CI は helper の存在、architecture、codesign、notarization / staple、Gatekeeper 検証を upload 前に確認する。helper が missing / unsigned / wrong arch の場合、release job は失敗する。（原典シナリオ 34：release artifact は signed helper を必ず含む）（廃止済み：2026-12-26、#2041。FR-079、FR-083 と同じ。代わりは AC-2041-4）
 - **AC-035**: helper 非搭載の旧 GWT から helper 搭載版へ更新する初回更新では既存 updater が `osascript` prompt を表示しうるため、release note または update UI はこの 1 回限りの制約と、手動 DMG install の回避策を説明する。helper 搭載版への更新後、次回以降の更新は helper primary path で GWT と識別できる認証表示になる。（原典シナリオ 35：helper 搭載前バージョンからの移行制約が説明される）
 - **AC-036**: gwt GUI が update available state を受信して右下に button#update-cta を表示し、同時に sticky error alert を transient alerts lane に表示すると、Alert stack は更新 CTA の上に配置され、両者の bounding box の交差面積は 0 になる。Alert の本文と action を確認・操作でき、更新 CTA 全体と dismiss control を既存どおり操作できる。（原典シナリオ 36：更新 CTA と sticky alert が同時に見え、操作できる）
 - **AC-037**: 更新 CTA が表示されている状態で複数の alerts を追加すると、Alerts は CTA を覆わず CTA の上方向へ stack し、Alert の activation、deduplication、dismiss、自動消去後も CTA は右下の persistent lane に残る。CTA を dismiss した場合、alerts lane の挙動と live-region semantics は変化しない。（原典シナリオ 37：alerts stack の増減を shared host が吸収する）
@@ -404,9 +405,9 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-046**: Gate 3 manual smoke が tasks.md の最終 task に必須化され、CI green のみで PR を merge しない仕組みが成立する（原典 SC-014d）。
 - **AC-047**: download / persist / replace / spawn の各 stage が `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンで開ける（原典 SC-014e、要旨）。
 - **AC-048**: `crates/gwt-core/src/update.rs` の macOS primary update path は `osascript` を実行しないことを unit test が固定する（原典 SC-015a）。
-- **AC-049**: helper failure は fallback eligible error として frontend に surface され、ユーザー確認なしに legacy path を実行しない（原典 SC-015b）。
-- **AC-050**: frontend unit / contract test が fallback warning copy と `apply_update_legacy_fallback_confirmed` event を検証する（原典 SC-015c）。
-- **AC-051**: release contract test が `GWT Update Helper` の bundle / sign / notarize / arch validation drift を検出する（原典 SC-015d）。
+- **AC-049**: helper failure は fallback eligible error として frontend に surface され、ユーザー確認なしに legacy path を実行しない（原典 SC-015b）。（廃止済み：2026-12-26、#2041。FR-079、FR-083 と同じ。代わりは AC-2041-4）
+- **AC-050**: frontend unit / contract test が fallback warning copy と `apply_update_legacy_fallback_confirmed` event を検証する（原典 SC-015c）。（廃止済み：2026-12-26、#2041。FR-079、FR-083 と同じ。代わりは AC-2041-4）
+- **AC-051**: release contract test が `GWT Update Helper` の bundle / sign / notarize / arch validation drift を検出する（原典 SC-015d）。（廃止済み：2026-12-26、#2041。FR-079、FR-083 と同じ。代わりは AC-2041-4）
 - **AC-052**: macOS 実機 screenshot gate で、primary auth prompt が GWT / GWT Update Helper と分かることを確認する（原典 SC-015e）。
 
 原典の Part 1 の成功基準のうち ID を持たない 51 項目（基底の「成功基準」と、各追補の「追加成功基準」）を、原典の文面のまま書き出した（AC-053〜AC-103）。原典では、「2026-05-07 追補: GUI 更新通知 CTA 一体化」の節に「追加成功基準」が 2 つあり、2 つ目の 3 項目は内容が Windows updater migration のものである。
@@ -475,6 +476,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-2041-1**: 置き換える payload が無い更新は失敗として記録され、元の実行ファイルが元の引数で 1 回だけ起動する。`gwt update` の更新では起動しない。
 - **AC-2041-2**: payload の取得には転送の全体の時間の上限が無く、受信が 30 秒途切れた場合の上限だけがある。
 - **AC-2041-3**: 新しい gwt か gwtd のどちらかが起動できない更新は、どちらの実行ファイルも置き換えずに失敗として記録され、元の gwt が起動する。答えが遅いだけの更新は適用される。
+- **AC-2041-4**: 書けない場所の app の更新で、許可の窓に `osascript` ではなく `GWT Update Helper` と目的の 1 文が出る。断ると今の版が残り、許すと新しい版に入れ替わる（検証方法：自動テストで命令、断り、失敗の扱いを確かめ、窓は Mac での表示確認）（FR-2041-4）。
 - **AC-8211-1**（Issue #8211）：別のインストールが始めた更新のマーカーがあるとき、起動した gwt は、版が一致しても違っても、マーカーと適用結果を変えない。1 時間後はマーカーを消し、適用結果は記録しない。（FR-8211-1・FR-8211-2）
 - **AC-8211-2**（Issue #8211）：自分が始めた更新の成否は、これまでどおり記録される。別のインストールの失敗を理由に、自動の適用を止めない。（FR-8211-3）
 
@@ -542,6 +544,8 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 
 ### legacy fallback event 契約（2026-07-06、コメント側の契約資料）
 
+（廃止済み：2026-12-26、#2041。旧方式へ戻る道を持たない。FR-2041-4）
+
 macOS authorization helper の legacy fallback は、frontend が `apply_update_legacy_fallback_confirmed` を送った場合にのみ実行される（FR-083）。backend は helper 失敗時に `legacy_fallback_available`、失敗 stage、理由、log path を含む update error を返し（FR-082）、frontend は「旧方式の macOS 認証ダイアログでは osascript と表示される可能性がある」旨を明示した GWT modal を表示してから確認イベントを送る。
 
 ### completion reconciliation（2026-05-10、コメント側の記録）
@@ -564,4 +568,5 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v10 r1（2026-12-25、#8213）：意味変更。FR-RC4 に、設定が読めないときと、チャンネルを正式へ変えた直後の扱いを加えた（AC-121）。どちらも、利用者が選んでいない RC が候補に出ていたためである。
 - v11 r1（2026-12-25、#2041）：意味変更。置き換えの前に新しい版が動くかを確かめる FR-2041-3 と AC-2041-3 を足した。
 - v12 r1（2026-12-26、全体のモックの反映）：意味変更。自動の更新をする時間を選べる規則を FR-RC6・AC-122 に足した。
-- v13 r1（2026-12-26、#7007）：意味変更。更新の後に Windows の再起動が要る時の扱いを、FR-108 の補足と AC-123 に書いた。
+- v13 r1（2026-12-26、#2041）：意味変更。Mac の許可の窓に gwt の名前が出る方法を、同梱する helper app から、更新役のプロセスが自分で求める形に替えた（FR-2041-4・AC-2041-4。FR-078・FR-079・FR-082・FR-083・FR-085 と、AC-032〜AC-034・AC-049〜AC-051 に注記）。常駐する特権の部品、新しい署名、旧方式へ戻る道を持たない。
+- v14 r1（2026-12-26、#7007）：意味変更。更新の後に Windows の再起動が要る時の扱いを、FR-108 の補足と AC-123 に書いた。

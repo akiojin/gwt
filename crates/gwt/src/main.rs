@@ -41,6 +41,7 @@ mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
 mod project_index_bootstrap;
+mod project_lane_watch;
 mod repo_browser;
 mod runtime_health_poller;
 mod runtime_support;
@@ -2016,10 +2017,12 @@ impl AgentRosterRefreshPacer {
         AgentRosterRefreshAdmission::Now
     }
 
-    /// Let a refresh that took this long run for a hundredth of the time.
+    /// Let a refresh that took this long run for a three-hundredth of the time:
+    /// a host with tens of thousands of past Sessions spent a third of its idle
+    /// load on this one view. A seat that opens or closes doesn't wait for it.
     fn measured(&mut self, project_root: &Path, took: std::time::Duration) {
         if let Some(project) = self.projects.get_mut(project_root) {
-            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 100).as_nanos();
+            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 300).as_nanos();
             let pace = took.as_nanos().div_ceil(share);
             project.pace = u32::try_from(pace)
                 .unwrap_or(u32::MAX)
@@ -4429,6 +4432,8 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            delivery_limits: None,
+            queued_elsewhere: Vec::new(),
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
@@ -4562,6 +4567,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
@@ -5576,12 +5582,12 @@ mod tests {
         let start = std::time::Instant::now();
         let mut pacer = crate::AgentRosterRefreshPacer::default();
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Now);
-        pacer.measured(root, interval / 100);
+        pacer.measured(root, interval / 300);
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Defer(interval));
         assert_eq!(pacer.admit(root, seats(&["a"]), start + interval), Now);
 
-        // Three hundredths of an interval: every third interval.
-        pacer.measured(root, interval * 3 / 100);
+        // Three times that share: every third interval.
+        pacer.measured(root, interval / 300 * 3);
         let at = start + interval + interval / 2;
         assert_eq!(
             pacer.admit(root, seats(&["a"]), at),
@@ -5919,6 +5925,7 @@ mod tests {
                 windows: Vec::new(),
                 work_items: Vec::new(),
                 launches: Vec::new(),
+                not_resumed: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -6189,6 +6196,7 @@ mod tests {
 
             inflight_launches: HashMap::new(),
             window_launches: HashMap::new(),
+            not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
