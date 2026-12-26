@@ -94,7 +94,7 @@ function projectRow(project, waiting, current, icon, errors) {
 
 // Every row a page draws, from the list, the waiting decisions of each project
 // and the project the page shows.
-function sideView({ list, waiting, currentKey }) {
+function sideView({ list, waiting, currentKey, open }) {
   const marks = projectMarks(list.projects);
   const errorsOf = key => list.tasks.reduce((count, task) => count + (task.project_key === key && task.state === "error"), 0);
   const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key), errorsOf(project.project_key)));
@@ -110,6 +110,7 @@ function sideView({ list, waiting, currentKey }) {
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
         state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
+        current: Boolean(open) && task.project_key === currentKey && (open.issue == null ? task.window_id === open.lone : task.issue_number === open.issue),
       };
     });
   const next = list.projects
@@ -120,7 +121,13 @@ function sideView({ list, waiting, currentKey }) {
     })))
     .sort((a, b) => a.position - b.position)
     .slice(0, NEXT_SHOWN);
-  const shown = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
+  // The open task is always in sight, also when it is folded or does not run.
+  const here = rows.find(row => row.current) ?? (open && list.loaded && open.issue != null && byKey.has(currentKey) ? { id: `${currentKey}:open`, projectKey: currentKey,
+    project: byKey.get(currentKey).name, icon: byKey.get(currentKey).icon, wideIcon: byKey.get(currentKey).wideIcon, picture: byKey.get(currentKey).picture,
+    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false,
+    url: projectSessionUrlPath(currentKey, { issue: open.issue }), current: true } : null);
+  const first = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
+  const shown = here && !first.includes(here) ? [...first, here] : first;
   const inState = state => rows.reduce((count, row) => count + (row.state === state), 0);
   const [running, asking, error] = ["running", "waiting", "error"].map(inState);
   // The numbers in the bar at the foot of a page without a project. They lead
@@ -132,9 +139,9 @@ function sideView({ list, waiting, currentKey }) {
 
 export function createSideList({ currentKey = null } = {}) {
   let list = { loaded: false, projects: [], tasks: [], pm: null };
-  let waiting = {};
-  const store = createUiStateStore(sideView({ list, waiting, currentKey }));
-  const draw = () => store.update(() => sideView({ list, waiting, currentKey }));
+  let waiting = {}, open = null;
+  const store = createUiStateStore(sideView({ list, waiting, currentKey, open }));
+  const draw = () => store.update(() => sideView({ list, waiting, currentKey, open }));
   return {
     store,
     receive(event) {
@@ -146,6 +153,13 @@ export function createSideList({ currentKey = null } = {}) {
     taskInWindow(windowId) {
       const { tasks, more } = store.read();
       return [...tasks, ...more].find(task => task.windowId === windowId) ?? null;
+    },
+    // The task in view on this page ({ issue, lone, title }, as task-screen.js
+    // says it), or null on another screen.
+    setOpenTask(task) {
+      if (JSON.stringify(task) === JSON.stringify(open)) return;
+      open = task;
+      draw();
     },
     // The waiting decisions by project key; a project that could not be read is null.
     setWaiting(counts) {

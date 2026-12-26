@@ -118,6 +118,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       });
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
+      // gui-full-refresh AC-019: the navigation marks the open task, and only it.
+      await expect(page.locator('[data-side-task][aria-current="page"]')).toHaveCount(1);
+      await expect(page.locator('[data-side-task="t1"]')).toHaveAttribute("aria-current", "page");
       const notes = screen.locator("[data-note]");
       await expect(notes).toHaveCount(2);
       await expect(notes.first()).toContainText("One tab for each command");

@@ -44,6 +44,24 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
 });
 
+// gui-full-refresh FR-009, AC-019.
+test("the open task is marked, and stands in sight even when it is folded or not at work", () => {
+  const side = createSideList({ currentKey: A });
+  const running = Array.from({ length: 9 }, (_, index) => task(`run-${index}`, "running", { started_at_ms: index, issue_number: index + 1 }));
+  side.receive(whole([project(A, "gwt"), project(B, "bt")], [...running, task("other", "running", { project_key: B, issue_number: 1, started_at_ms: 50 }), task("w", "idle", { window_id: "tab::9" })]));
+  const marked = () => side.store.read().tasks.filter(row => row.current).map(row => row.id);
+  assert.deepEqual(marked(), []);
+  side.setOpenTask({ issue: 1, lone: null, title: "run-0" });
+  assert.deepEqual(marked(), ["run-0"], "the same number in another project is another task");
+  assert.deepEqual([side.store.read().tasks.length, side.store.read().more.some(row => row.id === "run-0")], [9, false]);
+  side.setOpenTask({ issue: null, lone: "tab::9", title: "w" });
+  assert.deepEqual(marked(), ["w"]);
+  side.setOpenTask({ issue: 77, lone: null, title: "Waits in line" });
+  assert.deepEqual(side.store.read().tasks.at(-1).title, "#77 Waits in line");
+  side.setOpenTask(null);
+  assert.deepEqual([marked(), side.store.read().tasks.length], [[], 8]);
+});
+
 test("the next tasks of all projects are the first in line, but not of one that cannot be reached", () => {
   const side = createSideList();
   const next = (issue_number, position) => ({ issue_number, title: `Task ${issue_number}`, position });

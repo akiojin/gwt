@@ -312,6 +312,8 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     toggleNavigation,
     // The projects as the navigation draws them, with their marks.
     side: sideList.store,
+    // The task in view, marked in the navigation; null on every other screen.
+    setOpenTask: task => sideList.setOpenTask(task),
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),

@@ -138,7 +138,8 @@ const Badge = ({ project }) => project.needs
 function TaskRow({ task, onFollow }) {
   return (
     <li>
-      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
+      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`}
+        aria-current={task.current ? "page" : undefined} onClick={event => onFollow(task, event)}>
         <ProjectIcon project={task} small />
         <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
