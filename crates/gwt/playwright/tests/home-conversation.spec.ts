@@ -157,6 +157,8 @@ async function installHomeBackend(page: Page, backend: Backend) {
           state.sent.push(message);
           for (const project of backend.conversation) project.held = (project.held || []).filter((held: any) => held.id !== message.message_id);
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
+        } else if (["start_github_sign_in", "get_setup_checks", "close_pool_account_login"].includes(message.kind)) {
+          state.sent.push(message);
         } else if (message.kind === "home_pm_send") {
           state.sent.push(message);
           if (backend.holdSend) return;
@@ -529,6 +531,40 @@ test.describe("Home conversation with the Project Manager", () => {
       await expect(log.locator('[data-chat-notice="past"]').filter({ hasText: "Connected again" })).toHaveCount(1, { timeout: 15_000 });
       await expect(lost).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath(`chat-notices-after-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-035 (AC-054).
+  for (const width of [1280, 390]) {
+    test(`a GitHub sign-in that ended is made good in place at ${width}px`, async ({ page }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      await page.setViewportSize({ width, height: 844 });
+      await openHome(page, themeOf(testInfo.project.name), twoProjects);
+      const event = (value: object) => page.evaluate(value => (window as any).__homeEvent(value), value);
+      const sent = () => page.evaluate(() => (window as any).__homeSent.splice(0));
+      const log = page.locator("[data-home] [role=log]");
+      await expect(log).toBeVisible();
+      await event({ kind: "hub_state", hub: { app_version: "9.9.9", projects: twoProjects.projects, recent_projects: [], github_sign_in: { problem: "signed_out" } } });
+      const notice = log.locator('[data-chat-notice="github-sign-in"]');
+      await expect(notice).toContainText("gwt is signed out of GitHub");
+      await expect(page.locator('.app-head__item[title^="Home:"]').first()).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`github-signed-out-${width}.png`) });
+      await sent();
+      await notice.getByRole("button", { name: "Sign in to GitHub", exact: true }).click();
+      expect(await sent()).toEqual([{ kind: "start_github_sign_in" }]);
+      await event({ kind: "pool_account_login_started", login_id: "l1", account_id: "github" });
+      await event({ kind: "pool_account_login_output", login_id: "l1", data_base64: Buffer.from("! First copy your one-time code: ABCD-1234\r\nPress Enter to open https://github.com/login/device in your browser...").toString("base64") });
+      const dialog = page.locator("[data-github-sign-in]");
+      await expect(dialog.locator(".xterm-rows")).toContainText("one-time code");
+      expect(await dialog.evaluate(node => node.getBoundingClientRect().right <= document.documentElement.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`github-sign-in-${width}.png`) });
+      await event({ kind: "pool_account_login_finished", login_id: "l1" });
+      await expect.poll(sent).toEqual([{ kind: "get_setup_checks" }]);
+      await event({ kind: "setup_checks", can_continue: true, checks: [{ id: "github", state: "ready", account: "octo" }] });
+      await expect(dialog).toHaveCount(0);
+      await expect(notice).toHaveCount(0);
+      await expect(log.locator('[data-chat-notice="past"]').filter({ hasText: "signed in to GitHub again" })).toHaveCount(1);
       expect(errors).toEqual([]);
     });
   }

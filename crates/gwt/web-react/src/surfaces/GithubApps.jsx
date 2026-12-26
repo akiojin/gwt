@@ -15,7 +15,7 @@ function Fact({ title, children }) {
   return <><dt>{title}</dt><dd>{children}</dd></>;
 }
 
-function Dialog({ title, onClose, actions, children, ...rest }) {
+export function Dialog({ title, onClose, actions, children, ...rest }) {
   const id = useId();
   const dialog = useFocusTrap(true);
   return (
@@ -96,7 +96,7 @@ function Sheet({ view, actions }) {
       {!row ? <p role="status">{copy.loading}</p> : (
         <>
           {sheet.given ? <p className="gwt-ghapp__done" role="status"><StateIcon name="done" />{copy.giveKey.done}</p> : null}
-          {start ? <p>{copy.why}</p> : row.needsKey ? <p>{copy.giveKey.lead}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{copy.approve}</p> : (
+          {start ? <p>{copy.why}</p> : row.needsKey ? <p>{copy.giveKey.lead}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{sheet.done}</p> : (
             <div className="gwt-ghapp__state">
               <Status row={row} />
               {row.detail ? <p>{row.detail}</p> : null}
@@ -193,7 +193,7 @@ function AppRow({ row, copy, actions }) {
     <div className="settings-row" data-github-app={row.key} data-status={row.status}>
       <div className="settings-row-text">
         <span className="settings-row-title">{row.title}</span>
-        {row.status === "not_created" ? <p className="settings-help">{copy.approve}</p> : (
+        {row.status === "not_created" ? <p className="settings-help">{copy.offer}</p> : (
           <p className="settings-help">{row.bot ? <code>{row.bot}</code> : null} <Status row={row} />{row.usedText ? ` ${row.usedText}` : ""}</p>
         )}
       </div>

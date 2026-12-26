@@ -732,3 +732,25 @@ test("gwt opens on the last screen while its project is still open, and on Home 
   home.sockets[0].deliver(hubState([projectA]));
   assert.deepEqual(home.replaced, [], "the address of Home is always Home");
 });
+
+// pm-conversation-home FR-035: the sign-in runs over Home.
+test("AC-054: Home says that the GitHub sign-in ended, and signs in where the person is", async () => {
+  const { document, sockets: [socket] } = fixture();
+  const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const hub = github_sign_in => ({ kind: "hub_state", hub: { ...hubState([projectA]).hub, github_sign_in } });
+  socket.open();
+  socket.deliver(hub({ problem: "permission_missing", missing: ["workflow"] }));
+  await settle();
+  const press = () => document.querySelector('[data-notice-action="github-permission"]').click();
+  assert.match(document.querySelector('[data-destination="home"], [title^="Home:"]').outerHTML, /needs one more permission/);
+  socket.sent.length = 0;
+  press();
+  press();
+  assert.deepEqual(socket.sent.splice(0), [{ kind: "start_github_sign_in", add_permission: true }]);
+  socket.deliver({ kind: "first_run_setup_error", message: "gh was not found." });
+  await settle();
+  assert.match(document.querySelector("[data-github-sign-in]").textContent, /gh was not found/);
+  socket.deliver({ kind: "setup_checks", can_continue: true, checks: [{ id: "github", state: "ready" }] });
+  await settle();
+  assert.equal(document.querySelector('[data-chat-notice="github-sign-in"]'), null, "a check that finds all well is enough");
+});

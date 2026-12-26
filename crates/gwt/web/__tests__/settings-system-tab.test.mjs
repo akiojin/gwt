@@ -402,7 +402,8 @@ test("how many tasks run at once is one number and one switch", async () => {
 });
 
 test("General says what gwt lacks and how to fix it, and checks only when shown or asked", async () => {
-  const { surface, show, body, window, sent } = createSettings();
+  const signIns = [];
+  const { surface, show, body, window, sent } = createSettings({ signInToGithub: permission => signIns.push(permission) });
   const checks = () => sent.filter(message => message.kind === "get_setup_checks").length;
   const part = name => body.querySelector(`[data-setup-part="${name}"]`);
   const ready = { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" };
@@ -418,7 +419,7 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
 
   answer({ state: "ready", account: "octo" });
   assert.equal(part("github").textContent, "Signed in as octo.");
-  assert.equal(part("github-command").hidden, true);
+  assert.equal(part("github-sign-in").hidden, true);
   assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
   assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
   assert.equal(part("python"), null, "nothing is said while the search has its Python");
@@ -432,11 +433,17 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
 
   answer({ state: "missing", reason: "not_signed_in" });
   assert.match(part("github").textContent, /Not signed in/);
-  assert.match(part("github-command").textContent, /^gh auth login /);
-  assert.equal(part("github-terminal").hidden, false);
+  assert.equal(part("github-sign-in").textContent, "Sign in to GitHub");
+  part("github-sign-in").click();
+  assert.deepEqual(signIns, [false]);
   answer({ state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] });
   assert.match(part("github").textContent, /as octo without a permission gwt needs: workflow/);
-  assert.match(part("github-command").textContent, /^gh auth refresh /);
+  assert.equal(part("github-sign-in").textContent, "Add permission");
+  part("github-sign-in").click();
+  assert.deepEqual(signIns, [false, true]);
+  // The sign-in checks again by itself; Settings shows what it found.
+  surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "github", state: "ready", account: "octo" }, ready] });
+  assert.equal(part("github").textContent, "Signed in as octo.");
   answer({ state: "unknown", reason: "offline" }, { id: "git", state: "missing", reason: "identity_needed" });
   assert.equal(part("github").textContent, "Could not check: this computer is offline.");
   assert.equal(part("github").classList.contains("settings-row-attention"), false, "unknown is not missing");
