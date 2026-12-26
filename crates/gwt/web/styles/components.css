@@ -5976,6 +5976,12 @@ button.workspace-board-ref:focus-visible {
   cursor: not-allowed;
 }
 
+.tool-navigation__count {
+  margin-left: var(--space-1);
+  color: var(--color-state-blocked);
+  font-weight: 600;
+}
+
 .tool-navigation button:focus-visible {
   outline: 2px solid var(--color-focus-ring);
 }

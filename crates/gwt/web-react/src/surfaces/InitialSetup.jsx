@@ -133,7 +133,7 @@ export function InitialSetup({ store, actions }) {
   const view = useStoreSelector(store, selectModel);
   return (
     <section className="gwt-initial" data-initial-setup aria-labelledby="gwt-initial-brand">
-      <header className="gwt-initial__brand"><span aria-hidden="true">g</span><h1 id="gwt-initial-brand">{view.brand}</h1></header>
+      <header className="gwt-initial__brand"><span aria-hidden="true">g</span><h1 id="gwt-initial-brand">{view.brand}</h1>{view.computer ? <span data-setup-computer>{view.computer}</span> : null}</header>
       <div className="gwt-initial__card">
         <p className="gwt-initial__status" role="status">{view.status}</p>
         {view.error ? <p className="gwt-initial__error" role="alert" data-setup-error>{view.error}</p> : null}

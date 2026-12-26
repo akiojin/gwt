@@ -155,7 +155,7 @@ function SetupChecks({ store, actions }) {
   </div>;
 }
 
-export function SettingsGeneral({ id, active, project, theme, setupSteps, stores, actions, mounts }) {
+export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions, mounts }) {
   return <>
     <div className="settings-card">
       <SettingsRow title="Theme" help="Auto follows this computer's appearance.">
@@ -175,7 +175,7 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
         <AutoApplyUpdates store={stores.update} onSwitch={actions.setAutoApplyUpdates} />
       </SettingsRow>
       <UpdateHours store={stores.update} onChoose={actions.setUpdateHours} />
-      <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt.">
+      <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt." data-settings-keyboard="">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
       </SettingsRow>
       <SettingsRow title="How to use gwt" help="Answers to what people ask most.">
@@ -184,11 +184,9 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       <SettingsRow title="Report a gwt bug" help="You see everything that is sent before it goes to the developers of gwt.">
         <SettingsButton data-action="report-bug" onClick={actions.reportBug}>Report a bug</SettingsButton>
       </SettingsRow>
-      {/* Issue #7731: every step of the first-run setup stays reachable from here. */}
-      <SettingsRow title="Review first-run setup" help="Open any step of the setup again. It shows this machine's current state." data-first-run-setup-review>
-        <div className="settings-link-row">
-          {setupSteps.map(({ step, label, href }) => <a key={step} className="wizard-button" href={href} data-setup-step={step}>{label}</a>)}
-        </div>
+      {/* Issue #7731: the first-run setup stays reachable from here. */}
+      <SettingsRow title="Review first-run setup" help="Open the setup again. It shows what this computer has now." data-first-run-setup-review>
+        <a className="wizard-button" href={setupUrl}>Open the setup</a>
       </SettingsRow>
     </div>
     <h3 className="settings-card-title">What gwt uses</h3>

@@ -459,6 +459,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   catalogResults.subscribe(state => state, hub => {
     if (!hub) return;
     setDevice(hub.device_name);
+    initialSetup.setComputer(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
     receiveCatalog(hub);
     returnToLastPlace(hub.projects);

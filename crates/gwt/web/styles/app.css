@@ -2206,6 +2206,12 @@ body {
   white-space: nowrap;
 }
 
+.settings-tab-mark {
+  margin-left: var(--space-2);
+  color: var(--color-state-blocked);
+  font-size: var(--type-xs);
+}
+
 :root[data-theme] .settings-tab-group:not([data-settings-scope="machine"]) .settings-tab {
   min-height: 34px;
   font-size: var(--type-xs);
@@ -3006,6 +3012,11 @@ body {
   color: var(--color-link);
 }
 
+.profile-computer-search {
+  width: 100%;
+  margin-bottom: var(--space-2);
+}
+
 .profile-inline-form {
   display: flex;
   gap: var(--space-2);
@@ -3164,6 +3175,9 @@ summary.profile-group-title:focus-visible {
 }
 
 @media (max-width: 600px) {
+  /* A phone has no keyboard to use them with. */
+  [data-settings-keyboard] { display: none; }
+
   :root[data-theme] .settings-tabs {
     flex-direction: column;
     flex-wrap: nowrap;
@@ -6422,8 +6436,10 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial { display: flex; flex-direction: column; gap: var(--space-5); width: min(640px, 100% - 2 * var(--space-4)); margin: 0 auto; padding: var(--space-10) 0 var(--space-16); color: var(--color-text); font-size: var(--type-sm); }
 .gwt-initial :is(h1, h2, h3, p, ol, ul) { margin: 0; }
 .gwt-initial__brand { display: flex; align-items: center; gap: var(--space-3); }
-.gwt-initial__brand > span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-sm); background: var(--color-button-bg); color: var(--color-button-fg); font-family: var(--font-mono); font-weight: 600; }
+.gwt-initial__brand > span:first-child { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-sm); background: var(--color-button-bg); color: var(--color-button-fg); font-family: var(--font-mono); font-weight: 600; }
 .gwt-initial__brand h1 { font-size: var(--type-base); font-weight: 600; }
+.gwt-initial__brand [data-setup-computer] { margin-left: auto; color: var(--color-text-muted); }
+.gwt-initial[data-initial-setup] { width: min(760px, 100% - 2 * var(--space-4)); }
 .gwt-initial__card { display: flex; flex-direction: column; padding: var(--space-6); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
 .gwt-initial__card h2 { color: var(--color-text-strong); font-size: var(--type-lg); font-weight: 600; }
 .gwt-initial__status:empty { display: none; }
@@ -6582,6 +6598,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-open__facts dd { margin: 0; font-size: var(--type-xs); overflow-wrap: anywhere; }
 .gwt-env__top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .gwt-env__top .exec-env__header { flex: 1 1 320px; }
+.gwt-env__moves summary { color: var(--color-text-muted); font-size: var(--type-sm); cursor: pointer; }
 .gwt-env__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
 .gwt-account { display: grid; grid-template-columns: 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--color-surface); }
 .gwt-env__list[data-several] > .gwt-account { grid-template-columns: 14px 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; }
@@ -6590,8 +6607,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account:only-child { border-radius: var(--radius-md); }
 .gwt-account + .gwt-account { border-top: 1px solid var(--color-border); }
 .gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins) { opacity: 0.55; }
+.gwt-account[data-moved] { background: var(--color-accent-soft); }
 .gwt-account[data-dragging] { position: relative; z-index: 1; border-radius: var(--radius-md); box-shadow: var(--shadow-2); }
-.gwt-account:not([data-dragging]) { transition: transform 160ms; }
+.gwt-account:not([data-dragging]) { transition: transform 160ms, background-color 400ms; }
 .gwt-account__grip { align-self: stretch; min-height: 32px; background: radial-gradient(circle, var(--color-text-muted) 1.2px, transparent 1.6px) center / 7px 7px; clip-path: inset(calc(50% - 10.5px) 0); cursor: grab; touch-action: none; }
 .gwt-account[data-dragging] .gwt-account__grip { cursor: grabbing; }
 .gwt-account__maker { color: var(--color-text-muted); font-size: var(--type-sm); }
