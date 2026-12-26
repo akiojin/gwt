@@ -1011,12 +1011,7 @@ mod tests {
         /// the runtime that replaces them. This list only shrinks: give a new
         /// screen action an operation in `host_operations::TABLE`, or an
         /// owner step in `OWNER_ONLY` when the PM must not have it.
-        const NO_OPERATION_YET: &[&str] = &[
-            "HomePmSend",
-            "OpenPmAgent",
-            "RestartWedgedOwner",
-            "ResumeNextPoolAccount",
-        ];
+        const NO_OPERATION_YET: &[&str] = &["RestartWedgedOwner"];
         use crate::host_operations::{OWNER_ONLY, TABLE};
 
         let ledger = include_str!("../../../../docs/gui-envelope-parity.md");

@@ -7,6 +7,7 @@
 use crate::timestamp::UtcTimestamp;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -209,6 +210,10 @@ struct Store {
     /// Decide cards whose approval already ran once.
     #[serde(default)]
     consumed_confirmations: Vec<String>,
+    /// The settings each waiting Decide card showed as the current ones, as a
+    /// digest by card.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    confirmed_settings: BTreeMap<String, String>,
 }
 
 fn store_path(repo: &Path) -> PathBuf {
@@ -592,6 +597,8 @@ pub enum ConfirmedAuthorization {
 
 /// Spend the user's approval of this exact operation, or ask for it.
 ///
+/// `settings` are the ones the run changes, as they are now. An approval given
+/// while the card showed other ones is spent without running anything.
 /// `describe` supplies the card text only when a new card is needed. The
 /// approval is checked and spent under one lock, so two calls racing on it run
 /// the effect once.
@@ -600,6 +607,7 @@ pub fn authorize_confirmed(
     intent: &OperationIntent,
     caller: &str,
     before: Value,
+    settings: Option<&Value>,
     describe: impl FnOnce() -> (String, String),
 ) -> io::Result<ConfirmedAuthorization> {
     use crate::decision_queue::{self as queue, OperationConfirmation};
@@ -609,9 +617,31 @@ pub fn authorize_confirmed(
             "a confirmed operation and a PM Session identity are required",
         ));
     }
+    let settings = settings
+        .map(|settings| serde_json::to_vec(&canonical_value(settings)))
+        .transpose()?
+        .map(|settings| digest(&settings));
     locked(repo, |store| {
         match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            // The user approved a change to settings that are no longer there.
+            // The approval is spent, and the card that follows shows today's.
+            OperationConfirmation::Approved(id)
+                if !store.consumed_confirmations.contains(&id)
+                    && store
+                        .confirmed_settings
+                        .get(&id)
+                        .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
+            {
+                store.confirmed_settings.remove(&id);
+                store.consumed_confirmations.push(id.clone());
+                audit(
+                    repo,
+                    serde_json::json!({"event":"confirmation_outdated", "at":UtcTimestamp::now(),
+                        "decision_id":id, "scope":scope, "caller_session":caller}),
+                )?;
+            }
             OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                store.confirmed_settings.remove(&id);
                 store.consumed_confirmations.push(id.clone());
                 let attempt = Attempt {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -640,6 +670,9 @@ pub fn authorize_confirmed(
             serde_json::json!({"event":"confirmation_requested", "at":UtcTimestamp::now(),
                 "decision_id":item.id, "scope":scope, "caller_session":caller}),
         )?;
+        if let Some(settings) = settings {
+            store.confirmed_settings.insert(item.id.clone(), settings);
+        }
         Ok(ConfirmedAuthorization::Waiting(item.id))
     })
 }
