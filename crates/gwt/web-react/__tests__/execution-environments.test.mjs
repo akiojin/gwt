@@ -535,9 +535,10 @@ test("an account sets its Windows shell, and only gives up a place it saved earl
   assert.deepEqual(places(own.document), ["Windows shell"]);
   assert.equal(field(own.document, "Windows shell").value, "power_shell_7");
   assert.equal(own.document.querySelector("[data-runs-on-earlier]"), null);
-  await own.change(field(own.document, "Windows shell"), "command_prompt");
-  assert.deepEqual(own.calls.updated, [["claude", { runtime: {
-    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "command_prompt",
+  const unset = await edit(definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }), true);
+  await unset.change(field(unset.document, "Windows shell"), "power_shell_7");
+  assert.deepEqual(unset.calls.updated, [["claude", { runtime: {
+    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7",
   } }]]);
 
   const via = await edit(hermes({ runtime: { runtime_target: "Docker" } }), false);
