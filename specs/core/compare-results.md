@@ -3,7 +3,7 @@ id: compare-results
 title: 新旧の結果を比べる道具 — 切り替える前に、同じ入力で同じ答えかを確かめる
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - project-lanes
@@ -21,7 +21,7 @@ supersedes_issues: []
 
 作り直した部品が今の部品と同じ答えを出すかを、目で見比べずに確かめる。変えると決めた違いと、説明のつかない違いを分ける。
 
-部品は `crates/gwt-compare` に置く。今の gwt はまだ使わない。
+部品は `crates/gwt-compare` に置く。使うのは、課題の一覧と順番の比較である（specs/core/terminal-gwtd.md の FR-016・FR-017。既定はオフ）。
 
 ## 対象外
 
@@ -72,3 +72,4 @@ supersedes_issues: []
 ## 変更履歴
 
 - v1 r1（2026-12-25、#9051）：初版。
+- v1 r2（2026-12-26、#9051）：使う所ができたことを書いた。
