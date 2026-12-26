@@ -1221,7 +1221,7 @@ jobs:
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_coordinator::storage::windows_tests:: -- --nocapture | tee "$RUNNER_TEMP/phone-storage.log"
           passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-storage.log")"
-          [[ "${passed:-0}" -ge 3 ]]
+          [[ "${passed:-0}" -ge 4 ]]
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_input_permit:: -- --nocapture | tee "$RUNNER_TEMP/phone-permit.log"
           passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-permit.log")"
           [[ "${passed:-0}" -ge 5 ]]

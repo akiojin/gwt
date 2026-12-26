@@ -8,7 +8,7 @@ use std::{ffi::c_void, fs::File, io, os::windows::io::AsRawHandle, path::Path};
 use windows::{
     core::{Owned, HSTRING, PWSTR},
     Win32::{
-        Foundation::{LocalFree, HANDLE, HLOCAL},
+        Foundation::{LocalFree, HANDLE, HLOCAL, WIN32_ERROR},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -132,7 +132,8 @@ impl Drop for PrivateDescriptor {
     }
 }
 
-/// Create one directory whose files and subdirectories are private as well.
+/// Create one directory whose files and subdirectories are private as well. An
+/// existing one is the ordinary `AlreadyExists`.
 pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
     let descriptor = PrivateDescriptor::new("OICI")?;
     // SAFETY: the attributes and the path outlive the call.
@@ -140,9 +141,13 @@ pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
         CreateDirectoryW(
             &HSTRING::from(path.as_os_str()),
             Some(&descriptor.attributes()),
-        )?;
+        )
     }
-    Ok(())
+    // The plain conversion keeps the HRESULT, whose kind `io::Error` cannot tell.
+    .map_err(|error| match WIN32_ERROR::from_error(&error) {
+        Some(code) => io::Error::from_raw_os_error(code.0 as i32),
+        None => error.into(),
+    })
 }
 
 /// Whether the owner and every entry of the access list are trusted. Entries

@@ -452,7 +452,11 @@ async fn drive(
                 None => {}
             },
             received = socket.recv_from(&mut datagram) => {
-                let (len, source) = received.unwrap();
+                // Windows reports an earlier send's ICMP refusal here.
+                let (len, source) = match received {
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    received => received.unwrap(),
+                };
                 let received = Receive {
                     proto: Protocol::Udp,
                     source,

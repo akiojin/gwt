@@ -1052,6 +1052,13 @@ mod windows_tests {
     }
 
     #[test]
+    fn a_directory_that_exists_is_reported_as_such() {
+        let (_parent, path) = private_dir();
+        let error = create_directory(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
     fn a_new_store_is_private_exclusive_and_survives_reopening() {
         let (_parent, path) = private_dir();
         let mut store = CoordinatorStore::initialize(&path, 100).unwrap();
