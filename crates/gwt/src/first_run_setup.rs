@@ -362,7 +362,7 @@ pub fn save_designation(pm: &PmDesignation) -> io::Result<()> {
         pm: Some(pm.clone()),
     })
     .map_err(io::Error::other)?;
-    crate::issue_monitor::durable_atomic_write(&path, &bytes)
+    crate::scheduler::durable_atomic_write(&path, &bytes)
 }
 
 #[cfg(test)]

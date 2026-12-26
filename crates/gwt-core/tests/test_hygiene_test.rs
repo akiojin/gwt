@@ -1234,7 +1234,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
             "pm_crash_with_unreadable_registration_preserves_durable_state",
         ),
         (
-            "crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs",
+            "crates/gwt/src/app_runtime/tests/scheduler_claim_tests.rs",
             "issue_5642_consumed_delivery_ack_replay_preserves_the_exact_live_pane",
         ),
         (
@@ -1247,7 +1247,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
         ),
         (
             "crates/gwt/src/app_runtime/tests/execution_readiness_tests.rs",
-            "issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidate",
+            "scheduler_scan_reconciles_activated_launch_but_preserves_unready_candidate",
         ),
         (
             "crates/gwt/src/app_runtime/tests/pane_control_tests.rs",

@@ -756,15 +756,15 @@ fn launch_failure_status_preserves_worker_profile_and_uses_background_snapshot_o
     let (root, owner, delivery) = owner_monitor_fixture(temp.path(), 42, true, &["codex"]);
     let mut config = super::pane_control_tests::control_launch_config(&root, 42);
     config.model = Some("worker-profile".into());
-    let mut profile = gwt::IssueMonitorLaunchProfile::from(&config);
+    let mut profile = gwt::SchedulerLaunchProfile::from(&config);
     profile.agent_id = "codex".into();
     // SPEC #4740: the test judges the committed control, not how fast it commits.
     let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
     );
-    gwt::daemon_publisher::publish_durable_issue_monitor_control(
+    gwt::daemon_publisher::publish_durable_scheduler_control(
         &root,
-        gwt::runtime_daemon_events::issue_monitor_payload(
+        gwt::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({"profiles_set":{"profiles":[profile]}}),
             std::process::id(),
@@ -810,7 +810,7 @@ fn launch_failure_status_preserves_worker_profile_and_uses_background_snapshot_o
             .map(|failure| failure.message.as_str()),
         Some(detail.as_str())
     );
-    let snapshots = gwt::issue_monitor_worker::issue_monitor_read_only_daemon_payloads(&monitor);
+    let snapshots = gwt::scheduler_worker::scheduler_read_only_daemon_payloads(&monitor);
     assert_eq!(snapshots.len(), 2);
     assert_eq!(snapshots[0].event, "status");
     assert_eq!(snapshots[1].event, "inbox");
@@ -900,7 +900,7 @@ fn launch_failure_dispatch_admission_rejection_retains_authority() {
     fixture.runtime.blocking_tasks = BlockingTaskSpawner::failing("worker unavailable");
     fixture.runtime.pending_launch_feedback_contexts.insert(
         fixture.window_id.clone(),
-        issue_monitor_feedback(fixture.owner.number),
+        scheduler_feedback(fixture.owner.number),
     );
     fixture
         .runtime
@@ -1432,7 +1432,7 @@ fn issue_5642_old_launch_completion_cannot_replace_another_issue_reusing_its_win
         "original owner accepted the physical launch"
     );
 
-    runtime.close_window_after_issue_monitor_finalize_events(&window_id);
+    runtime.close_window_after_scheduler_finalize_events(&window_id);
     drain_queued_blocking_tasks(&tasks);
     let new_window = runtime.tabs[0].workspace.add_window(WindowPreset::Agent);
     assert_eq!(combined_window_id("tab-1", &new_window.id), window_id);
@@ -1447,8 +1447,8 @@ fn issue_5642_old_launch_completion_cannot_replace_another_issue_reusing_its_win
     runtime.tabs[0]
         .workspace
         .set_session_id(&new_window.id, Some(new_session.id.clone()));
-    let mut feedback = issue_monitor_feedback(43);
-    feedback.issue_monitor_project_root = Some(temp.path().into());
+    let mut feedback = scheduler_feedback(43);
+    feedback.scheduler_project_root = Some(temp.path().into());
     runtime
         .pending_launch_feedback_contexts
         .insert(window_id.clone(), feedback);
@@ -1466,7 +1466,7 @@ fn issue_5642_old_launch_completion_cannot_replace_another_issue_reusing_its_win
     let pending_issue = runtime
         .pending_launch_feedback_contexts
         .get(&window_id)
-        .and_then(|feedback| feedback.issue_monitor_issue_number);
+        .and_then(|feedback| feedback.scheduler_issue_number);
     assert_eq!(
         current_session,
         Some(new_session.id),
@@ -1513,13 +1513,13 @@ fn launch_complete_defers_all_session_and_pty_work() {
             launch_feedback_context: (index == 1).then(|| LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
                 title: "Review dispatch".into(),
-                issue_monitor_issue_number: Some(5187),
-                issue_monitor_delivery_id: None,
-                issue_monitor_project_root: Some(temp.path().into()),
-                issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: true,
+                scheduler_issue_number: Some(5187),
+                scheduler_delivery_id: None,
+                scheduler_project_root: Some(temp.path().into()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: true,
                 pending_review_dispatch: None,
             }),
             ..Default::default()

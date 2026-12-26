@@ -19,7 +19,7 @@ pub(crate) struct ProjectViewState {
     pub(super) deferred_restores: Vec<PreparedProjectWindowRestore>,
     /// Issue #7665: Monitor launches this policy withheld. They resume when a
     /// view registers instead of leaving their claim `launching` windowless.
-    pub(super) withheld_monitor_launches: Vec<DeferredIssueMonitorLaunch>,
+    pub(super) withheld_monitor_launches: Vec<DeferredSchedulerLaunch>,
     pub(super) previews: HashMap<String, ClosePreview>,
 }
 
@@ -200,7 +200,7 @@ impl AppRuntime {
         );
         for launch in withheld {
             // The normal entry re-checks admission and the delivery's currency.
-            events.extend(self.issue_monitor_launch_request_events(launch));
+            events.extend(self.scheduler_launch_request_events(launch));
         }
         // Issue #5379: while the worker evaluates queued restores, the PM
         // ensure waits for the drain's tail so a restored PM Session is seen

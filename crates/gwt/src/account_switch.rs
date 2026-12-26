@@ -230,10 +230,10 @@ fn account_for_launch(
             resume_account.is_some_and(|saved| store.account(&saved.account_id).is_some())
         };
         let registered = holds_conversation(&store);
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(root),
-        )
-        .map_err(|error| format!("Could not read which accounts this project uses: {error}"))?;
+        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+            .map_err(|error| {
+            format!("Could not read which accounts this project uses: {error}")
+        })?;
         let left_out = store.project_leaves_out(&prefs, tool);
         store = store.with_accounts_of(&prefs);
         if registered && !holds_conversation(&store) {
@@ -591,8 +591,8 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let choose = |ids: &[&str]| {
                 let chosen = ids.iter().map(|id| id.to_string()).collect();
-                crate::mutate_issue_monitor_prefs(
-                    &crate::issue_monitor_prefs_path_for_repo_path(&root),
+                crate::mutate_scheduler_prefs(
+                    &crate::scheduler_prefs_path_for_repo_path(&root),
                     |prefs| {
                         prefs.environments_off = Some(Default::default());
                         prefs.environments_known = Some(chosen);

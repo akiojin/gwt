@@ -1284,7 +1284,7 @@ pub(super) fn run<E: CliEnv>(
                 }
             }
             if status_category == Some(WorkspaceStatusCategory::Done) {
-                if let Err(error) = crate::issue_monitor::record_work_done_landing(&target) {
+                if let Err(error) = crate::scheduler::record_work_done_landing(&target) {
                     tracing::warn!(?error, "Work done persisted; its result could not be saved");
                 }
             }
