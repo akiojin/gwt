@@ -361,3 +361,18 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
 }
+
+#[test]
+fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
+    let mut list = NoticeList::default();
+    let text = format!("{}Open one.", crate::scheduler::NOTHING_READY);
+    let signal = NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: None,
+        blackout: Some(text.clone()),
+    };
+    observe(&mut list, signal, 1);
+    let row = &list.rows()[0];
+    assert_eq!((&row.message, &row.details), (&text, &None));
+    assert_eq!(row.state, Some(NoticeState::NoAgent));
+}

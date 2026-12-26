@@ -8601,6 +8601,7 @@ function Place({ place, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-place", "aria-label": "Where this task stands", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: place.title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: withIssueLinks(wait, actions.openIssue) }, wait)) }),
+    place.help && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: place.help.kind === "ask" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-for-criteria", onClick: actions.askForCriteria, children: place.help.label }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", "data-action": "open-branch-settings", href: place.help.href, target: "_blank", rel: "noopener noreferrer", children: place.help.label }) }),
     place.near.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: place.near.map(({ number, title, position, current }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-near-task": number, "aria-current": current ? "true" : void 0, disabled: current, onClick: () => actions.openIssue(number), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: position }),
       `#${number} ${title}`
@@ -12430,7 +12431,7 @@ const COPY = {
   cancel: "Cancel",
   confirm: "Stop project",
   noticeTitle: "Start automatic work?",
-  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A pull request still merges only when the repository's own checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
+  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
   noticeConfirm: "Start"
 };
 function projectAutonomyState(autonomy) {

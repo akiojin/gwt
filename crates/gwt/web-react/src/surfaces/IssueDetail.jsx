@@ -377,6 +377,9 @@ function Place({ place, actions }) {
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
     <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait}>{withIssueLinks(wait, actions.openIssue)}</p>)}</div>
+    {place.help && <div className="issue-place__help">{place.help.kind === "ask"
+      ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{place.help.label}</CompactButton>
+      : <a className="wizard-button is-compact" data-action="open-branch-settings" href={place.help.href} target="_blank" rel="noopener noreferrer">{place.help.label}</a>}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}

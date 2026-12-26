@@ -249,7 +249,7 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   if (state === "settings_required") return project("The agent settings are not saved yet. Save them in Settings, and the queue goes on.");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
   if (entry?.monitor_state === "not_ready") {
-    return { scope: "issue", text: String(entry.exclusion_reason || entry.error_message || "").trim()
+    return { scope: "issue", text: startWaitLabel(startWaitsOf(entry)[0]) || String(entry.exclusion_reason || entry.error_message || "").trim()
       || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
   }
   if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
@@ -2991,6 +2991,13 @@ export function createKnowledgeKanbanSurface({
           ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
       }
 
+      // What a person can do about a reason that does not lift by itself.
+      function issuePlaceHelp(entry) {
+        const waits = startWaitsOf(entry), protection = waits.find(wait => wait.code === "branch_protection" && wait.link);
+        if (waits.some(wait => wait.code === "criteria_missing")) return { kind: "ask", label: "Ask the PM to write it" };
+        return protection ? { kind: "link", label: "Open the branch settings on GitHub", href: protection.link } : null;
+      }
+
       // Where a task that did not begin stands: its turn, why it waits, and the
       // tasks next to it in the queue.
       function issuePlaceView(windowId, { entry, queue, state }) {
@@ -3001,6 +3008,7 @@ export function createKnowledgeKanbanSurface({
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
         const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
         return {
+          help: issuePlaceHelp(entry),
           title: first ? "Next to start" : `${queue.index + 1} in line to start`,
           waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
             : "It starts once the tasks before it have started and a place is free."),
@@ -3061,6 +3069,8 @@ export function createKnowledgeKanbanSurface({
           },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
+          askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
+            request: "Please write what counts as done for this task." }),
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
           openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
