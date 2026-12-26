@@ -13,6 +13,10 @@ pub enum IssueStartWaitCode {
     GroupsIssues,
     /// The Issue has no usable plan, tasks or source evidence yet.
     NotReady,
+    /// Nobody has written what counts as done yet.
+    CriteriaMissing,
+    /// GitHub does not guard the base branch, or gwt cannot see that it does.
+    BranchProtection,
     /// Somebody outside the project wrote the Issue.
     SourceReview,
     /// The user has not agreed to the project's first order yet.
@@ -21,6 +25,8 @@ pub enum IssueStartWaitCode {
     AlreadyWorking,
     /// Another host or user holds the claim.
     ClaimedElsewhere,
+    /// It is queued under another computer name, as after a rename.
+    QueuedUnderOtherName,
     /// An Issue this one depends on is still open.
     Dependency,
     /// The agent of another Issue works on this one too.
@@ -67,6 +73,9 @@ pub struct IssueStartWait {
     /// The gate's own words, when it has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The GitHub page where a person removes the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl IssueStartWait {
@@ -77,6 +86,7 @@ impl IssueStartWait {
             until: None,
             blocked_by: Vec::new(),
             detail: None,
+            link: None,
         }
     }
 
@@ -122,10 +132,67 @@ pub fn grouping_issue_refusal(issue: &SchedulerIssue, open_children: &[u64]) -> 
     ))
 }
 
+const CRITERIA_MISSING: &str =
+    "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.";
+const PROTECTION_ABSENT: &str =
+    "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.";
+const PROTECTION_PAID: &str =
+    "GitHub protects the branches of a private repository only on a paid plan, so gwt starts no task by itself here.";
+const PROTECTION_UNREADABLE: &str =
+    "gwt cannot see whether GitHub protects this project's base branch, so it starts no task by itself. Only an account that administers the repository can see it.";
+
+/// The reason about the project's branch protection, in words for a person.
+fn protection_sentence(reason: &str) -> Option<&'static str> {
+    if reason.starts_with(BRANCH_PROTECTION_ABSENT) {
+        return Some(PROTECTION_ABSENT);
+    }
+    reason.starts_with(BRANCH_PROTECTION_UNREADABLE).then(|| {
+        // GitHub's own refusal for a private repository on the free plan.
+        if reason.contains("Upgrade to GitHub") {
+            PROTECTION_PAID
+        } else {
+            PROTECTION_UNREADABLE
+        }
+    })
+}
+
+/// How the text of a stopped project begins when its tasks are not ready.
+pub const NOTHING_READY: &str = "No task can start. ";
+
+/// Prefix of the exclusion reason of a queued Issue that GitHub says is gone.
+pub const ISSUE_ABSENT: &str = "issue_absent";
+
 /// Prefix of the exclusion reason of an Issue that only groups others.
 pub const GROUPS_ISSUES: &str = "groups_issues";
 
 impl SchedulerState {
+    /// Why nothing runs, when every queued Issue is held for not being ready.
+    pub(super) fn not_ready_blackout(&self) -> Option<String> {
+        let reasons = self
+            .stored_local_terminal_queue_numbers()
+            .map(|number| {
+                let tried = self.not_ready_reasons.get(&number).map(String::as_str);
+                tried.or_else(|| {
+                    self.inbox_item(number)
+                        .filter(|item| item.state == MonitorInboxState::NotReady)
+                        .map(|item| item.exclusion_reason.as_deref().unwrap_or_default())
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|reasons| !reasons.is_empty())?;
+        let sentence = reasons
+            .iter()
+            .find_map(|reason| protection_sentence(reason))
+            .unwrap_or("The tasks in the queue are not ready yet. Open one to see what it needs.");
+        Some(format!("{NOTHING_READY}{sentence}"))
+    }
+
+    /// Where the owner of the repository protects its branches.
+    fn branch_settings_link(&self) -> Option<String> {
+        let slug = self.repository_slug.as_deref()?;
+        Some(format!("https://github.com/{slug}/settings/branches"))
+    }
+
     pub(super) fn grouping_exclusion(
         &self,
         issue: &SchedulerIssue,
@@ -172,6 +239,19 @@ impl SchedulerState {
         let Some(item) = self.inbox_item(number) else {
             return Vec::new();
         };
+        if !self.active_launches.contains(&number) && item.issue.state == SchedulerIssueState::Open
+        {
+            if let Some(name) = self.other_queue_name(number) {
+                // Nothing here starts it, so no other gate matters to it.
+                return vec![IssueStartWait::new(
+                    Code::QueuedUnderOtherName,
+                    format!(
+                        "Queued under another computer name, “{name}”, so it does not start here."
+                    ),
+                )
+                .detail(Some(name))];
+            }
+        }
         if !self.terminal_queue_contains(number)
             || item.issue.state != SchedulerIssueState::Open
             || self.active_launches.contains(&number)
@@ -220,8 +300,25 @@ impl SchedulerState {
                         Code::GroupsIssues,
                         "This issue only groups other issues, so it does not start.",
                     )
+                } else if reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with(ISSUE_ABSENT))
+                {
+                    IssueStartWait::new(
+                        Code::NotReady,
+                        "This issue is no longer on GitHub. Take it out of the queue.",
+                    )
                 } else if item.issue.is_spec() && !item.issue.readiness.is_launch_ready() {
                     IssueStartWait::new(Code::NotReady, "Waiting for a plan and tasks.")
+                } else if let Some(sentence) = reason.as_deref().and_then(protection_sentence) {
+                    let mut wait = IssueStartWait::new(Code::BranchProtection, sentence);
+                    wait.link = self.branch_settings_link();
+                    wait
+                } else if reason
+                    .as_deref()
+                    .is_some_and(crate::scheduler_gate::AcceptanceCriteria::is_rejection_reason)
+                {
+                    IssueStartWait::new(Code::CriteriaMissing, CRITERIA_MISSING)
                 } else {
                     IssueStartWait::new(Code::NotReady, "This issue is not ready to start.")
                 };
@@ -373,12 +470,12 @@ impl SchedulerState {
         if !self.config.enabled {
             waits.push(IssueStartWait::new(
                 Code::AutoStartStopped,
-                "Issues are not started automatically, because it is turned off.",
+                "Tasks do not start by themselves, because Run automatically is off.",
             ));
         } else if !self.gui_connected {
             waits.push(IssueStartWait::new(
                 Code::WindowClosed,
-                "Open the project window to start issues.",
+                "Open the project to start tasks.",
             ));
         }
         if !self.has_launch_profile() {
@@ -403,7 +500,7 @@ impl SchedulerState {
             waits.push(
                 IssueStartWait::new(
                     Code::GithubLimit,
-                    "GitHub's request limit is reached. Issues start again when it resets.",
+                    "GitHub's request limit is reached. Tasks start again when it resets.",
                 )
                 .until(Some(until.to_rfc3339_seconds())),
             );
@@ -411,13 +508,13 @@ impl SchedulerState {
         if self.update_drain().is_some() {
             waits.push(IssueStartWait::new(
                 Code::UpdatePending,
-                "gwt is about to update. Issues start again after it.",
+                "gwt is about to update. Tasks start again after it.",
             ));
         }
         if self.agent_capacity.memory_critical && self.agent_capacity.is_fresh() {
             waits.push(IssueStartWait::new(
                 Code::MemoryLow,
-                "This computer is running out of memory. Issues start again when it has more.",
+                "This computer is running out of memory. Tasks start again when it has more.",
             ));
         }
         if let Some(hold) = self.provider_quota_hold_at(now) {
@@ -491,6 +588,36 @@ mod tests {
             .into_iter()
             .map(|wait| wait.code)
             .collect()
+    }
+
+    /// issue-auto-improve-monitor FR-167: after a rename the queue stands under
+    /// the old name. Each Issue says so, and nothing moves by itself.
+    #[test]
+    fn a_queue_under_an_earlier_computer_name_is_named_until_it_is_moved() {
+        let mut monitor = monitor(&[41, 42]);
+        for number in [41, 42, 43] {
+            monitor.record_candidate(issue(number, READY));
+        }
+        assert!(monitor.queued_under_other_names().is_empty());
+        let host = crate::process::current_hostname();
+        let queue = monitor.terminal_queues.remove(&host).unwrap();
+        monitor.terminal_queues.insert("old-mac".into(), queue);
+        assert_eq!(
+            monitor.status_view().queued_under_other_names,
+            [QueuedUnderOtherName {
+                name: "old-mac".into(),
+                issue_numbers: vec![41, 42],
+            }]
+        );
+        let waits = monitor.start_waits_at(41, NOW);
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].code, IssueStartWaitCode::QueuedUnderOtherName);
+        assert!(waits[0].message.contains("“old-mac”"));
+        assert!(monitor.start_waits_at(43, NOW).is_empty());
+
+        assert_eq!(monitor.adopt_terminal_queue("old-mac", NOW), 2);
+        assert!(monitor.queued_under_other_names().is_empty());
+        assert!(!codes(&monitor, 41).contains(&IssueStartWaitCode::QueuedUnderOtherName));
     }
 
     const READY: &str = "## Acceptance Criteria\n- [ ] AC-1: works\n";
@@ -611,5 +738,55 @@ mod tests {
             monitor.inbox_item(10).unwrap().state,
             MonitorInboxState::Queued
         );
+    }
+
+    /// What only a person can put right is said in words, with where to do it,
+    /// and a project that stands still because of it does not blame an account.
+    #[test]
+    fn a_task_that_is_not_ready_says_what_to_do() {
+        use gwt_git::branch_protection::BranchProtectionStatus as Protection;
+        const LATER: &str = "2026-12-24T01:00:00Z";
+        let paid = "HTTP 403: Upgrade to GitHub Pro or make this repository public";
+        for (body, protection, code, words) in [
+            (
+                "Fix the export.",
+                Protection::Absent,
+                IssueStartWaitCode::CriteriaMissing,
+                CRITERIA_MISSING,
+            ),
+            (
+                READY,
+                Protection::Absent,
+                IssueStartWaitCode::BranchProtection,
+                PROTECTION_ABSENT,
+            ),
+            (
+                READY,
+                Protection::Unreadable("HTTP 403".into()),
+                IssueStartWaitCode::BranchProtection,
+                PROTECTION_UNREADABLE,
+            ),
+            (
+                READY,
+                Protection::Unreadable(paid.into()),
+                IssueStartWaitCode::BranchProtection,
+                PROTECTION_PAID,
+            ),
+        ] {
+            let mut monitor = monitor(&[41]);
+            let issue = issue(41, body);
+            scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&issue), NOW);
+            monitor.agent_blackout_since = Some(NOW.into());
+            monitor.prepare_autonomous_candidate(&issue, &protection, NOW);
+            let wait = monitor.start_waits_at(41, NOW).remove(0);
+            assert_eq!((wait.code, wait.message.as_str()), (code, words));
+            let link = (code == IssueStartWaitCode::BranchProtection)
+                .then_some("https://github.com/example/project/settings/branches");
+            assert_eq!(wait.link.as_deref(), link);
+
+            let blackout = monitor.agent_blackout_at(LATER).unwrap();
+            assert!(blackout.starts_with(NOTHING_READY), "{blackout}");
+            assert_eq!(blackout.contains("branch"), link.is_some(), "{blackout}");
+        }
     }
 }

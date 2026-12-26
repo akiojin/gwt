@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 
 // One theme of a project (Issue #7643, SPEC #7007 T-025), opened from the
@@ -55,6 +56,7 @@ const COPY = {
   askLead: "Opens the conversation with this theme named in your message. Nothing is sent yet.",
   askButton: "Ask the Project Manager",
   stopTitle: "Stop this theme",
+  stopAgainLead: "The last stop was not finished, so tasks of this theme may still wait in the queue. Stop it again to take them out.",
   stopLead: "Its waiting tasks leave the queue, and the Project Manager brings the running ones to a clean end. Everything stays, and you can start it again.",
   stopButton: "Stop theme…",
   stopDialogTitle: "Stop this theme?",
@@ -183,6 +185,7 @@ function Action({ title, lead, children }) {
 
 function ThemeDetail({ view, theme, actions, headingRef }) {
   const ended = theme.status === "stopped" || theme.status === "finished";
+  const stopHalfDone = theme.status === "stopped" && view.stopRefused === theme.number;
   return (
     <>
       <header className="project-themes__header">
@@ -264,14 +267,16 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
             <button type="button" data-theme-ask onClick={() => actions.askProjectManager(theme)}>{COPY.askButton}</button>
           </Action>
         ) : null}
-        {ended ? null : (
+        {ended && !stopHalfDone ? null : (
           <>
-            <Action title={COPY.stopTitle} lead={COPY.stopLead}>
-              <button type="button" data-theme-stop onClick={() => actions.startChange("stop")}>{COPY.stopButton}</button>
+            <Action title={COPY.stopTitle} lead={stopHalfDone ? COPY.stopAgainLead : COPY.stopLead}>
+              <button type="button" data-theme-stop disabled={view.changing} onClick={() => actions.startChange("stop")}>{COPY.stopButton}</button>
             </Action>
-            <Action title={COPY.deleteTitle} lead={COPY.deleteLead}>
-              <button type="button" className="project-themes__danger" data-theme-delete onClick={() => actions.askDelete(theme.number)}>{COPY.deleteButton}</button>
-            </Action>
+            {ended ? null : (
+              <Action title={COPY.deleteTitle} lead={COPY.deleteLead}>
+                <button type="button" className="project-themes__danger" data-theme-delete disabled={view.changing} onClick={() => actions.askDelete(theme.number)}>{COPY.deleteButton}</button>
+              </Action>
+            )}
           </>
         )}
       </section>
@@ -292,7 +297,9 @@ function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst 
     focusElement(ref.current.querySelector(focusFirst));
     const onKeyDown = event => { if (event.key === "Escape") cancel.current(); };
     document.addEventListener("keydown", onKeyDown);
+    const release = createFocusTrap(ref.current, { document });
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       focusElement(opener);
     };

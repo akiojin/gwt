@@ -56,6 +56,27 @@ test("looking repairs gwt's own part, and only what it could not repair is said,
   assert.deepEqual(hooks.store.read().problems, {}, "a tool that never ran here has no file yet");
 });
 
+test("hooks gwt does not touch are no problem, and are told apart with their place", () => {
+  const { hooks, reply } = fixture();
+  hooks.check();
+  reply({
+    ...configs(
+      { provider: "claude", path: "/project/.claude/settings.local.json", state: "present", unverified_hooks: [{ event: "Stop", group: 1, handler: 0, reason: "x" }] },
+      { provider: "codex", path: "/project/.codex/hooks.json", state: "present", unverified_hooks: [] },
+    ),
+    codex_hook_audit: { trust: { disabled_gwt_hooks: ["C:\\project\\.codex\\hooks.json:pre_tool_use:0:2"] } },
+  });
+  const { problems, left } = hooks.store.read();
+  assert.deepEqual(problems, {});
+  assert.deepEqual(left, {
+    claude: { unverified: [{ path: "/project/.claude/settings.local.json", event: "Stop", group: 2, hook: 1 }], disabled: [] },
+    codex: { unverified: [], disabled: [{ path: "C:\\project\\.codex\\hooks.json", event: "pre_tool_use", group: 1, hook: 3 }] },
+  });
+  hooks.check();
+  reply({ ...configs({ provider: "claude", path: "x", state: "present", unverified_hooks: [] }), codex_hook_audit: null });
+  assert.deepEqual(hooks.store.read().left, {}, "gone once it was put right");
+});
+
 test("answers of another project or an earlier look are ignored, and no project means no look", () => {
   const { hooks, sent, reply } = fixture();
   hooks.check();

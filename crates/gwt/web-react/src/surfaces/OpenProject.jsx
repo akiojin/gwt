@@ -54,7 +54,7 @@ function Confirm({ view, actions, titleRef }) {
         <ul className="gwt-initial__list gwt-open__rows">
           {view.rows.map(row => (
             <li className="gwt-initial__row" key={row.id} data-open-row={row.id}>
-              <span className="gwt-initial__text"><b>{row.label}</b><span data-mono={row.mono || undefined}>{row.value}</span></span>
+              <span className="gwt-initial__text"><b>{row.label}</b><span data-mono={row.mono || undefined}>{row.value}</span>{row.note ? <span>{row.note}</span> : null}</span>
               {row.action ? <button type="button" className="wizard-button" aria-label={`${row.action}: ${row.label}`} aria-expanded={row.choice ? row.open : undefined} disabled={view.opening || view.choosing} onClick={row.choice ? actions.showAccounts : actions.choose}>{row.action}</button> : null}
               {row.open ? <AccountChoice choice={row.choice} disabled={view.opening} onChoose={actions.useAccounts} /> : null}
             </li>

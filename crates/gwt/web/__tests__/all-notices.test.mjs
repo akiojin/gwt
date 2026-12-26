@@ -52,7 +52,7 @@ function home() {
 const WHOLE = { kind: "notice_list", full: true, dropped: 0, removed: [], notices: [
   notice("wait", { category: "decision", level: "warn", title: "Waiting for input", project_key: BETA, issue_number: 19, window_id: "b::agent", latest_at: "2026-12-26T04:39:00Z" }),
   notice("done", { category: "report", level: "done", message: "Issue #8 finished", issue_number: 8, latest_at: "2026-12-26T04:36:00Z", unread: false }),
-  notice("scan", { level: "error", message: "The Issues scan failed.", details: "offline", had_details: true, count: 3,
+  notice("scan", { level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.", details: "offline", had_details: true, count: 3,
     times: ["2026-12-26T03:00:00Z", "2026-12-26T03:10:00Z", "2026-12-26T03:20:00Z"], latest_at: "2026-12-26T03:20:00Z" }),
   notice("machine", { project_key: null, message: "Host update ready", latest_at: "2026-12-26T03:00:00Z" }),
 ] };

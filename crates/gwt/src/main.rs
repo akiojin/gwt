@@ -126,7 +126,8 @@ pub(crate) use runtime_support::{
     knowledge_kind_for_preset, local_branch_exists, normalize_branch_name,
     normalize_recent_project_path, normalize_recent_projects, origin_remote_ref,
     prune_missing_recent_projects, resolve_project_target, run_cli, same_worktree_path,
-    should_auto_start_restored_window, synthetic_branch_entry, usable_worktree_path_for_branch,
+    set_aside_projects_without_folder, should_auto_start_restored_window, synthetic_branch_entry,
+    usable_worktree_path_for_branch,
 };
 pub(crate) use update_front_door::spawn_startup_update_check;
 #[cfg(test)]
@@ -474,6 +475,11 @@ fn record_update_available(
     app: &mut AppRuntime,
     state: gwt_core::update::UpdateState,
 ) -> Vec<OutboundEvent> {
+    if gwt_core::update::update_awaiting_os_restart().is_some() {
+        // Nothing can be applied before Windows restarts, so nothing is
+        // offered or downloaded either (installer-and-update FR-108).
+        return Vec::new();
+    }
     if app.update_download_in_flight.is_some() {
         let known = app
             .deferred_update_discovery
@@ -525,6 +531,20 @@ fn admit_update_download(
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
         return (false, Vec::new());
+    }
+    if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
+        return (
+            false,
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::UpdateApplyError {
+                    message: Some(gwt_core::update::os_restart_notice(&waiting.to_version)),
+                    stage: None,
+                    reason: None,
+                    log_path: None,
+                },
+            )],
+        );
     }
     if app.update_download_in_flight.is_some() {
         if app
@@ -2052,27 +2072,45 @@ impl UnwatchedRosters {
 const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(50);
 
+/// The interval while agents only write to their terminals. What such output
+/// changes in these views (a pane that turned out to wait for a limit) can wait
+/// this long; an agent at work writes all the time, and the walk it caused
+/// twenty times a second found nothing new.
+const PROJECT_AGGREGATE_OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Default)]
 struct ProjectAggregateRefreshPacer {
     refreshed: Option<std::time::Instant>,
     deferred: Option<std::time::Instant>,
+    /// Something other than terminal output came since the last refresh.
+    moved: bool,
 }
 
 impl ProjectAggregateRefreshPacer {
+    /// Take note of one event the loop is about to handle.
+    fn observe(&mut self, event: &Event<'_, UserEvent>) {
+        if let Event::UserEvent(event) = event {
+            self.moved |= !app_runtime::only_writes_to_a_terminal(event);
+        }
+    }
+
     /// `true` when the caller refreshes now. `false` defers the refresh to the
     /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
     fn admit(&mut self, now: std::time::Instant) -> bool {
+        let interval = if self.moved {
+            PROJECT_AGGREGATE_REFRESH_INTERVAL
+        } else {
+            PROJECT_AGGREGATE_OUTPUT_INTERVAL
+        };
         match self.refreshed {
-            Some(refreshed)
-                if now.saturating_duration_since(refreshed)
-                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
-            {
-                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+            Some(refreshed) if now.saturating_duration_since(refreshed) < interval => {
+                self.deferred = Some(refreshed + interval);
                 false
             }
             _ => {
                 self.refreshed = Some(now);
                 self.deferred = None;
+                self.moved = false;
                 true
             }
         }
@@ -2707,6 +2745,7 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
@@ -3874,6 +3913,7 @@ mod tests {
                 history: Default::default(),
                 all_before: None,
                 project_key: None,
+                answers: Default::default(),
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -4447,6 +4487,7 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_under_other_names: Vec::new(),
             delivery_limits: None,
             queued_elsewhere: Vec::new(),
             active_count: 0,
@@ -4454,6 +4495,7 @@ mod tests {
             task_stops: Vec::new(),
             person_stops: Default::default(),
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 1,
             total_candidates: 1,
             active_issue_number: None,
@@ -5663,6 +5705,7 @@ mod tests {
         assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
 
         // A burst inside the interval is deferred to one wake-up at its end.
+        pacer.observe(&tao::event::Event::UserEvent(UserEvent::StartupReady));
         assert!(!pacer.admit(start + interval / 4));
         assert!(!pacer.admit(start + interval / 2));
 
@@ -5685,6 +5728,48 @@ mod tests {
         let mut idle = ControlFlow::Wait;
         pacer.bound_wait(&mut idle);
         assert_eq!(idle, ControlFlow::Wait);
+    }
+
+    /// Issue #8121: an agent at work writes to its terminal all the time. That
+    /// alone does not walk every stored window twenty times a second.
+    #[test]
+    fn terminal_output_alone_refreshes_the_aggregates_once_a_second() {
+        use tao::event::Event;
+        use tao::event_loop::ControlFlow;
+        let output = Event::UserEvent(UserEvent::ProjectCompletion {
+            context: refresh_test_context(PathBuf::from("repo"), 1),
+            event: Box::new(UserEvent::DaemonRuntimeOutput {
+                id: "p::agent".into(),
+                data: b"thinking".to_vec(),
+                preview_text: None,
+            }),
+        });
+        let start = std::time::Instant::now();
+        let step = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        let mut refreshes = 0;
+        for turn in 0..100 {
+            pacer.observe(&output);
+            refreshes += u32::from(pacer.admit(start + step * turn));
+        }
+        assert_eq!(refreshes, 5, "five seconds of output");
+
+        // What the output changed is still shown without another event.
+        let last = start + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL * 5;
+        assert!(pacer.admit(last));
+        pacer.observe(&output);
+        assert!(!pacer.admit(last + step));
+        let mut wake = ControlFlow::Wait;
+        pacer.bound_wait(&mut wake);
+        assert_eq!(
+            wake,
+            ControlFlow::WaitUntil(last + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL)
+        );
+
+        // Anything else is shown as fast as before, also after output.
+        pacer.observe(&Event::UserEvent(UserEvent::StartupReady));
+        pacer.observe(&output);
+        assert!(pacer.admit(last + step));
     }
 
     #[test]
@@ -6274,6 +6359,7 @@ mod tests {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -9752,11 +9838,13 @@ mod tests {
                 path: project.clone(),
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
         ];
 
@@ -12025,9 +12113,9 @@ fn main() -> std::io::Result<()> {
     let front_door = gui_front_door_launch_surface(&browser_url);
     // SPEC-2785 FR-E: hand the bound URL to AppRuntime so
     // `open_server_url_events` can gate `OpenServerUrl` requests against it.
-    // SPEC-2970: background provider-usage poller. The shared Notify lets the
+    // SPEC-2970: background provider-usage poller. The shared handle lets the
     // Claude opt-in toggle request an immediate refresh.
-    let usage_refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+    let usage_refresh = std::sync::Arc::new(usage_poller::UsageRefresh::default());
     let capacity_projects = Arc::new(RwLock::new(Vec::<(
         app_runtime::ProjectContext,
         (u64, u64),
@@ -12342,6 +12430,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         let event = match event {
@@ -12547,6 +12636,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         // Keep the tray icon handle alive for the lifetime of the
@@ -12695,6 +12785,10 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::MobileProject(request)) => {
+                let events = app.mobile_project_events(request);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
@@ -13614,6 +13708,7 @@ fn main() -> std::io::Result<()> {
                     attempt: 1,
                     helper_pid: None,
                     target_exe: gwt_core::update::update_resume_target(),
+                    os_restart_required: false,
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)

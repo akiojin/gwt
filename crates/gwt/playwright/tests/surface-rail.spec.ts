@@ -114,7 +114,7 @@ test.describe("Surface rail", () => {
   });
 
   // Issue #8516: the status strip stays on one line without overflowing at
-  // 1278px and narrower; a long Auto-run value keeps its full text in title.
+  // 1278px and narrower; a long "Run automatically" value keeps its full text in title.
   test("status strip does not overflow at 1278px and narrower widths", async ({ page }, testInfo) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page);
@@ -122,6 +122,12 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
     await page.locator("#op-strip-needs-human").evaluate(node => {
       node.removeAttribute("hidden");
@@ -146,12 +152,12 @@ test.describe("Surface rail", () => {
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
-    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
     const load = page.locator("#op-strip-runtime-health-value");
     expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-    // Dismiss transient notices before capturing the Load and Auto-run cards.
+    // Dismiss transient notices before capturing the Load and "Run automatically" cards.
     await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
     await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
     await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
@@ -201,6 +207,11 @@ test.describe("Surface rail", () => {
       await installSurfaceRailBackend(page, true, false, id);
       await page.goto(surfaceAppUrl);
       const surface = page.getByRole("region", { name: "Main pane", exact: true });
+      if (id === "pm-window") {
+        // A project opens on the talk with its PM; the terminal is one step away.
+        await expect(surface).toHaveAttribute("data-surface", "chat");
+        await openPmTerminal(page);
+      }
       const content = surface.locator(`[data-id="${id}"]`);
       const assertFixed = async () => {
         await expect(content).toBeVisible();
@@ -292,7 +303,8 @@ test.describe("Surface rail", () => {
         impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
       const queue = {
         decisions: [
-          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."] }),
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
+            against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
@@ -305,6 +317,8 @@ test.describe("Surface rail", () => {
       const needs = page.locator(".needs-you");
       await expect(needs.locator(".need-card")).toHaveCount(2);
       await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      // SPEC decision-queue FR-031: both stand on the card, the details closed.
+      await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
@@ -321,6 +335,63 @@ test.describe("Surface rail", () => {
         .toEqual(["2. Undo — the PM rolls the change back"]);
       await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
       await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC decision-queue FR-032 (AC-021), pm-conversation-home FR-051 (AC-051).
+  for (const width of [1440, 390, 320]) {
+    test(`earlier answers say where they are written and can be found at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const row = (id: string, minutes: number, question: string, text: string, extra: object) => ({ id, issue: 42, question, can_take_back: true,
+        answer: { text, by: "user", answered_at: at(minutes) }, ...extra });
+      const queue = { decisions: [], answered_count: 26, unrecorded_count: 1, answered: [
+        row("list", 4, "Where should the task list stand?", "1. Keep it", { waits_for_record: true }),
+        row("store", 90, "Which storage should the queue use?", "1. Keep JSON", { record: { place: "#42 and the decision-queue spec", recorded_at: at(60) } }),
+        row("name", 300, "What should the tab be called?", "Call it Tasks", { record: { unneeded: "The spec says so already", recorded_at: at(280) } }),
+      ] };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      const answers = page.locator('[data-needs="answered"]');
+      await expect(answers.locator("h2")).toContainText("1 not written down yet");
+      await expect(answers.locator('[data-need-answered="list"] [data-need-record]')).toHaveText("Not written down yet");
+      await expect(answers.locator('[data-need-answered="store"] [data-need-record]')).toHaveText("Written in #42 and the decision-queue spec");
+      expect(await answers.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-answers-${width}.png`) });
+      await answers.getByRole("button", { name: "Show older answers" }).click();
+      await answers.getByRole("searchbox", { name: "Find an earlier answer" }).fill("storage");
+      const asked = async () => (await sentMessages(page)).filter(message => message.kind === "load_home_conversation").map(message => message.answers).filter(Boolean);
+      await expect.poll(asked).toContainEqual({ words: "", limit: 40 });
+      await expect.poll(asked).toContainEqual({ words: "storage", limit: 20 });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC team-work-on-github FR-035 (AC-024).
+  for (const width of [1440, 390]) {
+    test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      await page.addInitScript(() => { (window as any).__projectShared = true; });
+      await page.goto(surfaceAppUrl);
+      const mark = page.locator("[data-project-sharing]");
+      await expect(mark).toHaveAttribute("data-project-sharing", "on");
+      await expect(mark).toHaveAccessibleName(/Shared through GitHub/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`project-shared-${width}.png`) });
+      await mark.click();
+      await expect(page.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
       expect(errors).toEqual([]);
     });
   }
@@ -343,6 +414,7 @@ test.describe("Surface rail", () => {
       const notice = chat.locator('[data-chat-notice="pm"]');
       await expect(notice).toContainText("Claude Code was not found on this computer.");
       await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      await expect(chat.locator("[data-home-terminal]")).toBeDisabled();
       expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
       await notice.getByRole("button", { name: "Try again" }).click();
@@ -353,7 +425,49 @@ test.describe("Surface rail", () => {
       await expect(notice).toContainText("The project is stopped.");
       await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
       await notice.getByRole("button", { name: "Open PM settings" }).click();
-      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
+      const main = page.getByRole("region", { name: "Main pane", exact: true });
+      await expect(main).toHaveAttribute("data-surface", "settings");
+      // AC-048: a PM that runs opens on its terminal from its conversation.
+      await page.evaluate(() => { (window as any).__needsYouQueue = { decisions: [], pm_window_id: "pm-window" }; });
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const terminal = chat.getByRole("button", { name: "Terminal", exact: true });
+      await expect(terminal).toBeEnabled();
+      await page.screenshot({ path: testInfo.outputPath(`pm-chat-terminal-${width}.png`) });
+      await terminal.click();
+      await expect(main).toHaveAttribute("data-surface", "pm");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-050 (AC-050).
+  for (const width of [1440, 390, 320]) {
+    test(`the PM tab says what the PM is on and how old that is at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const present = {
+        items: [{ kind: "working", text: "Splitting the export work into three tasks, so that two agents can start today", started_at: ago(52) },
+          { kind: "waiting", text: "The checks of #42", started_at: ago(47) }],
+        next_trigger: "The checks of #42 end", user_action: "Look at the two pictures in #42", updated_at: ago(41), stale_minutes: 41,
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, { decisions: [], pm_present: present });
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const line = chat.locator("[data-pm-present]");
+      await expect(line).toContainText("Splitting the export work");
+      await expect(line.locator("[data-pm-present-stale]")).toHaveText("No update for 41 min");
+      await expect(line.locator("[data-pm-present-ask]")).toContainText("Look at the two pictures in #42");
+      await expect(line.locator("dl")).toBeHidden();
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-${width}.png`) });
+      await line.locator("summary").click();
+      await expect(line.locator("dl")).toContainText("Waiting for");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-open-${width}.png`) });
       expect(errors).toEqual([]);
     });
   }
@@ -567,7 +681,7 @@ test.describe("Surface rail", () => {
       await expect(popup).toBeHidden();
     };
     for (const [name, pattern] of [
-      ["Autonomous", /human approval/i],
+      ["Work without asking", /your approval/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
     const pm = await openPmSettings(page);
     for (const [role, pattern] of [
@@ -1012,6 +1126,8 @@ test.describe("Surface rail", () => {
       await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
+        // logs-window FR-027: a phone opens the controls that are used less with one tap.
+        if (await logs.locator(".logs-more-toggle").getAttribute("aria-expanded") === "false") await logs.locator(".logs-more-toggle").tap();
         const viewport = await page.evaluate(() => document.documentElement.clientWidth);
         const measured = await sizes();
         expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "Process", "Filter by text", "logs-entry-main"]));
@@ -1308,7 +1424,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         // Their controls are drawn from gwt's answer.
         const asked = message as any;
         if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
-          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+          // The mark beside the project's name has a test of its own.
+          board_shared: asked.action !== "sharing" || Boolean((window as any).__projectShared), share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
         if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
           this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {
@@ -1376,9 +1493,9 @@ test("#8715 the shared header does not present a partial queue total as zero", a
     ] });
   }, { id, other });
   await counts(1, 1);
-  await expect(pm).toHaveAttribute("aria-label", /1 decision waiting$/);
+  await expect(pm).toHaveAttribute("aria-label", /1 waiting for you$/);
   await counts(2, null);
   await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
   await counts(3, 0);
-  await expect(pm).toHaveAttribute("aria-label", /no decisions waiting$/);
+  await expect(pm).toHaveAttribute("aria-label", /nothing waits for you$/);
 });
