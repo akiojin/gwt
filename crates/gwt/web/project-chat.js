@@ -9,6 +9,8 @@ export function createProjectChat({ document, window, projectKey, send, onOpenTh
   const visible = () => view !== null && document.visibilityState !== "hidden";
   const home = createHomeConversation({
     document, window, projectKey, notices, onOpenTasks: onOpenThemes, onOpenTask, onAskPm, onProjectsChange: onDecisionsChange,
+    // "Choose again": the accounts this project uses are in its settings.
+    onNoticeAction: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "issues" } })),
     send: message => (message.kind !== "load_home_conversation" || visible() ? send(message) : "skipped"),
   });
   const read = () => { if (view !== null) home.receiveCatalog({ open: 1, recent: 0 }); };

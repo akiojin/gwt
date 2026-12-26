@@ -6065,11 +6065,6 @@ button.workspace-board-ref:focus-visible {
 .exec-env__facts dd { margin: 0; }
 .modal-shell.exec-env__login-dialog { width: min(48rem, calc(100vw - var(--space-6))); }
 .exec-env__login-terminal { overflow: auto; padding: var(--space-2); background: var(--color-surface); }
-.project-environments__list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0 0 var(--space-2); padding: 0; list-style: none; }
-.project-environments__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
-.project-environments__text { display: flex; flex-direction: column; min-width: 0; }
-.project-environments__actions, .project-environments__add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
-.project-environments__reason { flex-basis: 100%; margin: 0; }
 .project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
 .project-environments__docker .settings-field { flex: 1 1 16rem; }
 :root[data-theme] [data-settings-environments] .settings-section { max-width: none; margin-block: var(--space-3); margin-inline: 0; font-family: var(--font-body); font-size: var(--type-sm); }

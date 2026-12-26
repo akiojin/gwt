@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { accountPools, connectionRows, environmentRows } from "./execution-environments.js";
+import { accountChoice } from "./project-execution-environments.js";
 
 // Opening a project for the first time (first-run-setup FR-024 to
 // FR-031): choose it, see what gwt found without changing anything, start.
@@ -41,7 +41,7 @@ const COPY = {
     readOnlyNote: "You cannot write to this repository, so changes cannot be merged. The Project Manager can still talk about it. Ask the owner for the Write permission to go further.",
     noGit: "This folder is not under Git yet. The Project Manager and the agents divide the work with Git's records.",
     noGitNext: "Put it under Git first, then choose it again.",
-    rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into" },
+    rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
     crew: "The same as on this computer.",
     autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
     autoUnchecked: "No check is required before a merge, so you are asked each time.",
@@ -50,6 +50,7 @@ const COPY = {
     pause: " You can pause it from Projects at any time.",
     facts: "What gwt found",
     change: "Change",
+    close: "Close",
     back: "Choose another",
     start: "Start",
     starting: "Starting…",
@@ -58,14 +59,6 @@ const COPY = {
     taken: path => `${path} already exists. Choose another place, or open that folder instead.`,
     locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
     unread: "Could not be read",
-    environments: {
-      title: "Execution environments",
-      lead: "Choose the ones this project may use. You can change this later in the project's settings.",
-      later: "Also use the ones added to this computer later",
-      laterOn: "What you add or sign in to later is used here too.",
-      laterOff: "What you add or sign in to later stays off here until you turn it on.",
-      none: "Keep at least one. A project with none cannot start.",
-    },
   },
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
@@ -100,32 +93,20 @@ function factsOf(found) {
   return facts.map(([label, value]) => ({ label, value }));
 }
 
-// What the project may use of this computer: one row per tool and sign-in, in
-// the order they are tried. With a single one there is nothing to choose, and
-// a project that was open before keeps its own choice.
-function environmentChoices(state) {
-  if (!state.environments || state.chosenBefore) return [];
-  const rows = connectionRows(state.environments, accountPools(state.environments, []), environmentRows(state.environments, null, null));
-  return rows.length < 2 ? [] : rows.map(row => ({
-    id: row.id, environment: row.environment.id, signIn: row.account?.id || null, name: row.name,
-    detail: [row.connection, ["not_installed", "settings", "signed_out"].includes(row.state.kind) && row.state.label].filter(Boolean).join(" · "), on: !state.left.includes(row.id),
-  }));
+// Which accounts of this computer the project uses. With a single one there is
+// nothing to choose, and a project that was open before keeps its own choice.
+function accountsToChoose({ environments, chosenBefore, accounts, accountsBefore }) {
+  if (!environments || chosenBefore) return null;
+  const choice = accountChoice(environments, accounts, accountsBefore);
+  return choice.rows.length > 1 ? choice : null;
 }
 
-// What Start sends of the choice, or nothing while it is what every project
-// starts with.
-function chosenEnvironments(state) {
-  const rows = environmentChoices(state);
-  if (!rows.length || (state.later && rows.every(row => row.on))) return {};
-  const off = rows.filter(row => !row.on);
-  const used = new Set(rows.filter(row => row.on).map(row => row.environment));
-  return {
-    environments: {
-      environments_off: [...new Set(off.map(row => row.environment))].filter(id => !used.has(id)),
-      sign_ins_off: off.filter(row => row.signIn && used.has(row.environment)).map(row => row.signIn),
-      later: state.later,
-    },
-  };
+// What Start sends of the choice: nothing while the project uses the same
+// accounts as this computer.
+function chosenAccounts(state) {
+  const choice = accountsToChoose(state);
+  const ids = choice && !choice.same ? choice.rows.filter(row => row.on).map(row => row.id) : [];
+  return ids.length ? { accounts: ids } : {};
 }
 
 function confirmView(state) {
@@ -140,9 +121,14 @@ function confirmView(state) {
   const place = target.path ? "" : `${state.parent}/${target.name}`;
   const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
     : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place) : "";
+  const accounts = accountsToChoose(state);
   const rows = noGit ? [] : [
     { id: "base", label: copy.rows.base, value: found.base_branch || copy.unread, mono: Boolean(found.base_branch) },
     ...(target.path ? [] : [{ id: "place", label: copy.rows.place, value: place, mono: true, action: copy.change }]),
+    ...(accounts ? [{
+      id: "accounts", label: copy.rows.accounts, value: accounts.summary, action: state.showAccounts ? copy.close : copy.change,
+      open: state.showAccounts, choice: accounts,
+    }] : []),
     {
       id: "auto", label: copy.rows.auto,
       value: readOnly ? copy.autoReadOnly
@@ -150,14 +136,7 @@ function confirmView(state) {
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },
   ];
-  const choices = noGit ? [] : environmentChoices(state);
-  const noneUsed = choices.length > 0 && choices.every(row => !row.on);
   return {
-    environments: choices.length ? {
-      ...copy.environments, rows: choices, laterOn: state.later,
-      laterHint: state.later ? copy.environments.laterOn : copy.environments.laterOff,
-      warning: noneUsed ? copy.environments.none : "",
-    } : null,
     title: noGit ? target.name : readOnly ? copy.readOnly(target.name) : copy.ready(target.name),
     lead: noGit ? copy.noGit : shape === "checkout" ? copy.checkout : copy.lead,
     note: noGit ? copy.noGitNext : readOnly ? copy.readOnlyNote : "",
@@ -168,7 +147,7 @@ function confirmView(state) {
     back: copy.back,
     start: state.opening ? state.progress || copy.starting : copy.start,
     again: short || locked.length || noGit ? copy.again : "",
-    canStart: !noGit && !blocked && !noneUsed && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
+    canStart: !noGit && !blocked && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
     showStart: !noGit,
     opening: state.opening,
     choosing: state.choosing,
@@ -200,9 +179,9 @@ function openProjectView(state) {
 const EMPTY = Object.freeze({
   connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
-  // This computer's execution environments, the rows turned off, and whether
-  // later ones are used too.
-  environments: null, chosenBefore: false, left: [], later: true,
+  // This computer's accounts, the ones chosen for the project (null: the same
+  // as this computer), and what was chosen before that.
+  environments: null, chosenBefore: false, accounts: null, accountsBefore: null, showAccounts: false,
 });
 
 export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, projectUrl }) {
@@ -216,7 +195,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
   function inspect(target) {
     const requestId = nextRequest();
     const same = state.read().target?.name === target.name;
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, ...(!same && { left: [], later: true }) });
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, ...(!same && { accounts: null, accountsBefore: null, showAccounts: false }) });
     send({
       kind: "inspect_project", request_id: requestId,
       ...(target.path ? { path: target.path } : { repository: target.repository }),
@@ -249,11 +228,11 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     select: inspectRepository,
     back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
     again: () => inspect(state.read().target),
-    useEnvironment: (id, on) => state.update(current => ({ ...current, left: on ? current.left.filter(item => item !== id) : [...current.left, id] })),
-    useLater: later => set({ later }),
+    showAccounts: () => set({ showAccounts: !state.read().showAccounts }),
+    useAccounts: accounts => state.update(current => ({ ...current, accounts, accountsBefore: current.accounts || current.accountsBefore })),
     start: () => {
       const { target, parent } = state.read();
-      const chosen = chosenEnvironments(state.read());
+      const chosen = chosenAccounts(state.read());
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, progress: "", error: "", existingUrl: "", requestId });

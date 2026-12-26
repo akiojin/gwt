@@ -49,7 +49,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
-      import { renderProjectExecutionEnvironments } from "/project-execution-environments.js";
+      import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
       import { createWorkspaceResumePickerController } from "/workspace-resume-picker-modal.js";
@@ -2704,6 +2704,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return null;
         },
       });
+      // tools-and-accounts FR-033: the accounts chosen for this project.
+      const tellChosenAccounts = () => chatNotices.setAccounts(accountsWaiting(executionEnvironmentsModel.read().view, usageModel.read()));
+      executionEnvironmentsModel.subscribe(state => state.view, tellChosenAccounts);
+      usageModel.subscribe(state => state, tellChosenAccounts);
 
       function activeWorkFocusableAgents(work) {
         const agents = Array.isArray(work?.agents) ? work.agents : [];
