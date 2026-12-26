@@ -578,6 +578,7 @@ mod monitor_snapshot_cache_tests {
         exclusion_reason: Option<&str>,
     ) -> gwt::SchedulerInboxItem {
         gwt::SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: gwt::SchedulerIssue {
