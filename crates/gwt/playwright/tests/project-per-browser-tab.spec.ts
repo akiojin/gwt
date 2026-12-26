@@ -222,8 +222,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         for (const selector of ["#app", "#project-tabs", ".workspace-window"]) {
           await expect(page.locator(selector)).toHaveCount(0);
         }
-        await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
-        await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
+        await expect(page.locator('[data-hub-action="open-project"]')).toBeVisible();
         const links = hub.locator('[data-hub-list="open"] a.gwt-hub__project');
         await expect(links.first()).toBeVisible();
         for (const link of await links.all()) {

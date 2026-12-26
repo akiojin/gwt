@@ -25,6 +25,7 @@ use gwt_core::{
 use gwt_github::{issue_auto_claim::is_account, IssueClient};
 use serde::{Deserialize, Serialize};
 
+use super::record::{self, Spent};
 use crate::{
     board_discussions::{self, Reason},
     board_read_receipts::project_store,
@@ -82,6 +83,10 @@ pub struct QuestionView {
     pub agent_replies_left: usize,
     /// The last word came from the other side.
     pub waits_for_this_side: bool,
+    /// What the answers of this side used of this person's plan. Absent for a
+    /// question of this person, and while nothing is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spent: Option<Spent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -161,6 +166,7 @@ fn open_questions(
         return Ok(shown);
     }
     let me = me();
+    let spent = record::spent_by_question(root).unwrap_or_default();
     for (question, thread) in open {
         let from = account(&question.entry_id);
         let to_this_person = me.as_deref().map(|me| is_me(&thread.to, Some(me)));
@@ -186,6 +192,7 @@ fn open_questions(
             .last()
             .map_or(from.as_deref(), |reply| reply.from.as_deref());
         shown.push(QuestionView {
+            spent: spent.get(&asked.id).copied(),
             id: asked.id,
             issue: issue_of(&question.owners),
             to: thread.to.clone(),
@@ -241,14 +248,23 @@ pub(crate) fn act(
                 .into(),
         );
     }
-    let entry = write(root, writer, action, &board_discussions::accounts(root), me)?;
+    let account = board_discussions::accounts(root);
+    let session = writer.origin.session_id.clone();
+    let entry = write(root, writer, action, &account, me)?;
     let id = entry
         .person_question
         .as_ref()
         .expect("every action names its question")
         .question_id
         .clone();
+    let post = entry.id.clone();
     crate::board_provider::post_entry_outcome(root, entry).map_err(|error| error.to_string())?;
+    // Only what another person asked is a cost they caused.
+    let asked_by_another =
+        matches!(action, QuestionAction::Answer { .. }) && !is_own(account(&id).as_deref(), me);
+    if asked_by_another {
+        record::keep_cost(root, &session, &id, &post);
+    }
     Ok(id)
 }
 
@@ -356,7 +372,7 @@ fn is_me(account: &str, me: Option<&str>) -> bool {
     me.is_some_and(|me| account.eq_ignore_ascii_case(me))
 }
 
-fn issue_of(owners: &[String]) -> Option<u64> {
+pub(super) fn issue_of(owners: &[String]) -> Option<u64> {
     owners
         .iter()
         .find_map(|owner| owner.trim().trim_start_matches('#').parse().ok())

@@ -314,6 +314,5 @@ test("Issue detail keeps the recorded agent name with provider context", async (
     detail: { number: 3671, title: "Issue #3671", state: "open", sections: [],
       related_works: [{ title: "Implementation", agents: [{ session_id: "session-1",
         agent_name: "ミオ", display_name: "Codex", agent_id: "codex", sessions: [] }] }] } });
-  fixture.body.querySelector("[data-issue-detail-view='issue']").click();
   assert.equal(fixture.body.querySelector(".knowledge-related-agent-name").textContent, "ミオ (Codex)");
 });

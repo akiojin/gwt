@@ -1457,7 +1457,7 @@ const AGENT_SETTINGS_ALL_AGENTS_USED_REASON: &str =
 /// Issue #4911 AC-8: the form writes the whole pool, so it refuses to write
 /// over a pool it did not open.
 const AGENT_SETTINGS_CHANGED_ELSEWHERE_REASON: &str =
-    "Issues settings changed in another window or through issue.monitor.profiles.set \
+    "Scheduler settings changed in another window or through issue.monitor.profiles.set \
      while this form was open. Nothing was saved. Cancel and reopen the settings to edit the \
      current Agent Settings sets.";
 
@@ -1639,6 +1639,14 @@ impl AppRuntime {
     /// affordance and its in-pane launcher — is descriptor-driven.
     fn apply_agent_configuration_state(wizard: &mut gwt::LaunchWizardState) {
         wizard.set_hermes_launch_choices(gwt_skills::hermes_launch_choices_global());
+        // Accounts that cannot be read leave the choice out: gwt picks then.
+        let accounts = gwt::execution_environments::model_servers::launch_accounts(
+            &wizard.context.quick_start_root,
+        );
+        wizard.set_accounts(accounts.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the accounts to choose at a launch could not be read");
+            Vec::new()
+        }));
         wizard.set_agent_needs_configuration("hermes", !gwt_skills::hermes_is_configured_global());
         wizard.set_agent_needs_configuration(
             "opencode",
@@ -1694,7 +1702,7 @@ impl AppRuntime {
                         Some(self.agent_settings_sets_view(&sets, &session.wizard));
                 }
             }
-        } else if view.selected_launch_target == "agent" {
+        } else if view.selected_launch_target == "agent" && view.selected_account.is_empty() {
             // Issue #7652: a launch that starts an agent names the execution
             // environment it runs on. Definitions or settings that cannot be
             // read leave the row out, so they never stop a launch.
@@ -3796,7 +3804,7 @@ impl AppRuntime {
             .map(|mut event| {
                 if let BackendEvent::SchedulerToast { message, .. } = &mut event.event {
                     if message == "Issues launch prepared" {
-                        *message = "Issues settings opened".to_string();
+                        *message = "Scheduler settings opened".to_string();
                     }
                 }
                 if matches!(event.event, BackendEvent::LaunchWizardState { .. }) {
@@ -3838,7 +3846,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
-                    message: "Issues settings require a Git project".to_string(),
+                    message: "Scheduler settings require a Git project".to_string(),
                     issue_number: None,
                 },
             )
@@ -3852,7 +3860,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
-                    message: "Complete the project migration before configuring Issues settings"
+                    message: "Complete the project migration before configuring the scheduler"
                         .to_string(),
                     issue_number: None,
                 },
@@ -3948,7 +3956,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Issues settings opened".to_string(),
+                    message: "Scheduler settings opened".to_string(),
                     issue_number: None,
                 },
             ),
@@ -5736,7 +5744,7 @@ impl AppRuntime {
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "info".to_string(),
-                            message: "Issues settings are already open".to_string(),
+                            message: "Scheduler settings are already open".to_string(),
                             issue_number: Some(issue_number),
                         },
                     ));
@@ -5807,7 +5815,7 @@ impl AppRuntime {
                             notification_transition_id: None,
                             level: "error".to_string(),
                             message: format!(
-                                "Issues could not continue the exact answered session;{disposition}: {error}"
+                                "The scheduler could not continue the exact answered session;{disposition}: {error}"
                             ),
                             issue_number: Some(issue_number),
                         },
@@ -5944,7 +5952,7 @@ impl AppRuntime {
                 notification_transition_id: None,
                 level: "warn".to_string(),
                 message: format!(
-                    "Issues did not open a second pane for #{issue_number}: window {live_window_id} is already working it"
+                    "The scheduler did not open a second pane for #{issue_number}: window {live_window_id} is already working it"
                 ),
                 issue_number: Some(issue_number),
             },
@@ -6476,7 +6484,7 @@ impl AppRuntime {
         };
         let feedback = LaunchFeedbackContext {
             client_id: "__issue_monitor__".to_string(),
-            title: "Issues".to_string(),
+            title: "Scheduler".to_string(),
             scheduler_issue_number: Some(issue_number),
             scheduler_delivery_id: delivery_id,
             scheduler_project_root: Some(project_root.clone()),
@@ -6559,7 +6567,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "warn".to_string(),
-                    message: format!("Issues started a fresh session because {reason}"),
+                    message: format!("The scheduler started a fresh session because {reason}"),
                     issue_number: Some(issue_number),
                 },
             ));
@@ -6797,7 +6805,7 @@ impl AppRuntime {
 
         let feedback = LaunchFeedbackContext {
             client_id: "__issue_monitor__".to_string(),
-            title: "Issues".to_string(),
+            title: "Scheduler".to_string(),
             scheduler_issue_number: Some(issue_number),
             scheduler_delivery_id: delivery_id.clone(),
             scheduler_project_root: Some(project_root.to_path_buf()),
@@ -8188,7 +8196,7 @@ impl AppRuntime {
         } = save_context;
         let LaunchWizardLaunchRequest::Agent(config) = config else {
             session.wizard.error =
-                Some("Issues settings require an agent launch target".to_string());
+                Some("Scheduler settings require an agent launch target".to_string());
             self.store_launch_wizard(session);
             return vec![self.launch_wizard_state_outbound(&context)];
         };
@@ -8224,7 +8232,8 @@ impl AppRuntime {
                 }
                 if prefs.advance_effect_authority_epoch().is_none() {
                     return Err(
-                        "Failed to save Issues settings: authority epoch overflow".to_string()
+                        "Failed to save the scheduler settings: authority epoch overflow"
+                            .to_string(),
                     );
                 }
                 if let Some(profiles) = sets.as_ref() {
@@ -8255,7 +8264,8 @@ impl AppRuntime {
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
             Err(error) => {
-                session.wizard.error = Some(format!("Failed to save Issues settings: {error}"));
+                session.wizard.error =
+                    Some(format!("Failed to save the scheduler settings: {error}"));
                 self.store_launch_wizard(session);
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
@@ -8269,7 +8279,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Issues settings saved".to_string(),
+                    message: "Scheduler settings saved".to_string(),
                     issue_number,
                 },
             ),

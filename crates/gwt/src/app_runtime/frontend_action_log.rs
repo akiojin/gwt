@@ -319,8 +319,8 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
-        FrontendEvent::RetryBoardSharing { id } => {
-            FrontendUserActionLog::new("retry_board_sharing", "board").window(id)
+        FrontendEvent::RetryBoardSharing { project_root, .. } => {
+            FrontendUserActionLog::new("retry_board_sharing", "settings").target(project_root)
         }
         FrontendEvent::OpenBoardOriginAgent {
             id,
@@ -362,6 +362,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_profile", "profile")
                 .window(id)
                 .profile(profile_name)
+        }
+        FrontendEvent::ExportLogs { id, .. } => {
+            FrontendUserActionLog::new("export_logs", "logs").window(id)
         }
         FrontendEvent::LoadLogs { id, .. } => {
             FrontendUserActionLog::new("load_logs", "logs").window(id)
@@ -914,8 +917,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Night => "night",
             })
         }
-        FrontendEvent::SetProjectMark { mark } => {
-            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+        FrontendEvent::SetProjectMark { mark, picture } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
+                "picture"
+            } else if mark.is_some() {
                 "own"
             } else {
                 "automatic"
@@ -959,6 +964,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::SchedulerQueueRemove { issue_numbers } => {
             FrontendUserActionLog::new("issue_monitor_queue_remove", "issue_monitor")
                 .target(issue_numbers.len().to_string())
+        }
+        FrontendEvent::SchedulerQueueAdopt { .. } => {
+            FrontendUserActionLog::new("issue_monitor_queue_adopt", "issue_monitor")
         }
         FrontendEvent::SchedulerQueueMove { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_move", "issue_monitor")
@@ -1066,6 +1074,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::PoolAccountLoginInput { .. }
         | FrontendEvent::ClosePoolAccountLogin { .. }
         | FrontendEvent::GetProjectEnvironmentSet
+        | FrontendEvent::ListProjectPictures
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks

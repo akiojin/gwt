@@ -10,7 +10,7 @@ function projectManagerFooter({ pmWindow = null, paused = false, projectStatus =
   const state = known?.kind === "starting" ? "starting" : running ? "running" : pmWindow ? "stopped" : "absent";
   return {
     state, paused: String(paused),
-    title: [known?.text || `Project Manager (${state})`, known?.patrol, paused && "Autonomous loop paused"].filter(Boolean).join(" · "),
+    title: [known?.text || `Project Manager (${state})`, known?.patrol, paused && "Patrol paused"].filter(Boolean).join(" · "),
   };
 }
 

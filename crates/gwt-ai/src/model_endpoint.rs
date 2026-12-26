@@ -297,6 +297,59 @@ pub fn look_at_endpoint(
     })
 }
 
+/// The models a company lists for `key` at `url`, an address gwt knows. `None`
+/// when it answered without a list: the key is not confirmed then, and the
+/// name of a model is typed. It blocks for up to the time limit of one
+/// request.
+pub fn list_company_models(url: &str, key: &str) -> Result<Option<Vec<String>>, EndpointProblem> {
+    // Every company's keys look like this, and the key passes through a shell
+    // of the tool later.
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(EndpointProblem::KeyNeeded);
+    }
+    if !key.bytes().all(plain) {
+        return Err(EndpointProblem::KeyFormat);
+    }
+    let response = Client::builder()
+        .timeout(TIMEOUT)
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| EndpointProblem::Unreachable)?
+        .get(url)
+        .bearer_auth(key)
+        .send()
+        .map_err(|error| not_answered(&error))?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return Err(EndpointProblem::NotNow);
+    }
+    if status == StatusCode::FORBIDDEN {
+        // A key can be limited to other requests than this list.
+        return Ok(None);
+    }
+    if status.is_redirection() || status == StatusCode::UNAUTHORIZED {
+        return read_models(Ok(response), true);
+    }
+    let success = status.is_success();
+    let body = read_body(response)?;
+    if says_unauthorized(&body) {
+        return Err(EndpointProblem::KeyRefused);
+    }
+    Ok(success.then(|| ids_in(&body)).flatten())
+}
+
+/// Some services refuse a key inside an answer that is a success for HTTP.
+fn says_unauthorized(body: &str) -> bool {
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let is_401 =
+        |value: &serde_json::Value| value.as_u64() == Some(401) || value.as_str() == Some("401");
+    answer.get("code").is_some_and(is_401) || answer.pointer("/error/code").is_some_and(is_401)
+}
+
 fn key_problem(has_key: bool) -> EndpointProblem {
     if has_key {
         EndpointProblem::KeyRefused
@@ -329,6 +382,10 @@ fn read_models(
     if !status.is_success() {
         return Ok(None);
     }
+    Ok(ids_in(&read_body(response)?))
+}
+
+fn read_body(response: Response) -> Result<String, EndpointProblem> {
     let mut body = String::new();
     response
         .take(MAX_BODY)
@@ -337,7 +394,11 @@ fn read_models(
             std::io::ErrorKind::TimedOut => EndpointProblem::TimedOut,
             _ => EndpointProblem::NotModels,
         })?;
-    Ok(parse_models_response(&body).ok().map(|models| {
+    Ok(body)
+}
+
+fn ids_in(body: &str) -> Option<Vec<String>> {
+    parse_models_response(body).ok().map(|models| {
         let mut ids: Vec<String> = Vec::with_capacity(models.len());
         for model in models {
             let id = model.id.trim().to_owned();
@@ -346,7 +407,7 @@ fn read_models(
             }
         }
         ids
-    }))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

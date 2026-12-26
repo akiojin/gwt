@@ -105,6 +105,19 @@ impl AcceptanceCriteria {
             && external
     }
 
+    /// Whether `reason` came from [`Self::rejection_reason`]. A persisted row
+    /// keeps only the words, and the screen says the same in its own.
+    pub fn is_rejection_reason(reason: &str) -> bool {
+        [
+            "no acceptance criteria heading found",
+            "acceptance criteria heading `",
+            "`AC-N:` checklist items were found only",
+            "no machine-checkable acceptance criteria",
+        ]
+        .iter()
+        .any(|start| reason.starts_with(start))
+    }
+
     /// Actionable rejection reason naming the missing element (Issue #3930
     /// AC-2), or `None` when the criteria are machine-checkable.
     pub fn rejection_reason(&self) -> Option<String> {
@@ -941,10 +954,15 @@ pub(crate) const FAILED_CHECK_STEERING: &str =
     "CI failed or independent review rejected — PM decision required";
 
 /// How a closed gate names a PR a reviewer returned.
-const CHANGES_REQUESTED: &str = "changes requested on GitHub";
+pub(crate) const CHANGES_REQUESTED: &str = "changes requested on GitHub";
 
 pub(crate) const CHANGES_REQUESTED_STEERING: &str =
     "A reviewer asked for changes on GitHub. Have the comments addressed and the review updated there. Turn auto-merge on again once it is approved.";
+
+/// What the PM is asked once the reviewer who returned a PR agrees. gwt turned
+/// the auto-merge off when the PR came back, and does not turn it on itself.
+pub(crate) const REVIEWER_AGREED_STEERING: &str =
+    "The reviewer who asked for changes on GitHub agreed. Turn auto-merge on again if it is off.";
 
 /// Whether passing the gate answers this request to the PM.
 pub(crate) fn is_gate_steering(reason: &str) -> bool {

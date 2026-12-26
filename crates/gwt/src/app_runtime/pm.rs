@@ -47,6 +47,10 @@ use super::{
     AppRuntime, BackendEvent, FrontendEvent, OutboundEvent, WindowPreset, WorkspaceResumeContext,
 };
 
+/// Why a PM begins a new conversation, as its chat says it.
+const STARTED_OVER: &str = "You asked for a new conversation.";
+const CONVERSATION_GONE: &str = "The earlier conversation is no longer on this computer.";
+
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
 /// registered PM session's live pane, resolved inside the decision; no caller
@@ -419,6 +423,8 @@ pub(crate) enum PmEnsureTrigger {
     /// cleared. The accepted close still finalizes in the background, but its
     /// generic anti-respawn fence must not suppress this requested successor.
     Restart(Option<String>),
+    /// The same, where the person asked to leave the conversation behind.
+    StartOver,
     /// A single retry after a refused resume. Explain the chosen path only
     /// after checking for a surviving registration.
     RestartFallback(String),
@@ -439,6 +445,8 @@ pub(crate) enum PmWorktreeContinuation {
     /// bound to the PM registration.
     FreshSpawn {
         restart_source: Option<String>,
+        /// Why no conversation is carried on, where that is known already.
+        left_behind: Option<String>,
         tab_id: String,
         project_root: PathBuf,
     },
@@ -613,7 +621,9 @@ impl AppRuntime {
         let project_root = tab.project_root.clone();
         if !matches!(
             trigger,
-            PmEnsureTrigger::Restart(_) | PmEnsureTrigger::RestartFallback(_)
+            PmEnsureTrigger::Restart(_)
+                | PmEnsureTrigger::StartOver
+                | PmEnsureTrigger::RestartFallback(_)
         ) && self
             .project_state_for_root(&project_root)
             .is_some_and(|state| state.pending_pm_closes.contains_key(&project_root))
@@ -796,11 +806,19 @@ impl AppRuntime {
         if let Some(session) = registered_session {
             events.extend(self.resume_registered_pm_session(tab_id, &project_root, session));
         } else {
-            let restart_source = match trigger {
-                PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => source,
-                _ => None,
+            let (restart_source, left_behind) = match trigger {
+                PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => (source, None),
+                PmEnsureTrigger::StartOver => (None, Some(STARTED_OVER.to_string())),
+                PmEnsureTrigger::RestartFallback(reason) => (None, Some(reason)),
+                _ => (
+                    None,
+                    prefs
+                        .registration
+                        .is_some()
+                        .then(|| CONVERSATION_GONE.to_string()),
+                ),
             };
-            events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source));
+            events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
         }
         events
     }
@@ -826,6 +844,14 @@ impl AppRuntime {
         }
     }
 
+    /// Best-effort for the same reason: the PM runs, only its chat says less.
+    fn record_new_conversation(project_root: &Path, reason: Option<String>) {
+        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(project_root);
+        if let Err(error) = pm_registry::record_new_conversation(&prefs_path, reason) {
+            tracing::warn!(%error, "failed to record the PM's new conversation");
+        }
+    }
+
     /// Issue #7542: a PM launch failed, so this project has no PM. Report it
     /// as a PM failure in the log, the error ledger notification, and the PM
     /// settings panel, with the operation that recovers it. Always `true`.
@@ -844,8 +870,97 @@ impl AppRuntime {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
         }
-        self.report_pm_launch_failure(context, window_id, detail);
+        if let Some(tool) = Self::missing_tool(detail) {
+            self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
+        } else {
+            self.report_pm_launch_failure(context, window_id, detail);
+        }
         true
+    }
+
+    /// clean-environment-bootstrap FR-003: a tool that is not there yet is a
+    /// step still to take, not an error. It is said once, where the PM would
+    /// be, and the PM starts after the step.
+    fn hold_pm_until_its_tool_is_installed(
+        &mut self,
+        context: &super::ProjectContext,
+        window_id: &str,
+        tool: &gwt_agent::BuiltinAgentDescriptor,
+    ) {
+        if let Some(state) = self.project_state_mut(context) {
+            state.pending_pm_launches.remove(window_id);
+        }
+        tracing::info!(
+            project_root = %context.project_root.display(),
+            tool = tool.display_name,
+            "the Project Manager waits until its tool is installed"
+        );
+        let route = tool.distribution;
+        let by_hand = route
+            .install_shell_command()
+            .or_else(|| {
+                route
+                    .npm_package()
+                    .map(|package| format!("npm install -g {package}"))
+            })
+            .map(|command| format!(" Or run `{command}` and choose Try again."))
+            .unwrap_or_default();
+        Self::record_pm_start_block(
+            &context.project_root,
+            pm_registry::PmStartBlockKind::LaunchFailed,
+            format!(
+                "{} is not installed on this computer. Install it under Tools and accounts, and the PM starts by itself.{by_hand}",
+                tool.display_name
+            ),
+        );
+        if !self.pm_tabs_without_a_tool.contains(&context.tab_id) {
+            self.pm_tabs_without_a_tool.push(context.tab_id.to_string());
+        }
+    }
+
+    /// clean-environment-bootstrap FR-002 and AC-007: start the PMs that waited
+    /// for a tool this list shows as installed. Which tool a PM runs on can have
+    /// changed since, so it is asked again. The start is the automatic one, so
+    /// it honours the opt-out.
+    pub(super) fn start_pms_whose_tool_is_installed(
+        &mut self,
+        tools: &[gwt::protocol::SupportedAgentView],
+    ) {
+        let mut waiting = std::mem::take(&mut self.pm_tabs_without_a_tool);
+        let mut queued = false;
+        waiting.retain(|tab_id| {
+            let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+                return false;
+            };
+            let Ok(prefs) =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
+            else {
+                return true;
+            };
+            let profile = prefs.settings.launch_profile_with_agent_defaults(&root);
+            let place = pm_registry::project_manager_place(&root, &profile.agent_id, None);
+            let needed = super::agent_maintenance::catalog_tool(Some(&place.tool));
+            if !tools
+                .iter()
+                .any(|tool| tool.installed && needed == Some(tool.id.as_str()))
+            {
+                return true;
+            }
+            if !self.pending_startup_pm_tabs.contains(tab_id) {
+                tracing::info!(
+                    project_root = %root.display(),
+                    tool = %place.tool,
+                    "PM ensure: its tool is installed now"
+                );
+                self.pending_startup_pm_tabs.push(tab_id.clone());
+                queued = true;
+            }
+            false
+        });
+        self.pm_tabs_without_a_tool = waiting;
+        if queued {
+            self.queue_gui_slice_continue();
+        }
     }
 
     /// Issue #8623: the automatic resume of the registered PM failed for a
@@ -868,8 +983,11 @@ impl AppRuntime {
     ) -> Option<PmEnsureTrigger> {
         let feedback = feedback
             .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
+        // A tool that is not installed says nothing about the conversation,
+        // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
+            || Self::missing_tool(detail).is_some()
         {
             return None;
         }
@@ -1663,11 +1781,14 @@ impl AppRuntime {
                 restart_source = Some(registration.session_id);
             }
         }
+        let trigger = if new_conversation {
+            PmEnsureTrigger::StartOver
+        } else {
+            PmEnsureTrigger::Restart(restart_source)
+        };
         // The ensure gate broadcasts the post-restart pm_status itself, so the
         // panel is refreshed exactly once rather than twice per restart.
-        events.extend(
-            self.ensure_pm_agent_for_tab(&tab_id, PmEnsureTrigger::Restart(restart_source)),
-        );
+        events.extend(self.ensure_pm_agent_for_tab(&tab_id, trigger));
         Ok(events)
     }
 
@@ -3447,9 +3568,11 @@ impl AppRuntime {
         tab_id: &str,
         project_root: &Path,
         restart_source: Option<String>,
+        left_behind: Option<String>,
     ) -> Vec<OutboundEvent> {
         self.spawn_pm_worktree_preparation(PmWorktreeContinuation::FreshSpawn {
             restart_source,
+            left_behind,
             tab_id: tab_id.to_string(),
             project_root: project_root.to_path_buf(),
         })
@@ -3526,11 +3649,13 @@ impl AppRuntime {
                     tab_id,
                     project_root,
                     restart_source,
+                    left_behind,
                 } => self.spawn_prepared_pm_agent(
                     &tab_id,
                     &project_root,
                     &worktree,
                     restart_source.as_deref(),
+                    left_behind,
                 ),
                 PmWorktreeContinuation::ResumeSession {
                     tab_id,
@@ -3593,8 +3718,9 @@ impl AppRuntime {
         project_root: &Path,
         worktree: &Path,
         restart_source: Option<&str>,
+        left_behind: Option<String>,
     ) -> Vec<OutboundEvent> {
-        let (config, fallback) = match Self::pm_launch_draft(
+        let (config, fallback, carried_on) = match Self::pm_launch_draft(
             project_root,
             worktree,
             restart_source.map(|id| (self.sessions_dir.as_path(), id)),
@@ -3608,8 +3734,8 @@ impl AppRuntime {
             return Vec::new();
         };
         let mut events = Vec::new();
-        if let Some(reason) = fallback {
-            events.push(Self::pm_restart_notice(&context, &reason, false));
+        if let Some(reason) = &fallback {
+            events.push(Self::pm_restart_notice(&context, reason, false));
         }
         let resuming = config.session_mode == gwt_agent::SessionMode::Resume;
         let before = self.pm_window_ids(tab_id);
@@ -3617,14 +3743,20 @@ impl AppRuntime {
             Ok(spawned) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
                 events.extend(spawned);
+                if !carried_on {
+                    Self::record_new_conversation(project_root, fallback.or(left_behind));
+                }
             }
             Err(error) if resuming => {
-                events.push(Self::pm_restart_notice(
-                    &context,
-                    &Self::user_facing_launch_error_detail(&error),
-                    false,
+                let reason = Self::user_facing_launch_error_detail(&error);
+                events.push(Self::pm_restart_notice(&context, &reason, false));
+                events.extend(self.spawn_prepared_pm_agent(
+                    tab_id,
+                    project_root,
+                    worktree,
+                    None,
+                    Some(reason),
                 ));
-                events.extend(self.spawn_prepared_pm_agent(tab_id, project_root, worktree, None));
             }
             Err(error) => {
                 tracing::warn!(error, "PM silent spawn failed");
@@ -3638,15 +3770,16 @@ impl AppRuntime {
         project_root: &Path,
         worktree: &Path,
     ) -> Result<gwt_agent::LaunchConfig, String> {
-        Self::pm_launch_draft(project_root, worktree, None).map(|(config, _)| config)
+        Self::pm_launch_draft(project_root, worktree, None).map(|(config, ..)| config)
     }
 
+    /// Whether the earlier conversation goes on is the last part.
     /// Reservation stays owner-local even for Restart with a native conversation.
     fn pm_launch_draft(
         project_root: &Path,
         worktree: &Path,
         restart: Option<(&Path, &str)>,
-    ) -> Result<(gwt_agent::LaunchConfig, Option<String>), String> {
+    ) -> Result<(gwt_agent::LaunchConfig, Option<String>, bool), String> {
         gwt::agent_registry::ensure_pm_for_launch()
             .map_err(|error| format!("PM setup is unavailable: {error}"))?;
         let prefs =
@@ -3752,7 +3885,8 @@ impl AppRuntime {
             "GWT_PM_PROFILE_REVISION".into(),
             pm_registry::pm_profile_revision(&prefs),
         );
-        Ok((config, fallback))
+        let carried_on = copy.is_some() || config.session_mode == gwt_agent::SessionMode::Resume;
+        Ok((config, fallback, carried_on))
     }
 
     /// Issue #4375 AC-3: a PM worktree preparation that failed stays visible.

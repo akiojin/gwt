@@ -75,17 +75,24 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   const end = appJs.indexOf("      document.addEventListener", start);
   const document = doc();
   const windows = [{ id: "pm-settings", preset: "settings", surface_owner: "pm" }], sent = [], focused = [];
+  let read = true;
+  const state = { catalog: { appState: { active_tab_id: "tab" } } };
   const open = new Function("normalizeSurfacePreset", "document", "CustomEvent", "activeWorkspace",
-    "isSingletonSurfacePreset", "openExistingSurfaceWindow", "windowCatalogModel", "frontendUnits",
+    "isSingletonSurfacePreset", "openExistingSurfaceWindow", "windowCatalogModel", "frontendUnits", "projectIsRead", "catalogActiveWindows",
     `${appJs.slice(start, end)}; return focusOrSpawnPreset;`)(value => value, document,
     document.defaultView.CustomEvent, () => ({ windows }), () => true, data => focused.push(data.id),
-    { update: reducer => reducer({ catalog: { appState: { active_tab_id: "tab" } } }) },
-    { socketTransport: { send: message => sent.push(message) } });
+    { read: () => state, update: reducer => Object.assign(state, reducer(state)) },
+    { socketTransport: { send: message => sent.push(message) } }, () => read, () => windows);
   assert.equal(open("issue"), null);
   assert.deepEqual(sent, [{ kind: "create_window", preset: "issue" }]);
   windows.push({ id: "issue", preset: "issue" });
   assert.equal(open("issue"), "issue");
   assert.deepEqual(focused, ["issue"]);
+  // The address of the page may name a screen before the windows are known.
+  read = false;
+  assert.equal(open("issue"), null);
+  assert.equal(sent.length, 1, "no second window is asked for");
+  assert.deepEqual(state.pendingSurface, { preset: "issue", surfaceOwner: null, tabId: null });
 });
 
 test("#8519: the header owns PM navigation without a duplicate launcher", () => {
@@ -189,7 +196,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   update({ windows: [] });
   assert.equal(entry.dataset.pmState, "absent");
   assert.equal(entry.dataset.pmPaused, "true");
-  assert.match(entry.title, /autonomous loop paused/i);
+  assert.match(entry.title, /patrol paused/i);
   assert.equal(entry.textContent, "PM: Not running", "the state is written, not only colored");
 
   update({ windows: [{ id: "pm", is_pm: true, status: "running" }] });
@@ -198,7 +205,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   setPaused(false);
   assert.equal(entry.dataset.pmState, "running");
   assert.equal(entry.dataset.pmPaused, "false");
-  assert.doesNotMatch(entry.title, /autonomous loop paused/i);
+  assert.doesNotMatch(entry.title, /patrol paused/i);
   // Issue #8511: once pm_status arrives it decides running, like Agents does.
   setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false });
   assert.equal(entry.dataset.pmState, "stopped", "a running pane with a stopped PM is not shown as running");

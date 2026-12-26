@@ -82,6 +82,15 @@ export function shellChoices({ terminalShell: saved, terminalShells }) {
   };
 }
 
+// The projects that use a set of environment variables. gwt has no name for a
+// project that is not in its list any more, so those are only counted.
+export function assignedText({ assigned_projects: names = [], assigned_project_count: count = 0 }) {
+  const shown = names.slice(0, names.length > 4 ? 3 : 4), others = Math.max(count, names.length) - shown.length;
+  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : "Not assigned to a project";
+  if (others) return `Assigned to ${shown.join(", ")} and ${others} more`;
+  return `Assigned to ${shown.join(", ")}`;
+}
+
 // What keeps an update from being applied now.
 export function updateBlocker(blocker) {
   switch (blocker.kind) {
@@ -100,3 +109,13 @@ export function lastUpdateText(result) {
   return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
     + (result.message ? ` · ${result.message}` : "");
 }
+
+// How long gwt can wait for a merge. The value of this project is always one
+// of the choices, also when it was set elsewhere.
+const MERGE_WAITS = [30, 60, 180, 360, 720, 1440, 4320, 10080];
+export function mergeWaitText(minutes) {
+  const [count, unit] = minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+export const mergeWaitChoices = minutes =>
+  [...new Set([...MERGE_WAITS, minutes])].sort((a, b) => a - b).map(choice => [choice, mergeWaitText(choice)]);

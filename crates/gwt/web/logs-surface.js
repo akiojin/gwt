@@ -7,7 +7,9 @@
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 // - focusOrSpawnPreset(preset): show the Logs window, opening it when needed.
 // - projectWindowContextById(windowId): owning project for per-window Logs.
-// - openIssue(number): show one issue's detail.
+// - openIssue(number, projectKey): show one issue's detail; with a key, on the
+//   page of that other project.
+// - projects: a store of the open projects, `{ projects: [{ key, name, current }] }`.
 // - reportBug(): open the report about gwt itself.
 // - copyText(text): put text on the clipboard; resolves to whether it did.
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
@@ -31,6 +33,7 @@ export function createLogsSurface({
   openIssue,
   reportBug,
   copyText,
+  projects,
   scheduleFrame = defaultScheduleFrame,
 }) {
       const logStateMap = new Map();
@@ -43,6 +46,10 @@ export function createLogsSurface({
         if (!response) return;
         if (response.kind === "log_messages") {
           applyLogMessages(response);
+          return;
+        }
+        if (response.kind === "logs_export") {
+          applyLogExport(response);
           return;
         }
         if (response.kind === "log_entry_appended") {
@@ -100,6 +107,10 @@ export function createLogsSurface({
             error: "",
             scope: "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
+            // Another open project whose log is shown; "" for the page's own.
+            otherProject: "",
+            // The file with the shown records: being made, ready, or failed.
+            exported: null,
             severity: "debug",
             query: "",
             // SPEC-2019 Amendment 2026-05-20 (Process facet) — AND-filter
@@ -180,6 +191,7 @@ export function createLogsSurface({
         state.selectedEntryId = null;
         state.unreadAlerts = 0;
         state.unreadEntryId = null;
+        state.exported = null;
       }
 
       // Returns whether the alert is new to this window. The reader repeats its
@@ -213,7 +225,8 @@ export function createLogsSurface({
 
       // A window that is in no tab right now has not moved to another project.
       function currentLogProjectScope(windowId, state) {
-        return projectWindowContextById(windowId)?.tab.project_scope || state.projectScope;
+        // The records of a project carry its key as their scope.
+        return state.otherProject || projectWindowContextById(windowId)?.tab.project_scope || state.projectScope;
       }
 
       function requestLogs(windowId, recoversGap = false) {
@@ -235,8 +248,43 @@ export function createLogsSurface({
         send({
           kind: "load_logs",
           id: windowId,
-          scope: state.scope,
+          ...shownList(state),
         });
+      }
+
+      const shownList = (state) => ({
+        scope: state.scope,
+        ...(state.scope === "project" && state.otherProject && { project_key: state.otherProject }),
+      });
+
+      function showProject(windowId, key) {
+        const state = ensureLogState(windowId);
+        state.scope = "project";
+        state.otherProject = key;
+        state.projectScope = currentLogProjectScope(windowId, state);
+        resetLogSlice(state);
+        requestLogs(windowId);
+        renderLogs(windowId);
+      }
+
+      // FR-023: the file is made from what gwt has on disk, not from the rows
+      // here, and comes back with keys and personal values taken out.
+      let exportRequests = 0;
+      function exportLogs(windowId) {
+        const state = ensureLogState(windowId);
+        if (state.exported?.busy) return;
+        const requestId = ++exportRequests;
+        const sent = send({ kind: "export_logs", id: windowId, request_id: requestId, ...shownList(state) });
+        state.exported = sent === "unavailable"
+          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId };
+        renderLogs(windowId);
+      }
+
+      function applyLogExport({ windowId, requestId, fileName, text, records, error }) {
+        const state = logStateMap.get(windowId);
+        if (!state?.exported?.busy || state.exported.requestId !== requestId) return;
+        state.exported = error ? { error } : { fileName, text, records };
+        renderLogs(windowId);
       }
 
       // FR-025: a message between agents as a record of the list.
@@ -251,9 +299,11 @@ export function createLogsSurface({
         };
       }
 
-      function applyLogMessages({ windowId, messages, error }) {
+      function applyLogMessages({ windowId, projectKey, messages, error }) {
         const state = logStateMap.get(windowId);
-        if (!state) return;
+        // New messages of the page's own project keep coming while the list
+        // shows another one.
+        if (!state || projectKey !== state.otherProject) return;
         state.messagesError = error;
         for (const message of messages) {
           state.messages.set(message.id, messageRecord(message, state.projectScope));
@@ -276,8 +326,8 @@ export function createLogsSurface({
         const state = logStateMap.get(windowId);
         if (!wantedMessageId) return;
         // The other list has no messages: this one is read again and comes back here.
-        if (state.scope !== "project") {
-          state.controls?.onScope("project");
+        if (state.scope !== "project" || state.otherProject) {
+          if (state.controls) showProject(windowId, "");
           return;
         }
         if (!state.messages.size) return;
@@ -447,6 +497,9 @@ export function createLogsSurface({
           selectedEntryId: state.selectedEntryId,
           copyResult: state.copyResult,
           loading: state.loading,
+          projects: projects?.read().projects ?? [],
+          otherProject: state.scope === "project" ? state.otherProject : "",
+          exported: state.exported,
           normalizeSeverity: normalizeLogSeverity,
         };
         if (state.logsIsland) state.logsIsland.update(props);
@@ -487,6 +540,16 @@ export function createLogsSurface({
             requestLogs(id);
             renderLogs(id);
           },
+          onProject(key) {
+            showProject(id, key);
+          },
+          onExport() {
+            exportLogs(id);
+          },
+          onCloseExport() {
+            state.exported = null;
+            renderLogs(id);
+          },
           onSeverity(severity) {
             state.severity = severity;
             renderLogs(id);
@@ -507,7 +570,7 @@ export function createLogsSurface({
             state.copyResult = { id: entry.id, done: await copyText(text) };
             renderLogs(id);
           }),
-          onOpenIssue: openIssue,
+          onOpenIssue: openIssue && ((number) => openIssue(number, state.otherProject)),
           onReportBug: reportBug,
           onSelect(entry) {
             state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
@@ -528,7 +591,7 @@ export function createLogsSurface({
         switch (event.kind) {
           case "log_messages": {
             logResponseModel.update(() => ({ kind: event.kind, windowId: event.id,
-              messages: event.messages || [], error: event.error || "" }));
+              projectKey: event.project_key || "", messages: event.messages || [], error: event.error || "" }));
             break;
           }
           case "log_entries": {
@@ -536,6 +599,10 @@ export function createLogsSurface({
               entries: (event.entries || []).slice(-maxLogEntries) }));
             break;
           }
+          case "logs_export":
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id, requestId: event.request_id,
+              fileName: event.file_name, text: event.text || "", records: event.records || 0, error: event.error || "" }));
+            break;
           case "log_entry_appended":
             logResponseModel.update(() => ({ kind: event.kind, entry: event.entry }));
             break;
@@ -550,6 +617,19 @@ export function createLogsSurface({
             break;
         }
       }
+
+      // A project that was closed cannot be shown any more: back to the page's own.
+      projects?.subscribe(state => JSON.stringify(state.projects.map(project => [project.key, project.name])), () => {
+        const open = new Set(projects.read().projects.map(project => project.key));
+        for (const [windowId, state] of logStateMap) {
+          if (state.otherProject && !open.has(state.otherProject)) {
+            state.otherProject = "";
+            if (state.scope === "project") showProject(windowId, "");
+          } else {
+            scheduleLiveLogRender(windowId);
+          }
+        }
+      });
 
       return {
         logStateMap,

@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 24
+version: 26
 revision: 1
 status: current
 depends_on: []
@@ -169,10 +169,10 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-027: Issue Monitor toolbar は project-local launch profile を編集する `Agent settings` 常設操作を提供しなければならない
 - FR-028: `Agent settings` は Launch Wizard の保存専用モードを開き、保存時に agent window を起動してはならない
 - FR-029: 保存対象は `IssueMonitorPrefs.launch_profile` とし、agent id、model、reasoning、version、session mode、permissions skip、runtime target、Docker service/lifecycle、Windows shell を既存 profile と同等に保持しなければならない。ただし linked producing-work Execution では保存値の `permissions skip=false` / missing は launch 時に effective true へ正規化され、skip-less Execution が launch-ready と表示されてはならない。
-- FR-030: saved launch profile が無い状態で Issue Monitor を Start した場合、Issue claim / launch を開始せず Agent settings を開かなければならない。通常 Launch Wizard の last settings は prefill に使ってよいが、自動起動可能条件としては扱ってはならない。
+- FR-030: saved launch profile が無い状態で Issue Monitor を Start した場合、Issue claim / launch を開始せず Agent settings を開かなければならない。通常 Launch Wizard の last settings は prefill に使ってよいが、自動起動可能条件としては扱ってはならない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-031: 各 Issue 行の `Configure` は同じ project-local launch profile 設定への shortcut として維持し、per-Issue launch profile override を導入してはならない
 - FR-032: Issue Monitor status summary は saved profile / unsaved last settings / missing profile を区別して表示し、`Default: configure to override` のような曖昧な文言で起動可能に見せてはならない。
-- FR-033: `Start` の no-profile guard は launch-driving state を publish する前に評価しなければならない。saved profile が無い場合、`SetIssueMonitorEnabled` 相当の有効化 publish、daemon scan/claim、local fallback launch 判定へ進まず、global Agent settings を開く。
+- FR-033: `Start` の no-profile guard は launch-driving state を publish する前に評価しなければならない。saved profile が無い場合、`SetIssueMonitorEnabled` 相当の有効化 publish、daemon scan/claim、local fallback launch 判定へ進まず、global Agent settings を開く。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-034: FR-029 の launch profile field は field-level round-trip test で保証しなければならない。`IssueMonitorPrefs.launch_profile` に保存された事実だけでは受け入れ済みにしない。
 - FR-035: Issue Monitor Agent settings は launch profile 専用 surface とし、Autonomous tuning（review model、retry、timeout、auto-merge gate など）を UI payload、保存 payload、status payload に混入させてはならない。
 - FR-036: `IssueMonitorConfigureProfile` / `issue_monitor_configure_profile` は frontend action log の Issue Monitor configuration action として分類し、audit/debug で row shortcut と toolbar primary action を識別できなければならない。
@@ -258,7 +258,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 ### Monitor navigation と execution control の明示（FR-094〜FR-096）
 
 - FR-094: Status Strip の `MONITOR` cell は navigation-only affordance として、visible/accessible copy と frontend action log で `Start` / `Launch now` から区別しなければならない。クリックによって enabled state、profile、queue、claim、launch request、active capacity を変更してはならない。
-- FR-095: saved launch profile が無い `Start` は既存の fail-before-claim 契約を維持しつつ、Monitor surface に「Agent は起動されていない」理由と設定保存後の次操作を英語で表示しなければならない。設定 panel を開くだけで成功表示にしてはならない。
+- FR-095: saved launch profile が無い `Start` は既存の fail-before-claim 契約を維持しつつ、Monitor surface に「Agent は起動されていない」理由と設定保存後の次操作を英語で表示しなければならない。設定 panel を開くだけで成功表示にしてはならない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-096: saved launch profile がある `Start`、navigation-only の `Open Monitor`、個別の `Launch now` は、status copy、accessible label、frontend action log、browser verification で機械的かつ視覚的に識別できなければならない。新しい backend lifecycle state や event kind は追加せず、既存 event と readiness/status projection を正本とする。 この制約は監視の状態遷移を増やさないためのものであり、状態を一切変更せず既存 `gwt_ui_action` に記録する navigation 専用 audit event は除外する（PM裁定 2026-10-25T23:20Z、Issue comment 6404783119）。
 
 ### 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528）（FR-097〜FR-099）
@@ -367,7 +367,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-174: ラベル付与・削除の失敗は投入操作を失敗させない。ラベルは最適化であり、**失敗しても claim による正しさは損なわれない**（degrade never block）。
 - FR-254: queued claim の期限は 6 時間とし、残りが 2 時間を切ったら、積んだ端末が同じコメントを更新して延ばす。スケジューラーが動いている間だけ延ばすので、止めた端末や電源を切った端末の予約は 6 時間以内に外れる。画面から積んだもの、起動のやり直しで残ったものにも、見回りの時に claim とラベルを付ける。積んだ Issue をキューから外したら、claim を解放し、ほかの端末が持っていなければラベルも外す。
 - FR-255: 2 つの端末が同時に積んだ時は、コメントが後の端末が降りる（自分の claim を解放する）。起動の取り合いでも、先に積んだ端末は、後の端末の queued claim では止まらない。`force` で積む時は、ほかの端末の queued claim を解放してから自分の claim を書く。ほかの端末が実行中（active）の Issue は `force` でも奪わない。人に渡すと申し出た Issue（引き渡し）は、申し出た端末のキューの claim を外してから申し出る。
-- FR-256: 画面から積む時（`issue_monitor_queue_push`）も FR-163 と同じに扱う。ほかの端末が持つ Issue だけを積まずに、残りは積む。積まなかった Issue は、積めた分とは別の答えで返す。`error` にどの端末が持つかの文を、`held` に番号、端末の名前、期限、実行中かどうかを入れる。`force` を付けた同じ依頼で積める。確かめるのはラベルの付いた Issue だけとし、GitHub が 10 秒で答えない時は積む。スケジューラーの状態の `queued_elsewhere` に、ほかの端末が持つ Issue を同じ形で出し、FR-166 の件数もこれで数える。自分のキューにもある Issue の始まらない理由は `claimed_elsewhere` とする。
+- FR-256: 画面から積む時（`issue_monitor_queue_push`）も FR-163 と同じに扱う。ほかの端末が持つ Issue だけを積まずに、残りは積む。積まなかった Issue は、積めた分とは別の答えで返す。`error` にどの端末が持つかの文を、`held` に番号、端末の名前、期限、実行中かどうかを入れる。`force` を付けた同じ依頼で積める。タスクの画面は、どの端末が持つかの文の下に「Add here anyway」を 1 度だけ出し、押すと、キューにあるだけの Issue を `force` で積む。ほかの端末が実行中の Issue は対象にしない（2026-12-26 追記）。確かめるのはラベルの付いた Issue だけとし、GitHub が 10 秒で答えない時は積む。スケジューラーの状態の `queued_elsewhere` に、ほかの端末が持つ Issue を同じ形で出し、FR-166 の件数もこれで数える。自分のキューにもある Issue の始まらない理由は `claimed_elsewhere` とする。
 - FR-257: ほかの端末の予約を読むのは、一覧で `gwt-queued` の付いた Issue だけとし、見回りとは別の裏の仕事で、5 分に 1 回、1 回に 10 件までとする。同じ Issue を読み直すのは、実行中と分かったものは 30 分、キューにあると分かったものは 2 時間（期限が先ならその時）、だれも持たないものは 3 時間、読めなかったものは 30 分たってからとする。読めない間も、起動と投入は止めない。
 
 ### 起動・立て直しの決定者の一本化（#7007 項目219、2026-12-05 バッチ B11 で統合）
@@ -468,7 +468,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-6924: Routine control and scan commits must not reacquire or write unchanged machine agent settings after project migration is durably complete. Explicit machine settings changes retain CAS and replay protection; their failure must not revoke an independent scan result. Settings lock deadline failures must remain visible in issue.monitor.status last_error. Scan absolute deadlines, revision checks and authority fences remain unchanged. AC-5 zero-budget injection concerns the machine settings migration/read path, not acceptance of an expired scan.
 - FR-6972: A merged delivery must not requeue an active launch or remove its active_launches/slot reservation while the existing process-held execution observation reports a live Session or uncertain holder in the same Issue worktree. Canvas snapshots can be missing, stale, or terminal while that Session continues acceptance readback or follow-up delivery. Reuse the existing transient Session/ECR observation; introduce no persisted liveness state. Once that observation clears, retain the existing pane liveness and Issue completion policy, including incomplete work requeue and delivered completion settlement.
 - FR-6968: After provider quota_hold.clear, count each actual or preparing implementation/review launch once at final spawn admission. A max_active capacity refusal must keep the Issue queued, spend no attempt and never escalate to needs_human. Releasing a provider hold resets the held Issues' prior failed-attempt budget, including its non-agent counter and previous failure comparison, without resetting unrelated Issues or a newer hold. Preserve exact host/pane identity, genuine duplicates, live/uncertain occupants, launch claim authority and the configured cap.
-- FR-7040: macOS CLI and Monitor use the configured LocalHostName as their common host key, cached once per process; unavailable LocalHostName explicitly falls back to whoami hostname. issue.monitor.status exposes caller_host_identity with the source, normalized system hostname and any source divergence. A deliberate rename requires process restart and explicit issue.monitor.queue.adopt with the retired terminal name. Adoption moves queued non-running Issues and releases only their retired-host schedule reservations for normal rescheduling; active/pending launches and other hosts remain untouched. Do not infer that an arbitrary foreign queue belongs to this machine.
+- FR-7040: macOS CLI and Monitor use the configured LocalHostName as their common host key, cached once per process; unavailable LocalHostName explicitly falls back to whoami hostname. issue.monitor.status exposes caller_host_identity with the source, normalized system hostname and any source divergence. A deliberate rename requires process restart and explicit issue.monitor.queue.adopt with the retired terminal name. Adoption moves queued non-running Issues and releases only their retired-host schedule reservations for normal rescheduling; active/pending launches and other hosts remain untouched. Do not infer that an arbitrary foreign queue belongs to this machine.（追記、2026-12-26）別の名前の下に残った順番は、状態の `queued_under_other_names` に名前と Issue の番号で出る。タスクの行には、その名前のため始まらないと理由が出る（start wait の `queued_under_other_name`）。「Tasks」の上に、名前ごとの件数と「Move them to this computer」を出し、押すと `scheduler.queue.adopt` と同じ引き取りをする。PM は、利用者に前の名前かを聞いてから引き取る。gwt は、前の名前だと推し量って動かさない。
 - FR-7524-1: diagnostics.cpu exposes each observed process RSS as rss_bytes (bytes, null if unavailable). RSS is resident memory and does not claim live allocation size.
 - FR-7524-2: issue.monitor.status and the GUI Monitor status publication expose the host verification coordinator's current capacity/running/available as verification_capacity. The GUI Verification slots metric displays those measured values; absence remains explicitly unavailable. Reading metrics must not acquire a verification lease or change admission.（置き換え、2026-12-25、オーナー決定：課題の画面の「Verification slots」は外した。値は「Tasks」の「Results」の「Verification runs on this machine」に出す。測れていない時は出さない）
 - FR-7524-3: Works omits Cost and Landed PRs and their persistent unavailable notes until supported source paths exist. This slice introduces no billing/merge aggregation.
@@ -736,13 +736,13 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 
 - AS-D0707a-14: **Toolbar Agent settings is visible**: Given Issue Monitor window を開いている, when toolbar を見る, then queue 行を選ばなくても `Agent settings` を開く常設ボタンが見える。
 - AS-D0707a-15: **Profile save does not launch an agent**: Given `Agent settings` を開いた, when user が agent/provider、model、reasoning、runtime、permissions を選んで保存する, then project-local launch profile が保存され、agent window は起動しない。
-- AS-D0707a-16: **Start opens settings when no saved profile exists**: Given saved launch profile が存在しない, when user が Issue Monitor の `Start` を押す, then Issue claim / launch は始まらず、Agent settings wizard が開く。
+- AS-D0707a-16: **Start opens settings when no saved profile exists**: Given saved launch profile が存在しない, when user が Issue Monitor の `Start` を押す, then Issue claim / launch は始まらず、Agent settings wizard が開く。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0707a-17: **Row Configure is a shortcut, not an override**: Given queued Issue row の `Configure` を押す, when settings を保存する, then 保存されるのは同じ project-local launch profile であり、per-Issue override は作られない。
 
 #### 2026-07-07 Subagent Audit Addendum: Launch profile test boundaries
 
 - AS-D0707b-18: **Full launch profile fields round-trip**: Given Agent settings に agent id、model、reasoning、version、session mode、permissions skip、runtime target、Docker service/lifecycle、Windows shell が設定されている, when user が保存して Issue Monitor status を再読込または再起動する, then すべての field が `IssueMonitorPrefs.launch_profile` として欠落なく保持される。
-- AS-D0707b-19: **Last settings are prefill only**: Given saved Issue Monitor launch profile が存在せず、通常 Launch Wizard の last settings は存在する, when user が Issue Monitor の `Start` を押す, then last settings は Agent settings の prefill にのみ使われ、enable publish、GitHub claim、launch request、active capacity 消費は発生しない。
+- AS-D0707b-19: **Last settings are prefill only**: Given saved Issue Monitor launch profile が存在せず、通常 Launch Wizard の last settings は存在する, when user が Issue Monitor の `Start` を押す, then last settings は Agent settings の prefill にのみ使われ、enable publish、GitHub claim、launch request、active capacity 消費は発生しない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0707b-20: **Autonomous tuning remains outside Agent settings**: Given Issue Monitor の `Agent settings` を開く, when form を表示または保存する, then review model、retry、timeout、auto-merge gate などの Autonomous tuning field は表示・保存されない。
 - AS-D0707b-21: **Configure profile action is observable**: Given toolbar の `Agent settings` を押す, when frontend event が AppRuntime に届く, then `issue_monitor_configure_profile` は Issue Monitor configuration action として frontend action log に分類され、launch state は変更されない。
 
@@ -809,7 +809,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 #### 2026-08-05 Addendum: Monitor navigation と execution control の明示
 
 - AS-D0805-61: **Monitor cell is navigation-only**: Given Issue Monitor が Off または launch profile 未設定である, When ユーザーが Status Strip の `MONITOR` cell をクリックする, Then Monitor surface が開くだけで、enabled state、claim、launch request、active capacity、Agent process は変化せず、accessible name と action log は `Open Monitor` 相当の navigation として記録される。
-- AS-D0805-62: **No-profile Start explains the non-launch**: Given saved launch profile が無い, When ユーザーが Monitor surface の `Start` を選ぶ, Then Agent settings が開き、surface 内に Agent が起動されなかった理由と「設定を保存してから Start」の次操作が表示され、claim、launch request、active capacity、Agent process は作られない。
+- AS-D0805-62: **No-profile Start explains the non-launch**: Given saved launch profile が無い, When ユーザーが Monitor surface の `Start` を選ぶ, Then Agent settings が開き、surface 内に Agent が起動されなかった理由と「設定を保存してから Start」の次操作が表示され、claim、launch request、active capacity、Agent process は作られない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0805-63: **Successful Start is distinguishable from Open**: Given saved launch profile が有効である, When ユーザーが `Start` を選ぶ, Then Monitor status と action log は navigation ではなく monitoring start として更新され、起動可能な Issue があれば既存の JIT claim / launch pipeline へ進む。
 
 #### 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528）
@@ -914,7 +914,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 ### 原典の Addendum・子 Issue の節の ID なしの成功基準・受け入れシナリオ（2026-12-09 追加、原典の出現順）
 
 - AC-047: Toolbar の `Agent settings` から保存した profile が再起動後も Issue Monitor に表示される。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
-- AC-048: Saved profile が無い状態の `Start` は settings wizard を開き、GitHub claim comment や agent window を作らない。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
+- AC-048: Saved profile が無い状態の `Start` は settings wizard を開き、GitHub claim comment や agent window を作らない。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AC-049: Saved profile がある状態の `Start` は既存の max active / just-in-time claim / launch routing を維持する。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
 - AC-050: Row `Configure` は toolbar と同じ保存先を使うことが frontend/backend tests で保証される。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
 - AC-051: Issue Monitor window だけで、起動 agent profile、Max active、Autonomous mode、Autonomous tuning を確認・変更できる。（原典「2026-07-07 Addendum: Issue Monitor Settings Panel and Add Issue Entry」の「追加成功基準」。元は ID なし、転記時に付番）
@@ -1030,7 +1030,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AC-155: Issue #4131 AC-R1/R2/R3. Verification uses the focused Monitor/holder regressions, formatting, strict changed-crate Clippy and required CI. Historical AC-4 and umbrella SPEC #5876 AC-10 remain separate evidence obligations; this slice does not restart completed Issues or claim seven days of measurement. No frontend surface, new state ledger or new recovery operation is introduced. Production and regression changes are confined to crates/gwt/src/issue_monitor.rs.（補完 2026-12-10：原典 spec コメント 7215200774 334 行、「Issue #4131 — Exact Session rebind after tab reincarnation (2026-10-31)」の「Acceptance:」段落。直前の ID は FR-4131-R3。元は ID なし、補完時に付番）
 - AC-156: reproduce an open Issue launch whose PR merges with no live canvas but a live Session observation; retain launched/active_launches and block the next launch at max_active. Repeat reconciliation without changing the result. Remove the Session observation and confirm existing completion policy releases/requeues the unfinished work. Issue #6972 remains the direct execution owner; parent SPEC #3165 is not completed by this slice.（補完 2026-12-10：原典 spec コメント 7215201147 97 行、「Issue #6972 — preserve live execution across PR merge」の「Acceptance:」段落。直前の ID は FR-6972。元は ID なし、補完時に付番）
 - AC-157: Issue #6968 AC-1 through AC-3 are the direct slice criteria. Parent SPEC #3165 stays open.（補完 2026-12-10：原典 spec コメント 7215201147 103 行、「Issue #6968 — quota release and neutral capacity admission」の「Acceptance:」段落。直前の ID は FR-6968。元は ID なし、補完時に付番）
-- AC-158: Issue #7040 AC-1 through AC-3 are authoritative. Tests cover network-hostname variation, canonical retired queue adoption/rescheduling, active launch protection, unrelated host preservation and status diagnostics. Main delivery remains outstanding until the source reaches origin/main.（補完 2026-12-10：原典 spec コメント 7215201147 109 行、「Issue #7040 — hostname source and retired queue recovery」の「Acceptance:」段落。直前の ID は FR-7040。元は ID なし、補完時に付番）
+- AC-158: Issue #7040 AC-1 through AC-3 are authoritative. Tests cover network-hostname variation, canonical retired queue adoption/rescheduling, active launch protection, unrelated host preservation and status diagnostics. Main delivery remains outstanding until the source reaches origin/main.（補完 2026-12-10：原典 spec コメント 7215201147 109 行、「Issue #7040 — hostname source and retired queue recovery」の「Acceptance:」段落。直前の ID は FR-7040。元は ID なし、補完時に付番）（追記、2026-12-26）別の名前の下に 2 件ある時、画面にその名前と 2 件が出て、押すまで動かない。押すと 2 件ともこのパソコンの順番に入り、理由が消える。（自動テスト、画面の確認）
 - AC-159: Issue #7524 remains the direct execution owner. Verify process RSS parsing/serialization, backend and GUI projection, measured zero/refresh/unavailable rendering, removal of unsupported Works metrics, and actual headed Chromium dark/light with zero console/page errors. Delivery target is develop per PM; main promotion remains Release-owned. Parent SPEC remains open.（補完 2026-12-10：原典 spec コメント 7215201147 175 行、「Issue #7524 — live observation metrics」の「Acceptance:」段落。直前の ID は FR-7524-3。元は ID なし、補完時に付番）
 - AC-160: ほかの端末がキューに入れた Issue を画面から積むと、その Issue だけがキューに入らず、端末の名前が返る。`force` では積め、前の端末の予約が外れる。前の端末は次の更新で降りる。キューから外すと、ほかの端末が積める。電源を切った端末の予約は期限で外れる（FR-254〜FR-256。検証方法：`cargo test -p gwt-github --test issue_auto_claim_test`、`cargo test -p gwt --lib queue_places`、frontend のテスト）。
 - AC-161: 新しい答えがある間は GitHub に尋ねず、1 回に尋ねるのは 10 件までである。GitHub が続けて 2 回答えなければ、その回はそこでやめる（FR-257。検証方法：自動テスト）。
@@ -1086,4 +1086,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v17 r1（2026-12-25、#7007、オーナー決定）：意味変更。FR-7524-2 の表示の場所を、課題の画面の上から Monitor に移した。
 - v22 r1（2026-12-25、#7007）：FR-7524-2 の表示の場所を、Monitor から「Tasks」の「Results」へ移した。
 - v23 r1（2026-12-26、#7007）：意味変更。ほかの端末のキューの予約を、期限を延ばしながら保ち、画面から積む時も確かめるようにした（FR-254〜FR-257、AC-160、AC-161）。
-- v24 r1（2026-12-26、#8149）：意味変更。繰り返し回数の印と並び（FR-053〜FR-055）の廃止と、Background の置き方（FR-056〜FR-084）と古い設定の画面（FR-027〜FR-052）の後継を明記した。文面は変えていない。
+- v23 r2（2026-12-26、#7007）：FR-256 に、画面で「それでも積む」を選ぶ所を書いた。
+- v24 r1（2026-12-26、#7007、#7728）：意味変更。起動の設定が無い時の「Start」が、設定の画面を開く規則（FR-030、FR-033、FR-095、AS-D0707a-16、AS-D0707b-19、AS-D0805-62、AC-048）を、アカウントの順で始まる形に置き換えた。
+- v25 r1（2026-12-26、#7040）：意味変更。前の名前のパソコンに残った順番を、画面と PM から見つけて引き取れるようにした（FR-7040、AC-158 の追記）。
+- v26 r1（2026-12-26、#8149）：意味変更。繰り返し回数の印と並び（FR-053〜FR-055）の廃止と、Background の置き方（FR-056〜FR-084）と古い設定の画面（FR-027〜FR-052）の後継を明記した。文面は変えていない。

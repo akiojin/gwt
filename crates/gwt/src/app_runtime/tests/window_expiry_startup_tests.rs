@@ -1744,6 +1744,56 @@ fn bootstrap_leaves_the_update_of_another_install_until_it_is_abandoned() {
     assert_eq!(toasts[0].0, "info", "not a failure of this install");
 }
 
+/// installer-and-update FR-108: the installer finished and Windows still has
+/// to restart. gwt says so on every start, offers no other update, and lets
+/// the projects it held go on.
+#[test]
+fn bootstrap_asks_for_a_windows_restart_instead_of_reporting_a_failure() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-os-restart");
+    let marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        os_restart_required: true,
+        ..update_resume_marker_for(&worktree, "9.999.0")
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert_eq!(gwt_core::update::load_update_resume_marker(), Some(marker));
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        (toasts[0].0.as_str(), toasts[0].1.as_str()),
+        (
+            "warn",
+            "gwt v9.999.0 is installed. Restart Windows to start using it."
+        )
+    );
+    let status = gwt::update_settings::status(&worktree).unwrap();
+    assert_eq!(status.awaiting_os_restart.as_deref(), Some("9.999.0"));
+
+    let available = gwt_core::update::UpdateState::Available {
+        current: env!("CARGO_PKG_VERSION").into(),
+        latest: "9.999.0".into(),
+        release_url: String::new(),
+        asset_url: Some("https://example.invalid/gwt.msi".into()),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+    };
+    assert!(crate::record_update_available(&mut runtime, available.clone()).is_empty());
+    assert_eq!(runtime.pending_update, None);
+    let (admitted, refused) = crate::admit_update_download(&mut runtime, &available, "client-1");
+    assert!(!admitted);
+    assert!(matches!(
+        &refused[0].event,
+        BackendEvent::UpdateApplyError { message: Some(message), .. }
+            if message.contains("Restart Windows")
+    ));
+}
+
 #[test]
 fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
     let home = tempdir().unwrap();
@@ -1758,6 +1808,7 @@ fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     };
     gwt_core::update::persist_update_resume_marker(&marker).unwrap();
     let cli_result = gwt_core::update::settle_cli_update_resume_marker(

@@ -11,6 +11,11 @@ use std::{
 
 use super::*;
 
+thread_local! {
+    /// Stands in for the list of models of every company.
+    pub(super) static MODELS_URL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 const KEY: &str = "example-key-000000001234";
 
 #[derive(Default)]
@@ -111,7 +116,7 @@ fn open_server() -> Behaviour {
 
 fn new<'a>(address: &'a str, key: Option<&'a str>) -> NewModelServer<'a> {
     NewModelServer {
-        address,
+        place: Place::Address(address),
         name: "",
         key,
         model: Some("small"),
@@ -332,4 +337,70 @@ fn a_server_that_cannot_take_work_now_says_why_before_a_start() {
     let reason = not_answering(&stopped, Some(KEY)).expect("stopped");
     assert!(reason.contains("Desk does not answer"), "{reason}");
     assert!(!reason.contains(KEY));
+}
+
+/// tools-and-accounts FR-034, runtime-environment-model FR-035 to FR-039.
+#[test]
+fn a_key_of_another_company_is_added_without_an_address() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let keys = Keys::default();
+    let (address, behaviour) = server(Behaviour {
+        models: vec!["glm-5.4", "glm-5.3-flash"],
+        speaks: "",
+        key: Some(KEY),
+    });
+    MODELS_URL.set(Some(format!("{address}/v1/models")));
+    let new = |key| NewModelServer {
+        place: Place::Company(OtherCompany::ZAi),
+        name: "",
+        key,
+        model: Some("glm-5.4"),
+    };
+    for (key, expected) in [
+        (None, EndpointProblem::KeyNeeded),
+        (Some("sk-wrong-key-0000"), EndpointProblem::KeyRefused),
+        (Some("sk key"), EndpointProblem::KeyFormat),
+    ] {
+        match add(&keys, &new(key)) {
+            Err(ModelServerError::Server(problem)) => assert_eq!(problem, expected),
+            other => panic!("{key:?}: {other:?}"),
+        }
+    }
+    assert!(list().expect("list").is_empty());
+
+    let added = add(&keys, &new(Some(KEY))).expect("add");
+    assert_eq!(added.name, "Z.ai …1234");
+    assert!(!added.has_given_name());
+    assert_eq!(added.tools(), ["claude", "codex"]);
+    assert_eq!(added.not_ready(), None);
+    assert_eq!((added.address.as_str(), added.formats.len()), ("", 0));
+    assert_eq!(key_of(&keys, &added).expect("key").as_deref(), Some(KEY));
+    assert!(!saved_text().contains(KEY));
+    assert!(matches!(
+        add(&keys, &new(Some(KEY))),
+        Err(ModelServerError::Added(name)) if name == "Z.ai …1234"
+    ));
+
+    // The key cannot be taken away, only replaced.
+    assert!(set_key(&keys, &added.id, None).is_err());
+    let other = "sk-another-key-5678";
+    behaviour.lock().unwrap().key = Some(other);
+    let replaced = set_key(&keys, &added.id, Some(other)).expect("replace");
+    assert_eq!(replaced.name, "Z.ai …5678");
+    behaviour.lock().unwrap().models = vec!["glm-6"];
+    let gone = refresh(&keys, &added.id).expect("refresh");
+    assert_eq!(gone.not_ready(), Some(NotReady::ModelGoneAtCompany));
+    assert_eq!(not_answering(&gone, Some(KEY)), None, "not one to start");
+
+    let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex).build();
+    let before = config.args.clone();
+    let unknown = ModelServer {
+        company: Some("of-a-newer-gwt".into()),
+        ..gone
+    };
+    assert_eq!(unknown.tools(), [""; 0]);
+    assert!(unknown.connect(&mut config, Some(KEY)).is_err());
+    assert_eq!(config.args, before);
+    MODELS_URL.set(None);
 }

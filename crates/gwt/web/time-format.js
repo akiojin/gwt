@@ -35,6 +35,18 @@ function localTime(date, now, timeZone) {
         : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
 }
 
+// How long something has lasted, in its largest unit.
+export function formatElapsed(value, now = new Date()) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "";
+  const elapsed = Math.max(0, now.getTime() - time);
+  if (elapsed < MINUTE) return "under 1 min";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h`;
+  const days = Math.floor(elapsed / DAY);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
 // When something goes on again: a moment ahead, told by the clock alone. It
 // reads the same until then, so nothing has to redraw it.
 export function formatClockTime(value, { now = new Date(), timeZone } = {}) {

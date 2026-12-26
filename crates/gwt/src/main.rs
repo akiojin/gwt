@@ -126,7 +126,8 @@ pub(crate) use runtime_support::{
     knowledge_kind_for_preset, local_branch_exists, normalize_branch_name,
     normalize_recent_project_path, normalize_recent_projects, origin_remote_ref,
     prune_missing_recent_projects, resolve_project_target, run_cli, same_worktree_path,
-    should_auto_start_restored_window, synthetic_branch_entry, usable_worktree_path_for_branch,
+    set_aside_projects_without_folder, should_auto_start_restored_window, synthetic_branch_entry,
+    usable_worktree_path_for_branch,
 };
 pub(crate) use update_front_door::spawn_startup_update_check;
 #[cfg(test)]
@@ -474,6 +475,11 @@ fn record_update_available(
     app: &mut AppRuntime,
     state: gwt_core::update::UpdateState,
 ) -> Vec<OutboundEvent> {
+    if gwt_core::update::update_awaiting_os_restart().is_some() {
+        // Nothing can be applied before Windows restarts, so nothing is
+        // offered or downloaded either (installer-and-update FR-108).
+        return Vec::new();
+    }
     if app.update_download_in_flight.is_some() {
         let known = app
             .deferred_update_discovery
@@ -525,6 +531,20 @@ fn admit_update_download(
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
         return (false, Vec::new());
+    }
+    if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
+        return (
+            false,
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::UpdateApplyError {
+                    message: Some(gwt_core::update::os_restart_notice(&waiting.to_version)),
+                    stage: None,
+                    reason: None,
+                    log_path: None,
+                },
+            )],
+        );
     }
     if app.update_download_in_flight.is_some() {
         if app
@@ -2707,6 +2727,7 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
@@ -3874,6 +3895,7 @@ mod tests {
                 history: Default::default(),
                 all_before: None,
                 project_key: None,
+                answers: Default::default(),
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -4447,6 +4469,7 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_under_other_names: Vec::new(),
             delivery_limits: None,
             queued_elsewhere: Vec::new(),
             active_count: 0,
@@ -4454,6 +4477,7 @@ mod tests {
             task_stops: Vec::new(),
             person_stops: Default::default(),
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 1,
             total_candidates: 1,
             active_issue_number: None,
@@ -6217,6 +6241,7 @@ mod tests {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -9751,11 +9776,13 @@ mod tests {
                 path: project.clone(),
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
         ];
 
@@ -12696,6 +12723,10 @@ fn main() -> std::io::Result<()> {
                 let events = app.mobile_resync_events(&request);
                 clients.dispatch(events);
             }
+            Event::UserEvent(UserEvent::MobileProject(request)) => {
+                let events = app.mobile_project_events(request);
+                clients.dispatch(events);
+            }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {
                     std::time::SystemTime::now()
@@ -13613,6 +13644,7 @@ fn main() -> std::io::Result<()> {
                     attempt: 1,
                     helper_pid: None,
                     target_exe: gwt_core::update::update_resume_target(),
+                    os_restart_required: false,
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)

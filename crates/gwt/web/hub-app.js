@@ -1,20 +1,20 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createDetachedIslandContainer, createDialogShell, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
 //   contents (design items 5 and 46).
 // - Projects: the list of Projects — each one a name that opens it in its own
-//   browser tab — with adding a Project (Open Folder, Clone) as one group
-//   below it (Issue #8079). Every Project entry is a real, path-free link.
+//   browser tab — with the way to add one below it
+//   (Issue #8079). Every Project entry is a real, path-free link.
 // - Setup: the first-run setup (Issue #7731). It opens by itself while this
 //   machine still needs it, and from Settings at any time.
 // - Open: choosing a project and what gwt found in it, before it starts.
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
-import { renderProjectCloneModal, createFolderPickerController } from "./project-clone-modal.js";
+import { createFolderPickerController } from "./project-clone-modal.js";
 import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { createAllNotices } from "./all-notices.js";
@@ -41,6 +41,13 @@ import { createProviderUsageSurface } from "./provider-usage-surface.js";
 const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
+// What was asked for with no project open: a project's page shows it.
+const NEEDS_PROJECT = Object.freeze({
+  settings: "Open a project first. gwt settings are shown on a project's page.",
+  updates: "Open a project first. gwt updates are shown on a project's page.",
+  bug: "Open a project first. A report about gwt is written on a project's page.",
+  screen: "Open a project first. This screen belongs to a project.",
+});
 
 const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
 // A project as the page names it. Its path never goes there.
@@ -110,40 +117,14 @@ const HUB_RESULT_KINDS = new Set([
   "issue_monitor_toast",
   "project_open_error",
   "project_opened",
-  "clone_project_parent_selected",
-  "github_repository_search_results",
-  "github_repository_search_error",
-  "clone_project_progress",
-  "clone_project_done",
-  "clone_project_error",
 ]);
 
-function initialCloneState() {
-  return {
-    open: false,
-    mode: "url",
-    url: "",
-    parentPath: "",
-    query: "",
-    repositories: [],
-    selectedRepositoryUrl: "",
-    searching: false,
-    cloning: false,
-    progress: "",
-    error: "",
-    existingProjectUrl: "",
-  };
-}
-
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, setNoProjects = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
-  let cloneState = initialCloneState();
   let socket = null;
   let reconnectTimer = null;
   let queued = [];
-  let cloneTab = null;
-  const cloneResults = createUiStateStore(null);
   // The navigation takes each change whole; its own store draws the rows.
   const sideListEvents = createUiStateStore(null);
   sideListEvents.subscribe(event => event, event => { if (event) receiveSideList(event); });
@@ -161,8 +142,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const root = createPageMain(doc, "gwt-hub-page");
   // While the connection is down this page can still be read. The chat says so
   // and the navigation marks it; the first setup has neither, so it says it itself.
-  const said = createUiStateStore({ offline: "", opened: null, error: "" });
-  const page = createUiStateStore({ shown: false, choosing: false, search: null,
+  const said = createUiStateStore({ offline: "", opened: null, error: "", needs: "" });
+  const page = createUiStateStore({ shown: false, search: null,
     open: { rows: [], total: 0 }, closed: { rows: [], total: 0 }, orphans: [] });
   const notices = createChatNotices({ setTimeoutFn: (run, delay) => win.setTimeout(run, delay), clearTimeoutFn: timer => win.clearTimeout(timer) });
   const drawOffline = () => {
@@ -170,7 +151,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     said.update(state => ({ ...state, offline: lost && view === "setup" ? `${lost.title}. ${lost.text}` : "" }));
   };
   notices.store.subscribe(state => state.live, live => { drawOffline(); setNotice(noticeMark(live)); });
-  const { modal: cloneModal, dialog: cloneDialog } = createDialogShell(doc, { id: "clone-project-modal", labelledBy: "clone-project-modal-title" });
 
   // Which screen the folder being chosen is for.
   let folderFor = null;
@@ -186,27 +166,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         openProject.folderChosen(null);
         projectsFolder.folderChosen(null, message);
       }
-      page.update(state => ({ ...state, choosing: Boolean(pending) }));
-      cloneState = { ...cloneState, pickerPending: Boolean(pending), pickerMessage: message };
       showError(message);
-      renderClone();
     },
-    onSelected: (event) => {
-      if (event.purpose === "clone_parent") {
-        if (folderFor === "open") { openProject.folderChosen(event.path); return; }
-        if (folderFor === "setup") { projectsFolder.folderChosen(event.path); return; }
-        cloneState = { ...cloneState, parentPath: event.path, error: "" };
-        renderClone();
-      }
-    },
+    onSelected: event => (folderFor === "setup" ? projectsFolder : openProject).folderChosen(event.path),
   });
 
   const home = createHomeConversation({
     document: doc, window: win, send, notices,
     onPmChange: setPm,
     onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); render(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
-    onOpenFolder: () => openFolderDialog(),
-    onClone: mode => openCloneDialog(mode),
+    onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onOpenTasks: () => showView("tasks"),
   });
@@ -228,8 +197,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   });
   const setup = createFirstRunSetup({
     document: doc, send,
-    onOpenFolder: () => openFolderDialog(),
-    onClone: () => openCloneDialog(),
+    onAddProject: openFrom,
     onHome: () => showView("home"),
     // A machine that cannot start work yet lands on its setup.
     onRequired: needed => { if (needed) showView("setup"); },
@@ -373,6 +341,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function showView(next) {
     const before = placed;
+    said.update(state => state.needs ? { ...state, needs: "" } : state);
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
     drawOffline();
@@ -454,10 +423,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       send({ kind: "reap_orphan_daemon", observation_token: token });
     },
     checkOrphans: () => send({ kind: "refresh_orphan_daemons" }),
-    openProject: () => showView("open"),
-    chooseFolder: openFolderDialog,
-    clone: () => openCloneDialog(),
-    openPath(path) { beginOpenRequest(); send({ kind: "reopen_recent_project", path }); },
+    openProject: () => openFrom(),
   } });
 
   function showNotice(project) {
@@ -476,6 +442,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       orphan_daemons: Array.isArray(hub?.orphan_daemons) ? hub.orphan_daemons : [],
     };
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
+    const noProjects = !catalog.projects.some(project => project?.project_key);
+    setNoProjects(noProjects);
+    if (!noProjects) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
@@ -496,143 +465,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (place?.url && !setupOnly && projects?.some(project => project.project_key === place.projectKey)) win.location.replace(place.url);
   }
 
-  function beginOpenRequest() {
-    said.update(state => ({ ...state, opened: null, error: "" }));
-  }
-
-  function closeCloneTab() {
-    if (cloneTab && !cloneTab.closed) cloneTab.close();
-    cloneTab = null;
-  }
-
-  function renderClone() {
-    renderProjectCloneModal({
-      modalEl: cloneModal,
-      dialogEl: cloneDialog,
-      state: cloneState,
-      onClose: () => {
-        if (cloneState.cloning) return;
-        cloneState = { ...cloneState, open: false, searching: false, error: "", progress: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onModeChange: (mode) => {
-        cloneState = { ...cloneState, mode, error: "", progress: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onUrlChange: (url) => {
-        cloneState = { ...cloneState, url };
-        renderClone();
-      },
-      onParentSelect: () => beginFolder("clone"),
-      onParentChange: (parentPath) => {
-        cloneState = { ...cloneState, parentPath };
-        renderClone();
-      },
-      onSearchQueryChange: (query) => {
-        cloneState = { ...cloneState, query };
-        renderClone();
-      },
-      onSearch: () => {
-        const query = cloneState.query.trim();
-        if (!query) return;
-        cloneState = { ...cloneState, searching: true, error: "" };
-        renderClone();
-        send({ kind: "github_repository_search", query });
-      },
-      onRepositorySelect: (url) => {
-        cloneState = { ...cloneState, selectedRepositoryUrl: url, url, error: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onClone: () => {
-        if (cloneState.cloning) return;
-        const url = (cloneState.mode === "search" ? cloneState.selectedRepositoryUrl : cloneState.url).trim();
-        const parentPath = cloneState.parentPath.trim();
-        if (!url || !parentPath) {
-          cloneState = {
-            ...cloneState,
-            error: !url ? "Select or enter a repository URL." : "Choose a destination parent folder.",
-          };
-          renderClone();
-          return;
-        }
-        beginOpenRequest();
-        // Reserve during the click's user activation; asynchronous completion
-        // can then navigate this tab without a second popup permission.
-        try {
-          cloneTab = win.open("about:blank", "_blank");
-          if (cloneTab) cloneTab.opener = null;
-        } catch {
-          closeCloneTab();
-        }
-        cloneState = { ...cloneState, cloning: true, progress: "Cloning repository...", error: "", existingProjectUrl: "" };
-        renderClone();
-        send({ kind: "clone_project_start", url, parent_path: parentPath });
-      },
-    });
-  }
-
-  function receiveClone(event) {
-    cloneResults.update(() => event);
-  }
-
-  function renderCloneResult(event) {
-    switch (event.kind) {
-      // Where this computer puts new projects is where a clone starts from.
-      case "machine_settings":
-        if (!cloneState.open || cloneState.cloning || cloneState.parentPath) return;
-        cloneState = { ...cloneState, parentPath: event.projects_folder || "" };
-        break;
-      case "clone_project_parent_selected":
-        cloneState = { ...cloneState, parentPath: event.path || "", error: "" };
-        break;
-      case "github_repository_search_results":
-        if (event.query !== cloneState.query.trim()) return;
-        cloneState = {
-          ...cloneState,
-          repositories: event.repositories || [],
-          selectedRepositoryUrl: "",
-          searching: false,
-          error: "",
-        };
-        break;
-      case "github_repository_search_error":
-        if (event.query !== cloneState.query.trim()) return;
-        cloneState = { ...cloneState, searching: false, error: event.message || "Repository search failed." };
-        break;
-      case "clone_project_progress":
-        if (!cloneState.cloning) return;
-        cloneState = { ...cloneState, cloning: true, progress: event.message || "Cloning repository...", error: "" };
-        break;
-      case "clone_project_done":
-        if (!cloneState.cloning) return;
-        if (event.project_key) {
-          const url = projectUrlPath(event.project_key);
-          if (cloneTab && !cloneTab.closed) cloneTab.location.href = new URL(url, win.location.href).href;
-          cloneTab = null;
-          showNotice(event);
-        } else {
-          closeCloneTab();
-        }
-        cloneState = { ...cloneState, open: false, cloning: false, searching: false, progress: "", error: "" };
-        break;
-      case "clone_project_error":
-        if (!cloneState.cloning) return;
-        closeCloneTab();
-        cloneState = {
-          ...cloneState, cloning: false, progress: "", error: event.message || "Clone failed.",
-          existingProjectUrl: event.existing_project_key ? projectUrlPath(event.existing_project_key) : "",
-        };
-        break;
-      default:
-        return;
-    }
-    renderClone();
-  }
-
-  cloneResults.subscribe((state) => state, (event) => {
-    if (event) renderCloneResult(event);
-  });
-
   openResults.subscribe(state => state, result => {
     if (!result) return;
     // An error of the open screen is said there.
@@ -640,7 +472,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
-      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+      showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
     } else if (/not a git repository/i.test(result.message)) {
       showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
     } else {
@@ -662,7 +494,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
       machineResults.update(() => event);
-      receiveClone(event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
     if (event && setup.receive(event)) return;
@@ -679,8 +510,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "project_open_error") {
       openResults.update(() => ({ ...event }));
-    } else {
-      receiveClone(event);
     }
   }
 
@@ -720,20 +549,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       connection.send(JSON.stringify({ kind: "get_machine_settings" }));
       openProject.connected();
       now.connected();
-      const replayedCloneSearchQueries = [];
-      for (const message of queued.splice(0)) {
-        connection.send(JSON.stringify(message));
-        if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
-      }
-      const query = cloneState.query.trim();
-      if (cloneState.open && cloneState.searching && !cloneState.cloning) {
-        if (!query) {
-          cloneState = { ...cloneState, searching: false };
-          renderClone();
-        } else if (!replayedCloneSearchQueries.includes(query)) {
-          send({ kind: "github_repository_search", query });
-        }
-      }
+      for (const message of queued.splice(0)) connection.send(JSON.stringify(message));
     });
     connection.addEventListener("message", (message) => {
       if (socket !== connection) return;
@@ -756,25 +572,19 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       openProject.connectionLost();
       now.connectionLost();
       environments.connectionLost();
-      closeCloneTab();
-      if (cloneState.cloning) {
-        cloneState = { ...cloneState, cloning: false, progress: "", error: "Connection lost while cloning. Check the project list before retrying." };
-      }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
+        !["select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
 
-  function openFolderDialog() {
-    beginOpenRequest();
-    picker.begin("open");
-  }
-  function openCloneDialog(mode = cloneState.mode) {
-    cloneState = { ...cloneState, open: true, mode, error: "", progress: "", existingProjectUrl: "" };
-    renderClone();
-    if (!cloneState.parentPath) send({ kind: "get_machine_settings" });
+  // Every way to add a project leads to the one screen that looks inside first.
+  // `source` is where to choose from; without one it stays as it was left.
+  function openFrom(source) {
+    said.update(state => ({ ...state, opened: null, error: "", needs: "" }));
+    showView("open");
+    if (source) openProject.show(source);
   }
 
   function installTestBridge() {
@@ -795,8 +605,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       if (!lastPlace.projectKey) showView(lastPlace.screen);
       return;
     }
-    // An action link opens the picker's own flow, so it lands on Projects.
-    showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
+    showView(params.get("view"));
     if (params.get("focus") === "message") {
       win.history?.replaceState?.(null, "", HUB_URL_PATH);
       focusMessage();
@@ -806,8 +615,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (params.get("step")) {
       setup.showStep(params.get("step"));
     }
-    if (action === "open-folder") openFolderDialog();
-    else if (action === "clone") openCloneDialog();
+    // The menu bar's two entries.
+    if (action === "open-folder") { openFrom("folder"); openProject.chooseFolder(); }
+    else if (action === "clone") openFrom("github");
   }
 
   render();
@@ -819,7 +629,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const open = catalog.projects.filter(entry => entry?.project_key);
     const last = readLastProject(win);
     const project = open.find(entry => entry.project_key === last) || open[0];
-    if (!project) { showView("projects"); return; }
+    if (!project) {
+      showView("projects");
+      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT[target] ?? NEEDS_PROJECT.screen }));
+      return;
+    }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
   // The bell brings the notices up, and a second press goes back.
@@ -840,13 +654,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     else if (command === "open-home") openHome();
     else if (command === "open-needs" && !decisionsRoute) win.location.assign(HUB_DECISIONS_URL_PATH);
     else if (command === "open-settings") openSettings();
-    else if (command === "open-project") openFolderDialog();
+    else if (command === "open-project") openFrom();
     else if (command === "talk-to-pm") {
       if (decisionsRoute) win.location.assign(HUB_TALK_URL_PATH);
       else { openHome(); focusMessage(); }
     }
   }
-  return { root, cloneModal, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -869,9 +683,9 @@ export function mountHubApp({ window: win, document: doc }) {
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
-    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
+    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, setNoProjects: chrome.setNoProjects, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
   const shortcuts = createDetachedIslandContainer(doc);
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs, shortcuts]);
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind

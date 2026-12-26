@@ -1,7 +1,8 @@
 import { useLayoutEffect, useState } from "react";
 
-// The time of day, once a second on the second. A hidden page keeps no timer.
-export function useClock(view) {
+// The time of day, once a second on the second, or once every `every`
+// milliseconds. A hidden page keeps no timer.
+export function useClock(view, every = 1000) {
   const [time, setTime] = useState(null);
   useLayoutEffect(() => {
     const { document } = view;
@@ -13,7 +14,7 @@ export function useClock(view) {
       const now = new view.Date();
       setTime([now.getHours(), now.getMinutes(), now.getSeconds()]);
       // Aligned again on every tick, also after one that a busy page delayed.
-      timer = view.setTimeout(tick, 1000 - now.getMilliseconds());
+      timer = view.setTimeout(tick, every - now.getTime() % every);
     };
     document.addEventListener("visibilitychange", tick);
     tick();
@@ -21,6 +22,6 @@ export function useClock(view) {
       document.removeEventListener("visibilitychange", tick);
       if (timer !== null) view.clearTimeout(timer);
     };
-  }, [view]);
+  }, [view, every]);
   return time;
 }

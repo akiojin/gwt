@@ -835,3 +835,79 @@ test("bug-report-sheet FR-001: the Logs lead to the report about gwt", async () 
   body.querySelector('[data-action="report-bug"]').click();
   assert.equal(opened, 1);
 });
+
+// SPEC logs-window FR-023: the log of another open project.
+test("another open project's log is chosen by name, and only its records are shown", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const { createUiStateStore } = await import("../ui-state-store.js");
+  const named = ["alpha", "beta"].map(name => ({ key: `project-${name}`, name, current: name === "alpha" }));
+  const projects = createUiStateStore({ projects: named });
+  const opened = [];
+  const { body, sent, surface, window } = createFixture(createLogsSurface, { projects, scheduleFrame: run => { run(); return () => {}; },
+    openIssue: (number, key) => opened.push([number, key]) });
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const select = () => body.querySelector(".logs-project-select");
+  const shown = () => Array.from(body.querySelectorAll(".logs-entry-message"), row => row.textContent);
+  const receive = (kind, extra) => surface.applyLogsReceiveEvent({ kind, id: "logs-1", ...extra });
+  const record = (id, project) => ({ id, severity: "warn", source: "gwt", message: `record ${id}`, fields: {}, project_scope: project, timestamp: `2026-12-26T06:0${id}:00Z` });
+  receive("log_entries", { entries: [record(1, "project-alpha")] });
+  assert.deepEqual(Array.from(select().options, option => [option.value, option.textContent]), [["", "alpha"], ["project-beta", "beta"]]);
+  assert.deepEqual(sent.at(-1), { kind: "load_logs", id: "logs-1", scope: "project" });
+
+  select().value = "project-beta";
+  select().dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.deepEqual(sent.at(-1), { kind: "load_logs", id: "logs-1", scope: "project", project_key: "project-beta" });
+  receive("log_entries", { entries: [record(2, "project-beta")] });
+  const talk = (id, extra) => receive("log_messages", { messages: [{ id, created_at: "2026-12-26T06:05:00Z", author: "Aster", kind: "status", body: id, issue: 42 }], ...extra });
+  talk("of beta", { project_key: "project-beta" });
+  talk("of alpha", {});
+  surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry: record(3, "project-alpha") });
+  assert.deepEqual(shown(), ["Report: of beta", "record 2"], "the page's own project adds nothing here");
+  assert.equal(body.querySelector(".logs-unread-button").hidden, true);
+  assert.match(body.querySelector(".logs-foot").textContent, /newer records of this project/);
+  body.querySelector(".logs-open-task").click();
+  assert.deepEqual(opened, [[42, "project-beta"]], "a task opens in the project it belongs to");
+
+  chooseScope(body, window, "global");
+  assert.equal(select(), null, "gwt's own log belongs to no project");
+  assert.deepEqual(sent.at(-1), { kind: "load_logs", id: "logs-1", scope: "global" });
+  receive("log_entries", { entries: [] });
+  chooseScope(body, window, "project");
+  assert.equal(sent.at(-1).project_key, "project-beta");
+  receive("log_entries", { entries: [record(2, "project-beta")] });
+
+  projects.update(() => ({ projects: named.slice(0, 1) }));
+  assert.deepEqual(sent.at(-1), { kind: "load_logs", id: "logs-1", scope: "project" }, "a closed project gives way to the page's own");
+  assert.equal(select(), null, "one project is no choice");
+});
+
+// SPEC logs-window FR-023: the diagnostics as a file.
+test("the records are exported as the file gwt made, and nothing is saved without a press", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, sent, surface } = createFixture(createLogsSurface);
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const button = () => body.querySelector('[data-action="export-logs"]');
+  const panel = () => body.querySelector(".logs-export");
+  const answer = extra => surface.applyLogsReceiveEvent({ kind: "logs_export", id: "logs-1", request_id: sent.at(-1).request_id, ...extra });
+  assert.equal(button().disabled, true, "the list is still being read");
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  button().click();
+  assert.deepEqual(sent.at(-1), { kind: "export_logs", id: "logs-1", request_id: 1, scope: "project" });
+  assert.match(panel().textContent, /Making the file/);
+  assert.equal(button().disabled, true);
+  answer({ request_id: 9, file_name: "old.jsonl", text: "old", records: 1 });
+  assert.match(panel().textContent, /Making the file/, "an answer to another request is left out");
+  answer({ error: "The log could not be read." });
+  assert.match(panel().querySelector('[role="alert"]').textContent, /The file was not made: The log could not be read\./);
+
+  button().click();
+  answer({ file_name: "gwt-diagnostics-x.jsonl", text: '{"records":2}\n', records: 2 });
+  await new Promise(done => setImmediate(done));
+  assert.match(panel().textContent, /The file holds 2 records.*Keys, tokens, sign-in values/s);
+  assert.equal(panel().querySelector("pre").textContent, '{"records":2}\n');
+  const save = panel().querySelector("a[download]");
+  assert.equal(save.getAttribute("download"), "gwt-diagnostics-x.jsonl");
+  assert.match(save.getAttribute("href"), /^blob:/);
+  panel().querySelector("button").click();
+  assert.equal(panel(), null);
+});

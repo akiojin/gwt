@@ -16,8 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_core::process_console::{
-    spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions, SpawnOutput,
+use gwt_core::{
+    process_console::{
+        spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions, SpawnOutput,
+    },
+    runtime::{project_index_python_missing, python_install_command, SUPPORTED_PYTHON_VERSIONS},
 };
 use serde::{Deserialize, Serialize};
 
@@ -164,7 +167,7 @@ impl SetupTool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupCheck {
-    /// The command of a tool, `github` or `git`.
+    /// The command of a tool, `github`, `git` or `python`.
     pub id: String,
     pub state: CheckState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,7 +188,13 @@ pub struct SetupCheck {
     /// missing too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_first: Option<String>,
-    /// `None` for GitHub and Git.
+    /// The versions that would do, when none of them is installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versions: Option<String>,
+    /// What is installed instead, and why it does not do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<String>,
+    /// `None` for what is not a tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<Box<SetupTool>>,
 }
@@ -203,6 +212,8 @@ impl SetupCheck {
                 .then(|| install_command(id, std::env::consts::OS))
                 .flatten(),
             needs_first: None,
+            versions: None,
+            found: Vec::new(),
             tool: SetupTool::read(id, reason != Some(CheckReason::NotInstalled)).map(Box::new),
         }
     }
@@ -232,6 +243,7 @@ fn install_command(id: &str, os: &str) -> Option<String> {
         ("github", "windows") => "winget install --id GitHub.cli",
         ("git", "macos") => "xcode-select --install",
         ("git", "windows") => "winget install --id Git.Git",
+        ("python", os) => return python_install_command(os).map(str::to_owned),
         ("github" | "git", _) => return None,
         (tool, _) => return install_plan(tool).map(|plan| plan.command),
     };
@@ -301,6 +313,8 @@ pub trait Known: Send + Sync {
     /// The accounts gwt has registered for `tool`, its own sign-in included
     /// when it is one of them.
     fn accounts(&self, tool: &str) -> Vec<KnownAccount>;
+    /// The versions of Python found, when the search can use none of them.
+    fn python_missing(&self) -> Option<Vec<String>>;
 }
 
 /// [`Known`] of this machine.
@@ -357,15 +371,20 @@ impl Known for ThisMachine {
         }
         accounts
     }
+
+    fn python_missing(&self) -> Option<Vec<String>> {
+        project_index_python_missing()
+    }
 }
 
 /// Check everything at once. One check that fails or runs out of time leaves
-/// the others alone.
+/// the others alone. Python, which only the search needs, is named when it is
+/// missing and not otherwise (setup-prerequisites-discoverability AC-004).
 pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<SetupCheck> {
     let ids: Vec<String> = tools
         .iter()
         .copied()
-        .chain(["github", "git"])
+        .chain(["github", "git", "python"])
         .map(str::to_owned)
         .collect();
     let running: Vec<_> = ids
@@ -385,6 +404,7 @@ pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<Setu
                 .and_then(|handle| handle.join().ok())
                 .unwrap_or_else(|| SetupCheck::unknown(id, CheckReason::CheckFailed))
         })
+        .filter(|check| check.id != "python" || check.state == CheckState::Missing)
         .collect()
 }
 
@@ -392,6 +412,14 @@ fn check(id: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     match id {
         "github" => check_github(probe),
         "git" => check_git(probe),
+        "python" => match known.python_missing() {
+            None => SetupCheck::ready(id),
+            Some(found) => SetupCheck {
+                versions: Some(SUPPORTED_PYTHON_VERSIONS.to_owned()),
+                found,
+                ..SetupCheck::missing(id, CheckReason::NotInstalled)
+            },
+        },
         tool => with_accounts(check_tool(tool, probe, known), known),
     }
 }
