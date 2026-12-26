@@ -52,6 +52,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
+      import { firstRunSetupUrlPath } from "/first-run-setup.js";
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -5127,6 +5128,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_queue_result":
             applySchedulerQueueResult(event);
+            taskScreen?.receive(event);
             break;
           case "issue_monitor_inbox":
             applyKnowledgeSchedulerInbox(event.items);
@@ -5779,7 +5781,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenTask: issue => openTask({ issue }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+          limit: () => openSettingsScreen("machine"), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.

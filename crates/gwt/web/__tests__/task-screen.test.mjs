@@ -23,7 +23,7 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -485,5 +485,44 @@ test("the mark at the top says how the task stands, not how its last agent ended
   assert.deepEqual(says({ inbox: row("launched"), windows: [agentWindow("w1", { status: "idle" })] }), ["idle", "Idle"], "one agent at work says it better");
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2")] }), ["running", "Running"]);
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2", { status: "waiting" })] }), ["waiting", "Needs you"]);
+  at.close();
+});
+
+test("a task that waits again is moved in the queue from its conversation (FR-068, FR-069)", () => {
+  const issue = (number, extra = {}) => ({ state: "queued", issue: { number, state: "open", title: `Task ${number}` }, ...extra });
+  const start_waits = [{ code: "dependency", message: "Waiting for #5 to finish.", blocked_by: [5] }, { code: "criteria_missing", message: "Nobody has written yet what counts as done." },
+    { code: "slots_full", message: "Waiting for a running issue to finish." }];
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], inbox: { 5: issue(5), 7: issue(7, { start_waits }), 8: issue(8) } });
+  const queue = numbers => { at.model.update(state => ({ ...state, status: { terminal_queue: numbers.map(number => ({ number })) } })); at.flush(); };
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  queue([5, 7, 8]);
+  const place = () => at.host.querySelector('[aria-label="Where this task stands"]');
+  assert.equal(place().querySelector("h2").textContent, "2 in line to start");
+  assert.deepEqual([...place().querySelectorAll("[data-near-task]")].map(node => node.textContent), ["1#5 Task 5", "2#7 Task 7", "3#8 Task 8"]);
+  at.click('[data-help="task"]');
+  at.click('[data-help="ask"]');
+  at.click('[data-help="limit"]');
+  at.click('[data-task-number="5"]');
+  assert.deepEqual(at.calls.slice(1), ["issue 5", "pm About issue #7 “Task 7”:\nPlease write what counts as done for this task.", "go limit", "issue 5"]);
+  at.click('[data-action="queue-top"]');
+  at.click('[data-action="queue-down"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_move"), [{ kind: "issue_monitor_queue_move", issue_number: 7, position: 0 }, { kind: "issue_monitor_queue_move", issue_number: 7, position: 2 }]);
+  const result = extra => at.screen.receive({ kind: "issue_monitor_queue_result", issue_numbers: [7], ...extra });
+  assert.equal(result({ operation: "push" }), false, "the reply to another change says nothing here");
+  assert.equal(result({ operation: "move", error: "The queue changed meanwhile." }), true);
+  assert.match(place().querySelector('[role="alert"]').textContent, /The queue changed meanwhile\./);
+  queue([7, 5, 8]);
+  assert.equal(place().querySelector("h2").textContent, "Next to start");
+  assert.equal(place().querySelector('[data-action="queue-up"]').disabled, true);
+  at.click('[data-action="queue-remove"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_remove"), [{ kind: "issue_monitor_queue_remove", issue_numbers: [7] }]);
+  result({ operation: "remove" });
+  queue([5, 8]);
+  assert.equal(place().querySelector("h2").textContent, "Not in the queue");
+  at.click('[data-action="queue-add"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
+  result({ operation: "push", held: [{ issue_number: 7, machine: "studio", working: false }] });
+  assert.match(place().querySelector('[role="alert"]').textContent, /Not added\. It is in the queue of studio\./);
   at.close();
 });

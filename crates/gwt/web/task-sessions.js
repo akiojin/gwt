@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -187,6 +187,21 @@ function heldOf(status, number, item, begun) {
     automatic: false, canRetry };
 }
 
+// Where a queued task stands: its turn, and the tasks next to it. The queue
+// keeps numbers alone, so a name comes from the task's own row.
+function placeOf(position, inbox, queue) {
+  const from = Math.max(0, Math.min(position - 2, queue.length - 3));
+  return { title: position === 1 ? "Next to start" : `${position} in line to start`, position, length: queue.length,
+    near: queue.length < 2 ? [] : queue.slice(from, from + 3).map(({ number }, index) =>
+      ({ number, title: text(inbox?.[number]?.issue?.title), position: from + index + 1, current: from + index + 1 === position })) };
+}
+const NEXT = [{ text: "It starts as soon as a place is free.", help: null }];
+const IN_LINE = [{ text: "It starts once the tasks before it have started and a place is free.", help: null }];
+const DRAINS = { text: "The project is stopping. Agents finish their work, and nothing new starts.", help: null };
+// The person took it out here a moment ago, and can put it back.
+export const OUT_OF_QUEUE = { place: { title: "Not in the queue", position: 0, length: 0, near: [] },
+  waits: [{ text: "The PM decides when it joins the queue. If it is urgent, add it here.", help: null }] };
+
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
 export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedAtOf = () => null, toolName, status }) {
@@ -247,16 +262,18 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
     ? { ...heldOf(status, number, item, sessions.length > 0), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
-  const waits = unclosed && !atWork ? startWaitsOf(item).map(startWaitLabel) : [];
+  const queue = status?.terminal_queue || [], position = queue.findIndex(entry => entry.number === number) + 1;
+  const place = position && unclosed && !atWork && !failure && !held && stop?.state !== "stopped" ? placeOf(position, inbox, queue) : null;
+  let waits = unclosed && !atWork ? startWaitsOf(item).map(wait => ({ text: startWaitLabel(wait), help: startWaitHelp(wait) })) : [];
+  if (place && status.drain) waits = [DRAINS, ...waits];
+  if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
   const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
-  // Its place in the queue of this computer, counted from 1.
-  const position = (status?.terminal_queue || []).findIndex(entry => entry.number === number) + 1;
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
-    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, ownChecks: item?.own_checks > 0, stop,
+    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, place, ownChecks: item?.own_checks > 0, stop,
     question: null, notes: [] };
 }
 

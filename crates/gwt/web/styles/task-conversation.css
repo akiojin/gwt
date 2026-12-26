@@ -232,6 +232,31 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__failure .wizard-button { justify-self: start; }
 .task-talk__waits > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .task-talk__question .need-card__body { padding: 0; }
+.task-talk__waits > .task-talk__reasons { display: grid; gap: var(--space-2); margin-top: 0; }
+.task-talk__reasons > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.task-talk__reasons p { flex: 1 1 16rem; min-width: 0; }
+.task-talk__reasons p .text-button { min-height: 0; font-size: inherit; }
+/* The task and its neighbours, by their turn. */
+.task-talk__near { display: grid; margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.task-talk__near button {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.task-talk__near button:hover:not(:disabled) { background: var(--color-surface-elevated); }
+.task-talk__near button[aria-current] { color: var(--color-text-strong); background: var(--color-surface-elevated); font-weight: 600; cursor: default; }
+.task-talk__near span:first-child { flex: none; min-width: 1.5rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.task-talk__near span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Above the terminal: a tool without a readable conversation is answered here. */
 .task-talk__asks {
@@ -257,9 +282,10 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__keys,
   .split-pane__body:has(> .surface-terminal:focus-within) + .split-pane__keys { display: flex; }
   .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
+  .task-talk__near button { min-height: 44px; }
   /* A finger holds no key. */
   .task-talk__hint { display: none; }
-  :is(.task-talk__question, .task-talk__asks, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
+  :is(.task-talk__question, .task-talk__asks, .task-talk__waits, .task-talk__failure, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
   .task-files__attach,
   .task-files__remove { width: 44px; height: 44px; }
 }

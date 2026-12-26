@@ -22,6 +22,8 @@ import { notResumed } from "./task-sessions.js";
 //     stop: { state, line, detail, busy, error } | null,
 //     status: what the task is doing, { state, stateLabel }, or null while its
 //     one agent says it better,
+//     waits: why it does not start yet, [{ text, help }],
+//     place: its turn in the queue, { title, position, length, near, error } | null,
 //     finished: whether its issue is closed or its change is in,
 //     finishedAt: when that was, in words, as far as the page knows,
 //     answered: { id, question, answer, busy, error } | null, the last answer
@@ -255,7 +257,7 @@ function taskConversationView(state) {
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
-    waits: task.waits ?? [], stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
+    waits: task.waits ?? [], place: task.place ?? null, stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
     composer: !selected || followUp ? null : {
