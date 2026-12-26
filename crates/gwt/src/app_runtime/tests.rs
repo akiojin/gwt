@@ -13280,6 +13280,8 @@ mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
 #[cfg(test)]
+mod project_containers_tests;
+#[cfg(test)]
 mod project_memory_tests;
 #[cfg(test)]
 mod project_navigation_tests;

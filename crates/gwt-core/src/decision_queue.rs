@@ -1929,13 +1929,7 @@ mod tests {
             assert!(delivery.message.contains("was withdrawn, not answered"));
             assert!(delivery.message.contains("PR #9"));
             assert!(delivery.message.contains("Merged as it was"));
-            mark_delivered(
-                &repo,
-                &delivery.decision_id,
-                &delivery.waiter,
-                delivery.news,
-            )
-            .unwrap();
+            mark_delivered(&repo, &delivery.decision_id, &delivery.waiter, delivery.news).unwrap();
         }
         assert!(pending_deliveries(&repo).unwrap().is_empty());
         // It is closed: neither an answer nor a second withdrawal follows.

@@ -3032,6 +3032,8 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
+  `container.change {folder, service, action}` (`start`, `stop`, `restart` or
+  `recreate`; take folder and service from `container.list`),
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
@@ -3047,7 +3049,7 @@ They work only from the registered PM session. Read `status` in the reply:
     counts. After `declined`, do not ask again unless the user brings it up.
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
-  `settings.board_auth.read`, `project.environment_set.read`,
+  `settings.board_auth.read`, `project.environment_set.read`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
   `metrics.landed`.

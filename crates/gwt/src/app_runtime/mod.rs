@@ -1275,6 +1275,7 @@ fn scheduler_has_launch_profile(project_root: &Path) -> bool {
         .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
 mod pm_overview;
+mod project_containers;
 mod project_memory;
 mod project_notifications;
 mod project_route;
@@ -14275,6 +14276,12 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.own_machines_events(client_id, context, request_id, request),
+            FrontendEvent::LoadContainers { request_id } => {
+                self.container_events(client_id, context, request_id, None)
+            }
+            FrontendEvent::ChangeContainer { request_id, change } => {
+                self.container_events(client_id, context, request_id, Some(change))
+            }
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
