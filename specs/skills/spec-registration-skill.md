@@ -2,7 +2,7 @@
 id: spec-registration-skill
 title: gwt-register-spec スキル — SPEC 登録の検証・ライフサイクル・hard fail 契約
 area: skills
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -60,18 +60,18 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 
 ## 機能要件
 
-- **FR-001**: `.claude/skills/gwt-register-spec/SKILL.md` を新規作成し、`name: gwt-register-spec` frontmatter と「When to use / Ownership / Inputs / Workflow / Validation rules / Failure policy / Recovery / Exit CLI」セクションを持つ canonical skill 定義とする
-- **FR-002**: `.claude/skills/gwt-register-spec/references/body-template.md` を新規作成し、7 required sections (背景 / ユビキタス言語 / ユーザーシナリオと受け入れシナリオ / 機能要件 / 成功基準 / Out of Scope / Related Artifacts) の skeleton と各 section の記入指針を提示する
-- **FR-003**: `.claude/skills/gwt-register-spec/references/validation-rules.md` を新規作成し、title regex / H1 一致 / 7 sections 存在 / FR-NNN 行 1 件以上 / `[NEEDS CLARIFICATION]` 不在 / roundtrip 後の `--section spec` 非空、の検証ルールを document する
-- **FR-004**: `.claude/skills/gwt-register-spec/references/recovery.md` を新規作成し、create 成功 / edit 失敗の半完成状態に対する Issue 番号報告と `gwtd issue spec <n> --edit spec -f <body>` 手動再投入手順を document する
+- **FR-001**: `.claude/skills/gwt-register-spec/SKILL.md` を新規作成し、`name: gwt-register-spec` frontmatter と「When to use / Ownership / Inputs / Workflow / Validation rules / Failure policy / Recovery / Exit CLI」セクションを持つ canonical skill 定義とする（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-002**: `.claude/skills/gwt-register-spec/references/body-template.md` を新規作成し、7 required sections (背景 / ユビキタス言語 / ユーザーシナリオと受け入れシナリオ / 機能要件 / 成功基準 / Out of Scope / Related Artifacts) の skeleton と各 section の記入指針を提示する（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-003**: `.claude/skills/gwt-register-spec/references/validation-rules.md` を新規作成し、title regex / H1 一致 / 7 sections 存在 / FR-NNN 行 1 件以上 / `[NEEDS CLARIFICATION]` 不在 / roundtrip 後の `--section spec` 非空、の検証ルールを document する（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-004**: `.claude/skills/gwt-register-spec/references/recovery.md` を新規作成し、create 成功 / edit 失敗の半完成状態に対する Issue 番号報告と `gwtd issue spec <n> --edit spec -f <body>` 手動再投入手順を document する（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
 - **FR-005**: skill body validation の pure 関数を `crates/gwt-github/src/spec_validate.rs` (または `crates/gwt-skills/src/spec_format.rs`) として新規実装し、`validate_spec_body(body: &str, title: &str) -> Vec<ValidationIssue>` シグネチャを公開する。ValidationIssue は { severity: Structural|Format, location, message } を持つ
 - **FR-006**: `gwtd register start --spec-title <t>`、`gwtd register phase --spec <n> --label <label>`、`gwtd register complete --spec <n>`、`gwtd register abort --spec <n|null> --reason '<text>'` の 4 subcommand を実装する。既存 `gwtd discuss/plan/build` の lifecycle CLI pattern (SPEC-1935 FR-014p/q/r) と同じパターンに従う
 - **FR-007**: `crates/gwt-core/src/skill_state.rs` を拡張し、`.gwt/skill-state/register-spec.json` に lifecycle 状態 (active / aborted / completed) と current spec id (作成された場合) を記録する
 - **FR-008**: Stop-block hook (`skill-register-spec-stop-check`) を追加し、`register-spec.json` が active のとき `{"decision":"block","reason":"..."}` を返して Stop を block する。`stop_hook_active` フラグを尊重して fail-safe にする
-- **FR-009**: `.codex/skills/gwt-register-spec/SKILL.md` は `crates/gwt-skills/src/distribution.rs` の include_dir 経由で `.claude/skills/` から自動同期される。手書きしない
-- **FR-010**: `.claude/skills/gwt-discussion/SKILL.md` の Action Bundle 例に "Register Spec" を追加し、Phase 4 "If new or updated behavior needs a SPEC" の reference リストに gwt-register-spec を追加する。`references/registration.md` は gwt-register-spec に委譲する旨を明示
-- **FR-011**: `.claude/skills/gwt-register-issue/SKILL.md` を更新し、"SPEC が必要なときは gwt-discussion → gwt-register-spec の順" と明示する。SPEC 作成は依然として gwt-register-issue の責務外
-- **FR-012**: `AGENTS.md` の「開発ワークフロー > 実装前ワークフロー > 仕様策定 Step 3」に「SPEC 作成は gwt-register-spec を経由する」を追記する
+- **FR-009**: `.codex/skills/gwt-register-spec/SKILL.md` は `crates/gwt-skills/src/distribution.rs` の include_dir 経由で `.claude/skills/` から自動同期される。手書きしない（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-010**: `.claude/skills/gwt-discussion/SKILL.md` の Action Bundle 例に "Register Spec" を追加し、Phase 4 "If new or updated behavior needs a SPEC" の reference リストに gwt-register-spec を追加する。`references/registration.md` は gwt-register-spec に委譲する旨を明示（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-011**: `.claude/skills/gwt-register-issue/SKILL.md` を更新し、"SPEC が必要なときは gwt-discussion → gwt-register-spec の順" と明示する。SPEC 作成は依然として gwt-register-issue の責務外（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
+- **FR-012**: `AGENTS.md` の「開発ワークフロー > 実装前ワークフロー > 仕様策定 Step 3」に「SPEC 作成は gwt-register-spec を経由する」を追記する（置き換え、2026-12-26 に明記：スキル `gwt-register-spec` は無い。仕様の登録は `gwt-register-issue` と `gwt-plan-spec` が受け持つ。登録の途中の状態と終わりの確認（FR-006〜FR-008）は有効。削除せず明記して残す）
 - **FR-013**: validation 失敗時、skill は GitHub Issue 作成を一切行わず、ValidationIssue 一覧 + 修正ポイントを caller に返して abort する (FR-005 と連動する hard fail policy)。※ 2026-07-28 の変更で `issue.spec.edit` 経路は warn-only に緩和された（転記注記の差異注記を参照）。create 前段の hard fail は維持される
 - **FR-014**: roundtrip 検証で `--section spec` が空または期待 section が欠損していた場合、skill は recovery 手順を示して `gwtd register abort` で lifecycle を終了する。silent success させない
 - **FR-015**: 登録先（SPEC の置き場）はリポジトリから決める。`specs/<領域>/<仕様ID>.md` の仕様ファイルを持つプロジェクトでは仕様ファイルへ、それ以外のプロジェクトでは `gwt-spec` Issue へ登録する。同じ設計を両方へ登録しない（v2 で追加）。
@@ -123,3 +123,4 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 - v2 r1（2026-12-07）：登録先に仕様ファイルを追加（FR-015〜FR-020、AC-006〜AC-008）。依存に spec-management を追加。根拠：オーナー決定（2026-12-07、登録スキルをファイル方式へ書き換える）、spec-management（#8148）。Issue 方式の契約は他プロジェクト向けに残した。
 - v3 r1（2026-12-09、#8149）：原典（Issue #2784 の本文の spec）と箇条単位で照合した。AC-001〜AC-005 は原典の受け入れシナリオ 1〜5 と内容が合っていなかった（シナリオ 3「Format-quality validation 失敗」とシナリオ 5「Lifecycle 連動」が別の内容に置き換わっていた）ため、原典の文面へ差し替えた（5 件）。振る舞いの節のシナリオ 1〜5 も同じ理由で原典の文面にした。原典の成功基準 8 件を AC-009〜AC-016 として、原典の Out of Scope (v1) の 6 項目を対象外へ、原文のまま追加した。FR と v2 の行は変更なし。
 - v4 r1（2026-12-25、#8149）：意味変更。仕様 PR の自動マージについて、FR-019 をオーナー裁定（2026-12-10、2026-12-13 の裁定34）に合わせた。
+- v5 r1（2026-12-26、#8149）：意味変更。無くなったスキル gwt-register-spec の後継を明記した。文面は変えていない。
