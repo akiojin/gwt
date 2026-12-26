@@ -12254,6 +12254,7 @@ impl AppRuntime {
             | FrontendEvent::CompletePmRequestTask { id, .. }
             | FrontendEvent::AnswerDecision { id, .. }
             | FrontendEvent::DeferDecision { id, .. }
+            | FrontendEvent::ReopenDecision { id, .. }
             | FrontendEvent::PasteImage { id, .. }
             | FrontendEvent::PasteImageUploaded { id, .. }
             | FrontendEvent::AttachmentUploadFailed { id, .. }
@@ -12451,13 +12452,30 @@ impl AppRuntime {
                 &project_key,
                 request_id,
                 decision_id,
-                Some(answer),
+                pm_chat::DecisionRequest::Answer(answer),
             ),
             FrontendEvent::HomeDeferDecision {
                 project_key,
                 decision_id,
                 request_id,
-            } => self.home_decision_events(client_id, &project_key, request_id, decision_id, None),
+            } => self.home_decision_events(
+                client_id,
+                &project_key,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Defer,
+            ),
+            FrontendEvent::HomeReopenDecision {
+                project_key,
+                decision_id,
+                request_id,
+            } => self.home_decision_events(
+                client_id,
+                &project_key,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Reopen,
+            ),
             FrontendEvent::GetFirstRunSetup { refresh } => {
                 if refresh {
                     // A tool installed while gwt runs is found by detecting again.
@@ -12811,6 +12829,7 @@ impl AppRuntime {
             | FrontendEvent::CompletePmRequestTask { id, .. }
             | FrontendEvent::AnswerDecision { id, .. }
             | FrontendEvent::DeferDecision { id, .. }
+            | FrontendEvent::ReopenDecision { id, .. }
             | FrontendEvent::PasteImage { id, .. }
             | FrontendEvent::PasteImageUploaded { id, .. }
             | FrontendEvent::AttachmentUploadFailed { id, .. }
@@ -12976,6 +12995,11 @@ impl AppRuntime {
                 ..
             }
             | FrontendEvent::HomeDeferDecision {
+                project_key,
+                decision_id,
+                request_id,
+            }
+            | FrontendEvent::HomeReopenDecision {
                 project_key,
                 decision_id,
                 request_id,
@@ -13399,13 +13423,32 @@ impl AppRuntime {
                 &id,
                 request_id,
                 decision_id,
-                Some(answer),
+                pm_chat::DecisionRequest::Answer(answer),
             ),
             FrontendEvent::DeferDecision {
                 id,
                 request_id,
                 decision_id,
-            } => self.decision_events(context, client_id, &id, request_id, decision_id, None),
+            } => self.decision_events(
+                context,
+                client_id,
+                &id,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Defer,
+            ),
+            FrontendEvent::ReopenDecision {
+                id,
+                request_id,
+                decision_id,
+            } => self.decision_events(
+                context,
+                client_id,
+                &id,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Reopen,
+            ),
             FrontendEvent::PaneName { .. } => Vec::new(),
             FrontendEvent::PaneSendInput {
                 session_id,
