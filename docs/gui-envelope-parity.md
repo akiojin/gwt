@@ -267,9 +267,9 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `BoardProviderSignIn` | 人だけ | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 人だけ | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
 | `UpdateBoardProviderConfig` | 人だけ | — | ホスト設定とセキュアストアを使い、Board プロバイダーの接続設定を更新する。 |
-| `UpdateBoardDiscussions` | 人だけ | — | Board の正本を GitHub Discussions に置くか、そのカテゴリーをホスト設定で変更する。公開リポジトリでは投稿が公開される。 |
+| `UpdateBoardDiscussions` | 人だけ | — | 設定の「Notifications & messages」で、Board の正本を GitHub Discussions に置くか、そのカテゴリーを変更する。このパソコンの全プロジェクトに効く。公開リポジトリでは投稿が公開されるので、入れる前に画面で確かめる。 |
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
-| `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
+| `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティング、GitHub Discussions で共有しているかと送れない理由を確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |

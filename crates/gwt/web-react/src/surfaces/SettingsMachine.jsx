@@ -135,7 +135,7 @@ export function SettingsWork({ id, project, stores, actions }) {
 function MessagePlace({ store, onKeepHere }) {
   const remote = { slack: "Slack", teams: "Teams" }[useStoreSelector(store, selectState).boardProvider];
   return <SettingsRow title="Stored in" help={remote
-    ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "The messages are kept on this computer."}>
+    ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "All messages are kept on this computer. Sharing adds a copy on GitHub."}>
     {remote ? <SettingsButton data-action="board-keep-here" onClick={onKeepHere}>Keep them on this computer</SettingsButton> : null}
   </SettingsRow>;
 }

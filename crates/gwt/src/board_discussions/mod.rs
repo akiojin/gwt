@@ -185,6 +185,33 @@ pub struct BoardSharing {
     pub waiting: Vec<WaitingPost>,
 }
 
+/// The switch of [`BoardSharing`] and what it does to one project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSharingSettings {
+    pub enabled: bool,
+    pub category: String,
+    /// The project's repository, also while the switch is off: it is where the
+    /// posts would go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `PUBLIC`, `PRIVATE` or `INTERNAL`; absent until GitHub was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Reason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked: Option<UtcTimestamp>,
+    /// Posts that are on their way, and those GitHub refused for good.
+    pub unsent: usize,
+    pub refused: usize,
+}
+
 /// Result of `board.sync`.
 #[derive(Debug, Serialize)]
 pub struct SyncReport {
@@ -208,20 +235,22 @@ struct Target {
 
 /// `None` while the switch is off.
 fn target(root: &Path) -> Option<Result<Target, Reason>> {
-    let settings = Settings::load().ok()?;
-    if !settings.board.discussions.enabled {
-        return None;
-    }
-    let repository = gwt_core::repo_hash::repository_local_origin(root)
-        .and_then(|origin| crate::scheduler_worker::parse_github_remote_url(&origin));
-    Some(match repository {
-        Some((owner, repo)) => Ok(Target {
+    let settings = Settings::load().ok()?.board.discussions;
+    settings
+        .enabled
+        .then(|| destination(root, settings.category))
+}
+
+/// Where this project's Board goes, or would go, whatever the switch says.
+fn destination(root: &Path, category: String) -> Result<Target, Reason> {
+    gwt_core::repo_hash::repository_local_origin(root)
+        .and_then(|origin| crate::scheduler_worker::parse_github_remote_url(&origin))
+        .map(|(owner, repo)| Target {
             owner,
             repo,
-            category: settings.board.discussions.category,
-        }),
-        None => Err(Reason::NoRepository),
-    })
+            category,
+        })
+        .ok_or(Reason::NoRepository)
 }
 
 /// Whether this project's Board is meant to live on GitHub Discussions.
@@ -254,6 +283,33 @@ pub(crate) fn post_committed(root: &Path, entry: &BoardEntry) {
 /// switch is off.
 pub fn sharing(root: &Path) -> Option<BoardSharing> {
     Some(sharing_of(root, &target(root)?))
+}
+
+/// What Settings shows about the switch, on or off (FR-034). Local files only.
+pub fn settings_view(root: &Path) -> BoardSharingSettings {
+    let settings = Settings::load().unwrap_or_default().board.discussions;
+    let sharing = sharing_of(root, &destination(root, settings.category.clone()));
+    let count = |states: &[OutboxState]| {
+        sharing
+            .waiting
+            .iter()
+            .filter(|post| states.contains(&post.state))
+            .count()
+    };
+    let problem = sharing.problem.as_ref().filter(|_| settings.enabled);
+    BoardSharingSettings {
+        enabled: settings.enabled,
+        category: settings.category,
+        unsent: count(&[OutboxState::Queued, OutboxState::Unconfirmed]),
+        refused: count(&[OutboxState::Failed]),
+        problem: problem.map(|failure| failure.reason),
+        detail: problem.and_then(|failure| failure.detail.clone()),
+        retry_at: sharing.retry_at.filter(|_| settings.enabled),
+        repository: sharing.repository,
+        url: sharing.url,
+        visibility: sharing.visibility,
+        last_checked: sharing.last_checked,
+    }
 }
 
 fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
@@ -497,9 +553,12 @@ pub(crate) fn schedule(root: &Path) -> bool {
     is_enabled(root)
 }
 
-/// Send again what was given up on, from a `gwtd`, which alone can write as the App.
+/// Send again what was given up on, from a `gwtd`, which alone can write as
+/// the App, and wait for its round to end. The round has its own time limit.
 pub fn retry_in_gwtd(root: &Path) {
-    crate::board_discussion_sync::spawn_sync(root, true);
+    if let Some(mut child) = crate::board_discussion_sync::start_sync(root, true) {
+        let _ = child.wait();
+    }
 }
 
 /// Periodic trigger for projects that are open but quiet, so that waiting

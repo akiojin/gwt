@@ -12261,7 +12261,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12713,7 +12712,7 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                self.board_discussions_update_events(client_id, None, enabled, category)
             }
             FrontendEvent::UpdateSystemSettings {
                 language,
@@ -12793,6 +12792,7 @@ impl AppRuntime {
             FrontendEvent::RebuildIndexCell { project_root, .. }
             | FrontendEvent::RefreshIndexStatus { project_root }
             | FrontendEvent::GetProjectBoardConfig { project_root }
+            | FrontendEvent::RetryBoardSharing { project_root }
             | FrontendEvent::UpdateProjectBoardConfig { project_root, .. } => {
                 same_worktree_path(Path::new(project_root), &context.project_root)
             }
@@ -12844,7 +12844,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -13701,8 +13700,8 @@ impl AppRuntime {
                     discussion,
                 },
             ),
-            FrontendEvent::RetryBoardSharing { id } => {
-                self.retry_board_sharing_events(&client_id, &id)
+            FrontendEvent::RetryBoardSharing { .. } => {
+                self.retry_board_sharing_events(client_id, context)
             }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
@@ -14384,7 +14383,8 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                let root = Some(context.project_root.as_path());
+                self.board_discussions_update_events(client_id, root, enabled, category)
             }
             FrontendEvent::GetProjectBoardConfig { project_root } => {
                 self.project_board_config_events(client_id, project_root)
