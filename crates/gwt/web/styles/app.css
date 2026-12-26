@@ -2683,8 +2683,9 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  min-height: 60px;
-  padding: var(--space-3) var(--space-4);
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   box-shadow: 0 1px 0 var(--color-border);
 }
 
@@ -2920,7 +2921,7 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 60px;
+  min-height: 48px;
   padding-right: var(--space-4);
   box-shadow: 0 1px 0 var(--color-border);
 }
