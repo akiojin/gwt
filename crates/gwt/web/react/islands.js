@@ -11918,6 +11918,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AccountChoice = require("src/components/AccountChoice.jsx");
 var import_SettingsControls = require("src/components/SettingsControls.jsx");
+var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
@@ -11937,18 +11938,29 @@ function Pick({ view, actions, titleRef }) {
         label,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", "data-open-input": true, autoComplete: "off", spellCheck: false, placeholder, defaultValue: view.value, onInput: (event) => actions.type(event.currentTarget.value) })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-open-submit": true, disabled: !view.value.trim() || view.busy, children: submit }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-open-submit": true, disabled: !view.canGo || view.busy, children: submit }),
       view.source === "folder" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-choose": true, disabled: view.choosing, onClick: actions.choose, children: view.choosing ? view.choosingLabel : view.choose }) : null
     ] }, view.source),
-    view.source === "github" && view.listing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", role: "status", children: view.listingLabel }) : null,
-    view.source === "github" && view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "gwt-open__list-title", children: view.results.title }) : null,
-    view.source === "github" && view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list", "data-open-results": true, children: view.results.rows.length ? view.results.rows.map((result) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-open__result", onClick: () => actions.select(result.id), children: [
+    view.listing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", role: "status", children: view.listingLabel }) : null,
+    view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "gwt-open__list-title", children: view.results.title }) : null,
+    view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list", "data-open-results": true, children: view.results.rows.length ? view.results.rows.map((result) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-open__result", onClick: () => actions.select(result.id), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
         result.name,
         result.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-open__mark", children: result.mark }) : null
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: result.detail })
     ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.results.none }) }) : null
+  ] });
+}
+function Work({ view, actions, titleRef }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", role: "status", children: view.lead }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "gwt-initial__list gwt-open__steps", "data-open-steps": true, children: view.steps.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-initial__row", "data-state": step.state, "aria-current": step.state === "running" ? "step" : void 0, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: { done: "done", running: "running", next: "idle" }[step.state], label: { done: "Done", running: "Now", next: "Next" }[step.state] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: step.label })
+    ] }, step.label)) }),
+    view.cancel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__nav", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-cancel": true, onClick: actions.back, children: view.cancel }) }) : null
   ] });
 }
 function Keep({ view, actions, disabled }) {
@@ -12053,11 +12065,7 @@ function OpenProject({ store, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: view.existingUrl, children: "Open it" })
         ] }) : null
       ] }) : null,
-      view.step === "confirm" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Confirm, { view: view.confirm, actions, titleRef }) : view.step === "check" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.check.title }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", role: "status", children: view.check.lead }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__nav", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-cancel": true, onClick: actions.back, children: view.check.cancel }) })
-      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pick, { view: view.pick, actions, titleRef })
+      view.step === "confirm" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Confirm, { view: view.confirm, actions, titleRef }) : view.work ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Work, { view: view.work, actions, titleRef }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pick, { view: view.pick, actions, titleRef })
     ] })
   ] });
 }
@@ -16462,7 +16470,7 @@ function SetupChecks({ store, actions }) {
   const read = (check) => pending && !checks ? { text: "Checking…" } : (0, import_settings_texts.setupCheckText)(check);
   const find = (id) => checks?.find((check) => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter((check) => !["github", "git", "python"].includes(check.id)) || [];
+  const tools = checks?.filter((check) => !["github", "git", "node", "docker", "python"].includes(check.id)) || [];
   const python = find("python") && (0, import_setup_python.pythonText)(find("python"));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", "data-setup-checks": true, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "GitHub", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "github", className: `settings-help${github.attention ? " settings-row-attention" : ""}`, children: github.text }) }), children: [
@@ -16471,6 +16479,7 @@ function SetupChecks({ store, actions }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GitIdentity, { git: find("git"), found: read(find("git")), pending, error, onSave: actions.checkSetup }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Agent tools", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "tools", children: tools.length ? tools.map((check) => (0, import_settings_texts.setupCheckText)(check).text).join(" · ") : read(null).text }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "manage-agent-tools", onClick: actions.manageTools, children: "Manage tools" }) }),
+    [["node", "Node.js"], ["docker", "Docker"]].map(([id, title]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": id, children: read(find(id)).text }) }, id)),
     python ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Python", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { "data-setup-part": "python", className: "settings-help settings-row-attention", children: [
         "Only searching needs it. ",
@@ -20011,6 +20020,11 @@ function setupCheckText(check) {
     if (check.reason === "not_installed") return { text: "Git is not installed. Install it, then check again.", attention: true };
     if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
     return { text: unknown };
+  }
+  if (check.id === "node" || check.id === "docker") {
+    if (check.state === "ready") return { text: "Installed." };
+    if (check.reason !== "not_installed") return { text: unknown };
+    return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed." : "Not installed. Only projects whose tasks run in Docker need it." };
   }
   const name = SETUP_TOOL_NAMES[check.id] || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };

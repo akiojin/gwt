@@ -62,6 +62,12 @@ export function setupCheckText(check) {
     if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
     return { text: unknown };
   }
+  if (check.id === "node" || check.id === "docker") {
+    if (check.state === "ready") return { text: "Installed." };
+    if (check.reason !== "not_installed") return { text: unknown };
+    return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed."
+      : "Not installed. Only projects whose tasks run in Docker need it." };
+  }
   const name = SETUP_TOOL_NAMES[check.id] || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };
   return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };

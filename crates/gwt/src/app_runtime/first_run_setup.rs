@@ -158,6 +158,7 @@ impl AppRuntime {
         let config = self.profile_config_path();
         let proxy = self.proxy.clone();
         let (reply_to, id) = (client_id.clone(), request_id.clone());
+        let (steps, steps_to, steps_id) = (proxy.clone(), client_id.clone(), request_id.clone());
         match self.blocking_tasks.try_spawn(move || {
             let result = ProjectSource::from_request(repository, path).and_then(|source| {
                 let home = gwt_config::home::user_home()
@@ -167,10 +168,20 @@ impl AppRuntime {
                     let probe = checks::host_probe_within(&config, &home, PUT_UNDER_GIT_TIMEOUT)?;
                     gwt::first_record::start(folder, put.github_name.as_deref(), probe.as_ref())?;
                 }
+                let step = |step| {
+                    steps.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                        steps_to.clone(),
+                        BackendEvent::ProjectInspectionStep {
+                            request_id: steps_id.clone(),
+                            step,
+                        },
+                    )]));
+                };
                 inspect(
                     &source,
                     base_branch.as_deref(),
                     &checks::host_probe(&config, &home)?,
+                    &step,
                 )
                 .map(|found| {
                     let prefs = prefs_path(&source);

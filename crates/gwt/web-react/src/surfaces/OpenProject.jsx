@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AccountChoice } from "../components/AccountChoice.jsx";
 import { SettingsSelect } from "../components/SettingsControls.jsx";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -26,14 +27,14 @@ function Pick({ view, actions, titleRef }) {
           {label}
           <input type="text" data-open-input autoComplete="off" spellCheck={false} placeholder={placeholder} defaultValue={view.value} onInput={event => actions.type(event.currentTarget.value)} />
         </label>
-        <button type="submit" className="wizard-button primary" data-open-submit disabled={!view.value.trim() || view.busy}>{submit}</button>
+        <button type="submit" className="wizard-button primary" data-open-submit disabled={!view.canGo || view.busy}>{submit}</button>
         {view.source === "folder" ? (
           <button type="button" className="wizard-button" data-open-choose disabled={view.choosing} onClick={actions.choose}>{view.choosing ? view.choosingLabel : view.choose}</button>
         ) : null}
       </form>
-      {view.source === "github" && view.listing ? <p className="gwt-initial__lead" role="status">{view.listingLabel}</p> : null}
-      {view.source === "github" && view.results ? <h3 className="gwt-open__list-title">{view.results.title}</h3> : null}
-      {view.source === "github" && view.results ? (
+      {view.listing ? <p className="gwt-initial__lead" role="status">{view.listingLabel}</p> : null}
+      {view.results ? <h3 className="gwt-open__list-title">{view.results.title}</h3> : null}
+      {view.results ? (
         <ul className="gwt-initial__list" data-open-results>
           {view.results.rows.length ? view.results.rows.map(result => (
             <li key={result.id}>
@@ -42,6 +43,25 @@ function Pick({ view, actions, titleRef }) {
           )) : <li className="gwt-initial__row">{view.results.none}</li>}
         </ul>
       ) : null}
+    </>
+  );
+}
+
+// What gwt does now, and what comes after it.
+function Work({ view, actions, titleRef }) {
+  return (
+    <>
+      <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
+      <p className="gwt-initial__lead" role="status">{view.lead}</p>
+      <ol className="gwt-initial__list gwt-open__steps" data-open-steps>
+        {view.steps.map(step => (
+          <li className="gwt-initial__row" key={step.label} data-state={step.state} aria-current={step.state === "running" ? "step" : undefined}>
+            <TaskMark state={{ done: "done", running: "running", next: "idle" }[step.state]} label={{ done: "Done", running: "Now", next: "Next" }[step.state]} />
+            <span>{step.label}</span>
+          </li>
+        ))}
+      </ol>
+      {view.cancel ? <div className="gwt-initial__nav"><button type="button" className="wizard-button" data-open-cancel onClick={actions.back}>{view.cancel}</button></div> : null}
     </>
   );
 }
@@ -128,13 +148,8 @@ export function OpenProject({ store, actions }) {
           </p>
         ) : null}
         {view.step === "confirm" ? <Confirm view={view.confirm} actions={actions} titleRef={titleRef} />
-          : view.step === "check" ? (
-            <>
-              <h2 tabIndex={-1} ref={titleRef}>{view.check.title}</h2>
-              <p className="gwt-initial__lead" role="status">{view.check.lead}</p>
-              <div className="gwt-initial__nav"><button type="button" className="wizard-button" data-open-cancel onClick={actions.back}>{view.check.cancel}</button></div>
-            </>
-          ) : <Pick view={view.pick} actions={actions} titleRef={titleRef} />}
+          : view.work ? <Work view={view.work} actions={actions} titleRef={titleRef} />
+            : <Pick view={view.pick} actions={actions} titleRef={titleRef} />}
       </div>
     </section>
   );

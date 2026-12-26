@@ -2665,6 +2665,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
             | FrontendEvent::LookAtProjectsFolder { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings

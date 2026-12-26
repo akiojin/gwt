@@ -129,7 +129,7 @@ function SetupChecks({ store, actions }) {
   const read = check => pending && !checks ? { text: "Checking…" } : setupCheckText(check);
   const find = id => checks?.find(check => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter(check => !["github", "git", "python"].includes(check.id)) || [];
+  const tools = checks?.filter(check => !["github", "git", "node", "docker", "python"].includes(check.id)) || [];
   const python = find("python") && pythonText(find("python"));
   return <div className="settings-card" data-setup-checks>
     <SettingsRow title="GitHub" details={<>
@@ -145,6 +145,9 @@ function SetupChecks({ store, actions }) {
       {tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : read(null).text}</Help>}>
       <SettingsButton data-action="manage-agent-tools" onClick={actions.manageTools}>Manage tools</SettingsButton>
     </SettingsRow>
+    {[["node", "Node.js"], ["docker", "Docker"]].map(([id, title]) => (
+      <SettingsRow key={id} title={title} details={<Help data-setup-part={id}>{read(find(id)).text}</Help>} />
+    ))}
     {python ? <SettingsRow title="Python" details={<>
       <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
       <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>

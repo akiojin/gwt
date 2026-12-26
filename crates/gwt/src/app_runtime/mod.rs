@@ -12591,6 +12591,7 @@ impl AppRuntime {
             FrontendEvent::SaveGitIdentity { name, email } => {
                 self.setup_check_events(client_id, Some((name, email)))
             }
+            FrontendEvent::FindProjectFolders => self.project_folders_events(client_id),
             FrontendEvent::InspectProject {
                 request_id,
                 repository,
@@ -13129,6 +13130,7 @@ impl AppRuntime {
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. } => Vec::new(),
