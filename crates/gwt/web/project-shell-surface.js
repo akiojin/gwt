@@ -235,26 +235,18 @@ export function createProjectShellSurface({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
           state: { migrationModal: migrationModalState },
-          onMigrate: () => {
+          // "restore" and "keep" are for a change that stopped half way (FR-065).
+          onMigrate: recover => {
             if (!migrationModalState.tabId) return;
             const tabId = migrationModalState.tabId;
             migrationModel.update(current => ({
-              ...current, stage: "running", phase: "validate", percent: 0,
+              ...current, stage: "running", phase: recover ? "rolled_back" : "validate", percent: 0,
             }));
-            send({ kind: "start_migration", tab_id: tabId });
+            send({ kind: "start_migration", tab_id: tabId, ...(recover && { recover }) });
           },
           // SPEC-1934 FR-064: the folder stays as it is, and so does the
           // question: nothing is sent, and this page is left behind.
           onLeave: () => onLeaveProject(),
-          // SPEC-1934 US-7 / FR-032: only the error stage exposes a dismissal
-          // affordance ("Close"), and it must not flip migration_pending —
-          // the tab keeps its pending status so the next Open Project shows
-          // the modal again.
-          onClose: () => {
-            migrationModel.update(current => ({
-              ...current, open: false, stage: "confirm", message: "", recovery: "",
-            }));
-          },
         });
         renderedMigrationSnapshot = migrationModalState;
       }

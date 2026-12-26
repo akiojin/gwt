@@ -71,7 +71,6 @@ test("closed migration modal: clears dialog and removes .open", () => {
     state: { migrationModal: { open: false } },
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   assert.equal(modalEl.classList.contains("open"), false);
@@ -88,7 +87,6 @@ test("confirm stage says what changes, and offers the change or leaving (SPEC-19
     createNode,
     onMigrate: () => pressed.push("change"),
     onLeave: () => pressed.push("leave"),
-    onClose: noop,
   });
 
   assert.equal(modalEl.classList.contains("open"), true);
@@ -120,7 +118,6 @@ test("confirm stage disables the change, and only that, when locked worktrees ar
     state: makeState({ lockedWorktrees: ["/repo/wt one", "/repo/$b"] }),
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   const buttons = Array.from(dialogEl.querySelectorAll("button"));
@@ -142,7 +139,6 @@ test("running stage shows phase label and progress bar", () => {
     state: makeState({ stage: "running", phase: "bareify", percent: 42 }),
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   assert.match(dialogEl.textContent, /Changing how the folder is laid out/);
@@ -165,47 +161,60 @@ test("error stage exposes the failing phase, message, and recovery hint", () => 
     }),
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   assert.match(dialogEl.textContent, /The layout could not change/);
   assert.match(dialogEl.textContent, /Making a folder for each branch/);
   assert.match(dialogEl.textContent, /git worktree add failed/);
   assert.match(dialogEl.textContent, /put back as it was/);
-  const buttons = dialogEl.querySelectorAll("button");
-  assert.equal(buttons.length, 1, "only Close button");
-  assert.equal(buttons[0].textContent, "Close");
+  assert.deepEqual([...dialogEl.querySelectorAll("button")].map(button => button.textContent), ["Not now", "Try again"]);
 });
 
-test("error stage Close button invokes onClose without flipping migration_pending (SPEC-1934 US-7 / FR-032)", () => {
-  const { modalEl, dialogEl, createNode } = mount();
-  let closed = 0;
-  renderMigrationModal({
-    modalEl,
-    dialogEl,
-    state: makeState({
-      stage: "error",
-      phase: "worktrees",
-      message: "boom",
-      recovery: "rolled_back",
-    }),
-    createNode,
-    onMigrate: noop,
-    onClose: () => {
-      closed += 1;
-    },
+// SPEC-1934 FR-065: nothing is lost, and each choice says what it does.
+test("a change that stopped half way is put back, continued, or left with its copy", async () => {
+  const { modalEl, dialogEl } = mount();
+  const asked = [];
+  const show = overrides => renderMigrationModal({
+    modalEl, dialogEl, state: makeState({ stage: "error", phase: "backup", ...overrides }),
+    onMigrate: recover => asked.push(recover ?? "change"), onLeave: () => asked.push("leave"),
   });
+  const labels = () => [...dialogEl.querySelectorAll("button")].map(button => button.textContent);
+  const press = label => {
+    [...dialogEl.querySelectorAll("button")].find(button => button.textContent === label).click();
+    return new Promise(resolve => setImmediate(resolve));
+  };
 
-  const close = Array.from(dialogEl.querySelectorAll("button")).find(
-    (b) => b.textContent === "Close",
-  );
-  assert.ok(close, "Close button must exist on the error stage");
-  close.dispatchEvent(new modalEl.ownerDocument.defaultView.Event("click", { bubbles: true }));
-  assert.equal(
-    closed,
-    1,
-    "Close routes through onClose (UI-only dismiss); no skip/quit fan-out",
-  );
+  show({ recovery: "interrupted", message: "for a page of an earlier version" });
+  assert.match(dialogEl.textContent, /gwt stopped while it changed this folder/);
+  assert.match(dialogEl.textContent, /Your files are safe/);
+  assert.doesNotMatch(dialogEl.textContent, /earlier version/);
+  assert.deepEqual(labels(), ["Not now", "Leave as it is…", "Continue", "Put everything back"]);
+  await press("Put everything back");
+  await press("Continue");
+  await press("Not now");
+  assert.deepEqual(asked.splice(0), ["restore", "change", "leave"]);
+
+  await press("Leave as it is…");
+  assert.match(dialogEl.textContent, /The copy is not deleted/);
+  assert.deepEqual(asked, [], "it is asked once more first");
+  await press("Back");
+  assert.deepEqual(labels(), ["Not now", "Leave as it is…", "Continue", "Put everything back"]);
+  await press("Leave as it is…");
+  await press("Leave it as it is");
+  assert.deepEqual(asked.splice(0), ["keep"]);
+
+  show({ phase: "rolled_back", recovery: "rolled_back", message: "/repo/.gwt-migration-set-aside-1" });
+  assert.match(dialogEl.textContent, /Everything is back as it was/);
+  assert.match(dialogEl.textContent, /set-aside-1/);
+  assert.deepEqual(labels(), ["Not now", "Change the layout"]);
+
+  show({ phase: "rolled_back", recovery: "untouched", message: "/repo/.gwt-migration-set-aside-1" });
+  assert.match(dialogEl.textContent, /The folder stays as it is/);
+
+  show({ recovery: "by_hand", message: "The files are safe in /repo/.gwt-migration-backup." });
+  assert.match(dialogEl.textContent, /cannot tell where all of them belong/);
+  assert.match(dialogEl.textContent, /gwt-migration-backup/);
+  assert.deepEqual(labels(), ["Not now", "Leave as it is…"], "what gwt cannot do is not offered");
 });
 
 test("running and error stages expose selectable DOM text without overlay copy shim", () => {
@@ -216,7 +225,6 @@ test("running and error stages expose selectable DOM text without overlay copy s
     state: makeState({ stage: "running", phase: "bareify", percent: 42 }),
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   assert.match(dialogEl.textContent, /Moving Git's records/);
@@ -241,7 +249,6 @@ test("running and error stages expose selectable DOM text without overlay copy s
     }),
     createNode,
     onMigrate: noop,
-    onClose: noop,
   });
 
   const errorMessage = dialogEl.querySelector(".migration-modal-error-message");
@@ -317,8 +324,11 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   const errorRenders = shell.renders;
   flush();
   assert.equal(shell.renders, errorRenders);
-  dialogEl.querySelector('button').click();
-  assert.equal(modalEl.classList.contains('open'), false);
+  controller.applyMigrationReceiveEvent({ kind: 'migration_error', tab_id: 'tab-1', phase: 'backup', recovery: 'interrupted' });
+  dialogEl.querySelector('.primary').click();
+  assert.deepEqual(sent.at(-1), { kind: 'start_migration', tab_id: 'tab-1', recover: 'restore' });
+  assert.match(dialogEl.textContent, /Putting everything back/);
+  assert.equal(dialogEl.getAttribute('aria-busy'), 'true');
   controller.applyMigrationReceiveEvent(detected);
   dialogEl.querySelector('.primary').click();
   controller.applyMigrationReceiveEvent(progress(70));
