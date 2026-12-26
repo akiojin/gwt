@@ -146,10 +146,21 @@ impl AppRuntime {
                         Err(AuthorizationError::WrongProject)
                     });
                 }
-                let ready = executor.block_on(wait_authorized_native(
+                let ready = match executor.block_on(wait_authorized_native(
                     &permit,
                     prepare_native_input(&client, &identity, request.data().as_bytes().to_vec()),
-                ))?;
+                )) {
+                    Ok(ready) => ready,
+                    // Whether anything was written is unknown: the connection ends.
+                    Err(AuthorizationError::AbandonedUnknown) => {
+                        return Err(AuthorizationError::AbandonedUnknown)
+                    }
+                    // The phone counted this input. Count it here too, or every
+                    // later one is refused as a replay.
+                    Err(error) => {
+                        return request.dispatch(current_project, now, |_, _| Err(error));
+                    }
+                };
                 after_ready(&client, &ready);
                 // The only callback under Host/client fences is local permit
                 // arming. The owner performs the final one-shot acceptance CAS
@@ -953,6 +964,30 @@ mod tests {
             AuthorizationError::Unavailable
         );
         owner_fixture_block_on(owner.set_operation_clock(None)).unwrap();
+        assert_unchanged();
+
+        // A terminal whose process ended refuses the input. The phone goes on
+        // counting, so the next one must not read as a replay.
+        let (refused_connection, _) = paired_connection(&auth, &project);
+        let live = app.runtimes[&window_id].incarnation;
+        app.runtimes.get_mut(&window_id).unwrap().incarnation = live + 1;
+        assert_eq!(
+            dispatch(&app, &ready_request(refused_connection.clone()), test_now()).unwrap_err(),
+            AuthorizationError::Unavailable
+        );
+        app.runtimes.get_mut(&window_id).unwrap().incarnation = live;
+        let next = Arc::new(MobileInputRequest::new(
+            refused_connection,
+            "phone".into(),
+            project.clone(),
+            1,
+            "foreign::pane".into(),
+            "must-not-write\n".into(),
+        ));
+        assert_eq!(
+            dispatch(&app, &next, test_now()).unwrap_err(),
+            AuthorizationError::WrongProject
+        );
         assert_unchanged();
 
         // Use the actual private input protocol: early cancellation must fence

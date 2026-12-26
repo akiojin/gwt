@@ -4625,6 +4625,7 @@ mod tests {
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
@@ -12860,6 +12861,9 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(app.handle_remote_runtime_command_complete(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerSnapshot(completion)) => {
+                if let Some((cols, rows)) = completion.result.as_ref().ok().and_then(|snapshot| snapshot.grid) {
+                    clients.learn_pane_grid(&completion.context.project_key, &completion.id, cols, rows);
+                }
                 clients.dispatch(app.handle_project_owner_snapshot(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerHealth { context, connection_id, identity, health }) => {

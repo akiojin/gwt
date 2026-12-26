@@ -8760,6 +8760,7 @@ mod review_dispatch_tests {
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(
