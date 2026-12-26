@@ -12314,6 +12314,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::StageSessionFiles { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13756,6 +13758,24 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReplyToTaskNote {
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            } => self.reply_to_task_note_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            ),
+            FrontendEvent::StageSessionFiles {
+                request_id,
+                session_id,
+                files,
+            } => self.stage_session_files_events(context, client_id, request_id, session_id, files),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,

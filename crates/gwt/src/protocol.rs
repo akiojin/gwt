@@ -1259,6 +1259,22 @@ pub enum FrontendEvent {
         request_id: u64,
         issue_number: u64,
     },
+    /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
+    /// that wrote in it are told.
+    ReplyToTaskNote {
+        request_id: u64,
+        issue_number: u64,
+        /// The post that is answered.
+        note_id: String,
+        text: String,
+    },
+    /// Put uploaded files where the agent of this Session can read them. The
+    /// words that name them come back, for the message that goes with them.
+    StageSessionFiles {
+        request_id: u64,
+        session_id: String,
+        files: Vec<FileAttachment>,
+    },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
         /// Retry correlation only; this value grants no authority.
@@ -4323,6 +4339,24 @@ pub enum BackendEvent {
     },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
+    /// Client-scoped reply to [`FrontendEvent::ReplyToTaskNote`]. The answer is
+    /// on record unless there is an `error`.
+    TaskNoteReply {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::StageSessionFiles`].
+    SessionFiles {
+        request_id: u64,
+        session_id: String,
+        /// Goes after the words of the message.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -5409,6 +5443,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "task_note_reply",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
+        "session_files",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "session_continue_result",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5775,6 +5819,8 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",

@@ -1,11 +1,15 @@
 //! What agents and the Project Manager put on record about one task, for the
 //! conversation of that task, with the question it waits with (SPEC
-//! task-conversation-screen FR-005, FR-016).
+//! task-conversation-screen FR-005, FR-016), and what the user answers there
+//! (FR-025).
 
 use std::collections::{HashMap, HashSet};
 
 use gwt_core::{
-    coordination::{BoardDiscussionAct, BoardEntry},
+    coordination::{
+        AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryDraft, BoardEntryKind, BoardMention,
+        BoardMentionTargetKind,
+    },
     timestamp::UtcTimestamp,
 };
 
@@ -64,27 +68,118 @@ impl AppRuntime {
             Err(error) => vec![reply(Vec::new(), None, Some(error.to_string()))],
         }
     }
+
+    /// The answer joins the thread as the user's own words and names the agents
+    /// that wrote there, so the ones that rest are told (FR-025).
+    pub(super) fn reply_to_task_note_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        issue_number: u64,
+        note_id: String,
+        text: String,
+    ) -> Vec<OutboundEvent> {
+        let reply = move |error| {
+            OutboundEvent::reply(
+                &client_id,
+                BackendEvent::TaskNoteReply {
+                    request_id,
+                    issue_number,
+                    error,
+                },
+            )
+        };
+        let worker_reply = reply.clone();
+        let project_root = context.project_root.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            let error = post_task_reply(&project_root, issue_number, &note_id, text).err();
+            proxy.send(UserEvent::Dispatch(vec![worker_reply(error)]));
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![reply(Some(error))],
+        }
+    }
+}
+
+fn post_task_reply(
+    project_root: &Path,
+    issue_number: u64,
+    note_id: &str,
+    text: String,
+) -> Result<(), String> {
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("Write something for the agents to read first.".into());
+    }
+    if text.len() > super::session_history::MAX_MESSAGE_BYTES {
+        return Err("This text is too long. Put it in a file and name the file.".into());
+    }
+    let entries = gwt::board_provider::load_entries_since(project_root, UtcTimestamp::MIN)
+        .map_err(|error| error.to_string())?;
+    let roots = thread_roots(&entries);
+    let noted = task_entries(&entries, issue_number);
+    let Some(note) = noted.iter().find(|entry| entry.id == note_id) else {
+        return Err("This message is not on record for this task any more.".into());
+    };
+    let thread = roots.get(note_id);
+    let mentions: Vec<_> = entries
+        .iter()
+        .filter(|entry| roots.get(entry.id.as_str()) == thread)
+        .filter_map(|entry| entry.origin_session_id.as_deref())
+        .map(|session| BoardMention::new(BoardMentionTargetKind::Session, session))
+        .collect();
+    let mentions = gwt_core::coordination::normalize_board_mentions(&mentions);
+    let mut draft = BoardEntryDraft::new(AuthorKind::User, "You", BoardEntryKind::Request, text);
+    draft.parent_id = Some(note.id.clone());
+    draft.related_owners = vec![format!("#{issue_number}")];
+    // Whoever reads the message reads its answer, and so does everyone named.
+    if let Some(first) = note.audience.first() {
+        draft.audience = note.audience.clone();
+        draft.audience.extend(
+            gwt::board_audience::post_audience_for_gui(project_root, &mentions, Some(first), false)
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default(),
+        );
+    }
+    draft.mentions = mentions;
+    let entry = draft.finalize().map_err(|error| error.to_string())?;
+    let snapshot =
+        gwt::board_provider::post_entry(project_root, entry).map_err(|error| error.to_string())?;
+    super::board::publish_board_change(project_root, snapshot.board.entries.len());
+    Ok(())
+}
+
+/// The first post of the thread each post is in.
+fn thread_roots(entries: &[BoardEntry]) -> HashMap<&str, &str> {
+    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    let parents: HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.id.as_str(), entry.parent_id.as_deref()?)))
+        .filter(|(_, parent)| known.contains(parent))
+        .collect();
+    known
+        .iter()
+        .map(|&id| {
+            let mut seen = HashSet::new();
+            let mut root = id;
+            while let Some(&parent) = parents.get(root) {
+                if !seen.insert(root) {
+                    break;
+                }
+                root = parent;
+            }
+            (id, root)
+        })
+        .collect()
 }
 
 /// The threads in which any post names the task, whole, with the posts that
 /// closed one of their questions from elsewhere.
 fn task_entries(entries: &[BoardEntry], issue_number: u64) -> Vec<BoardEntry> {
-    let parents: HashMap<&str, &str> = entries
-        .iter()
-        .filter_map(|entry| Some((entry.id.as_str(), entry.parent_id.as_deref()?)))
-        .collect();
-    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    let root_of = |entry: &BoardEntry| {
-        let mut seen = HashSet::new();
-        let mut id = known.get(entry.id.as_str()).copied().unwrap_or_default();
-        while let Some(parent) = parents.get(id).copied().filter(|id| known.contains(id)) {
-            if !seen.insert(id) {
-                break;
-            }
-            id = parent;
-        }
-        id
-    };
+    let roots = thread_roots(entries);
+    let root_of = |entry: &BoardEntry| roots[entry.id.as_str()];
     let names_task = |entry: &BoardEntry| {
         entry
             .related_owners
