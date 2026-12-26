@@ -4201,6 +4201,16 @@ pub(crate) fn prepare_owner_agent_admission(
         });
         // A session without an Issue has no level to record.
         record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
+        if let Some(number) = worked_issue.filter(|_| review_dispatch) {
+            if let Err(error) = crate::work_results::merges::record_review(
+                input.project_root,
+                number,
+                config.agent_id.command(),
+                config.model.as_deref(),
+            ) {
+                tracing::warn!(%error, number, "who reviews this work could not be recorded");
+            }
+        }
         // Only a session that starts work counts: a resumed conversation goes
         // on with its own, and a review judges somebody else's.
         if let Some(number) = worked_issue.filter(|_| {
