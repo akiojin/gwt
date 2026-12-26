@@ -24,6 +24,7 @@ pub mod github_budget;
 pub mod github_conditional;
 pub mod github_identity;
 pub mod github_quota;
+pub mod github_sign_in;
 pub mod index;
 pub mod index_coordinator;
 pub mod logging;

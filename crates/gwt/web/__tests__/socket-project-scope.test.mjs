@@ -53,7 +53,7 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} }, githubSignIn: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterShown: false,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),

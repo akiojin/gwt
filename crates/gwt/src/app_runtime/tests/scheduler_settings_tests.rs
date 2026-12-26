@@ -2268,6 +2268,37 @@ fn a_github_limit_reaches_every_page_once_and_answers_launch_now() {
     assert_eq!(limits(&over), [None]);
 }
 
+/// github-api-budget FR-012: every page hears once that the person has to sign
+/// in to GitHub again, and once that it is over. The daemon's tick is enough.
+#[test]
+fn an_ended_github_sign_in_reaches_every_page_once() {
+    use gwt_core::github_sign_in::{accepted, record, SignInProblem};
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let mut tick = || -> Vec<Option<SignInProblem>> {
+        runtime
+            .retry_pm_wake_for_cached_inbox_events(&repo)
+            .into_iter()
+            .filter_map(|event| match (event.target, event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(hub.github_sign_in),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(tick().is_empty());
+    record(&ledger, Some(SignInProblem::SignedOut));
+    assert_eq!(tick(), [Some(SignInProblem::SignedOut)]);
+    assert!(tick().is_empty());
+    accepted(&ledger);
+    assert_eq!(tick(), [None]);
+}
+
 /// Issue #3628 AC-3/AC-6: the GUI recovery for a row whose launch is gone.
 ///
 /// Launch Now only opens the wizard, so an operator who wanted the row back in

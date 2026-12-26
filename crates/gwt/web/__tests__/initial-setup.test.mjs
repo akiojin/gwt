@@ -35,7 +35,7 @@ function fixture({ first = view(), found = checks(), search = "", app = appReady
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" },
+    location: { href: `http://127.0.0.1:4545/${search}`, hostname: "127.0.0.1", pathname: "/" },
     WebSocket: FakeSocket,
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     requestAnimationFrame: callback => { callback(); return 1; }, cancelAnimationFrame() {},
@@ -120,13 +120,16 @@ test("a missing Python is named with how to get it, and gwt starts without it", 
 // who the person is, and nothing starts before this computer can use it.
 test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {
   const found = checks();
-  const { find, sent, socket } = fixture({ found: { ...found, can_continue: false }, app: mine("not_created") });
+  const { document, find, press, sent, socket } = fixture({ found: { ...found, can_continue: false }, app: mine("not_created") });
   const row = () => find('[data-setup-check="github-app"]');
   assert.equal(row().querySelector(".gwt-initial__mark").textContent, "3");
   assert.deepEqual(sent("github_apps").map(message => [message.action.kind, Boolean(message.person)]), [["read", false], ["find", true]]);
   assert.equal(find("[data-setup-reason]").textContent, "1 left: gwt's GitHub App.");
   socket.deliver(mine("not_created"));
   assert.match(row().textContent, /Create/);
+  press("[data-github-app-start]");
+  assert.ok(document.querySelector("[data-github-app-sheet=not_created]"), "its dialog is on the page");
+  document.querySelector("[data-github-app-close]").click();
   assert.equal(find("[data-setup-start]").disabled, true);
   assert.equal(sent("get_setup_checks").length, 1);
 

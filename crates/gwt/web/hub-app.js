@@ -30,6 +30,7 @@ import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
+import { createGithubSignIn } from "./github-sign-in.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
@@ -179,6 +180,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onOpenTasks: () => showView("tasks"),
+    onNoticeAction: id => {
+      if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+    },
+  });
+  const githubSignIn = createGithubSignIn({
+    document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
   });
   const homeView = home.element;
   const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
@@ -211,7 +219,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
   const githubApps = createGithubApps({ document: doc, window: win, send });
-  placeIslandContainer(githubApps.element, doc.body);
   const githubAppsReplies = createUiStateStore(null);
   githubAppsReplies.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
   const initialSetup = createInitialSetup({
@@ -459,6 +466,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (!hub) return;
     setDevice(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
+    notices.setGithubSignIn(hub.github_sign_in);
     receiveCatalog(hub);
     returnToLastPlace(hub.projects);
   });
@@ -501,6 +509,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       machineResults.update(() => event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
+    if (event && githubSignIn.receive(event)) return;
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
@@ -529,7 +538,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision",
       "load_today", "home_message_move", "home_message_cancel",
-      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "start_github_sign_in", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -573,6 +582,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       setup.connectionLost();
       initialSetup.connectionLost();
       githubApps.connectionLost();
+      githubSignIn.connectionLost();
       projectsFolder.connectionLost();
       openProject.connectionLost();
       now.connectionLost();
@@ -665,7 +675,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       else { openHome(); focusMessage(); }
     }
   }
-  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, dialogs: [githubApps.element, githubSignIn.element], connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -690,7 +700,7 @@ export function mountHubApp({ window: win, document: doc }) {
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, setNoProjects: chrome.setNoProjects, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
   const shortcuts = createDetachedIslandContainer(doc);
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts]);
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, ...app.dialogs, page.footer, page.tabs, shortcuts]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind
