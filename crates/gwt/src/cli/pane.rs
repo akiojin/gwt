@@ -2507,7 +2507,8 @@ fn resolve_pm_send_target<'a>(
         }
         candidate
     };
-    let supported_preset = pm_window_has_exact_prompt_ack(window);
+    let receives =
+        crate::pm_registry::window_receives_pm_messages(window.preset, window.agent_id.as_deref());
     let live_status = matches!(
         window.status,
         WindowState::Running | WindowState::Idle | WindowState::Waiting
@@ -2515,19 +2516,18 @@ fn resolve_pm_send_target<'a>(
     let valid_session = window.session_id.as_deref().is_some_and(|session_id| {
         gwt_agent::validate_session_id_path_component(session_id).is_ok()
     });
-    if !supported_preset || !live_status || !valid_session {
+    if !live_status || !valid_session {
         return Err(PM_TARGET_REFUSAL.to_string());
     }
+    if !receives {
+        return Err(match window.agent_id.as_deref() {
+            Some(agent) if window.preset == WindowPreset::Agent => {
+                crate::pm_registry::unconfirmed_pm_message_refusal(agent)
+            }
+            _ => PM_TARGET_REFUSAL.to_string(),
+        });
+    }
     Ok(window)
-}
-
-fn pm_window_has_exact_prompt_ack(window: &PersistedWindowState) -> bool {
-    matches!(window.preset, WindowPreset::Claude | WindowPreset::Codex)
-        || (window.preset == WindowPreset::Agent
-            && matches!(
-                window.agent_id.as_deref(),
-                Some("claude" | "codex" | "grok")
-            ))
 }
 
 fn status_label(status: WindowState) -> &'static str {
@@ -3638,6 +3638,35 @@ mod tests {
         grok.status = WindowState::Running;
         grok.agent_id = Some("unknown".into());
         assert!(resolve_pm_send_target(&[grok], "grok").is_err());
+    }
+
+    /// Issue #9164 AC-3.
+    #[test]
+    fn an_agent_that_confirms_no_message_is_refused_with_another_way() {
+        for agent in ["hermes", "opencode", "openclaw", "copilot"] {
+            let mut target = window("tab-1::agent", WindowPreset::Agent, Some(agent));
+            target.session_id = Some("agent-session".into());
+            let reason = resolve_pm_send_target(std::slice::from_ref(&target), "agent")
+                .expect_err("nothing confirms the message");
+            assert_eq!(
+                reason,
+                crate::pm_registry::unconfirmed_pm_message_refusal(agent)
+            );
+            assert!(reason.contains("board.post") && reason.contains(agent));
+
+            // Once it ended, that is the reason, whatever the tool.
+            target.status = WindowState::Stopped;
+            assert_eq!(
+                resolve_pm_send_target(&[target], "agent").unwrap_err(),
+                PM_TARGET_REFUSAL
+            );
+        }
+        let mut shell = window("tab-1::shell", WindowPreset::Shell, None);
+        shell.session_id = Some("shell-session".into());
+        assert_eq!(
+            resolve_pm_send_target(&[shell], "shell").unwrap_err(),
+            PM_TARGET_REFUSAL
+        );
     }
 
     #[test]

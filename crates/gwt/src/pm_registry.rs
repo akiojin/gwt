@@ -251,6 +251,33 @@ pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 pub const PM_SUPPORTED_AGENTS: &[&str] =
     &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
 
+/// Agents whose prompt hook proves that a message typed into the terminal
+/// started a turn. gwt sends to no other one: a message nobody can confirm
+/// may wait unread, or be typed twice.
+const PM_MESSAGE_AGENTS: &[&str] = &["claude", "codex", "grok"];
+
+/// The one answer the check before sending and the sending itself share
+/// (Issue #9164).
+pub(crate) fn window_receives_pm_messages(
+    preset: crate::WindowPreset,
+    agent_id: Option<&str>,
+) -> bool {
+    match preset {
+        crate::WindowPreset::Claude | crate::WindowPreset::Codex => true,
+        crate::WindowPreset::Agent => {
+            agent_id.is_some_and(|agent| PM_MESSAGE_AGENTS.contains(&agent))
+        }
+        _ => false,
+    }
+}
+
+/// Why a live agent gets no message, and what reaches it instead.
+pub(crate) fn unconfirmed_pm_message_refusal(agent_id: &str) -> String {
+    format!(
+        "pm.message.send refused: {agent_id} gives no sign that a message arrived, so gwt types none into it. Use board.post with params.mentions naming this agent, or write it on its Issue with issue.comment"
+    )
+}
+
 /// The Project Manager always works at this level (Issue #9052).
 pub(crate) const PM_LEVEL: crate::agent_names::Proficiency =
     crate::agent_names::Proficiency::Level3;
