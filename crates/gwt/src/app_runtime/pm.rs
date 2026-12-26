@@ -585,7 +585,7 @@ pub(super) fn rejected_member_settings_events(
     Some(vec![OutboundEvent::reply(client_id, event)])
 }
 
-impl ProjectRuntimeState {
+impl super::ProjectRuntimeState {
     /// Whether a window holds the project's Project Manager: the running one,
     /// one that starts or could not start, or the one saved from last time.
     pub(super) fn window_is_pm(
