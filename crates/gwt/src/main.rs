@@ -3931,12 +3931,11 @@ mod tests {
     #[test]
     fn only_a_task_that_gwt_queues_for_a_project_outlives_its_page() {
         use crate::{accepted_request_scope, app_runtime::ClientScope};
-        let temp = tempfile::tempdir().unwrap();
         let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
         let context = crate::app_runtime::ProjectContext {
             tab_id: "a".into(),
             project_key: project.clone(),
-            project_root: temp.path().to_path_buf(),
+            project_root: "project".into(),
             generation: 1,
         };
         let queue = gwt::FrontendEvent::SchedulerQueuePush {
