@@ -46,9 +46,8 @@ type Backend = {
   holdSend?: boolean;
   // Project keys whose PM refuses a message.
   refuse?: string[];
-  // The overall PM's chat and the work of every project; Home has three places with it.
+  // The overall PM's chat, while there is one.
   all?: { messages: any[]; [key: string]: unknown };
-  sessions?: unknown[];
 };
 
 function collectBrowserErrors(page: Page): string[] {
@@ -146,8 +145,6 @@ async function installHomeBackend(page: Page, backend: Backend) {
           this.reply({ kind: "decision_result", id: message.project_key, request_id: message.request_id,
             decision_id: message.decision_id, action: answer ? "answer" : "defer", ok: Boolean(found),
             error: found ? null : `decision ${message.decision_id} was not found`, decisions: queueOf(message.project_key) });
-        } else if (message.kind === "load_home_sessions") {
-          this.reply({ kind: "home_sessions", request_id: message.request_id, sessions: backend.sessions || [], unreadable: [] });
         } else if (message.kind === "home_message_move") {
           state.sent.push(message);
           const moved = backend.all!.messages.find(item => item.id === message.message_id);
@@ -200,9 +197,9 @@ const overallMessage = (id: string, minutes: number, author: "owner" | "pm", tex
 });
 const passedTo = (target: typeof alpha, theme: string | null = null) => ({ project_key: target.project_key, name: target.title, theme, state: "delivered" });
 
-// SPEC pm-conversation-home FR-023 to FR-026 (AC-021 to AC-024).
+// SPEC pm-conversation-home FR-023 to FR-026 and FR-036 (AC-021 to AC-024, AC-035).
 for (const width of [1440, 1024, 390, 360]) {
-  test(`Home opens All, Channels and Sessions at ${width}px`, async ({ page }, info) => {
+  test(`Home is one chat with what waits beside it at ${width}px`, async ({ page }, info) => {
     const errors = collectBrowserErrors(page);
     await page.setViewportSize({ width, height: 844 });
     const [waiting] = twoProjects.conversation[1].decisions as any[];
@@ -217,57 +214,50 @@ for (const width of [1440, 1024, 390, 360]) {
         overallMessage("3", 30, "pm", "Alpha finished its release notes.", { source: { project_key: alpha.project_key, message_id: "m-0" } }),
         overallMessage("4", 12, "owner", "Use the white photo at the top", { sent_to: [passedTo(alpha, "Winter page")] }),
       ] },
-      sessions: [
-        { project_key: beta.project_key, project_name: "Beta", issue_number: 31, title: "Fix the mapping of the import", theme: "Import that never stops", tool: "Claude Code", state: "waiting", window_id: null, updated_at: minutesAgo(3) },
-        { project_key: alpha.project_key, project_name: "Alpha", issue_number: 12, title: "Put the eight photos in order", theme: "Winter page", tool: "Codex", state: "running", window_id: "w-1", updated_at: minutesAgo(8) },
-      ],
     });
-    const places = page.locator(".gwt-places");
+    const screen = page.locator(".home-screen"), needs = page.locator("[data-home-needs]");
+    const wide = width > 1180;
     // Nothing is cut off sideways and the composer never leaves the screen.
     const fits = async () => {
-      for (const node of [places, page.locator(".gwt-home"), page.locator(".gwt-home__timeline, .gwt-home__list")]) {
+      for (const node of [screen, page.locator(".gwt-home"), page.locator(".gwt-home__timeline"), needs]) {
         expect(await node.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       }
-      const nav = (await page.locator(".gwt-places__nav").boundingBox())!;
-      const body = (await page.locator(".gwt-home").boundingBox())!;
-      expect(body.x + body.width).toBeLessThanOrEqual(width);
-      if (width >= 1024) expect(nav.x + nav.width).toBeLessThanOrEqual(body.x);
-      else expect(nav.y + nav.height).toBeLessThanOrEqual(body.y + 1);
+      const side = (await needs.boundingBox())!, body = (await page.locator(".gwt-home").boundingBox())!;
+      expect(side.x + side.width).toBeLessThanOrEqual(width);
+      if (wide) expect(body.x + body.width).toBeLessThanOrEqual(side.x + 1);
+      else expect(side.y + side.height).toBeLessThanOrEqual(body.y + 1);
+      await expect(page.locator(".gwt-home__composer")).toBeInViewport();
     };
     const shot = (name: string) => page.screenshot({ path: info.outputPath(`home-${name}-${width}.png`) });
     const timeline = page.locator(".gwt-home__timeline");
     await expect(timeline.getByText("Use the white photo at the top")).toBeInViewport();
     await expect(page.locator(".gwt-home__composer")).toBeInViewport();
     await expect(page.locator(".gwt-home__sub")).toContainText("Overall Project Manager");
+    await expect(page.locator(".home-screen nav, .home-screen [role=tablist]")).toHaveCount(0);
     await fits();
-    await shot("all");
+    await shot("chat");
+
+    // What waits, by project, each a link to where it is answered.
+    const item = needs.locator("[data-home-needs-item]");
+    if (!wide) {
+      await expect(item).toBeHidden();
+      await expect(needs.getByRole("button")).toContainText("Beta 1");
+      await needs.getByRole("button").click();
+      await fits();
+    }
+    await expect(item).toHaveText(/Fix the mapping and continue the import\?.*#7742/);
+    await expect(item).toHaveAttribute("href", `/p/${beta.project_key}?view=needs&decision=d-mid`);
+    await expect(needs.locator("[data-home-needs-project]")).toHaveAttribute("href", `/p/${beta.project_key}?view=needs`);
+    await shot("needs");
+    await expect(timeline.locator("[data-home-source]")).toHaveAttribute("href", `/p/${alpha.project_key}?view=chat&message=m-0`);
 
     await timeline.locator(`[data-home-move="${beta.project_key}"]`).click();
     await expect(timeline.locator("[data-home-route]").last()).toContainText("Beta");
     await timeline.locator('[data-home-option="0"]').click();
     await expect.poll(() => page.evaluate(() => (window as any).__homeSent.map((message: any) => message.kind)))
       .toEqual(["home_message_move", "home_answer_decision"]);
+    await expect(needs).toHaveCount(0);
 
-    await page.locator(".gwt-home__draft").fill("A half written instruction");
-    await page.locator('[data-home-open="channels"]').click();
-    await expect(page.locator("[data-home-channel]")).toHaveCount(2);
-    await fits();
-    await shot("channels");
-    await page.locator(`[data-home-channel="${alpha.project_key}"]`).click();
-    await expect(page.locator(".gwt-home__name")).toHaveText("Alpha PM");
-    await expect(page.locator(".gwt-home__draft")).toHaveValue("");
-    await expect(page.locator(".gwt-home__composer")).toBeInViewport();
-    await fits();
-    await shot("channel");
-
-    await page.locator('[data-home-open="sessions"]').click();
-    await expect(page.locator("[data-home-session]")).toHaveCount(2);
-    await expect(page.locator("[data-home-session]").first()).toContainText("Needs you");
-    await expect(page.locator("[data-home-session]").last()).toHaveAttribute("href", `/p/${alpha.project_key}?issue=12&window=w-1`);
-    await fits();
-    await shot("sessions");
-    await page.locator('[data-home-open="all"]').click();
-    await expect(page.locator(".gwt-home__draft")).toHaveValue("A half written instruction");
     expect(errors).toEqual([]);
   });
 }

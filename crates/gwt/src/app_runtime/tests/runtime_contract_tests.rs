@@ -1732,6 +1732,61 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
     runtime.scan_decision_answers();
     assert!(drain_decision_queue(&mut runtime).is_empty());
 
+    // The user takes the answer back: the same session is told to wait, and
+    // the next answer reaches it although one already did.
+    let again = |runtime: &mut AppRuntime, event: serde_json::Value| {
+        runtime.handle_frontend_event("origin".into(), serde_json::from_value(event).unwrap());
+        drain_decision_queue(runtime)
+    };
+    let events = again(
+        &mut runtime,
+        serde_json::json!({"kind": "reopen_decision", "id": window_id, "request_id": 7, "decision_id": item.id}),
+    );
+    let waiting = events
+        .iter()
+        .find_map(|event| match &event.event {
+            BackendEvent::DecisionResult {
+                ok: true,
+                action,
+                decisions,
+                ..
+            } if action == "reopen" => decisions.clone(),
+            _ => None,
+        })
+        .expect("the question is put back");
+    assert_eq!(waiting.items[0].id, item.id);
+    assert_eq!(waiting.items[0].earlier.len(), 1);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+    again(
+        &mut runtime,
+        serde_json::json!({"kind": "answer_decision", "id": window_id, "request_id": 8,
+            "decision_id": item.id, "answer": "2. Move to SQLite"}),
+    );
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+    assert_eq!(runtime.decision_answers_sent.len(), 3);
+
+    // A finished task has nobody left who would act on a new answer.
+    let cache =
+        gwt_github::Cache::new(gwt::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap());
+    cache
+        .write_snapshot(&gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(7742),
+            author_login: None,
+            title: "Storage".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Closed,
+            updated_at: gwt_github::UpdatedAt::new("t"),
+            comments: Vec::new(),
+        })
+        .unwrap();
+    let events = again(
+        &mut runtime,
+        serde_json::json!({"kind": "reopen_decision", "id": window_id, "request_id": 9, "decision_id": item.id}),
+    );
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::DecisionResult { ok: false, error: Some(error), .. } if error.contains("#7742 is finished"))));
+
     // An answer recorded by another process (the PM closing a decision through
     // gwtd) is picked up by the scan and delivered the same way.
     let second = queue::register(&repo, &decision_registration(&session_id, "ordering"))
