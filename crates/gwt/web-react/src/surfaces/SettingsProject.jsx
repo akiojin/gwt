@@ -12,7 +12,7 @@ import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings
 const selectState = state => state;
 const NOTHING = {};
 const PROJECT = { key: "settings-project-autonomy",
-  text: "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first." };
+  text: "Stop or start this project. Stopping stops starting new tasks and the Project Manager patrol together; agents already working finish first." };
 
 const MARKS = ["🌱", "📦", "🧰", "🎮", "📚", "🧪", "🛒", "🗓️"];
 const selectProjects = state => state.projects;

@@ -4,7 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 const selectModel = state => state;
 
 const TITLE = "Accounts this project uses";
-const DOCKER = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
+const DOCKER = "Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project. "
   + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
   + "Not set keeps what this project saved earlier, or the default service.";
 

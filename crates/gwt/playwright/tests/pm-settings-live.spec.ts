@@ -112,7 +112,7 @@ test.describe("Project Manager Settings", () => {
       const originalPmState = await footerPm.getAttribute("data-pm-state");
       const originalPmCount = await page.locator('.workspace-window[data-pm="true"]').count();
       const originalMonitorEnabled = await monitorEnabled(page);
-      const originalPatrol = originalMonitorEnabled ? "Autonomous loop active" : "Issues monitoring stopped";
+      const originalPatrol = originalMonitorEnabled ? "Autonomous loop active" : "Scheduler stopped";
       async function expectPatrol(expected: string, shared = false) {
         const statuses = shared ? [autonomyStatus, sharedStatus] : [autonomyStatus];
         for (const status of statuses) {

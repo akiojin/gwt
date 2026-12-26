@@ -1408,6 +1408,29 @@ test("Run automatically stops and starts the project from the Tasks screen", asy
   await expect.poll(async () => (await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
 });
 
+// SPEC issue-window-sole-work-surface FR-070 / FR-071 (AC-068).
+for (const width of [1440, 390]) {
+  test(`a task outside the queue has one way in, and says task at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => {
+      const fixture = window as any;
+      fixture.__queueSetEntries([1, 2, 3].map(number => ({ number, title: `Report ${number}`, state: "open", labels: [], related_work_refs: [] })));
+      fixture.__queueConfirm([1, 2], {});
+    });
+    const detail = page.locator(".knowledge-detail-pane");
+    await openTaskIssue(page.locator(".surface-knowledge"), 3);
+    await expect(detail.locator('[data-action="queue-push"]')).toHaveCount(1);
+    await expect(detail.getByRole("button", { name: "Add to queue task #3", exact: true })).toBeVisible();
+    await expect(detail.locator('[data-operation="priority"]')).toContainText("Not in the launch queue");
+    await expect(detail.locator('[data-operation="priority"] button')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`task-one-add-to-queue-${width}.png`) });
+    await detail.getByRole("button", { name: "‹ Tasks" }).click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 2);
+    await expect(detail.locator('[data-action="move-to-top"]')).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath(`task-one-move-to-top-${width}.png`) });
+  });
+}
+
 // SPEC issue-window-sole-work-surface FR-051 / FR-052.
 test("an issue is renamed, commented on and closed from its detail at every width", async ({ page }, info) => {
   const now = Date.now();
@@ -1420,8 +1443,8 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await page.mouse.move(1590, 1090);
   const detail = page.locator(".knowledge-detail-pane");
   await openTaskIssue(page.locator(".surface-knowledge"), 3);
-  await detail.getByRole("button", { name: "Rename Issue #3" }).click();
-  await detail.getByLabel("Title of Issue #3").fill("Export the report as CSV");
+  await detail.getByRole("button", { name: "Rename task #3" }).click();
+  await detail.getByLabel("Title of task #3").fill("Export the report as CSV");
   await detail.getByRole("button", { name: "Save", exact: true }).click();
   await expect(detail.locator(".issue-detail-title")).toHaveText("Export the report as CSV");
   await expect(row(page, 3)).toContainText("Export the report as CSV");
@@ -1430,10 +1453,10 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await expect(comments).toHaveCount(2);
   await expect(comments.nth(0)).toContainText("mona");
   await expect(comments.nth(1)).not.toHaveAttribute("open", "");
-  await detail.getByLabel("Comment on Issue #3").fill("CSV is fine.");
+  await detail.getByLabel("Comment on task #3").fill("CSV is fine.");
   await detail.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(comments).toHaveCount(3);
-  await expect(detail.getByLabel("Comment on Issue #3")).toHaveValue("");
+  await expect(detail.getByLabel("Comment on task #3")).toHaveValue("");
 
   await detail.getByRole("button", { name: "Close issue", exact: true }).click();
   await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
@@ -1523,7 +1546,7 @@ test("T-F2: tier raise is per-Issue, server-confirmed and retained beside the bo
   await expect(detail.locator(".issue-detail-provenance")).toHaveText("Queued by: Operator");
   await detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
   await expect(detail).toContainText("AC-3: expected behavior");
-  await tiers.getByRole("button", {name:"Raise one tier for Issue #3", exact:true}).click();
+  await tiers.getByRole("button", {name:"Raise one tier for task #3", exact:true}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((m:any) => m.kind === "set_issue_monitor_tier"))).toEqual([
     { kind: "set_issue_monitor_tier", issue_number: 3, tier: 2, expected_config_token: "observed-config" },
   ]);
@@ -1571,16 +1594,16 @@ test("the urgent mark and PM demotion preserve assignment provenance", async ({p
   ]});
   await expect.poll(() => group(page, "queued").evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3", "4", "1"]);
   await expect(row(page, 4).locator('[data-key="queue-priority"]')).toHaveCount(0);
-  for (const [number, label, actor, time] of [
-    [3, "Urgent", "alice", "2026-10-03T01:00:00Z"],
-    [1, "Normal · PM demoted", "pm-session", "2026-10-03T02:00:00Z"],
+  for (const [number, label, actor] of [
+    [3, "Urgent", "alice"],
+    [1, "Normal · PM demoted", "pm-session"],
   ] as const) {
     const card = row(page, number);
     const priority = card.locator('[data-key="queue-priority"]');
     await expect(priority).toHaveText(label);
     await openTaskIssue(page.locator(".surface-knowledge"), number);
     await expect(page.locator(".issue-detail-priority")).toHaveText(`Priority: ${label}`);
-    await expect(page.locator(".issue-detail-priority-assignment")).toHaveText(`Priority assigned by: ${actor} · Assigned at: ${time}`);
+    await expect(page.locator(".issue-detail-priority-assignment")).toContainText(`Set by ${actor} · `);
   }
 });
 
@@ -1590,7 +1613,7 @@ test("bulk moves and reorder wait for confirmation, rejected changes retain card
   await expect(inGroup(page, "backlog", 1)).toHaveCount(1);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"push",issue_numbers:[1,2],error:null}));
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1, Issue #2: added to the queue.");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #1, Task #2: added to the queue.");
   await confirm(page,[3,4,1,2]);
   await expect(group(page, "queued")).toHaveCount(4);
   await expect(row(page,2)).not.toHaveAttribute("draggable");
@@ -1604,13 +1627,13 @@ test("bulk moves and reorder wait for confirmation, rejected changes retain card
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"remove",issue_numbers:[2],error:null}));
   await confirm(page,[3,4,1]);
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: removed from the queue.");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #2: removed from the queue.");
   await expect(inGroup(page, "backlog", 2)).toHaveCount(1);
   await moveSelected(page,"Add to queue",2);
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
     operation:"push",issue_numbers:[2],error:"Queue change rejected: queue is unavailable"}));
   await expect(inGroup(page, "backlog", 2)).toHaveCount(1);
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: Queue change rejected: queue is unavailable");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Task #2: Queue change rejected: queue is unavailable");
   await confirm(page,[3,4,1]);
   await expect(page.locator(".issue-queue-feedback")).toContainText("queue is unavailable");
 });

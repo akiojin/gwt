@@ -158,7 +158,7 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   // Issue #7728 AC-2: monitoring has no switch of its own.
   assert.equal(project.querySelector('[aria-label="Monitoring"], [aria-label^="Max active"], [data-settings-candidates], [data-profile-field]'), null);
   assert.doesNotMatch(project.querySelector("[data-settings-issues-controls]").textContent, /label|candidate|Prefer for|This project allocation/i);
-  assert.match(control.element.parentElement.getAttribute("aria-description"), /Stopping halts new Issue assignments and the Project Manager patrol together/);
+  assert.match(control.element.parentElement.getAttribute("aria-description"), /Stopping stops starting new tasks and the Project Manager patrol together/);
   sent.length = 0;
   const toggle = autonomous(body);
   flip(toggle);

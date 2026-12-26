@@ -1736,15 +1736,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           logs: "Logs",
           agent_kanban: "Agent Kanban",
           // SPEC-3671 FR-014: these three presets share the Knowledge surface but
-          // are different faces. Collapsing them to one "Issue" label made an open
+          // are different faces. Collapsing them to one label made an open
           // window's title unable to say which face it was.
-          issue: "Issue",
-          issue_monitor: "Issues",
+          issue: "Tasks",
+          issue_monitor: "Scheduler",
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.
-          work: "Issue",
-          workspace: "Issue",
+          work: "Tasks",
+          workspace: "Tasks",
         };
         return labels[preset] || presetLabel(preset);
       }

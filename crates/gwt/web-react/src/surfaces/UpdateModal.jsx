@@ -50,13 +50,13 @@ function restartEffect(impact) {
 }
 
 function RestartImpact({ impact }) {
-  if (!impact) return <p className="update-modal__hint" role="status">Checking which agents and Issues would be interrupted…</p>;
+  if (!impact) return <p className="update-modal__hint" role="status">Checking which agents and tasks would be interrupted…</p>;
   const count = kind => countOf(impact, kind);
   return <>
     <p className="update-modal__hint">
       Running / Starting agents: {count("active_pane")}. Pending claims: {count("pending_acquire_claim")}. Verification leases: {count("held_verification_lease")}. Active executions: {count("active_execution")}.
     </p>
-    <p className="update-modal__hint">Affected Issues: {impact.issue_numbers.map(number => `#${number}`).join(", ") || "none"}.</p>
+    <p className="update-modal__hint">Affected tasks: {impact.issue_numbers.map(number => `#${number}`).join(", ") || "none"}.</p>
     <p className="update-modal__hint">{restartEffect(impact)}</p>
   </>;
 }
@@ -86,7 +86,7 @@ export function UpdateModal(props) {
     body = <>
       <p className="update-modal__version">gwt v{version} is ready to install.</p>
       <p className="update-modal__hint">{anyway
-        ? `Issues is draining agents and will apply it automatically once the host is quiet. ${props.waiting} Apply now anyway restarts gwt immediately through the same graceful path; Stop waiting releases the drain and keeps the update staged.`
+        ? `The scheduler is letting its agents finish and will apply it automatically once the host is quiet. ${props.waiting} Apply now anyway restarts gwt immediately through the same graceful path; Stop waiting releases the drain and keeps the update staged.`
         : "Restart now to launch the new version."}</p>
       {props.openReleaseNotes && <button type="button" className="update-modal__link"
         data-update-modal-release-notes="true" onClick={() => props.openReleaseNotes(version)}>View release notes</button>}

@@ -28,7 +28,7 @@ function Counts({ store }) {
         {/* Issue #3884 AC-3: how many of the running agents live as inline
             terminals in the Issue window. */}
         <span className="op-status-strip__sub" id="op-strip-running-inline" hidden={!counts.inline}
-          aria-label="Running agents shown as inline terminals in the Issue window">{`${counts.inline} in Issues`}</span>
+          aria-label="Running agents shown inside Tasks">{`${counts.inline} in Tasks`}</span>
       </Cell>
       <Cell kinds={["idle", "secondary"]}>
         <span className="op-status-strip__label">Idle</span>
