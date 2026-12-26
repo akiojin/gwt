@@ -3487,7 +3487,7 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
     );
 
     // The replacement is wired: registered + imported, bell in the header, and
-    // the autonomous fan-out records into the notification center history.
+    // the notices gwt keeps reach the notification center.
     assert!(
         root_js_module_assets()
             .iter()
@@ -3505,8 +3505,8 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
         "SPEC #3206 FR-009 / Issue #7740: the shared header must carry the notification bell",
     );
     assert!(
-        js.contains("case \"issue_monitor_toast\"") && js.contains("kind: \"issue-monitor\""),
-        "SPEC #3206 FR-011: issue_monitor_toast must record into the notification center",
+        js.contains("case \"notice_list\"") && js.contains("kept: { list: noticeList"),
+        "notification-toast-center FR-038: the center shows the notices gwt keeps",
     );
 }
 

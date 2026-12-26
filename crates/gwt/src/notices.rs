@@ -16,17 +16,14 @@ use std::{
     time::Duration,
 };
 
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{repo_hash::ProjectKey, timestamp::UtcTimestamp};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    issue_monitor::MonitorNotificationTransition,
-    project_notifications::NotificationCategory,
-    project_transport::{ClientScope, DispatchTarget},
-    protocol::BackendEvent,
-    WindowProcessStatus,
+    issue_monitor::MonitorNotificationTransition, project_notifications::NotificationCategory,
+    project_transport::DispatchTarget, protocol::BackendEvent, WindowProcessStatus,
 };
 
 /// Rows kept for each project, and for the machine.
@@ -155,21 +152,21 @@ pub struct WindowEnd {
 }
 
 impl NoticeSignal {
-    /// What `event` tells a project or every page. `asked_by` is the scope of
-    /// the page a reply goes to: what a page of a project asked for and how it
-    /// ended belongs to the project, the rest of a reply is that page's own.
+    /// What `event` tells a project or every page. How something ended that a
+    /// page of a project asked for belongs to the project as well;
+    /// `project_of_page` finds it. The rest of a reply is that page's own.
     pub(crate) fn of(
         target: &DispatchTarget,
-        asked_by: Option<&ClientScope>,
         event: &BackendEvent,
+        project_of_page: impl FnOnce(&str) -> Option<ProjectKey>,
     ) -> Option<Self> {
-        let project_key = match (target, asked_by) {
-            (DispatchTarget::Project(key), _) => Some(key.to_string()),
-            (DispatchTarget::All, _) => None,
-            (DispatchTarget::Client(_), Some(ClientScope::Project(key)))
+        let project_key = match target {
+            DispatchTarget::Project(key) => Some(key.to_string()),
+            DispatchTarget::All => None,
+            DispatchTarget::Client(id)
                 if matches!(event, BackendEvent::IssueMonitorToast { .. }) =>
             {
-                Some(key.to_string())
+                Some(project_of_page(id)?.to_string())
             }
             _ => return None,
         };
