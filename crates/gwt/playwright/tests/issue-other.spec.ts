@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { chooseInViewsMenu } from "./_helpers/tasks-screen";
+import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
 // A browser-check Project URL uses the isolated binary's assets; without one the
@@ -227,7 +227,7 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
 
 test("needs_human snapshot shares counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (state: string, reason?: string) => page.evaluate(({ state, reason }) => {
     const item = (number: number, state: string, error_message?: string, issueState = "open") => ({
       issue: { number, title: `Issue ${number}`, state: issueState }, state, error_message,
@@ -259,7 +259,7 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
 
 test("review holds share counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (held: boolean, closed = false) => page.evaluate(({ held, closed }) => {
     const fixture = window as any;
     fixture.__otherEmit({ kind: "issue_monitor_inbox", items: [{
@@ -293,7 +293,7 @@ test("review holds share counts and reasons across Issue views", async ({ page }
 
 test("PM steering shares counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (steering: boolean, closed = false, failure = "") => page.evaluate(({ steering, closed, failure }) => {
     const fixture = window as any;
     fixture.__otherEmit({ kind: "issue_monitor_status", status: {
@@ -332,7 +332,7 @@ test("PM steering shares counts and reasons across Issue views", async ({ page }
 
 test("Issue list snapshots refresh a queued query through shared views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   await page.locator(".issue-other-summary").click();
   const other = page.locator("details.issue-other-group");
   await other.evaluate(node => { (window as any).__klistOther = node; });
@@ -543,7 +543,7 @@ test("a persisted work preset restores the Issue list with collapsed Other", asy
 
 test("restored Issue work stays visible and permits close only for the exact orphan Work", async ({ page }) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const cards = page.locator(".knowledge-related-work");
   await expect(cards).toHaveCount(3);
   await expect(cards.nth(0)).toContainText("Recovered Issue work");

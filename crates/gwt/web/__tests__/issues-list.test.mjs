@@ -189,6 +189,26 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
   assert.match(page.body.querySelector('.knowledge-row [data-key="reason"]').textContent, /no acceptance criteria/);
   page.openDetail(issue(5, "not_ready", { queue_position: 1 }));
   assert.equal(detail(), "no acceptance criteria");
+  page.show([issue(5, "not_ready", { queue_position: 1, exclusion_reason: "queue #12, #13 instead" })]);
+  page.openDetail(issue(5, "not_ready", { queue_position: 1 }));
+  assert.equal(detail(), "queue #12, #13 instead");
+  page.body.querySelectorAll(".issue-detail-wait button")[1].click();
+  assert.equal(page.sent.findLast(message => message.kind === "select_knowledge_bridge_entry").number, 13);
+});
+
+test("a press opens the task once someone worked on it, and its Issue before that", async t => {
+  const opened = [];
+  const page = await mount({ windows: [agent("a", 5), agent("b", 5)], surface: { openTask: number => number === 5 && opened.push(number) > 0,
+    agentModel: id => id === "a" ? "sonnet-5" : undefined } });
+  t.after(page.close);
+  page.show([issue(5, "launched"), issue(6)]);
+  const press = number => page.body.querySelector(`[data-issue-number="${number}"] .knowledge-row-select`).click();
+  const asked = () => page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").map(message => message.number);
+  press(5);
+  assert.deepEqual([opened, asked()], [[5], []]);
+  assert.match(page.body.querySelector('[data-issue-number="5"] [data-key="who"]').textContent, /Codex · sonnet-5/);
+  press(6);
+  assert.deepEqual([opened, asked()], [[5], [6]]);
 });
 
 test("a project without issues says how work starts and leads to Home", async t => {

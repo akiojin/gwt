@@ -823,6 +823,9 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
+  openTask = () => false,
+  // The model that an agent's window was measured to run on.
+  agentModel = () => null,
   openSpec = () => {},
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
@@ -3047,6 +3050,7 @@ export function createKnowledgeKanbanSurface({
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
           openTheme: theme => openTheme(theme),
+          openIssue: issue => requestKnowledgeDetail(windowId, "issue", issue),
           openSpec: id => openSpec(id, number()),
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
@@ -3410,6 +3414,8 @@ export function createKnowledgeKanbanSurface({
 
 
 
+      const onReview = (entry, target) => Boolean((agentActivityModel?.read().byIssue[entry.number] || []).find(agent => agent.window_id === target.id)?.review_dispatch);
+
       // One task of the list, from its Issue, its Work and the agents on it.
       function issueTask(entry, windows) {
         const local = issueHasLocalAgent(entry);
@@ -3429,7 +3435,8 @@ export function createKnowledgeKanbanSurface({
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
           idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting"].includes(status)),
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
-          who: [...new Set(agents.map(target => windowRoleBadgeLabel?.(target) || target.agent_id || "Agent"))],
+          who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
+            onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
           reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || cause,
           notes: ["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))
@@ -3496,7 +3503,7 @@ export function createKnowledgeKanbanSurface({
         const change = apply => (...values) => { apply(...values); issueWindowViewModel.update(() => ({ windowId })); };
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
-          open: number => requestKnowledgeDetail(windowId, state.kind, number),
+          open: number => openTask(number) || requestKnowledgeDetail(windowId, state.kind, number),
           openTheme, openShell, openReports, openWindow,
           closeWindow: id => send({ kind: "close_window", id }),
           create: () => openNewIssue(),

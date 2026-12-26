@@ -390,10 +390,14 @@ function Body({ view, actions }) {
   </div>;
 }
 
+// The tasks that a reason names can be opened from it.
+const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
+  ? <button key={index} type="button" className="text-button" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
+
 function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
-    {view.wait && <p className="issue-detail-wait" role="status">{view.wait}</p>}
+    {view.wait && <p className="issue-detail-wait" role="status">{withIssueLinks(view.wait, actions.openIssue)}</p>}
     {view.failure && <section className="issue-detail-failure" aria-label={`Issue #${view.number} failure`}><Facts facts={view.failure} /></section>}
     <Progress label="Acceptance criteria" {...view.acceptance} />
     <Body view={view} actions={actions} />

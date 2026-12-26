@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { chooseInNavigation } from "./_helpers/navigation";
-import { chooseInViewsMenu, chooseTaskAction } from "./_helpers/tasks-screen";
+import { chooseInViewsMenu, chooseTaskAction, openTaskIssue } from "./_helpers/tasks-screen";
 
 test("Issue #6211: repository labels never widen a row, and settings offer none", async ({ page }, info) => {
   const errors: string[] = [];
@@ -1054,7 +1054,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(issueSurface.locator("button button")).toHaveCount(0);
     await expect(issueSurface.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
 
-    await issueSurface.locator('[data-issue-number="3273"] .knowledge-row-select').click();
+    await openTaskIssue(issueSurface, 3273);
     const launchNow = issueSurface.locator('.issue-detail-actions [data-action="launch-now"]');
     await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");
     const run = issueSurface.getByRole("switch", { name: "Run automatically", exact: true });
@@ -1154,7 +1154,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     // A queued task has no failure hold to release, so it must not offer the
     // recovery: a button that cannot change anything is worse than none.
-    await issueSurface.locator('[data-issue-number="3273"] .knowledge-row-select').click();
+    await openTaskIssue(issueSurface, 3273);
     await expect(issueSurface.locator(".issue-detail-id")).toContainText("#3273");
     await expect(issueSurface.locator('.knowledge-detail-pane [data-action="requeue-issue"]')).toHaveCount(0);
 
@@ -1379,7 +1379,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator(".surface-knowledge")).toBeVisible();
     await expect(page.locator(".surface-issue-monitor")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
-    await issues.locator('.knowledge-row[data-issue-number="3095"] .knowledge-row-select').click();
+    await openTaskIssue(issues, 3095);
     await expect(issues.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
     expect(await page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "select_knowledge_bridge_entry").at(-1)))
