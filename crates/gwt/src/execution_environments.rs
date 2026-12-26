@@ -942,7 +942,7 @@ impl Store {
             .retain(|environment| environment.id != environment_id);
         if self.environments.len() == before {
             return Err(Refusal(
-                "This execution environment no longer exists.".into(),
+                "This tool and account no longer exist here.".into(),
             ));
         }
         self.pm_environment_ids.retain(|id| id != environment_id);
@@ -1054,7 +1054,7 @@ impl Store {
     pub fn set_pm_list(&mut self, environment_ids: &[String]) -> Result<(), Refusal> {
         if environment_ids.is_empty() {
             return Err(Refusal(
-                "Keep at least one execution environment. The Project Manager cannot start a session without one."
+                "Keep at least one tool. The Project Manager cannot start a session without one."
                     .into(),
             ));
         }
@@ -1078,14 +1078,12 @@ impl Store {
         for (index, id) in environment_ids.iter().enumerate() {
             if self.environment(id).is_none() {
                 return Err(Refusal(
-                    "An execution environment on the list no longer exists. Reload and try again."
-                        .into(),
+                    "A tool on the list no longer exists. Reload and try again.".into(),
                 ));
             }
             if environment_ids[..index].contains(id) {
                 return Err(Refusal(
-                    "An execution environment is on the list more than once. Keep one of them."
-                        .into(),
+                    "A tool is on the list more than once. Keep one of them.".into(),
                 ));
             }
         }
@@ -1131,7 +1129,7 @@ impl Store {
             .environments
             .iter_mut()
             .find(|environment| environment.id == environment_id)
-            .ok_or_else(|| Refusal("This execution environment no longer exists.".into()))?;
+            .ok_or_else(|| Refusal("This tool and account no longer exist here.".into()))?;
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
             environment.name = name.to_string();
         }

@@ -229,6 +229,7 @@ root_js_modules! {
     "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "screen-history.js" => "createScreenHistory",
     "project-picture.js" => "drawPicture",
     // hub-app.js imports it at top level.
     "project-list-now.js" => "createProjectListNow",

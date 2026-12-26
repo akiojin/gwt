@@ -2714,6 +2714,11 @@ pub fn claim_registered_project_index_refresh(
         .map_err(|err| format!("claim project index refresh: {err}"))
 }
 
+/// The project a claim is for.
+pub fn claimed_refresh_project_root(claim: &RefreshClaim) -> Option<PathBuf> {
+    registered_refresh_project(claim.target().repo_hash()).map(|project| project.project_root)
+}
+
 /// Execute one claimed refresh for a registered project. Returns the project
 /// root so the caller can re-project status for it.
 pub fn execute_claimed_project_index_refresh(claim: RefreshClaim) -> Result<PathBuf, String> {

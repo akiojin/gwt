@@ -9759,7 +9759,7 @@ fn scheduler_owner_launch_profile_choice(
         });
     }
     if !prefs.execution_environments.is_empty() {
-        return Err("No eligible execution environment is available for this project.".into());
+        return Err("No tool is ready for this project. Check Tools and accounts.".into());
     }
     let choice = scheduler_launch_profile_choice(
         cache,

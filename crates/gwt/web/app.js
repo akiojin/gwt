@@ -81,6 +81,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
       // SPEC-3038 US-3: Close Guard confirm modal renderer.
+      import { createScreenHistory } from "/screen-history.js";
       import { createSettingsSurface, settingsScreen } from "/settings-surface.js";
       // SPEC-3064 Phase 3 (E5): the launch wizard lives in
       // /launch-wizard-surface.js; React draws it.
@@ -1088,7 +1089,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (window.location.hash === "#about") {
           if (window.history && typeof window.history.replaceState === "function") {
             window.history.replaceState(
-              null,
+              window.history.state,
               "",
               `${window.location.pathname}${window.location.search}`,
             );
@@ -2926,9 +2927,29 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
       }
 
+      // The screen in view, as the browser's Back finds it again.
+      function currentPlace() {
+        const screen = splitSurfaces.activeSurface();
+        if (screen === "task") return { screen, ...taskScreen.shown() };
+        const id = splitSurfaces.activeWindowId();
+        if (screen === "settings" && workspaceWindowById(id)?.preset === "settings") {
+          return { screen, settings: settingsScreen(settingsNavigationModel.read()[id]) === "project" ? "project" : "machine" };
+        }
+        return { screen, window: id };
+      }
+
+      const screenHistory = createScreenHistory({ window, show: place => {
+        if (place.screen === "task") openTask({ issue: place.issue, windowId: place.lone, name: place.title });
+        else if (place.settings) openSettingsScreen(place.settings);
+        else if (place.window && workspaceWindowById(place.window)) {
+          if (splitSurfaces?.showWindow(place.window)) initialSurfaceSelected = true;
+        } else openSurface(place.screen);
+      } });
+
       function syncSurfaceRail() {
         if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
+          screenHistory.seen(currentPlace());
           return;
         }
         const focusedWindow = focusedId
@@ -5114,7 +5135,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }));
             break;
           case "project_index_status":
-            setIndexStatus(event.project_root, event.status);
+            setIndexStatus(event.project_root, event.status, event.missing_tools);
             break;
           case "project_index_search_results":
             handleProjectIndexSearchResults(event);
@@ -5801,7 +5822,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // The PM tab can open on one message, and Needs you on one decision.
           const message = url.searchParams.get("message"), decision = url.searchParams.get("decision");
           for (const name of ["view", "message", "decision"]) url.searchParams.delete(name);
-          window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
+          window.history?.replaceState?.(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openSurface("agents");
           else if (target === "index") openSearch();
           else if (target === "logs") focusOrSpawnPreset("logs");
@@ -5829,7 +5850,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           url.searchParams.delete("window");
           url.searchParams.delete("session");
           url.searchParams.delete("issue");
-          window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
+          window.history?.replaceState?.(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
         }
       }
       windowCatalogModel.subscribe(model => model.catalog, catalog => {

@@ -1401,7 +1401,8 @@ fn embedded_web_project_bar_omits_index_status_badge() {
     assert!(
         // SPEC-3064 Phase 3 (E3): setIndexStatus moved to the extracted
         // Project Index surface module; app.js keeps the receive() case.
-        project_index_search_surface_js().contains("function setIndexStatus(projectRoot, status)")
+        project_index_search_surface_js()
+            .contains("function setIndexStatus(projectRoot, status, missingTools = null)")
             && js.contains("case \"project_index_status\""),
         "frontend must still consume project_index_status events for the Index Health tab",
     );

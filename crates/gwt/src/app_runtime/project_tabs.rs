@@ -25,6 +25,11 @@ use std::{
 
 use super::project_route::ProjectOpenControlFailure;
 use super::startup::prepare_open_project_window_restores;
+
+/// A closed project is found only in this list, so it holds every project a
+/// person is likely to come back to; the bound only keeps the file small.
+const RECENT_PROJECTS_KEPT: usize = 200;
+
 #[cfg(test)]
 use super::{combined_window_id, PreparedProjectSwitch};
 use super::{
@@ -1081,7 +1086,7 @@ impl AppRuntime {
                 project_key: Some(prepared.project_key.to_string()),
             },
         );
-        self.recent_projects.truncate(12);
+        self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
         self.remember_recent_project_key(
             prepared.recent_path.clone(),
             prepared.project_key.clone(),
@@ -1138,9 +1143,7 @@ impl AppRuntime {
                 project_key,
             },
         );
-        if self.recent_projects.len() > 12 {
-            self.recent_projects.truncate(12);
-        }
+        self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
     }
 
     fn migration_detected_event_for(&self, tab: &ProjectTabRuntime) -> BackendEvent {
