@@ -333,7 +333,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onCount: next => { bell = next; showBell(); },
   });
   // A question, finished work and a failed agent show in the corner here too
-  // (notification-toast-center FR-027). None covers the list that has them.
+  // (notification-toast-center FR-040). None covers the list that has them.
   const cards = createNoticeStack(doc, doc.getElementById("operator-notice-stack") || doc.body);
   createNoticeCards({
     list: allNotices.list, includes: () => true, dismiss: cards.dismiss,
@@ -432,7 +432,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
           health: project.owner_health ? { state: project.owner_health.state, label: HEALTH_LABELS[project.owner_health.state] || "Connecting",
             detail: project.owner_health.detail || "" } : null })) },
-        closed: { total: closed.length, rows: found(closed).map(entry) },
+        closed: { total: closed.length, rows: found(closed).map(project => ({ ...entry(project), gone: Boolean(project.folder_gone),
+          opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
         // One the search leaves out keeps its place here: it was tried or not.
         orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
@@ -449,6 +450,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // How many tasks run at once is one of gwt's settings.
     changeAtOnce: () => openSettings(),
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
+    openFolder: () => openFrom("folder"),
     close: key => closeController.request(key, { projectWide: true }),
     // One try for each look at a project that did not finish.
     retry(token) {

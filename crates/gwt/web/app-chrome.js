@@ -34,7 +34,7 @@ const COPY = {
     },
   },
   update: { label: "Update", title: version => `gwt updates: version ${version} is available` },
-  // The PM of the project a page shows (gui-full-refresh FR-013).
+  // The PM of the project a page shows (gui-full-refresh FR-014).
   ownPm: {
     title: "The Project Manager of this project",
     running: ["active", "PM running"], starting: ["launching", "PM starting"],

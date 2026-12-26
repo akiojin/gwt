@@ -2333,6 +2333,12 @@ pub struct RecentProjectView {
     pub path: String,
     pub title: String,
     pub kind: ProjectKind,
+    /// When it was opened last, if gwt knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
+    /// Its folder was moved, renamed or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_gone: bool,
     /// Issue #4538 AC-3: path-free `/p/<key>` link target. `None` until the
     /// runtime has resolved the repository identity off the tao thread.
     #[serde(default)]

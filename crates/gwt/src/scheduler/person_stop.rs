@@ -50,7 +50,7 @@ impl PersonStops {
 }
 
 /// Save, before a project opens, that a person left it stopped: nothing
-/// starts until a person starts it (first-run-setup FR-047).
+/// starts until a person starts it (first-run-setup FR-048).
 pub fn stop_project_for_person(project_root: &Path) -> io::Result<()> {
     let path = scheduler_prefs_path_for_repo_path(project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();

@@ -224,6 +224,9 @@ pub struct RecentProjectEntry {
     /// read. It names the project while the folder is not there to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_key: Option<String>,
+    /// When it was opened last. Absent on entries from before gwt kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -826,6 +829,7 @@ pub fn migrate_legacy_workspace_state(
                     title,
                     kind: fallback_kind,
                     project_key: None,
+                    opened_at: None,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -1042,12 +1046,14 @@ mod tests {
                     title: "demo".to_string(),
                     kind: ProjectKind::Git,
                     project_key: None,
+                    opened_at: None,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
                     title: "notes".to_string(),
                     kind: ProjectKind::NonRepo,
                     project_key: None,
+                    opened_at: None,
                 },
             ],
             tabs: vec![

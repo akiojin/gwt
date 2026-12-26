@@ -7939,8 +7939,16 @@ function OpenRow({ project, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__facts", "data-project-facts": key, children: facts.map(([kind, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": kind, children: text }, kind)) })
   ] });
 }
-function ClosedRow({ project }) {
-  return project.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__row", "data-project-row": project.key, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__project is-pending", "aria-disabled": "true", children: project.name });
+function ClosedRow({ project, actions }) {
+  const { gone, opened } = project;
+  return project.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-project-row": project.key, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
+    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) }) : null,
+    gone || opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__facts", children: [
+      gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "unknown", children: "Its folder was moved, renamed or deleted" }) : null,
+      opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
+    ] }) : null
+  ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__project is-pending", "aria-disabled": "true", children: project.name });
 }
 function OrphanRow({ project, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__orphan", children: [
@@ -8012,7 +8020,7 @@ function HubProjects({ store, side, now, actions }) {
         list: "recent",
         items: closed.rows,
         empty: closed.total ? "No project matches." : "No closed projects",
-        row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ClosedRow, { project })
+        row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ClosedRow, { project, actions })
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__section gwt-hub__add", "data-hub-add": "", "aria-labelledby": "gwt-hub-add-title", children: [

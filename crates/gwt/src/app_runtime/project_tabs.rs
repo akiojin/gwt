@@ -1170,6 +1170,7 @@ impl AppRuntime {
                 title,
                 kind: prepared.target.kind,
                 project_key: Some(prepared.project_key.to_string()),
+                opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             },
         );
         self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
@@ -1227,6 +1228,7 @@ impl AppRuntime {
                 title: gwt::project_title_from_path(&canonical_home),
                 kind: gwt::ProjectKind::Git,
                 project_key,
+                opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             },
         );
         self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
@@ -1673,7 +1675,7 @@ mod first_order_tests {
         prepare(&root);
         assert!(!waits(&target));
 
-        // FR-029: a choice made before Start is saved first, and the project
+        // FR-048: a choice made before Start is saved first, and the project
         // is new all the same.
         let (root, target) = open("stopped");
         let choices = OpeningChoices {

@@ -108,6 +108,23 @@ test("open and recent Projects are path-free links that open in this tab", () =>
   assert.equal(pending.getAttribute("href"), null, "an unresolved Recent entry is not a link");
 });
 
+// project-list-screen FR-012.
+test("a closed project says when it was opened last, and that its folder is gone", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const closed = more => sockets[0].deliver(hubState([projectA], [{ path: "/Users/me/work/beta", title: "Beta", kind: "git", project_key: projectB.project_key, ...more }]));
+  const row = () => document.querySelector(`[data-hub-list="recent"] [data-project-row="${projectB.project_key}"]`);
+  closed({ opened_at: "2026-12-20T01:00:00Z" });
+  assert.match(row().textContent, /Last opened Dec 20/);
+  assert.ok(!row().querySelector("[data-find-folder]"));
+  closed({ folder_gone: true });
+  assert.match(row().textContent, /moved, renamed or deleted/);
+  row().querySelector("[data-find-folder]").click();
+  await settle();
+  assert.equal(chosen(document), "folder");
+});
+
 test("Projects are found by name, and closed ones by their path without showing it", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
@@ -163,7 +180,7 @@ test("a screen that needs a project says so when none is open", () => {
 });
 
 
-// notification-toast-center FR-027 on the page at `/`.
+// notification-toast-center FR-040: the cards on the page at `/`.
 test("a question and finished work show in the corner of Home too, but not over the list", async () => {
   const { app, document, sockets, assigned } = fixture();
   sockets[0].open();

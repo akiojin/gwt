@@ -7604,6 +7604,7 @@ mod tests {
                 title: format!("Closed {number}"),
                 kind: ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             })
             .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
@@ -9820,12 +9821,14 @@ mod tests {
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
         ];
 

@@ -29,7 +29,9 @@ fn take_recent_project_keys_resolution(
         "recent project key resolution",
         recorded_events,
         |event| match event {
-            UserEvent::RecentProjectKeysResolved(resolved) => Some(resolved.clone()),
+            UserEvent::RecentProjectKeysResolved(resolved) if resolved.gone.is_none() => {
+                Some(resolved.clone())
+            }
             _ => None,
         },
     )
@@ -49,6 +51,7 @@ fn route_test_runtime(
             title: gwt::project_title_from_path(path),
             kind: ProjectKind::NonRepo,
             project_key: None,
+            opened_at: None,
         })
         .collect();
     (runtime, recorded_events, queued_tasks)
@@ -89,6 +92,44 @@ fn project_route_for_a_known_recent_project_auto_opens_it_for_the_bound_client()
     assert!(committed
         .iter()
         .all(|event| !matches!(event.event, BackendEvent::ProjectNotFound { .. })));
+}
+
+/// project-list-screen FR-012: a closed project says that its folder is not
+/// there any more before anybody opens it.
+#[test]
+fn the_list_says_which_closed_projects_lost_their_folder() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let here = temp.path().join("here");
+    fs::create_dir_all(&here).expect("recent project");
+    let gone = temp.path().join("moved");
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[here.as_path(), gone.as_path()]);
+    runtime.ensure_recent_project_keys();
+    drain_queued_blocking_tasks(&queued_tasks);
+    let read = take_recorded_event("folders", &recorded_events, |event| match event {
+        UserEvent::RecentProjectKeysResolved(resolved) if resolved.gone.is_some() => {
+            Some(resolved.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(
+        runtime
+            .handle_recent_project_keys_resolved(read.clone())
+            .len(),
+        1
+    );
+    assert!(
+        runtime.handle_recent_project_keys_resolved(read).is_empty(),
+        "the same answer changes nothing"
+    );
+    let marks: Vec<_> = runtime
+        .hub_state_view()
+        .recent_projects
+        .iter()
+        .map(|project| project.folder_gone)
+        .collect();
+    assert_eq!(marks, [false, true]);
 }
 
 #[test]

@@ -70,7 +70,7 @@ test("a repository is searched, looked into, copied and opened", () => {
   assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
 });
 
-// FR-046: the person's own repositories are there before anything is typed.
+// first-run-setup FR-047: the person's own repositories are there before anything is typed.
 test("your own repositories are listed at once, and the ones here open as they are", () => {
   const { open, find, last, type, socket, press, assigned, document } = fixture();
   assert.deepEqual(last("github_repository_search"), { kind: "github_repository_search", query: "" });

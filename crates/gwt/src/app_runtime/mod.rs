@@ -2855,6 +2855,7 @@ impl ProjectTabRuntime {
         workspace: gwt::PersistedWindowRegistry,
     ) -> Self {
         let migration_pending = tab.kind == gwt::ProjectKind::Git
+            && !gwt::overall_pm::is_home(&tab.project_root)
             && (tab.migration_pending && tab.project_root.join(".git").is_dir()
                 || !matches!(
                     gwt_core::migration::journal::leftover(&tab.project_root),
@@ -15483,6 +15484,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: project.opened_at.clone(),
+                    folder_gone: self.recent_folder_is_gone(&project.path),
                     project_key: self
                         .recent_project_key(&project.path)
                         .map(ToString::to_string),
@@ -15538,6 +15541,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: None,
+                    folder_gone: false,
                     project_key: None,
                 })
                 .collect(),

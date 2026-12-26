@@ -1896,6 +1896,8 @@ mod tests {
             path: "/other-project".into(),
             title: "Other Project".into(),
             kind: ProjectKind::Git,
+            opened_at: None,
+            folder_gone: false,
             project_key: Some(foreign.to_string()),
         });
         assert!(!allows(workspace.clone(), &project));

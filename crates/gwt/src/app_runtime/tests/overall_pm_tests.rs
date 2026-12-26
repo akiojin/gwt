@@ -210,6 +210,51 @@ fn home_says_why_it_did_not_start_and_starts_it_again() {
     assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
 }
 
+/// Its place is an ordinary repository that gwt made for itself. A project of
+/// that shape waits until its folders change, and nobody could agree to that
+/// here: the PM would never start.
+#[test]
+fn its_place_never_waits_for_a_change_of_its_folders() {
+    use gwt::pm_registry;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    look(&mut runtime);
+    let tab = runtime
+        .tabs
+        .iter()
+        .find(|tab| tab.is_overall_pm_home())
+        .unwrap();
+    assert!(!tab.migration_pending);
+    let root = tab.project_root.clone();
+    let prefs = pm_registry::pm_prefs_path_for_repo_path(&root);
+    let block = pm_registry::load_pm_prefs(&prefs).unwrap().start_block;
+    assert!(
+        block
+            .as_ref()
+            .is_none_or(|block| block.kind != pm_registry::PmStartBlockKind::MigrationPending),
+        "{block:?}"
+    );
+
+    // It has no remote, and the folder its agent works in is made all the same.
+    pm_registry::refresh_pm_worktree_for_repo_path(&root).unwrap();
+    let worktree = pm_registry::pm_worktree_path_for_repo_path(&root);
+    assert!(overall_pm::is_home_worktree(&worktree) && worktree.join("README.md").exists());
+
+    // One that an earlier gwt saved as waiting starts as well.
+    let saved = gwt::PersistedSessionTabState {
+        id: "overall".into(),
+        title: "home".into(),
+        project_root: root,
+        kind: gwt::ProjectKind::Git,
+        migration_pending: true,
+    };
+    let tab = ProjectTabRuntime::from_persisted(saved, gwt::empty_workspace_state());
+    assert!(!tab.migration_pending);
+}
+
 #[test]
 fn a_project_pm_gets_the_message_when_it_is_free_and_only_once() {
     let temp = tempdir().unwrap();
