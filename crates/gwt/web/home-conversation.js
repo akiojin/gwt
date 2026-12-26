@@ -276,7 +276,7 @@ function withDecisionResult(state, event) {
     replyTo: next.replyTo?.id === pending.topicId ? null : next.replyTo,
     settled: [...next.settled, {
       id: pending.topicId, projectKey: pending.projectKey, project: pending.project, question: pending.subject, issue: pending.issue,
-      createdAt: pending.createdAt, answer: pending.answer, answeredAt: isoTime(Date.now()), canReopen: pending.canReopen, earlier: pending.earlier,
+      createdAt: pending.createdAt, answer: pending.answer, answeredAt: Date.now(), canReopen: pending.canReopen, earlier: pending.earlier,
     }],
   };
 }
@@ -305,7 +305,7 @@ function reconcileSent(sent, projects) {
 function matchesSentText(nativeText, text, attachments) {
   if (!attachments?.length) return nativeText === text;
   // Files can go without a word. Then their places are all there is.
-  const words = text ? `${text}\n\n` : "", sent = text ? nativeText : nativeText.trimStart();
+  const words = text ? `${text}\n\n` : "", sent = text ? nativeText : nativeText.replace(/^\s+/, "");
   if (!sent.startsWith(words)) return false;
   const suffix = sent.slice(words.length);
   if (!/^Files?: (?:\[)?"/.test(suffix)) return false;
@@ -453,7 +453,7 @@ function homeConversationView(state, route) {
   // Oldest at the top, newest at the bottom (design item 230).
   const sentByNativeId = new Map(state.sent.filter(message => message.nativeId)
     .map(message => [topicId(message.projectKey, message.nativeId), message]));
-  const answered = state.settled.map(entry => answeredTopic(state, { ...entry,
+  const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
     canReopen: state.projects.find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
   const shown = new Set([...waiting, ...answered].map(({ id }) => id));
   const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => earlierAnswers(state, project, shown)), ...messages, ...kept];
