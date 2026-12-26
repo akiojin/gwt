@@ -826,6 +826,10 @@ Use this wire through the existing operation; do not attach legacy `body`,
   decided something that no current theme covers. Write the title and summary
   in the user's language; the summary is the theme's description. Never copy
   secrets into them.
+- A theme says what it is done when. Pass `done_when` with `create`: one to
+  five conditions that anyone can check, in the user's language, from what the
+  user said. When the user did not say, propose them in the conversation and
+  write them with `pm.theme.describe`; do not hold the work back for them.
 - `decision:"update"` with `number` and `note` adds a later request or
   decision to an existing theme as a comment. Read `pm.theme.list` first and
   prefer updating the theme that already covers the subject over creating a
@@ -852,6 +856,20 @@ Use this wire through the existing operation; do not attach legacy `body`,
 - Only an open theme takes Issues, and a theme never sits under another one.
   A theme is never launched, and a priority given to it orders nothing: queue
   the Issues under it one by one.
+- `pm.theme.describe` with `number` changes the `summary` or the `done_when`
+  list of a theme. What is left out stays as it is.
+- When every Issue under a theme is closed, check its conditions. When each
+  one is met, call `pm.theme.finish` with `met`, a list of `condition` (word for
+  word) and `evidence`, and tell the user what came of the theme. When one is
+  not met, register the missing work under the theme instead.
+- Stop a theme only when the user asks for it: `pm.theme.stop` closes it for
+  now and takes its waiting Issues out of the queue. Bring the work that is
+  running under it to a clean end yourself, and queue nothing of a stopped
+  theme. `pm.theme.restart` opens it and queues those Issues again. `ended` in
+  `pm.theme.list` holds the stopped and the finished themes.
+- A theme whose `state` is `reopened` was finished too early; `why` holds the
+  user's reason. Register what is missing. When the user says so in the
+  conversation, call `pm.theme.restart` with `why`.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
   screen. Themes are never merged.
 - The Stop gate reminds you once per turn when the decision is missing.
@@ -3750,6 +3768,10 @@ mod tests {
             "`theme_check`",
             "`pm.theme.link`",
             "`pm.theme.unlink`",
+            "`pm.theme.describe`",
+            "`pm.theme.finish`",
+            "Stop a theme only when the user asks for it",
+            "`pm.theme.restart`",
             "Never register a second Issue",
             "A theme is never launched",
             "corrected only by deleting it on the Themes",
