@@ -5,9 +5,9 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
-import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -273,7 +273,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
   }
   if (column !== "backlog") return column;
   if (issueStopReason(entry) !== null) return "stopped";
-  if (entry?.monitor_state === "needs_human") return "needs";
+  if (entry?.monitor_state === "needs_human" || entry?.own_checks > 0) return "needs";
   if (["launch_failed", "agent_failed"].includes(entry?.monitor_state)) return "error";
   return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
     ? "stopped" : "backlog";
@@ -283,7 +283,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
 const agentStuck = work => work?.status_category !== "blocked" ? null
   : [work, ...(work.works || [])].flatMap(item => item.agents || []).find(agent => agent.stuck)?.stuck ?? null;
 // What a stuck task waits for: its own state says it, or its agent did.
-const stuckOn = (group, entry, work) => group === "stopped" ? stuckView(entry.stuck ?? agentStuck(work)) : null;
+const stuckOn = (group, entry, work) => group === "stopped" || entry.own_checks > 0 ? stuckView(entry.stuck ?? agentStuck(work)) : null;
 
 function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, localLive = null }) {
   if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Held", tone: "idle" };
@@ -295,6 +295,7 @@ function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, lo
     }
   }
   const monitor = monitorStateView(entry?.monitor_state);
+  if (entry?.own_checks > 0) return { key: "monitor:own_checks", label: "Ready to check", tone: "needs-input" };
   if (monitor) {
     return { key: `monitor:${monitor.state}`, label: monitor.label, tone: monitor.tone };
   }
@@ -941,6 +942,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:queued": "This task is queued. The scheduler starts it when a place is free.",
           "monitor:awaiting_measurement": "Only measurement evidence remains after the merged work. Update the acceptance criteria when observations finish, or return the issue to the queue if implementation work remains.",
           "monitor:awaiting_verification": "Only release, main or another host verification remains after the merged work. Update the acceptance criteria after verification, or explicitly return the issue to the queue when verification can run.",
+          "monitor:own_checks": "The change is merged. Open the task and say whether it works as it should.",
           "monitor:not_ready": "This task does not yet meet the scheduler's launch requirements, such as a usable plan and tasks.",
           "monitor:source_excluded": "This issue requires source trust triage before automatic launches.",
           "monitor:launching": "The scheduler is starting an agent for this task.",
@@ -1363,7 +1365,7 @@ export function createKnowledgeKanbanSurface({
         : `Issue #${other.issue_number} is in the queue of ${other.machine}.`;
 
       function applySchedulerQueueResult(event) {
-        const action = {push:"added to the queue", remove:"removed from the queue", move:"queue order updated"}[event.operation];
+        const action = {push:"added to the queue", remove:"removed from the queue", move:"queue order updated", adopt:"The tasks are in this computer's queue now."}[event.operation];
         if (!action) return;
         const issues = (event.issue_numbers || []).map(number => `Task #${number}`).join(", ");
         for (const [windowId, state] of knowledgeBridgeStateMap) {
@@ -1371,7 +1373,8 @@ export function createKnowledgeKanbanSurface({
           // FR-256: another computer has these. Only a queue gives way, not work.
           const held = event.held || [];
           state.queueFeedback = held.length ? `Not added. ${held.map(heldElsewhereText).join(" ")}`
-            : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+            : event.operation === "adopt" ? event.error || action
+              : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
           // The offer stands as long as its explanation does.
           state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
@@ -2588,11 +2591,11 @@ export function createKnowledgeKanbanSurface({
           steering_attention: schedulerModel.read().steeringAttention.byIssue[entry.number] ?? null,
           waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null, own_checks: live.own_checks ?? 0 };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&
-          diagnosis.startsWith("SessionStart readiness pending:") ? diagnosis : null };
+          unheardView(diagnosis) ? "It has not told gwt yet that it started. Open the task to see why." : null };
         if (!Array.isArray(schedulerModel.read().status.terminal_queue)) return entry;
         const index = schedulerModel.read().status.terminal_queue.findIndex(item => item.number === entry.number);
         const queued = index < 0 ? null : schedulerModel.read().status.terminal_queue[index];
@@ -3528,6 +3531,7 @@ export function createKnowledgeKanbanSurface({
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
           held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
             ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
+          otherNames: statusObserved ? otherNameNotes(status.queued_under_other_names) : [],
           failure: state.error ? "The tasks could not be read · Details" : "",
           progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
           themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",

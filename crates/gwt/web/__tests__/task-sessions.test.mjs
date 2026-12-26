@@ -19,6 +19,17 @@ test("the agents working on a task are its agents, whoever else has a window", (
   assert.equal(task.failure, null);
 });
 
+test("a tool goes by its name, and one that never reported its start says what may be wrong", () => {
+  const given = sources({ windows: [window("a", { agent_id: "grok" })] });
+  const said = detail => { given.catalog.startDetails = { a: detail }; return taskOf(7, { ...given, toolName: id => ({ grok: "Grok Build" })[id] }).sessions[0]; };
+  assert.deepEqual([said(undefined).name, said(undefined).unheard], ["Grok Build", null]);
+  const start = "SessionStart readiness pending: still waiting for an authenticated SessionStart after 330s: …";
+  assert.equal(said(`${start} SessionStart hook config: /w/.claude/settings.local.json missing. the agent may not have discovered its SessionStart hook works.lock contention observed: no; …`).unheard.cause, "settings");
+  assert.equal(said(`${start} works.lock contention observed: yes; SessionStart may be waiting for Work intake`).unheard.cause, "busy");
+  assert.equal(said(`${start} works.lock contention observed: no; other SessionStart delays remain undetermined`).unheard.cause, "unknown");
+  assert.equal(said("Working on the tests").unheard, null);
+});
+
 test("an ended agent makes room for the one at work, and stays when nobody is", () => {
   const windows = [window("a", { status: "stopped" }), window("b")];
   assert.deepEqual(taskOf(7, sources({ windows })).sessions.map(session => session.id), ["s-b"]);

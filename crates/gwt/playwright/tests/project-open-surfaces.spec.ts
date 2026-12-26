@@ -211,6 +211,21 @@ test.describe("Project open entry surfaces", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
     expect(await sentMessageKinds(page)).not.toContain("start_migration");
+    // AC-048: a change that stopped half way offers its ways out, and asks once more before it is left.
+    await page.evaluate(() => (window as any).__gwtProjectOpenFixture.reply({
+      kind: "migration_error", tab_id: "tab-git", phase: "backup", recovery: "interrupted", message: "stopped",
+    }));
+    await expect(dialog.getByRole("button")).toHaveText(["Not now", "Leave as it is…", "Continue", "Put everything back"]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-stopped-phone-${theme}.png`) });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-stopped-${theme}.png`) });
+    await dialog.getByRole("button", { name: "Leave as it is…", exact: true }).click();
+    await expect(dialog).toContainText("The copy is not deleted");
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    expect(await sentMessageKinds(page)).not.toContain("start_migration");
     await dialog.getByRole("button", { name: "Not now", exact: true }).click();
     await expect(page).toHaveURL(/\/\?view=projects$/);
     await expect(page.locator("[data-hub-projects]")).toBeVisible();

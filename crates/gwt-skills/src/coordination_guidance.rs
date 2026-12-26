@@ -308,6 +308,9 @@ existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
 in this session. When what you asked about is gone, the decision is
 withdrawn and you get that and the reason instead; do not wait on.
+Write an answer into its Issue, and into the spec when it changes one, then
+say where with `decision.record` (`id`, `place`; or `unneeded` with the
+reason when nothing has to be written).
 `decision.answer`, `decision.merge`, `decision.defer` and
 `decision.withdraw` belong to the PM and the user.
 
@@ -909,7 +912,9 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
 待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
-判断が取り下げられ、その旨と理由が届くので、待ち続けません。`decision.answer` /
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。届いた答えは課題に、
+仕様が変わるときは仕様にも書き、書いた場所を `decision.record`（`id`、`place`）で
+知らせます。書くことが無いときは、`place` の代わりに `unneeded` に理由を書きます。`decision.answer` /
 `decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
 操作です。
 

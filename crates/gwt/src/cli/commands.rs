@@ -22,6 +22,10 @@ pub struct CriterionJudgment {
     /// that only the owner judges.
     #[serde(default)]
     pub owner_approval: Option<String>,
+    /// Who measured a criterion that a measurement proves
+    /// (issue-completion-settlement FR-012).
+    #[serde(default)]
+    pub measured_by: Option<String>,
     /// The implementation or measurement Issue that carries this criterion of
     /// a specification Issue on.
     #[serde(default)]

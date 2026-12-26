@@ -263,3 +263,67 @@ test("an unreadable queue is not taken for an empty one", async () => {
   const { find } = await page({ decisions: [], waiting_count: null, error: "unreadable" });
   assert.match(find("[data-needs-empty]").textContent, /could not be read/);
 });
+
+// issue-completion-settlement FR-034.
+test("a merged task that only the person can check stands here, and one press opens it", async () => {
+  const checks = [{ issue_number: 7, title: "Tidy the panel", count: 2 }, { issue_number: 9, title: "Export", count: 1 }];
+  const { chat, find, press, opened, deliver, host } = await page({ decisions: [], checks });
+  const reread = () => { chat.setHost("needs", null); chat.setHost("needs", host("needs")); };
+  assert.equal(find("[data-needs-empty]"), null, "something needs the person");
+  assert.equal(find("[data-home-waitjump]").textContent, "2 merged tasks to check");
+  assert.match(find('[data-needs="checks"]').textContent, /Merged, ready for you to check/);
+  assert.match(find('[data-need-check="7"]').textContent, /Tidy the panel.*Merged\. 2 things are left for you to check · #7/);
+  assert.match(find('[data-need-check="9"]').textContent, /One thing is left/);
+  await press(find('[data-need-check="7"] .need-head'));
+  assert.deepEqual(opened, [[KEY, 7]]);
+  reread();
+  await deliver({ decisions: [question("a")], checks: checks.slice(1) });
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 merged task to check");
+  reread();
+  await deliver({ decisions: [] });
+  assert.equal(find('[data-needs="checks"]'), null);
+  assert.ok(find("[data-needs-empty]"));
+});
+
+const answered = (id, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) }, ...extra });
+
+// SPEC decision-queue FR-032 (AC-021).
+test("an answer says where it is written down, or that nobody has written it yet", async () => {
+  const { find } = await page({ decisions: [], answered_count: 4, unrecorded_count: 1, answered: [
+    answered("new", { waits_for_record: true }),
+    answered("kept", { record: { place: "#7 and the decision-queue spec", recorded_at: at(5) } }),
+    answered("plain", { record: { unneeded: "The spec says so already", recorded_at: at(5) } }),
+    answered("older"),
+  ] });
+  const said = id => find(`[data-need-answered="${id}"] [data-need-record]`)?.textContent ?? null;
+  assert.equal(find('[data-needs="answered"] h2').textContent, "Answered1 not written down yet");
+  assert.equal(said("new"), "Not written down yet");
+  assert.equal(said("kept"), "Written in #7 and the decision-queue spec");
+  assert.equal(said("plain"), "Nothing to write: The spec says so already");
+  assert.equal(said("older"), null, "an answer from before gwt asked for it says nothing");
+  assert.equal(find(".need-find"), null, "a short list needs no search");
+});
+
+// SPEC pm-conversation-home FR-051 (AC-051).
+test("earlier answers are found by their words, and older ones are shown on request", async () => {
+  const { chat, find, press, type, last, deliver } = await page({ decisions: [], answered_count: 26, answered: [answered("a"), answered("b")] });
+  window.setTimeout = run => { run(); return 1; };
+  const asked = () => last("load_home_conversation").answers;
+  assert.equal(asked(), undefined, "the newest answers need no asking");
+  assert.equal(find('[data-needs="answered"] h2 span').textContent, "26");
+  await press(find("[data-need-more]"));
+  assert.deepEqual(asked(), { words: "", limit: 40 });
+  await type(find(".need-find"), "json #7");
+  assert.deepEqual(asked(), { words: "json #7", limit: 20 });
+  await deliver({ decisions: [], answered_count: 1, answered: [answered("b")] });
+  assert.equal(find('[data-needs="answered"] h2 span').textContent, "1 answer");
+  assert.equal(find("[data-need-more]"), null);
+  chat.connected();
+  assert.deepEqual(asked(), { words: "json #7", limit: 20 }, "the next read keeps to the search");
+  await type(find(".need-find"), "nothing like it");
+  await deliver({ decisions: [], answered_count: 0, answered: [] });
+  assert.match(find('[data-needs="answered"]').textContent, /No earlier answer has these words/);
+  assert.ok(find(".need-find"), "the words can still be changed");
+  await type(find(".need-find"), "");
+  assert.equal(asked(), undefined);
+});

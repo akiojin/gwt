@@ -738,9 +738,13 @@ impl AppRuntime {
             return Vec::new();
         }
         // Idempotency / safety guard: only relaunch a window that is actually
-        // stopped or errored. A running agent must never be double-spawned.
+        // stopped, interrupted or errored. A running agent must never be double-spawned.
         match self.window_status(id) {
-            Some(WindowProcessStatus::Stopped) | Some(WindowProcessStatus::Error) => {}
+            Some(
+                WindowProcessStatus::Stopped
+                | WindowProcessStatus::Error
+                | WindowProcessStatus::Interrupted,
+            ) => {}
             _ => return Vec::new(),
         }
 

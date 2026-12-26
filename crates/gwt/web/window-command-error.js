@@ -13,7 +13,7 @@ const PRESENTATIONS = {
   },
   input: {
     title: "Input failed",
-    message: "Your input was not delivered to the window. Reopen the window and enter it again.",
+    message: "Your input did not reach the window. If its agent has ended, write in the conversation of its task: the agent starts again and reads it first.",
   },
   stop: {
     title: "Stop failed",

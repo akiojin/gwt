@@ -73,6 +73,7 @@ const COPY = {
   passOn: count => (count > 1 ? `Pass on to ${count} projects` : "Pass on"),
   cancelMessage: "Cancel message",
   report: project => `Open ${project} report`,
+  present: { next: "Then", ask: "Needs from you", updated: "Updated" },
 };
 // More projects than this are offered as one list instead of buttons.
 const maxRouteButtons = 3;
@@ -93,6 +94,23 @@ function PmFace({ avatar }) {
 
 function Lines({ lines }) {
   return lines.map((line, index) => <p key={index}>{line}</p>);
+}
+
+// What the PM is on, as one line under its name; the rest opens below it.
+function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
+  return <details className="pm-present" data-pm-present="">
+    <summary>
+      <span className="pm-present__line"><b>{first.label}</b> {first.text} <Time iso={first.since} /></span>
+      {others.length ? <span className="pm-present__more">+{others.length}</span> : null}
+      {stale ? <span className="pm-present__stale" data-pm-present-stale="">{stale}</span> : null}
+      {ask ? <span className="pm-present__ask" data-pm-present-ask=""><b>{COPY.present.ask}</b> {ask}</span> : null}
+    </summary>
+    <dl>
+      {others.map(({ label, text, since }, index) => <div key={index}><dt>{label}</dt><dd>{text} <Time iso={since} /></dd></div>)}
+      <div><dt>{COPY.present.next}</dt><dd>{next}</dd></div>
+      <div><dt>{COPY.present.updated}</dt><dd><Time iso={updatedAt} /></dd></div>
+    </dl>
+  </details>;
 }
 
 // What is wrong with gwt right now, as one small line in the chat. It asks for
@@ -466,6 +484,7 @@ export function HomeConversation({ store, actions, drafts }) {
         {view.terminal ? <button type="button" className="text-button gwt-home__terminal" data-home-terminal disabled={!view.terminal.windowId}
           title={view.terminal.windowId ? undefined : COPY.noTerminal} onClick={actions.openTerminal}>{COPY.terminal}</button> : null}
       </header>
+      {view.present ? <PmPresent present={view.present} /> : null}
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
         {view.resolved.length ? (

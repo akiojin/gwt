@@ -553,3 +553,13 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
 });
+
+// issue-completion-settlement FR-034.
+test("a merged task that only the person can check needs them, and other checks after the merge do not", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const reason = "The change is in. 2 things are left for you to check.";
+  page.show([issue(4, "awaiting_verification", { own_checks: 2, stuck: { kind: "decision", reason } }), issue(5, "awaiting_verification")]);
+  assert.deepEqual(page.rows(), [[4, "Needs you"], [5, "Stuck"]]);
+  assert.match(page.body.querySelector('[data-issue-number="4"] small').textContent, /2 things are left for you to check/);
+});

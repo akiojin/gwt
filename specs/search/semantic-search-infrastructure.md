@@ -101,8 +101,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-030**: レガシー `$WORKTREE/.gwt/index/` は自動削除される。
 - **FR-031**: `GWT_REPO_HASH` および `GWT_WORKTREE_HASH` 環境変数をエクスポートする。
 - **FR-032**: 自動インデックスは常に有効であり、オプトアウト設定は提供しない。
-- **FR-033**: `index-specs` は `~/.gwt/cache/issues/<repo-hash>/` の `gwt-spec` Issue cache のみを入力とし、repo-scoped な SPEC index を更新する。
-- **FR-034**: `search-specs` は cache ベースの manifest diff を適用してから検索し、`worktree-hash` を必須としない。
+- **FR-033**: `index-specs` は `~/.gwt/cache/issues/<repo-hash>/` の `gwt-spec` Issue cache のみを入力とし、repo-scoped な SPEC index を更新する。（補足、2026-12-26 に明記：検索の結果に出す仕様の正本は FR-440（作業ツリーの `specs/`）である。この行は、近さを調べる索引のもとの話である。削除せず明記して残す）
+- **FR-034**: `search-specs` は cache ベースの manifest diff を適用してから検索し、`worktree-hash` を必須としない。（補足、2026-12-26 に明記：検索の結果に出す仕様の正本は FR-440（作業ツリーの `specs/`）である。この行は、近さを調べる索引のもとの話である。削除せず明記して残す）
 - **FR-035**: health 判定は sqlite の存在だけでなく、scope ごとの必須コレクション、document count、manifest、有効な layout を検証する。
 - **FR-036**: `search-files` / `search-files-docs` / `search-specs` は unhealthy scope を検出した場合、`--no-auto-build` が無い限り検索前に修復する。
 - **FR-037**: `--no-auto-build` 指定時に scope が missing または unhealthy であれば、rebuild を行わず明示的エラーを返す。
@@ -139,7 +139,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-062**: Define a shared Index path policy artifact that is consumed by both Rust and the Python runner. The policy owns built-in deny prefixes, allowlisted durable knowledge files, binary extensions, skipped file extensions, and the maximum file size used by file indexing.
 - **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.（2026-12-25 改定：読み方は Git と同じにする。後に書いた規則が勝ち、`info/exclude`、ルートの `.gitignore`、下のフォルダーの `.gitignore` の順に読む。`!` で戻した指定、先頭や途中の `/`、`**`、`[ ]`、`\` の書き方も Git と同じに扱う。無視されたフォルダーの中は戻せない）
 - **FR-064**: The filesystem watcher, read-only file tree/content path filtering, and runner file collection apply the same allowlist-before-deny-before-project-ignore ordering.
-- **FR-065**: `tasks/lessons.md` and `tasks/memory.md` are durable knowledge allowlist entries even though `tasks/` remains denied by default. Other task artifacts such as `tasks/todo.md` and `tasks/spec-*` remain excluded.
+- **FR-065**: `tasks/lessons.md` and `tasks/memory.md` are durable knowledge allowlist entries even though `tasks/` remains denied by default. Other task artifacts such as `tasks/todo.md` and `tasks/spec-*` remain excluded.（一部置き換え、2026-12-26 に明記：覚えたことの置き場は `tasks/memory.md` ではない。後継は specs/search/lessons-semantic-search.md の FR-033。`tasks/lessons.md` の扱いは変わらない。削除せず明記して残す）
 - **FR-066**: The built-in deny list includes gwt-generated surfaces and common dependency/build/cache directories so generated artifacts do not trigger watcher batches or dominate semantic file search when the target project forgot to list them in `.gitignore`.
 - **FR-067**: `search_project_index` accepts `match_mode` with values `semantic` and `all_terms`; missing values behave as `semantic` for compatibility.
 - **FR-068**: `all_terms` parses whitespace-separated terms and quoted phrases as required lexical conditions. Japanese queries without spaces are treated as one term in v1.
@@ -246,11 +246,11 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-175**: Any changed session state, workspace state, session path, workspace path, or workspace ordering MUST enqueue and persist normally.
 - **FR-176**: Existing coalesce, `wait_idle()`, and `Drop` drain semantics MUST remain intact for genuinely pending snapshots.
 - **FR-177**: `WorkspaceState::update_viewport()` MUST report whether the viewport actually changed and MUST leave state untouched when the incoming viewport equals the stored viewport.
-- **FR-178**: `AppRuntime::update_viewport_events()` MUST return no outbound events and MUST NOT call `persist()` when the active tab already stores the incoming viewport.
+- **FR-178**: `AppRuntime::update_viewport_events()` MUST return no outbound events and MUST NOT call `persist()` when the active tab already stores the incoming viewport.（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
 - **FR-179**: A changed viewport MUST continue to update the active tab, enqueue persistence, and broadcast `workspace_state` exactly once.
 - **FR-180**: The no-op guard MUST use the stored `CanvasViewport` semantic value (`x`, `y`, `zoom`) and MUST NOT suppress real pan or zoom changes.
 - **FR-181**: Existing geometry update, stale geometry resync, and arrange/focus behavior MUST remain unchanged.
-- **FR-182**: `createViewportPersistThrottle.schedule()` MUST skip a payload that is semantically identical to the currently pending viewport without clearing/restarting the existing timer.
+- **FR-182**: `createViewportPersistThrottle.schedule()` MUST skip a payload that is semantically identical to the currently pending viewport without clearing/restarting the existing timer.（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
 - **FR-183**: After a viewport payload has been dispatched successfully by the throttle, later identical payloads MUST be no-ops until `x`, `y`, or `zoom` changes.
 - **FR-184**: `flushNow()` MUST still send a genuinely changed pending viewport immediately, and MUST remain a no-op when no changed payload is pending.
 - **FR-185**: The duplicate guard MUST compare viewport semantic values (`x`, `y`, `zoom`) rather than object identity, because the app mutates viewport objects during interaction.
@@ -328,7 +328,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-257**: Changed windows MUST preserve the existing order: compute key, pass the guard, update DOM/status/fit inputs, then store the computed key.
 - **FR-258**: The key contents and maximized-fill semantics MUST remain unchanged; Phase 54 only removes duplicate key computation.
 - **FR-259**: `renderWindowList()` MUST check `windowListOpen` and return from the closed state before calling `windowListRenderKey()`.
-- **FR-260**: The closed fast path MUST still hide `windowListPanel`, set `windowListButton` `aria-expanded="false"`, and reset the cached render key to a stable closed sentinel so a later open forces a fresh render.
+- **FR-260**: The closed fast path MUST still hide `windowListPanel`, set `windowListButton` `aria-expanded="false"`, and reset the cached render key to a stable closed sentinel so a later open forces a fresh render.（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
 - **FR-261**: When `windowListOpen` is true, `renderWindowList()` MUST continue to compute `windowListRenderKey()` and reuse the existing unchanged-key guard before rebuilding the list DOM.
 - **FR-262**: Opening the Window List after closed-state workspace updates MUST render from the latest `activeWorkspace()` and `windowListEntries`, not from a stale closed key.
 - **FR-263**: Closing the Window List because there is no active project tab MUST still clear `windowListEntries` and leave the panel hidden without performing window-list key generation.
@@ -347,8 +347,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-276**: `renderWorkspace()` MUST pass active and all-project window id sets to `classifyProjectWindowVisibility()` so the classifier does not rebuild those sets on the workspace reconciliation hot path.
 - **FR-277**: `classifyProjectWindowVisibility()` MUST preserve its existing array input contract for other callers while using provided set inputs directly when present.
 - **FR-278**: Hidden-vs-removed classification, stale mounted window cleanup, inactive project terminal retention, visible window transitions, focus reset, and terminal activation semantics MUST remain unchanged.
-- **FR-279**: `projectTabsRenderKey()` MUST NOT call `JSON.stringify()` in the `workspace_state` hot path.
-- **FR-280**: `projectTabsRenderKey()` MUST avoid `tabs.map()` and nested object construction for key generation.
+- **FR-279**: `projectTabsRenderKey()` MUST NOT call `JSON.stringify()` in the `workspace_state` hot path.（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
+- **FR-280**: `projectTabsRenderKey()` MUST avoid `tabs.map()` and nested object construction for key generation.（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
 - **FR-281**: The generated key MUST continue to include `active_tab_id` and each tab's `id`, `title`, and `project_root` in tab order.
 - **FR-282**: The generated key MUST continue to ignore workspace geometry, window contents, viewport, runtime status, and terminal output so non-tab updates do not redraw the Project Tabs shell.
 - **FR-283**: `renderAppState()` Project Tabs gating, `renderProjectTabs()` DOM behavior, tab switching, empty-tab rendering, and project-tab health/activity indicators MUST remain unchanged.
@@ -617,7 +617,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-133**: Given a nested `.gitignore` under `packages/app/`, when watcher events or runner scans see files matching that nested rule, then those files are excluded from watcher batches and file/doc indexing.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 1）
 - **AC-134**: Given `$GIT_DIR/info/exclude` denies a path, when file tree/content filtering, watcher filtering, or file/doc indexing evaluates that path, then it is excluded.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 2）
 - **AC-135**: Given a user-level global ignore file denies a path, when the project itself does not deny that path, then the semantic index policy does not exclude it solely because of the global ignore.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 3）
-- **AC-136**: Given `tasks/lessons.md` or `tasks/memory.md` changes, when the watcher filters the event, then the file remains allowed; given `tasks/todo.md` changes, then it remains denied.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 4）
+- **AC-136**: Given `tasks/lessons.md` or `tasks/memory.md` changes, when the watcher filters the event, then the file remains allowed; given `tasks/todo.md` changes, then it remains denied.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 4）（一部置き換え、2026-12-26 に明記：覚えたことの置き場は `tasks/memory.md` ではない。後継は specs/search/lessons-semantic-search.md の FR-033。`tasks/lessons.md` の扱いは変わらない。削除せず明記して残す）
 - **AC-137**: Given representative built-in deny directories such as `node_modules`, `target`, `.venv`, `.pytest_cache`, `.gradle`, `.terraform`, `coverage`, `dist`, or `build`, when watcher/path-filter/runner evaluate paths under them, then all three surfaces make the same exclude decision.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 5）
 - **AC-138**: Given the Index window query is `Workspace 置き換え`, When the user selects `All terms`, Then strict results include only entries containing both required terms and semantic suggestions are shown separately if available.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 1）
 - **AC-139**: Given the Index window query is `"Project State" 移行`, When `All terms` is selected, Then strict results must contain the exact phrase and the additional term.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 2）
@@ -785,9 +785,9 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-301**: Given existing callers pass active/all-project id arrays, when the classifier runs, then it keeps the old behavior and returns the same result.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 3）
 - **AC-302**: Given a topmost id is no longer active, when `renderWorkspace()` completes, then focus is still cleared because the direct active id set is the focus membership source.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 4）
 - **AC-303**: Given repeated `workspace_state` events whose project tab shell fields are unchanged, when `renderAppState()` computes the Project Tabs redraw guard, then the key is built without `JSON.stringify()` or per-tab object/array allocation before skipping `renderProjectTabs()`.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 1）
-- **AC-304**: Given `active_tab_id`, tab order, tab `id`, tab `title`, or tab `project_root` changes, when `projectTabsRenderKey()` runs, then the key changes and `renderProjectTabs()` still redraws.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 2）
-- **AC-305**: Given only workspace geometry, windows, viewport, runtime status, or terminal output changes, when `projectTabsRenderKey()` runs, then the key remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 3）
-- **AC-306**: Given no project tabs exist, when `projectTabsRenderKey()` runs, then it still produces a stable key and the empty-tab Project Tabs behavior remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 4）
+- **AC-304**: Given `active_tab_id`, tab order, tab `id`, tab `title`, or tab `project_root` changes, when `projectTabsRenderKey()` runs, then the key changes and `renderProjectTabs()` still redraws.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 2）（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
+- **AC-305**: Given only workspace geometry, windows, viewport, runtime status, or terminal output changes, when `projectTabsRenderKey()` runs, then the key remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 3）（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
+- **AC-306**: Given no project tabs exist, when `projectTabsRenderKey()` runs, then it still produces a stable key and the empty-tab Project Tabs behavior remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 4）（廃止、2026-12-26 に明記：自由配置のキャンバス、窓の一覧、上のタブと一緒に無くした部品の、速さの記録である。削除せず明記して残す）
 - **AC-307**: Given repeated `workspace_state` events with the same active project tab, when `renderAppState()` runs, then it resolves the active tab once and passes that value through the static chrome renderers instead of each helper calling `activeProjectTab()` again.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 1）
 - **AC-308**: Given the active-tab presence or picker error changes, when Project Picker key generation runs, then the key changes without JSON serialization and the same visible/error/recent-project behavior is rendered.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 2）
 - **AC-309**: Given a non-Git tab becomes active or changes `kind` / `project_root`, when Project Onboarding key generation runs, then the key changes without JSON serialization and the same onboarding copy is rendered.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 3）
@@ -928,3 +928,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v8 r1（2026-12-25、#8149）：意味変更。閉じた Issue を控えと索引に抱え込まない定め（#7007 項目 117・154・218）を FR-435・AC-362 として足し、逆の結果を求めていた AC-129 に置き換えを、FR-074〜FR-077 に範囲の補足を付けた。現行の実装は閉じた Issue も取得しており、本版の定めにはまだ合っていない。
 - v9 r1（2026-12-25、#8954）：検索用の Python の上限を 3.14 と決め（FR-007）、対応していない版と、別物に置き換わった Python を候補から外すことを AC-363、AC-364 として加えた。onnxruntime に 3.15 用の配布物が無く、3.15 で作った venv は使えないため。
 - v10 r1（2026-12-25、#8149）：意味変更。使えない名前のファイル 1 件で索引全体を止めない定め（FR-014）と、確かめの期限切れを環境の故障と扱わない定め（FR-393）を加えた。
+- v14 r1（2026-12-26、#8149）：意味変更。仕様の結果の正本、覚えたことの置き場、無くした画面の速さの要件の廃止を明記した。文面は変えていない。

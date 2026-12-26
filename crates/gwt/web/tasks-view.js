@@ -7,7 +7,7 @@ import { AGENT_STATES } from "./task-sessions.js";
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
   needs: { label: "Needs you", mark: "waiting", rank: 0,
-    help: "Work that waits for a person: a decision, or an agent that asked for input." },
+    help: "Work that waits for a person: a decision, an agent that asked for input, or a merged change that only a person can check." },
   error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
   active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
   stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
@@ -134,6 +134,15 @@ export function selectionView({ tasks, picked, queue }) {
       message: { kind: "reorder_issue_monitor_issues", issue_numbers: front } },
     { id: "bulk-queue-remove", label: "Remove from queue", enabled: inside.length > 0, message: { kind: "issue_monitor_queue_remove", issue_numbers: inside } },
   ] };
+}
+
+// Tasks that wait under another computer name (issue-auto-improve-monitor
+// FR-167). A renamed computer leaves its queue there, and nothing starts it.
+export function otherNameNotes(held = []) {
+  return held.filter(({ issue_numbers: numbers }) => numbers?.length).map(({ name, issue_numbers: numbers }) => ({
+    name, change: { kind: "issue_monitor_queue_adopt", terminal: name },
+    text: `${numbers.length === 1 ? `Task #${numbers[0]} is` : `${numbers.length} tasks are`} queued under another computer name, “${name}”, and ${numbers.length === 1 ? "does" : "do"} not start here.`,
+  }));
 }
 
 // The one line under "Run automatically".

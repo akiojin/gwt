@@ -127,7 +127,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
     const openProject = () => gotoLiveGwt(page, target.url, { enableTestBridge: true, projectKey });
     const expectWaiting = async (count: number, view: Page = page) => {
       await expect(pmEntry(view)).toHaveAttribute('aria-label',
-        count ? new RegExp(`: ${count} decisions? waiting$`) : /: no decisions waiting$/, { timeout: 20_000 });
+        count ? new RegExp(`: ${count} waiting for you$`) : /: nothing waits for you$/, { timeout: 20_000 });
     };
     try {
       const decisions = QUESTIONS.map(question => register(question).decision);

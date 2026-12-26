@@ -3894,6 +3894,7 @@ mod tests {
                 history: Default::default(),
                 all_before: None,
                 project_key: None,
+                answers: Default::default(),
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -4467,6 +4468,7 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_under_other_names: Vec::new(),
             delivery_limits: None,
             queued_elsewhere: Vec::new(),
             active_count: 0,

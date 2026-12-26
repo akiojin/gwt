@@ -10115,7 +10115,15 @@ impl OwnerState {
                 .as_mut()
                 .unwrap();
             agent.readiness_deadline = None;
-            self.runtimes.get_mut(&fence.id).unwrap().detail = None;
+            let runtime = self.runtimes.get_mut(&fence.id).unwrap();
+            // The page was told that the agent had not reported its start.
+            let reported_late = runtime.detail.take().is_some_and(|detail| {
+                detail.starts_with(crate::scheduler::SESSION_START_READINESS_PENDING_PREFIX)
+            });
+            if reported_late {
+                let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+                self.publish_status(fence.id.clone(), incarnation, status, None, false);
+            }
             let agent = self
                 .runtimes
                 .get_mut(&fence.id)
