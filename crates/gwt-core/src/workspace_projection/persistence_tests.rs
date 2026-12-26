@@ -15093,6 +15093,108 @@ fn decomposition_keeps_the_branchless_completion_of_an_own_work() {
     }
 }
 
+/// A Work of a Session that once took over another one's branch says nothing
+/// about how far that branch is now.
+#[test]
+fn decomposition_does_not_end_or_set_back_a_work_with_a_record_of_its_own() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+    let work_items_path = temp.path().join("works.json");
+    let mut projection = WorkItemsProjection::empty(at(0));
+    let session = "work-session-abc";
+    for (minute, branch) in [(0, "work/foo"), (1, "work/bar")] {
+        projection.apply_event(legacy_event(
+            session,
+            Some(branch),
+            Some("the old title"),
+            None,
+            at(minute),
+        ));
+    }
+    projection.apply_event(WorkEvent::new(WorkEventKind::Done, session, at(2)));
+    projection.apply_event(legacy_event(
+        &bar_id,
+        Some("work/bar"),
+        Some("bar now"),
+        Some("sess-bar"),
+        at(9),
+    ));
+    let before = projection
+        .work_items
+        .iter()
+        .find(|item| item.id == bar_id)
+        .unwrap()
+        .clone();
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("seed works");
+
+    decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+        .expect("decompose");
+    let reloaded = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    let bar = reloaded
+        .work_items
+        .iter()
+        .find(|item| item.id == bar_id)
+        .expect("work/bar item");
+    assert_eq!(bar.status_category, before.status_category, "still open");
+    assert_eq!(bar.title, "bar now");
+    assert_eq!(bar.updated_at, before.updated_at);
+    assert_eq!(bar.completed_at, None);
+    assert_eq!(
+        bar.events.len(),
+        2,
+        "its earlier event is part of its history"
+    );
+}
+
+/// A long Work keeps only its newest events. What the earlier ones said stays
+/// when another branch's event leaves it.
+#[test]
+fn decomposition_keeps_what_a_long_work_no_longer_has_events_for() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let foo_id = canonical_work_id(&project_root, Some("work/foo"), None).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+    let work_items_path = temp.path().join("works.json");
+    let mut projection = WorkItemsProjection::empty(at(0));
+    for (minute, branch) in [(5, "work/foo"), (6, "work/bar"), (7, "work/foo")] {
+        projection.apply_event(legacy_event(&foo_id, Some(branch), None, None, at(minute)));
+    }
+    let item = &mut projection.work_items[0];
+    item.title = "said long ago".into();
+    item.owner = Some("#42".into());
+    item.created_at = at(0);
+    item.legacy_metadata_authoritative = true;
+    item.legacy_metadata_snapshot = None;
+    item.legacy_metadata_snapshot_at = Some(at(4));
+    assert!(item.events_compacted_through().is_some());
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("seed works");
+
+    let decompose = || {
+        decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+            .expect("decompose")
+    };
+    assert_eq!(decompose(), 1);
+    let reloaded = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    let find = |id: &str| reloaded.work_items.iter().find(|item| item.id == id);
+    let foo = find(&foo_id).expect("work/foo item");
+    assert_eq!(foo.title, "said long ago");
+    assert_eq!(foo.owner.as_deref(), Some("#42"));
+    assert_eq!(foo.created_at, at(0));
+    assert!(foo.events_compacted_through().is_some());
+    assert_eq!(foo.events.len(), 2);
+    assert_eq!(find(&bar_id).expect("work/bar item").events.len(), 1);
+    assert_eq!(decompose(), 0, "a second run has nothing to do");
+}
+
 /// SPEC-2359 Phase W-16 (FR-393): single-branch items (the normal
 /// work-session shape) are left untouched by the decomposition.
 #[test]
