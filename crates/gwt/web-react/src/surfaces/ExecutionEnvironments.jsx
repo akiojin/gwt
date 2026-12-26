@@ -9,7 +9,6 @@ import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
 import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
-import { ProjectPriorityList } from "./ProjectExecutionEnvironments.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
 
 // The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
@@ -70,7 +69,7 @@ function LastLimit({ usage }) {
 }
 
 function Accounts({ model, headingRef, actions }) {
-  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount, project } = actions;
+  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount } = actions;
   const column = model.column || [];
   return (
     <>
@@ -93,12 +92,6 @@ function Accounts({ model, headingRef, actions }) {
         <AccountColumn column={column} saving={model.saving} onOpen={id => onNavigate("detail", id)} onSignIn={onSignIn} onMove={onMove} onUse={onUse} />
       )}
       <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} saving={model.saving} onResume={onResumeNextPoolAccount} />
-      {/* Issue #7648 AC-6: the open project's list. A page without a project (the Hub) has none. */}
-      {model.definitions?.project ? (
-        <section className="exec-env__priority" aria-label="What this project uses">
-          <ProjectPriorityList view={model.definitions} {...project} />
-        </section>
-      ) : null}
       <ProviderUsage rows={model.providerUsage} />
     </>
   );
@@ -168,7 +161,7 @@ function Detail({ model, row, headingRef, actions }) {
           {row.hookNote ? <div data-without-hooks><dt>Safety checks</dt><dd>{row.hookNote}</dd></div> : null}
           <div><dt>Connects to</dt><dd>{row.connection}</dd></div>
           {account ? <div><dt>Sign-in</dt><dd>{[account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ")}</dd></div> : null}
-          {environment.projects.length ? (
+          {!place && environment.projects.length ? (
             <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
           ) : null}
         </dl>
@@ -221,6 +214,7 @@ function Detail({ model, row, headingRef, actions }) {
           ) : null}
         </section>
       ) : null}
+      {place ? <AccountProjects id={place.id} projects={model.projectAccounts || []} /> : null}
       {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
@@ -241,13 +235,33 @@ function Detail({ model, row, headingRef, actions }) {
   );
 }
 
+// Projects that chose this account and no other.
+const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
+
+// Which open projects use the account, and why (tools-and-accounts FR-032).
+function AccountProjects({ id, projects }) {
+  if (!projects.length) return null;
+  return (
+    <section className="exec-env__detail" aria-label="Projects">
+      <h2>Projects</h2>
+      <ul className="gwt-env__choices gwt-account__tools">
+        {projects.map(project => (
+          <li key={project.id} data-project={project.id}>
+            <span><b>{project.title}</b><span>{project.same ? "Same as this computer, so it is used" : project.accounts.includes(id) ? "Chosen, so it is used" : "Not chosen, so it is not used"}</span></span>
+            {project.url ? <a className="wizard-button" href={project.url} target="_blank" rel="noopener" aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 const nothing = () => {};
 
 export function ExecutionEnvironments({
   store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
   onTool = nothing, onCopy = nothing, onAutoUpdate = nothing,
   onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
-  onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onSetProjectLater = nothing, onUseComputerEnvironments = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
@@ -298,7 +312,6 @@ export function ExecutionEnvironments({
           onNavigate, onMove, onUse, onResumeNextPoolAccount,
           onSignIn: id => signIn(rows.find(item => item.id === id)),
           rows,
-          project: { onSave: onSetProjectEnvironments, onSaveDocker: onSetProjectDocker, onSignIn: onSetProjectSignIn, onLater: onSetProjectLater, onSameAsComputer: onUseComputerEnvironments },
         }} />
       )}
       {login ? (
@@ -307,7 +320,7 @@ export function ExecutionEnvironments({
         <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
           onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />
       ) : target ? (
-        <DeleteRow row={target} onDismiss={closeDialog} onDelete={() => {
+        <DeleteRow row={target} onlyIn={onlyIn(model.projectAccounts, target.id)} onDismiss={closeDialog} onDelete={() => {
           closeDialog();
           if (target.account) onDeletePoolAccount(target.id);
           else onDelete(target.id);

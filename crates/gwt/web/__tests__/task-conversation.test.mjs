@@ -403,7 +403,7 @@ test("the theme and what the agent runs on stand under the name of the task", ()
 });
 
 const settle = () => new Promise(resolve => setTimeout(resolve));
-const chosen = (name, type = "text/plain") => ({ name, type });
+const chosen = (name, type = "text/plain") => new File(["words"], name, { type });
 const chips = page => [...page.container.querySelectorAll(".task-talk__composer [data-file]")].map(node => [node.dataset.file, node.dataset.fileState]);
 
 test("a message goes with its files once each has its place in the agent's folder", async () => {

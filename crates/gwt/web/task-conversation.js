@@ -331,7 +331,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     });
   }
   const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp),
-    state.subscribe(current => current.followUp.made?.number ?? null, number => { if (number) onFollowUp(number); })];
+    state.subscribe(current => current.followUp.made?.number ?? null, number => { if (number) onFollowUp(number); }),
+    state.subscribe(current => current.sessions, sessions => files.sweep(Object.values(sessions).flatMap(session => session.files)))];
 
   function show(task) {
     const previous = state.read().task;
