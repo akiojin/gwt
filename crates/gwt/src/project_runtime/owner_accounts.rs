@@ -487,13 +487,14 @@ impl OwnerState {
         let sender = self.sender.clone();
         self.input_jobs += 1;
         super::spawn_owner_worker(move || {
+            let now = UtcTimestamp::now();
             let pool = crate::execution_environments::load_for_project(&root).map(|store| {
                 let without_model = accounts_without_model(
                     &store.accounts,
                     &tool,
                     &current,
                     model.as_deref(),
-                    models_of_account,
+                    |account| models_of_account(account, now),
                 );
                 AccountPoolProbe {
                     missing_model: model.filter(|_| !without_model.is_empty()),
@@ -871,13 +872,15 @@ fn accounts_without_model(
 }
 
 /// Codex keeps the list of each account in its home. No other tool says which
-/// models an account may use before it is asked for one.
-fn models_of_account(account: &Account) -> Option<Vec<String>> {
+/// models an account may use before it is asked for one. Codex renews a list
+/// only while that account is in use, so an old one says nothing.
+fn models_of_account(account: &Account, now: UtcTimestamp) -> Option<Vec<String>> {
     if account.tool != gwt_agent::AgentId::Codex.command() {
         return None;
     }
     crate::launch_wizard::codex_models::listed_models(
         account.credential_home.as_deref().map(std::path::Path::new),
+        now,
     )
     .filter(|models| !models.is_empty())
 }
@@ -989,7 +992,8 @@ mod tests {
     #[test]
     fn a_switch_goes_only_to_an_account_that_runs_the_same_model() {
         let homes = tempfile::tempdir().unwrap();
-        let account = |id: &str, models: Option<&[&str]>| {
+        let now: super::UtcTimestamp = "2026-12-26T00:00:00Z".parse().unwrap();
+        let listed_at = |id: &str, models: Option<&[&str]>, fetched_at: &str| {
             let home = homes.path().join(id);
             std::fs::create_dir_all(&home).unwrap();
             if let Some(models) = models {
@@ -999,7 +1003,7 @@ mod tests {
                     .collect();
                 std::fs::write(
                     home.join("models_cache.json"),
-                    serde_json::json!({"models": models}).to_string(),
+                    serde_json::json!({"fetched_at": fetched_at, "models": models}).to_string(),
                 )
                 .unwrap();
             }
@@ -1014,20 +1018,19 @@ mod tests {
                 api_key_end: None,
             }
         };
+        let account = |id: &str, models| listed_at(id, models, "2026-12-20T00:00:00Z");
         let accounts = [
             account("pro", Some(&["large", "small"])),
             account("free", Some(&["small"])),
             account("new", None),
             account("team", Some(&["large"])),
+            // Not used for more than a week: what it runs now is not known.
+            listed_at("rested", Some(&["old"]), "2026-12-18T23:59:59Z"),
         ];
         let without = |current: &str, model| {
-            super::accounts_without_model(
-                &accounts,
-                "codex",
-                current,
-                model,
-                super::models_of_account,
-            )
+            super::accounts_without_model(&accounts, "codex", current, model, |account| {
+                super::models_of_account(account, now)
+            })
         };
         assert_eq!(without("pro", Some("large")), ["free"]);
         assert_eq!(without("pro", Some("small")), ["team"]);

@@ -58892,6 +58892,31 @@ mod tests {
     }
 
     #[test]
+    fn a_halted_review_whose_checks_failed_restarts_once_they_pass() {
+        // A PR with failed checks is read as one without a hold.
+        let mut monitor = halted_review(true);
+        observe_open_pr(&mut monitor, false, "2099-01-01T00:00:00Z");
+        monitor.set_enabled(true);
+        assert!(monitor
+            .restart_switch_halted_reviews("2099-01-01T00:00:01Z")
+            .is_empty());
+
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(
+            monitor
+                .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new())
+                .active,
+            vec![7],
+            "the PR is still read"
+        );
+        observe_open_pr(&mut monitor, true, "2099-01-01T01:00:00Z");
+        assert_eq!(
+            monitor.restart_switch_halted_reviews("2099-01-01T01:00:01Z"),
+            vec![7]
+        );
+    }
+
+    #[test]
     fn a_review_halted_again_and_again_is_left_to_a_person() {
         let mut monitor = halted_review(true);
         for round in 1..=SWITCH_REVIEW_RESTART_LIMIT {
