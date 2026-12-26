@@ -21,7 +21,7 @@ fn work_on(fixture: &Fixture, id: &str, issue: u64, worktree: Option<&Path>) {
         pr_url: None,
         pr_state: None,
     });
-    record_workspace_work_event(&fixture.repo, event).expect("work event");
+    record_workspace_work_event(worktree.unwrap_or(&fixture.repo), event).expect("work event");
 }
 
 fn in_progress(fixture: &Fixture) -> Vec<String> {
