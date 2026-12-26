@@ -161,6 +161,34 @@ test("a screen that needs a project says so when none is open", () => {
 });
 
 const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+// notification-toast-center FR-027 on the page at `/`.
+test("a question and finished work show in the corner of Home too, but not over the list", async () => {
+  const { app, document, sockets, assigned } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  const notice = (id, more) => ({ id, project_key: projectA.project_key, level: "info", category: "decision", title: "Which color?", message: "Blue or green", window_id: null, issue_number: 7,
+    count: 1, times: ["2026-12-26T01:00:00Z"], latest_at: "2026-12-26T01:00:00Z", details: null, had_details: false, unread: true, resolved: false, ...more });
+  const cards = () => [...document.querySelectorAll(".toast-alerts__item")];
+  sockets[0].deliver({ kind: "notice_list", full: true, notices: [notice("n-0")] });
+  await settle();
+  assert.equal(cards().length, 0, "what was there before is not news");
+  sockets[0].deliver({ kind: "notice_list", notices: [notice("n-1")] });
+  await settle();
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].textContent, /Which color\?/);
+  assert.match(cards()[0].textContent, /#7/);
+  cards()[0].click();
+  await settle();
+  assert.deepEqual(sockets[0].sent.filter(({ kind }) => kind === "mark_notices"), [{ kind: "mark_notices", ids: ["n-1"], action: "read" }]);
+  assert.match(assigned[0], /^\/p\//);
+  app.showView("notifications");
+  const before = cards().length;
+  sockets[0].deliver({ kind: "notice_list", notices: [notice("n-2")] });
+  await settle();
+  assert.equal(cards().length, before, "the list has it already");
+});
+
 // project-list-screen FR-011.
 test("gwt's settings, its updates and a report about it open with no project", async () => {
   const { app, document, sockets, assigned } = fixture();
@@ -206,6 +234,7 @@ test("gwt's settings, its updates and a report about it open with no project", a
   await settle();
   assert.equal(view(), "updates", "the sheet opens over the screen");
   assert.equal(sent("bug_report")[0].action, "open");
+  assert.ok(document.body.querySelector("[data-bug-send]"), "the sheet is on the page");
   assert.deepEqual(assigned, []);
 });
 

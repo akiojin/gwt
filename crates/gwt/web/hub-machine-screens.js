@@ -118,6 +118,9 @@ export function createHubMachineScreens({
     updates: notes.element,
     openBugReport: () => bug.open(),
     openGuide: () => guide.open(),
+    // Whether this browser may notify is asked once, when a decision waits.
+    mountNotificationOffer: container => notifications.mountOffer(container),
+    decisionArrived: notifications.decisionArrived,
     setCurrentVersion: current => { version.current = current || version.current; },
     // `view` is the view of the page that shows now.
     setShown(view) {

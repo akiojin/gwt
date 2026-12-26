@@ -27,6 +27,8 @@ import { createThemeToggleModel } from "./theme-toggle.js";
 import { installShortcuts } from "./shortcuts.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHubMachineScreens } from "./hub-machine-screens.js";
+import { createNoticeCards } from "./notice-list.js";
+import { createNoticeStack } from "./toast-host.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
@@ -329,6 +331,19 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     openSettings: () => openSettings(),
     onCount: next => { bell = next; showBell(); },
   });
+  // A question, finished work and a failed agent show in the corner here too
+  // (notification-toast-center FR-027). None covers the list that has them.
+  const cards = createNoticeStack(doc, doc.getElementById("operator-notice-stack") || doc.body);
+  createNoticeCards({
+    list: allNotices.list, includes: () => true, dismiss: cards.dismiss,
+    show: (card, notice) => {
+      if (notice.category === "decision") machine.decisionArrived();
+      if (view === "notifications" || setupOnly) return;
+      const project = notice.project_key && catalog.projects.find(entry => entry.project_key === notice.project_key);
+      cards.push({ ...card, source: [project && projectDisplayName(project), notice.issue_number && `#${notice.issue_number}`].filter(Boolean).join(" "),
+        onActivate: () => allNotices.activate(notice.id) });
+    },
+  });
   const noticeChanges = createUiStateStore(null);
   noticeChanges.subscribe(event => event, event => { if (event) allNotices.receive(event); });
   doc.addEventListener("keydown", event => {
@@ -337,6 +352,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
+  machine.mountNotificationOffer(noticesView);
   const VIEWS = Object.entries({ home: homeView, tasks: tasksView, projects: projectsView, setup: setupView,
     environments: environmentsView, open: openView, notifications: allNotices.element,
     settings: machine.settings, updates: machine.updates });
@@ -704,11 +720,15 @@ export function mountHubApp({ window: win, document: doc }) {
   // Mock v4: the theme is chosen from the header on every page.
   const themeManager = createThemeManager(createBrowserEnv(doc, win));
   const page = chrome.mountPage({ theme: createThemeToggleModel(themeManager) });
+  // The dialogs of this page put themselves into the emptied body, and stay
+  // there beside the corner the cards show in.
+  replacePage(doc, "route-body", [doc.getElementById("operator-notice-stack")].filter(Boolean));
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
   const shortcuts = createDetachedIslandContainer(doc);
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts]);
+  const dialogs = [...doc.body.children];
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts, ...dialogs]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind

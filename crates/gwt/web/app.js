@@ -97,7 +97,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
-      import { createToastStack } from "/toast-host.js";
+      import { createNoticeStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -4188,21 +4188,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // completion / attention / board mention). The pure controllers still
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
-      const alertsToasts = createToastStack({
-        document,
-        className: "toast-alerts",
-        ariaRole: "status",
-        ariaLive: "polite",
-        ariaLabel: "Agent notifications",
-        newestOnTop: true,
-        animateDismiss: true,
-        // The oldest card leaves first; the history keeps every notice.
-        maxRetained: 5,
-        levels: ["neutral", "info", "warn", "error", "done"],
-        defaultLevel: "neutral",
-      });
-      const operatorNoticeStack = document.getElementById("operator-notice-stack");
-      alertsToasts.mount(operatorNoticeStack || document.body);
+      const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
       createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
         show: (card, notice) => {
