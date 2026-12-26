@@ -1471,6 +1471,54 @@ fi
         );
     }
 
+    /// docker-devcontainer-ui AC-018.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_root_container_gets_the_sandbox_mark_of_claude_code() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let docker = temp.path().join("docker");
+        let uid = temp.path().join("uid");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *' exec -T agent-service sh -lc id -u') cat '{}';; *) exit 1;; esac\n",
+                uid.display()
+            ),
+        )
+        .expect("write fake docker");
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake docker");
+        let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
+        let (plan, _compose_files) = phase85_launch_plan(temp.path(), "/workspace/sandbox");
+        let marked = |user: &str, skip_permissions: bool| {
+            std::fs::write(&uid, user).expect("write container user");
+            let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .working_dir(temp.path().join("project"))
+                .build();
+            config.skip_permissions = skip_permissions;
+            maybe_inject_docker_sandbox_env(&plan, &mut config)?;
+            Ok::<_, String>(
+                docker_compose_exec_env_args(&config.env_vars)
+                    .windows(2)
+                    .any(|pair| pair == ["-e", "IS_SANDBOX=1"]),
+            )
+        };
+
+        assert_eq!(marked("0\n", true), Ok(true), "a root container");
+        assert_eq!(marked("1000\n", true), Ok(false), "a non-root container");
+        assert_eq!(marked("0\n", false), Ok(false), "permissions are asked for");
+        std::fs::remove_file(&docker).expect("remove fake docker");
+        assert!(
+            marked("0\n", true).is_err(),
+            "an unknown user stops the launch"
+        );
+    }
+
     #[test]
     fn resolved_docker_binding_is_the_only_finalizer_input_after_multi_compose_resolution() {
         let temp = tempfile::tempdir().expect("tempdir");

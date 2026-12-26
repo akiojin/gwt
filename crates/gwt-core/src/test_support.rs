@@ -276,6 +276,28 @@ pub use gwt_config::home::{gwt_home_override, ScopedGwtHome};
 // code reads it through `gwt_core::env::var` / `var_os`.
 pub use gwt_config::env::ScopedEnvOverride;
 
+/// Open a directory so that a test can set its times.
+#[cfg(windows)]
+pub fn open_directory_for_times(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// Open a directory so that a test can set its times.
+#[cfg(not(windows))]
+pub fn open_directory_for_times(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 /// Makes a named pipe: a file whose reader waits until somebody writes to it.
 /// It stands for a disk that does not answer.
 #[cfg(unix)]

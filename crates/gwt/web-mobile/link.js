@@ -124,6 +124,17 @@ export function sdpFingerprint(sdp) {
   return only;
 }
 
+/// The kinds of address one side offered, for the person who has to find out
+/// why no direct connection came about. Never an address itself.
+export function addressKinds(sdp) {
+  const kinds = new Set();
+  for (const [, address] of sdp.matchAll(/^a=candidate:\S+ \d+ udp \d+ (\S+) /gim)) {
+    // A name the browser made up for an address it keeps to itself.
+    if (!address.endsWith(".local")) kinds.add(address.includes(":") ? "IPv6" : "IPv4");
+  }
+  return [...kinds].sort().join(" and ") || "no address";
+}
+
 /// One phone's place in the person's repository.
 class Mailbox {
   constructor({ repository, issue, comment, token }, { fetch, api }) {
@@ -403,11 +414,17 @@ export async function connect(computer, options = {}) {
         issue: mailbox.issue,
         connectionId,
         offer,
+      }).catch(error => {
+        // A key or a signature that cannot even be read is no better than a wrong one.
+        throw error instanceof LinkFailure ? error : new LinkFailure("invalid");
       }),
     );
     onStage("answered");
     await peer.setRemoteDescription({ type: "answer", sdp: answer });
-    await opened(peer, channel, signal);
+    await opened(peer, channel, signal).catch(error => {
+      if (error?.kind === "direct") error.networks = { phone: addressKinds(offer), computer: addressKinds(answer) };
+      throw error;
+    });
     const abort = () => peer.close();
     signal?.addEventListener("abort", abort, { once: true });
 

@@ -96,6 +96,12 @@ impl AppRuntime {
         }) else {
             return Vec::new();
         };
+        let _ = request
+            .reply
+            .try_send(self.project_tab_view(tab, WorktreeFormProjection::Resolve));
+        if !request.screens {
+            return Vec::new();
+        }
         let panes: Vec<_> = tab
             .workspace
             .persisted()
@@ -103,9 +109,6 @@ impl AppRuntime {
             .iter()
             .map(|window| combined_window_id(&tab.id, &window.id))
             .collect();
-        let _ = request
-            .reply
-            .try_send(self.project_tab_view(tab, WorktreeFormProjection::Resolve));
         self.client_pane_snapshot_repair_events(&request.client_id, &panes)
     }
 }

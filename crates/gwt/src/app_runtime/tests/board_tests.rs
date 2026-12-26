@@ -505,6 +505,77 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
     );
 }
 
+/// multi-agent-discussion-mode AC-022: posts of a discussion reach the session
+/// they name, and nobody else is woken or started for them.
+#[test]
+fn posts_of_a_discussion_start_no_agent_they_do_not_name() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let [named, other] = ["work/issue-41", "work/issue-42"].map(|branch| {
+        let mut session = gwt_agent::Session::new(&repo, branch, gwt_agent::AgentId::ClaudeCode);
+        session.linked_issue_number = branch.rsplit('-').next().unwrap().parse().ok();
+        session.update_status(gwt_agent::AgentStatus::Stopped);
+        session.save(&sessions).unwrap();
+        session.id
+    });
+    for (kind, mentioned) in [
+        (BoardEntryKind::Impact, false),
+        (BoardEntryKind::Decision, false),
+        (BoardEntryKind::Decision, true),
+    ] {
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "test",
+            kind,
+            "The second folder holds it; measure it again.",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        if mentioned {
+            entry.mentions = vec![BoardMention::new(
+                BoardMentionTargetKind::Session,
+                named.clone(),
+            )];
+        }
+        post_entry(&repo, entry).unwrap();
+    }
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let _never_run = install_queued_board_loads(&mut runtime);
+
+    let (refreshed, _) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        Default::default(),
+    );
+    let woken: Vec<_> = refreshed
+        .decision_notifications
+        .iter()
+        .map(|notice| notice.session_id.as_str())
+        .collect();
+    assert_eq!(woken, [named.as_str()], "not {other}");
+    runtime.apply_board_projection_refresh(refreshed);
+
+    assert!(
+        runtime.tabs[0].workspace.persisted().windows.is_empty(),
+        "a post opens no agent"
+    );
+    assert_eq!(
+        gwt_agent::session_ledger::load_sessions(&sessions)
+            .unwrap()
+            .len(),
+        2,
+        "a post starts no session"
+    );
+}
+
 /// logs-window FR-025: the Logs screen of a project lists what its
 /// agents wrote to each other, and a new message reaches it alone.
 #[test]

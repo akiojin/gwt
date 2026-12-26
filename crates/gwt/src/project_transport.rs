@@ -1418,9 +1418,20 @@ impl ClientHub {
 
     /// Remember the size a Project browser sent for one of its panes.
     pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
-        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
-            return;
-        };
+        if let Some(ClientScope::Project(project)) = self.scope(client_id) {
+            self.learn_pane_grid(&project, pane, cols, rows);
+        }
+    }
+
+    /// Remember the size a pane has. Its owner tells it with each screen, so
+    /// that a pane no browser has shown yet has one too.
+    pub fn learn_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) {
         let mut grids = self
             .pane_grids
             .lock()
@@ -1429,7 +1440,7 @@ impl ClientHub {
         if grids.len() >= MAX_PANE_GRIDS {
             grids.clear();
         }
-        grids.insert((project, pane.to_owned()), (cols, rows));
+        grids.insert((project.clone(), pane.to_owned()), (cols, rows));
     }
 
     pub fn pane_grid(

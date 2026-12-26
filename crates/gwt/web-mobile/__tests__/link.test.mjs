@@ -6,6 +6,7 @@ import path from "node:path";
 import { build } from "../build.mjs";
 import {
   Connection,
+  addressKinds,
   LinkFailure,
   checkCode,
   connect,
@@ -77,6 +78,13 @@ test("takes one SHA-256 certificate from an SDP", () => {
   for (const sdp of ["v=0\r\n", sdpWith(HOST_PRINT) + sdpWith(OWN_PRINT), "a=fingerprint:sha-1 AB:CD\r\n"]) {
     assert.throws(() => sdpFingerprint(sdp), failsAs("invalid"));
   }
+});
+
+test("tells the kinds of address a side offered, never an address", () => {
+  const line = (address, kind = "udp") => `a=candidate:1 1 ${kind} 5 ${address} 9 typ host\r\n`;
+  assert.equal(addressKinds(line("2001:db8::1") + line("192.0.2.1") + line("192.0.2.2")), "IPv4 and IPv6");
+  assert.equal(addressKinds(line("192.0.2.1", "UDP") + line("2001:db8::1", "tcp") + line("ab-cd.local")), "IPv4");
+  assert.equal(addressKinds(line("ab-cd.local")), "no address");
 });
 
 /// A computer that answers through the mailbox and then over the channel.
@@ -231,6 +239,8 @@ test("trusts no answer but the paired computer's", async () => {
     { pinned: "00".repeat(32) },
     { answer: { sdp: sdpWith(OWN_PRINT) } },
     { answer: { type: "offer" } },
+    { answer: { host_key: "?" } },
+    { answer: { sig: undefined } },
   ]) {
     const { start, seen } = await computer(change);
     await assert.rejects(start(), failsAs("invalid"));
@@ -282,17 +292,21 @@ test("the page is plain files of one folder that may only talk to GitHub", async
     const html = await readFile(path.join(target, "index.html"), "utf8");
     const policy = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
     assert.match(policy, /default-src 'none'/);
-    assert.match(policy, /connect-src https:\/\/api\.github\.com;/);
+    assert.match(policy, /connect-src 'self' https:\/\/api\.github\.com;/);
     assert.match(policy, /script-src 'self';/);
     const files = await readdir(target, { recursive: true });
     const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(found => found[1]);
-    for (const name of files.filter(name => name.endsWith(".js"))) {
+    for (const name of files.filter(name => /\.m?js$/.test(name))) {
       const source = await readFile(path.join(target, name), "utf8");
       for (const [, reference] of source.matchAll(/(?:from |import\(|import )"(\.[^"]+)"/g)) {
-        references.push(path.join(path.dirname(name), reference));
+        // As a browser does it: nothing lies above the top folder.
+        references.push(new URL(reference, `https://page.test/${name}`).pathname.slice(1));
       }
     }
     for (const reference of references) assert.ok(files.includes(path.normalize(reference)), reference);
+    // A phone that kept the old files must meet a new name for each new page.
+    const [, folder] = /src="([0-9a-f]{12})\/page\.js"/.exec(html);
+    assert.deepEqual((await readdir(target)).sort(), [folder, "icon.png", "index.html", "manifest.webmanifest"].sort());
     await writeFile(path.join(target, "other.html"), "");
     await assert.rejects(build(target), /not empty/);
   } finally {
