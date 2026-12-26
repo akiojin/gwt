@@ -46,12 +46,14 @@ pub mod daemon_supervisor;
 pub mod daily_tokens;
 pub mod decision_premises;
 pub mod design_catalog;
+pub mod discussion_call;
 mod discussion_resume;
 pub mod disk_space;
 pub mod earlier_agents;
 mod environment_choice;
 pub mod error_report;
 pub mod execution_environments;
+pub mod first_record;
 pub mod first_run_setup;
 pub mod follow_up_task;
 pub mod github_apps;
@@ -86,6 +88,7 @@ pub mod mobile_coordinator;
 pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
+pub mod mobile_project;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
@@ -164,6 +167,8 @@ pub mod user_hooks;
 pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
+#[cfg(windows)]
+pub(crate) mod windows_private;
 pub mod work_notes;
 pub mod work_results;
 pub mod work_turns;
@@ -306,7 +311,7 @@ pub use protocol::{
     IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
-    ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
+    ManagedHookSlowHandlerView, OwnChecksView, PausedAgent, PmAgentOption, ProfileEntryView,
     ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
     ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
     SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskConclusion, TaskDisagreement,

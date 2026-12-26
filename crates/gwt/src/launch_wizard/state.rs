@@ -804,7 +804,9 @@ impl LaunchWizardState {
         match target {
             WizardPhase::Path => {
                 self.start_method_selected = false;
-                self.settings_revisited = false;
+                // What was resolved is kept, as when Back leads here, and must
+                // not bring its own step back over the first choice.
+                self.settings_revisited = self.runtime_context_resolved;
                 self.runtime_confirmed = false;
                 self.completion = None;
             }

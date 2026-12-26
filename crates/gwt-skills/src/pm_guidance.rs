@@ -1507,6 +1507,9 @@ body cannot hold `plan` / `tasks` sections.
 - `active_launch_details` supplies the tool and the Session of each running Issue
   alongside its window. Use it directly rather than joining `pane.list` or
   retaining a predecessor's Session after another one took over.
+- `interrupted_for` on an inbox row means its agent was called into the named
+  Board threads and answers them before it goes on. The Issue keeps its seat:
+  do not requeue or replace it for that.
 - Read the queue with `scheduler.status`. One snapshot carries the
   ordered queue, the active launches, the issues sitting at
   `needs_human`, the completed stops in `released`, the inbox rows
@@ -3146,12 +3149,16 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
-  `project.mark.set {mark}`,
+  `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
   `container.change {folder, service, action}` (`start`, `stop`, `restart` or
   `recreate`; take folder and service from `container.list`),
+  `project.container_use.set {environment_id, docker_service?,
+  docker_lifecycle_intent?}` (in which container the project's next agents
+  start, one account at a time; take the ids and services from
+  `project.container_use.read`, and `null` undoes the choice),
   `settings.environment_set.default.set {name}`,
   `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
@@ -3170,6 +3177,8 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.base_branch.read`,
+  `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,

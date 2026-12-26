@@ -22,6 +22,7 @@ pub mod block_cd_command;
 pub mod block_file_ops;
 pub mod block_git_branch_ops;
 pub mod block_git_dir_override;
+mod block_git_push;
 pub mod board_reminder;
 pub(crate) mod branch_freshness;
 mod commit_area_guard;
@@ -601,7 +602,16 @@ fn run_daemon_hook_inner<E: CliEnv>(
                     &output,
                     if publish_completion { completion } else { None },
                 )),
-                Err(err) => Ok(emit_event_error(env, name, event, &err)),
+                Err(err) => {
+                    let code = emit_event_error(env, name, event, &err);
+                    match (event == "PreToolUse")
+                        .then(|| block_bash_policy::refusal_after_a_failed_check(&stdin))
+                        .flatten()
+                    {
+                        Some(refusal) => Ok(emit_hook_output(env, &refusal)),
+                        None => Ok(code),
+                    }
+                }
             }
         }
         HookKind::ProviderEvent => {
@@ -634,12 +644,18 @@ fn run_daemon_hook_inner<E: CliEnv>(
                     &output,
                     if publish_completion { completion } else { None },
                 )),
-                Err(err) => Ok(emit_event_error(
-                    env,
-                    name,
-                    &format!("{provider}:{native_event}"),
-                    &err,
-                )),
+                Err(err) => {
+                    let code =
+                        emit_event_error(env, name, &format!("{provider}:{native_event}"), &err);
+                    match provider_event::refusal_after_a_failed_check(
+                        provider,
+                        native_event,
+                        &stdin,
+                    ) {
+                        Some(refusal) => Ok(emit_hook_output(env, &refusal)),
+                        None => Ok(code),
+                    }
+                }
             }
         }
         HookKind::RuntimeState => {

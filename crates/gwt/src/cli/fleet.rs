@@ -744,7 +744,7 @@ fn process_descends_from(system: &sysinfo::System, pid: u32, root: u32) -> bool 
 }
 
 fn integration_tip(project_root: &Path) -> Option<(String, String)> {
-    for base_ref in ["origin/develop", "origin/main", "origin/HEAD"] {
+    for base_ref in gwt_git::integration_base_candidates(project_root) {
         let output = gwt_core::process::hidden_command("git")
             .arg("-C")
             .arg(project_root)
@@ -754,7 +754,7 @@ fn integration_tip(project_root: &Path) -> Option<(String, String)> {
         if output.status.success() {
             let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
             if !sha.is_empty() {
-                return Some((base_ref.to_string(), sha));
+                return Some((base_ref, sha));
             }
         }
     }

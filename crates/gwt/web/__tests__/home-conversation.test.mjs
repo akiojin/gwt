@@ -363,6 +363,11 @@ test("a resolved topic is deleted only after a confirmation", async () => {
   assert.equal(dialog.getAttribute("role"), "dialog");
   assert.equal(dialog.getAttribute("aria-modal"), "true");
   assert.equal(document.getElementById(dialog.getAttribute("aria-labelledby")).textContent, "Delete this topic?");
+  // Tab stays in the dialog that covers the page.
+  const tab = new document.defaultView.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(tab, { key: "Tab", shiftKey: true });
+  document.dispatchEvent(tab);
+  assert.equal(tab.defaultPrevented, true);
   await click(dialog.querySelector("[data-home-remove-cancel]"));
   assert.ok(home().querySelector("[data-home-resolved] details"), "cancel keeps the topic");
   await click(home().querySelector("[data-home-remove]"));

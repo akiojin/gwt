@@ -5,6 +5,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
 mod mobile_panel;
+mod mobile_project;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -168,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
+        | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
@@ -1254,7 +1256,7 @@ mod developer_mode;
 mod first_run_setup;
 mod github_apps;
 mod team;
-use first_run_setup::SetupSave;
+use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
 mod launch_errors;
@@ -2531,6 +2533,9 @@ pub struct AppRuntime {
     /// pending window instead of spawning a duplicate. Entries clear on
     /// launch completion/failure or after a TTL.
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
+    /// The start screen that waits for each permission check, by the marker
+    /// of that check in `inflight_launches`.
+    pub(crate) permission_check_wizards: HashMap<String, String>,
     /// How far each queued launch has come, kept until its agent runs.
     pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
     /// Agents gwt did not bring back, by Session, until they are started again.
@@ -2552,6 +2557,8 @@ pub struct AppRuntime {
     /// Issue #7664: tabs whose PM launch was refused for a transient machine
     /// capacity reason. The scheduled tick re-runs their automatic ensure.
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
+    /// Projects whose PM did not start because its tool is not installed.
+    pub(crate) pm_tabs_without_a_tool: Vec<String>,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -5713,12 +5720,14 @@ impl AppRuntime {
             launch_wizard_cache,
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -12478,7 +12487,27 @@ impl AppRuntime {
                 request_id,
                 repository,
                 path,
-            } => self.project_inspection_events(client_id, request_id, repository, path),
+                base_branch,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                repository,
+                path,
+                base_branch,
+                None,
+            ),
+            FrontendEvent::PutUnderGit {
+                request_id,
+                path,
+                github_name,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                None,
+                Some(path),
+                None,
+                Some(PutUnderGit { github_name }),
+            ),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
             }
@@ -12522,15 +12551,28 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
@@ -12958,6 +13000,7 @@ impl AppRuntime {
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
@@ -13243,15 +13286,28 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
             ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
@@ -13988,6 +14044,12 @@ impl AppRuntime {
                 picture.as_deref(),
             ),
             FrontendEvent::ListProjectPictures => self.project_pictures_events(context, client_id),
+            FrontendEvent::GetProjectBaseBranch => {
+                self.project_base_branch_events(context, client_id, None)
+            }
+            FrontendEvent::SetProjectBaseBranch { branch } => {
+                self.project_base_branch_events(context, client_id, Some(branch))
+            }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }
@@ -14203,7 +14265,7 @@ impl AppRuntime {
             FrontendEvent::CloseWork {
                 work_id,
                 close_kind,
-            } => self.close_work(context, &work_id, &close_kind),
+            } => self.close_work(context, &client_id, &work_id, &close_kind),
             FrontendEvent::CancelUpdateDownload { version } => {
                 self.cancel_update_download_events(version)
             }
@@ -15266,7 +15328,7 @@ impl AppRuntime {
         events
     }
 
-    fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
+    pub(super) fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
         let state = self.project_state(context)?;
         let cached = state
             .scheduler_status_cache
@@ -18130,6 +18192,14 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // and one more would stay after every start of gwt
+        // (clean-environment-bootstrap AC-004).
+        let pm_that_never_ran = (pm_failure
+            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+            && restore_feedback.is_none()
+            && !pending_pm_restart_resume)
+            .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -18141,7 +18211,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume {
+            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -18599,6 +18669,9 @@ impl AppRuntime {
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
         } else if pm_launch {
+            if let Some(window_id) = pm_that_never_ran {
+                wizard_events.extend(self.close_window_events(&window_id));
+            }
             // Publish the final state after pane installation as well as on
             // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));

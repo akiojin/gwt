@@ -119,12 +119,23 @@ test("what agents put on record about the task stands in its conversation, and i
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([...at.host.querySelectorAll('[data-note="plain"] [data-unsent]')].map(node => node.textContent), ["Not on GitHub yet"]);
   assert.match(at.host.querySelector('[data-note="plain"]').textContent, /about plain.*about named.*about untagged/s, "a thread that names the task once is whole");
+  const asks = paused => at.screen.receive({ kind: "task_notes", request_id: asked().at(-1).request_id, issue_number: 7, entries: [post("tabs", 1)], paused });
+  const line = () => at.host.querySelector("[data-paused]")?.textContent ?? null;
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks([{ session_id: "elsewhere", asked_by: "codex", about: "Another task" }]);
+  assert.equal(line(), null, "another task's agent is not this one's");
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks([{ session_id: "s-w1", asked_by: "codex", about: "Which folder?" }]);
+  assert.match(line(), /^Paused to answer codex: “Which folder\?”/);
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks(undefined);
+  assert.equal(line(), null, "it answered and goes on");
   at.screen.open(8);
   assert.equal(asked().at(-1).issue_number, 8);
   assert.equal(at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [post("late", 2)] }), false);
   assert.deepEqual(shown(), []);
   at.screen.connected();
-  assert.equal(asked().length, 5, "read again after the connection came back");
+  assert.equal(asked().length, 8, "read again after the connection came back");
   at.close();
 });
 

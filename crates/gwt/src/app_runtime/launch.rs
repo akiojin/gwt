@@ -125,6 +125,13 @@ struct AgentWindowSpawnOptions {
     deliver_pending_autonomous_answer: bool,
 }
 
+/// Marks an attempt that waits for the permission check, before any window.
+pub(super) const PERMISSION_CHECK_PREFIX: &str = "permission-check:";
+
+fn permission_check_marker(operation_id: &str) -> String {
+    format!("{PERMISSION_CHECK_PREFIX}{operation_id}")
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LaunchPermissionChecked {
     context: super::ProjectContext,
@@ -976,7 +983,7 @@ impl AppRuntime {
         self.inflight_launches.insert(
             key.clone(),
             (
-                format!("permission-check:{operation_id}"),
+                permission_check_marker(&operation_id),
                 std::time::Instant::now(),
             ),
         );
@@ -1044,7 +1051,8 @@ impl AppRuntime {
             options,
             result,
         } = completion;
-        let marker = format!("permission-check:{operation_id}");
+        let marker = permission_check_marker(&operation_id);
+        let wizard_id = self.permission_check_wizards.remove(&marker);
         if !self
             .inflight_launches
             .get(&inflight_key)
@@ -1056,6 +1064,8 @@ impl AppRuntime {
         if !self.project_context_is_current(&context) {
             return Vec::new();
         }
+        let requested_agent_id = config.agent_id.command().to_string();
+        let execution_intent = config.execution_intent.clone();
         let result = result
             .and_then(|(identity, checked)| {
                 if checked.operation_id != operation_id
@@ -1076,7 +1086,7 @@ impl AppRuntime {
                 if let Some(record) = checked.record {
                     if !record.integrity_ok()
                         || Some(record.owner_number) != config.linked_issue_number
-                        || record.session_id != format!("permission-check:{operation_id}")
+                        || record.session_id != permission_check_marker(&operation_id)
                     {
                         return Err("Permission refusal identity changed; retry the launch".into());
                     }
@@ -1087,6 +1097,26 @@ impl AppRuntime {
             .and_then(|()| {
                 self.spawn_agent_window_with_options_inner(&context.tab_id, config, options, true)
             });
+        // The screen that asked is still open: the answer belongs there, with
+        // everything that was written and chosen.
+        if wizard_id.is_some()
+            && self
+                .launch_wizard_for(&context)
+                .map(|session| &session.wizard_id)
+                == wizard_id.as_ref()
+        {
+            let mut session = self
+                .take_launch_wizard(&context)
+                .expect("the visible launch wizard");
+            session.wizard.clear_launch_materialization_pending();
+            return self.settle_launch_wizard_agent_spawn(
+                session,
+                true,
+                &requested_agent_id,
+                &execution_intent,
+                result,
+            );
+        }
         result.unwrap_or_else(|message| {
             vec![OutboundEvent::project(
                 context.project_key,
@@ -1244,6 +1274,7 @@ impl AppRuntime {
     pub(crate) fn close_work(
         &mut self,
         context: &super::ProjectContext,
+        client_id: &str,
         work_id: &str,
         close_kind: &str,
     ) -> Vec<OutboundEvent> {
@@ -1255,6 +1286,25 @@ impl AppRuntime {
         {
             return Vec::new();
         }
+        let reply = {
+            let (client_id, work_id) = (client_id.to_string(), work_id.clone());
+            let close_kind = close_kind.clone();
+            move |error: Option<&str>| {
+                OutboundEvent::reply(
+                    client_id.clone(),
+                    gwt::BackendEvent::WorkCloseResult {
+                        work_id: work_id.clone(),
+                        close_kind: close_kind.clone(),
+                        ok: error.is_none(),
+                        changed: None,
+                        retryable: error.is_some(),
+                        error: error
+                            .map(gwt::project_runtime::agent_dispatch::work_close_refusal_for_page),
+                    },
+                )
+            }
+        };
+        let refused = reply.clone();
         let context = context.clone();
         let supervisor = Arc::clone(&self.daemon_supervisor);
         let proxy = self.proxy.clone().for_project(context.clone());
@@ -1280,13 +1330,20 @@ impl AppRuntime {
                     })
                 });
             match result {
-                Ok(_) => proxy.send(UserEvent::ActiveWorkProjectionChanged {
-                    project_root: context.project_root,
-                }),
-                Err(error) => tracing::warn!(%error, "project owner declined native Work close"),
+                Ok(_) => {
+                    proxy.send(UserEvent::ActiveWorkProjectionChanged {
+                        project_root: context.project_root,
+                    });
+                    proxy.send(UserEvent::Dispatch(vec![reply(None)]));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "project owner declined native Work close");
+                    proxy.send(UserEvent::Dispatch(vec![reply(Some(&error))]));
+                }
             }
         }) {
             tracing::warn!(%error, "could not enqueue native Work close");
+            return vec![refused(Some(&error.to_string()))];
         }
         Vec::new()
     }

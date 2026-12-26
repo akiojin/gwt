@@ -783,6 +783,15 @@ impl GitIdentity {
 
 /// Run the commands of the checks with the environment agents launch in.
 pub fn host_probe(config_path: &Path, cwd: &Path) -> Result<Arc<Probe>, String> {
+    host_probe_within(config_path, cwd, CHECK_TIMEOUT)
+}
+
+/// [`host_probe`] for commands that may take longer than a check.
+pub fn host_probe_within(
+    config_path: &Path,
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<Arc<Probe>, String> {
     let (env, remove) = gwt_agent::LaunchEnvironment::from_active_profile(
         config_path,
         gwt_agent::LaunchRuntimeTarget::Host,
@@ -816,7 +825,7 @@ pub fn host_probe(config_path: &Path, cwd: &Path) -> Result<Arc<Probe>, String> 
             program,
             args,
             options,
-            Instant::now() + CHECK_TIMEOUT,
+            Instant::now() + timeout,
         )
     }))
 }

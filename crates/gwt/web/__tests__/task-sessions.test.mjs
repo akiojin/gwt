@@ -156,7 +156,7 @@ test("a task that was started again after a stop says nothing more of the stop",
 });
 
 test("a session says what it used and what keeps its work open", () => {
-  const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
+  const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_base: 2, base_branch: "main", input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
     works: [{ managed_hook_health: { status: "ready" }, progress_summary: "The parser reads both forms.", next_action: "Run the import tests", works: [{ agents: [{ session_id: "s-a" }],
       execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"],
@@ -164,7 +164,7 @@ test("a session says what it used and what keeps its work open", () => {
     status: { autonomous_issues: [{ issue_number: 7, attempts: 2, gate_hold: { reason: "Checks are running" } }] } };
   const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
   assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
-    ["Bug fix", "work/7 · 2 ahead of develop", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
+    ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
     ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);

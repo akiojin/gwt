@@ -15,6 +15,15 @@ pub(super) enum SetupSave {
     Crew(Box<setup::SetupCrew>),
 }
 
+/// A folder goes under Git before it is read, also on GitHub under this name.
+pub(super) struct PutUnderGit {
+    pub(super) github_name: Option<String>,
+}
+
+/// Making the first record of a large folder and sending it takes longer than
+/// a check.
+const PUT_UNDER_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 impl AppRuntime {
     /// Answer with the setup view, after saving `save` when the screen sent
     /// one.
@@ -100,13 +109,16 @@ impl AppRuntime {
         }
     }
 
-    /// Read a project the person is about to open. Nothing changes.
+    /// Read a project the person is about to open. Nothing changes, except that
+    /// a folder they chose to put under Git goes under it first.
     pub(super) fn project_inspection_events(
         &self,
         client_id: ClientId,
         request_id: String,
         repository: Option<String>,
         path: Option<String>,
+        base_branch: Option<String>,
+        put_under_git: Option<PutUnderGit>,
     ) -> Vec<OutboundEvent> {
         let last_used = self.last_used_project();
         let name = repository
@@ -149,8 +161,17 @@ impl AppRuntime {
             let result = ProjectSource::from_request(repository, path).and_then(|source| {
                 let home = gwt_config::home::user_home()
                     .ok_or("Could not find your home folder. Check the HOME setting.")?;
-                inspect(&source, &checks::host_probe(&config?, &home)?)
-                    .map(|found| (found, environments_chosen(&source)))
+                let config = config?;
+                if let (Some(put), ProjectSource::Folder(folder)) = (&put_under_git, &source) {
+                    let probe = checks::host_probe_within(&config, &home, PUT_UNDER_GIT_TIMEOUT)?;
+                    gwt::first_record::start(folder, put.github_name.as_deref(), probe.as_ref())?;
+                }
+                inspect(
+                    &source,
+                    base_branch.as_deref(),
+                    &checks::host_probe(&config, &home)?,
+                )
+                .map(|found| (found, environments_chosen(&source)))
             });
             let (result, chosen) = match result {
                 Ok((found, chosen)) => (Ok(found), chosen),

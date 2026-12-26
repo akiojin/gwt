@@ -651,6 +651,9 @@ pub enum FrontendEvent {
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
     },
     ReopenRecentProject {
         path: String,
@@ -659,6 +662,9 @@ pub enum FrontendEvent {
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -1536,6 +1542,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         picture: Option<String>,
     },
+    /// The branch this project's work starts from, and what it could be.
+    /// Answered by [`BackendEvent::ProjectBaseBranch`], like the change below.
+    GetProjectBaseBranch,
+    /// `None` goes back to the branch gwt takes by itself.
+    SetProjectBaseBranch {
+        #[serde(default)]
+        branch: Option<String>,
+    },
     /// The pictures in this project's repository that look like its icon.
     /// Answered by [`BackendEvent::ProjectPictures`].
     ListProjectPictures,
@@ -1582,6 +1596,19 @@ pub enum FrontendEvent {
         repository: Option<String>,
         #[serde(default)]
         path: Option<String>,
+        /// Read it with this branch as the one work starts from.
+        #[serde(default)]
+        base_branch: Option<String>,
+    },
+    /// Put a folder that is not under Git under it, with a private repository
+    /// on GitHub when `github_name` is given (first-run-setup FR-031), then
+    /// inspect it. Response is [`BackendEvent::ProjectInspected`]. Hub
+    /// connections only.
+    PutUnderGit {
+        request_id: String,
+        path: String,
+        #[serde(default)]
+        github_name: Option<String>,
     },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
@@ -2710,6 +2737,9 @@ pub struct ActiveWorkAgentView {
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: String,
     #[serde(default)]
     pub agent_name: Option<String>,
@@ -2776,6 +2806,9 @@ pub struct WorkspaceHistorySessionView {
 pub struct WorkspaceHistoryAgentView {
     pub session_id: String,
     pub agent_id: Option<String>,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: Option<String>,
     pub updated_at: String,
     /// Sessions (agent-tool conversation UUIDs) observed under this Work, in
@@ -2991,6 +3024,16 @@ pub struct TaskDisagreement {
     pub entry_id: String,
     /// Two round trips without new evidence (FR-060).
     pub stalled: bool,
+}
+
+/// An agent whose implementation is interrupted until it answered
+/// (agent-seat-and-conversation FR-042).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PausedAgent {
+    pub session_id: String,
+    pub asked_by: String,
+    /// What the thread is about: its title, or how it begins.
+    pub about: String,
 }
 
 /// What an agent concluded about a task (multi-agent-discussion-mode FR-061).
@@ -3484,7 +3527,11 @@ pub struct AgentPastContributorView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentWorkFactsView {
     pub branch: Option<String>,
-    pub ahead_of_develop: Option<usize>,
+    /// Commits the branch has that `base_branch` does not.
+    pub ahead_of_base: Option<usize>,
+    /// The branch this project's work starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     pub model: Option<String>,
     pub provider: String,
     pub last_action: Option<String>,
@@ -3907,6 +3954,18 @@ pub enum BackendEvent {
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProjectBaseBranch {
+        /// The branch work starts from now; unset while nothing says so.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// What gwt takes without a choice.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        automatic: Option<String>,
+        branches: Vec<String>,
+        /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4829,6 +4888,9 @@ pub enum BackendEvent {
         /// The ones of `entries` that state a conclusion.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         conclusions: Vec<TaskConclusion>,
+        /// Agents of the project that answer a discussion before they go on.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        paused: Vec<PausedAgent>,
         /// The ones of `entries` that are not on GitHub, while the Board is
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -6459,6 +6521,7 @@ impl BackendEvent {
             BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
+            BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -8235,6 +8298,7 @@ mod tests {
                     stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
+                    agent_color: None,
                     agent_id: "codex".to_string(),
                     display_name: "Codex".to_string(),
                     agent_name: None,

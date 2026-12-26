@@ -286,6 +286,12 @@ function Stalled({ notes }) {
     <small>Nothing new was said in two rounds, so it waits for a decision.</small></p> : null;
 }
 
+// Another agent asked it something; its own work waits for the answer.
+function Paused({ asked }) {
+  return <p className="task-talk__paused" role="status" data-paused="">Paused to answer {asked.asked_by || "another agent"}{asked.about ? <>: “{asked.about}”</> : "."}
+    <small>It goes on with this task once it has answered.</small></p>;
+}
+
 // How far the stop is, or who stopped it, and what can be done from there.
 function StopState({ stop, actions }) {
   const act = (id, label, options) => <button type="button" className="wizard-button is-compact" data-action={id} disabled={stop.busy} onClick={() => options ? actions.stop(options) : actions.putBack()}>{label}</button>;
@@ -476,6 +482,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
+      {selected?.paused ? <Paused asked={selected.paused} /> : null}
       <Stalled notes={view.notes} />
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">

@@ -62,6 +62,10 @@ const COPY = {
   reopening: "Putting the question back…",
   reopenRefused: "The question was not put back. Check it in the project before trying again.",
   deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
+  soughtLooking: "Looking for that message in the conversation…",
+  soughtMissing: "That message can no longer be opened. Its conversation is gone, or its tool keeps no copy that gwt can read.",
+  soughtEarlier: "This part is from an earlier conversation with the PM",
+  soughtEarlierWhy: "What was said after it, up to the present conversation, is not shown.",
   newConversation: project => `The PM${project ? ` of ${project}` : ""} started a new conversation`,
   present: { working: "Working on", waiting: "Waiting for", stale: age => `No update for ${age}` },
   loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
@@ -141,6 +145,10 @@ const EMPTY_STATE = Object.freeze({
   pmStart: null,
   // Which earlier answers a project's page shows. The queue finds them.
   answers: NEWEST_ANSWERS,
+  // The message this page was opened on, while it is not among those read:
+  // "looking", "missing", or "earlier" with the messages around it, when it is
+  // in a conversation that the PM no longer goes on with.
+  sought: null,
 });
 
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
@@ -377,6 +385,19 @@ function newConversations(began, key, text, from) {
     .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: reason ?? "" }));
 }
 
+// The part of an earlier conversation that holds the message asked for, and
+// where it ends: what was said between is not shown.
+function soughtTopics({ messages }, project) {
+  const here = new Set(project.history.map(({ id }) => id));
+  const shown = messages.filter(({ id }) => !here.has(id)).map(message => {
+    const { text, attachments } = message.role === "assistant" ? { text: message.text } : splitAttachments(message.text);
+    return { id: topicId(project.key, message.id), kind: message.role === "assistant" ? "pm-message" : "message", textTree: message.role === "assistant" ? message.text_tree : undefined,
+      project: project.title, projectKey: project.key, lines: [text].filter(Boolean), attachments, author: null, sortAt: message.timestamp ?? "" };
+  });
+  const at = shown.at(-1).sortAt;
+  return [...shown, { id: `sought:${project.key}`, kind: "new-conversation", createdAt: at || null, sortAt: at && `${at}~`, text: COPY.soughtEarlier, why: COPY.soughtEarlierWhy }];
+}
+
 // The model the React surface renders, derived from the conversation state.
 function homeConversationView(state, route) {
   const settled = new Set(state.settled.map(entry => entry.id));
@@ -440,6 +461,7 @@ function homeConversationView(state, route) {
       else if (sentAt !== undefined) recent.push({ ...topic, sortAt: isoTime(sentAt) });
       else history.push(topic);
     }
+    if (state.sought?.messages) recent.push(...soughtTopics(state.sought, project));
     recent.push(...newConversations(project.newConversations, project.key, COPY.newConversation(route.inProject ? "" : project.title),
       project.hasOlder ? project.history[0]?.timestamp : null));
   }
@@ -453,6 +475,7 @@ function homeConversationView(state, route) {
   const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = state.projects.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
+  if (state.sought?.is === "missing") notices.push(COPY.soughtMissing);
   // A refreshed queue can remove the card that would otherwise carry this error.
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
@@ -495,6 +518,7 @@ function homeConversationView(state, route) {
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }, state.answers.words) : null,
     decisionsUrl: !route.decisions && (count > 0 || toCheck > 0) ? HUB_DECISIONS_URL_PATH : null,
+    pmNote: state.sought?.is === "looking" ? COPY.soughtLooking : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {
@@ -664,11 +688,13 @@ export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
   onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
+  // Reads one page of a saved Session of this project.
+  sendToProject = () => "unavailable",
 }) {
   const query = new URL(win.location.href).searchParams;
   // `projectKey` is the project whose own page this is: it shows that project
   // alone, and `showDecisions` switches between the chat and its decisions.
-  const route = projectKey ? { only: projectKey, decisions: false, message: null, decision: null, quote: null }
+  const route = projectKey ? { only: projectKey, decisions: false, message: null, session: null, decision: null, quote: null }
     : { decisions: query.get("view") === "decisions" };
   const state = createUiStateStore(EMPTY_STATE);
   // A project's own chat tells of its connection and its accounts; the rest is
@@ -913,6 +939,59 @@ export function createHomeConversation({
       onPmChange({ decisions: total.waiting, decisionsAtLeast: total.atLeast });
     }
   });
+  // The message this page was opened on is looked for until it is found: in the
+  // Session it was written in, or page by page in the present conversation.
+  let seeking = null;
+  let seekSequence = 3_000_000_000;
+  const endSeek = sought => {
+    if (seeking?.timer) win.clearTimeout(seeking.timer);
+    seeking = null;
+    state.update(current => ({ ...current, sought }));
+  };
+  function seek() {
+    const { message, session } = route, { loaded, projects: [project], sought } = state.read();
+    if (!projectKey || !message) {
+      if (seeking || sought) endSeek(null);
+      return;
+    }
+    if (!loaded || !project?.conversation || sought?.message === message && sought.is !== "looking") return;
+    if (project.history.some(({ id }) => id === message)) return endSeek({ message, is: "here" });
+    if (seeking?.message !== message) {
+      if (seeking?.timer) win.clearTimeout(seeking.timer);
+      seeking = { message, session, pages: [], requestId: null, timer: null, present: !session };
+      if (session && !askForSession()) return endSeek({ message, is: "missing" });
+      return state.update(current => ({ ...current, sought: { message, is: "looking" } }));
+    }
+    if (!seeking.present || historyRequest) return;
+    // Each page that arrives comes back here.
+    if (project.hasOlder) actions.loadOlder();
+    else endSeek({ message, is: "missing" });
+  }
+  function askForSession() {
+    const requestId = ++seekSequence, { session, message, pages } = seeking;
+    if (sendToProject({ kind: "load_session_history", request_id: requestId, session_id: session, ...(pages.length ? { before: pages[0].id } : {}) }) !== "sent") return false;
+    seeking.requestId = requestId;
+    if (seeking.timer) win.clearTimeout(seeking.timer);
+    seeking.timer = win.setTimeout(() => { if (seeking?.requestId === requestId) endSeek({ message, is: "missing" }); }, SEND_TIMEOUT_MS);
+    return true;
+  }
+  function receiveSession(event) {
+    if (!seeking || event?.kind !== "session_history" || event.request_id !== seeking.requestId) return;
+    const { message, pages } = seeking, page = event.history?.conversation;
+    seeking.requestId = null;
+    if (!page?.conversation_id) return endSeek({ message, is: "missing" });
+    if (page.conversation_id === state.read().projects[0]?.conversation?.conversation_id) {
+      seeking.present = true;
+      return seek();
+    }
+    const read = [...(pages.length ? page.older_messages ?? [] : page.messages ?? []), ...pages];
+    const at = read.findIndex(({ id }) => id === message);
+    if (at >= 0) return endSeek({ message, is: "earlier", messages: read.slice(Math.max(0, at - 3), at + 7) });
+    const further = read.length > pages.length && page.has_older;
+    seeking.pages = read;
+    if (!further || !askForSession()) endSeek({ message, is: "missing" });
+  }
+  state.subscribe(current => current, seek);
   // The project list shows what this read already carries, and only when it changed.
   state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
   // A message in flight is given a bounded time to be confirmed; once it is
@@ -973,6 +1052,10 @@ export function createHomeConversation({
   // messages, or one decision.
   function show(what) {
     Object.assign(route, what);
+    if ("message" in what) {
+      route.session = what.session ?? null;
+      seek();
+    }
     model.update(() => shownView(state.read()));
   }
 
@@ -987,5 +1070,5 @@ export function createHomeConversation({
     if (!sendToPm({ topicId: null, projectKey, project: "", answer: text, fromComposer: false, previousIds: [] })) ask(text);
   }
 
-  return { element: container, receive, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
+  return { element: container, receive, receiveSession, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
 }
