@@ -431,6 +431,9 @@ pub struct RuntimePolicyState {
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
+    /// The CLI itself reported that the limit ended its turn. The next hook of
+    /// a turn takes it back.
+    pub quota_refusal_reported: bool,
     pub quota_hold: Option<crate::SchedulerFailure>,
     pub released_quota_notice: Option<gwt_core::usage::ProviderLimitNotice>,
     pub api_error: Option<gwt_core::usage::ProviderApiError>,
@@ -814,9 +817,10 @@ pub fn observe_screen_policy(
             Some(notice) => {
                 state.released_quota_notice = None;
                 let first_seen = *state.quota_candidate_since.get_or_insert(input.now);
-                let corroborated = input.agent_id.is_some_and(|agent_id| {
-                    crate::scheduler::provider_limit_reached_for_agent(agent_id, input.accounts)
-                });
+                let corroborated = state.quota_refusal_reported
+                    || input.agent_id.is_some_and(|agent_id| {
+                        crate::scheduler::provider_limit_reached_for_agent(agent_id, input.accounts)
+                    });
                 if corroborated
                     || input.now.signed_duration_since(first_seen).whole_seconds() >= 120
                 {
@@ -908,6 +912,7 @@ pub fn release_policy_quota(
         .and_then(|screen| gwt_core::usage::detect_provider_limit_notice(screen, now));
     state.quota_hold = None;
     state.quota_candidate_since = None;
+    state.quota_refusal_reported = false;
     true
 }
 
