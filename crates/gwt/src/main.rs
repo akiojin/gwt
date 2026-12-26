@@ -987,6 +987,9 @@ fn request_tray_browser_launch(runtime: &Runtime, url: &str, action: &'static st
 /// case worth recording.
 struct EventLoopDispatchTimer<'a> {
     label: DispatchLabel,
+    /// The owner's terminal output shares one label with everything else it
+    /// sends. Short handlers are counted apart, to show which of them it is.
+    owner_output: bool,
     started: std::time::Instant,
     startup_queued: bool,
     runtime_hook_stages: Option<(u64, u64, usize)>,
@@ -1002,6 +1005,13 @@ impl<'a> EventLoopDispatchTimer<'a> {
     ) -> Self {
         Self {
             label: event_loop_dispatch_label(event),
+            owner_output: matches!(
+                event,
+                Event::UserEvent(UserEvent::ProjectOwnerEvent {
+                    event: gwt::project_runtime::events::OwnerEvent::Output { .. },
+                    ..
+                })
+            ),
             started: std::time::Instant::now(),
             startup_queued: false,
             runtime_hook_stages: None,
@@ -1025,8 +1035,13 @@ impl Drop for EventLoopDispatchTimer<'_> {
         } else {
             None
         };
+        let short_kind = if self.owner_output && !self.startup_queued {
+            "ProjectOwnerOutput"
+        } else {
+            label
+        };
         self.perf
-            .record(label, elapsed, pending, self.started + elapsed);
+            .record_as(label, short_kind, elapsed, pending, self.started + elapsed);
         // Issue #4520 AC-2: a startup dispatch past 100 ms reaches perf.startup.
         gwt::perf::startup::event_loop_stall(label, elapsed.as_secs_f64() * 1_000.0);
         let elapsed_ms = elapsed.as_millis() as u64;

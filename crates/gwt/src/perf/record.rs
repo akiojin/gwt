@@ -43,6 +43,7 @@ enum PerfRecordType {
     Violation,
     StartupPhase,
     GuiDispatchSummary,
+    GuiShortDispatchSummary,
 }
 
 /// Evidence captured when a sustained budget violation is emitted.
@@ -103,6 +104,8 @@ pub struct PerfRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     dispatch: Option<super::dispatch::DispatchSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    short_dispatches: Option<super::dispatch::ShortDispatchSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     developer_mode: Option<super::developer::Stage>,
 }
 
@@ -129,6 +132,7 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            short_dispatches: None,
             developer_mode: super::developer::stage(),
         }
     }
@@ -156,6 +160,7 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            short_dispatches: None,
             developer_mode: super::developer::stage(),
         }
     }
@@ -181,6 +186,23 @@ impl PerfRecord {
         record.record_type = PerfRecordType::GuiDispatchSummary;
         record.developer_mode = developer_mode;
         record.dispatch = Some(summary);
+        record
+    }
+
+    pub fn short_dispatches(
+        summary: super::dispatch::ShortDispatchSummary,
+        developer_mode: Option<super::developer::Stage>,
+    ) -> Self {
+        let mut record = Self::sample(
+            summary.window_ended_at,
+            PerfStream::Ui,
+            "gui:short_handlers",
+            summary.total_ms,
+            PerfUnit::Milliseconds,
+        );
+        record.record_type = PerfRecordType::GuiShortDispatchSummary;
+        record.developer_mode = developer_mode;
+        record.short_dispatches = Some(summary);
         record
     }
 
