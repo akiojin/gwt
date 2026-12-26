@@ -2010,6 +2010,60 @@ fn scheduler_queue_wake(project_root: &Path) -> Arc<Notify> {
     project_wake(&WAKES, project_root)
 }
 
+/// How long the head of the queue may stay unread with no failure told.
+const SCHEDULER_UNREAD_HEAD_LIMIT: Duration = SCHEDULER_WORKING_SET_INTERVAL.saturating_mul(3);
+
+/// What the reader last told of a project, for the scans that wait for it.
+#[derive(Default)]
+struct WorkingSetReading {
+    waiting: Option<(u64, Instant)>,
+    failure: Option<String>,
+}
+
+impl WorkingSetReading {
+    fn of<T>(project_root: &Path, change: impl FnOnce(&mut Self) -> T) -> T {
+        static READINGS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, WorkingSetReading>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        change(
+            READINGS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(project_root.to_path_buf())
+                .or_default(),
+        )
+    }
+
+    /// `Ok(None)` left the work to another reader and says nothing new.
+    fn passed(&mut self, pass: &Result<Option<crate::issue_cache::MonitorWorkingSetPass>, String>) {
+        match pass {
+            Ok(Some(pass)) => self.failure = pass.failures.first().cloned(),
+            Ok(None) => {}
+            Err(error) => self.failure = Some(error.clone()),
+        }
+    }
+
+    /// Why the unread head is a failure to show. A head that was only just
+    /// queued, or whose evidence ran out, is being read: nothing went wrong.
+    fn unread_head_error(&mut self, head: Option<u64>, now: Instant) -> Option<String> {
+        let Some(number) = head else {
+            self.waiting = None;
+            return None;
+        };
+        let since = match self.waiting {
+            Some((waiting, since)) if waiting == number => since,
+            _ => now,
+        };
+        self.waiting = Some((number, since));
+        if let Some(failure) = &self.failure {
+            return Some(format!(
+                "Issue #{number} could not be read from GitHub: {failure}"
+            ));
+        }
+        (now.saturating_duration_since(since) >= SCHEDULER_UNREAD_HEAD_LIMIT)
+            .then(|| format!("Issue #{number}: waiting for current working-set evidence"))
+    }
+}
+
 /// What the reader's evidence is bound to besides the Issues: the queue and
 /// its order. `None` when the settings cannot be read just now.
 fn scheduler_queue_version(project_root: &Path) -> Option<String> {
@@ -2072,7 +2126,9 @@ fn spawn_scheduler_working_set_reader(
             let mut read_version = None;
             match spawn_blocking_with_caller_env(move || {
                 let version = scheduler_queue_version(&project_root);
-                (version, run_scheduler_working_set_pass(&project_root))
+                let pass = run_scheduler_working_set_pass(&project_root);
+                WorkingSetReading::of(&project_root, |reading| reading.passed(&pass));
+                (version, pass)
             })
             .await
             {
@@ -4797,13 +4853,23 @@ fn try_apply_scheduler_control(
         return Some(false);
     }
     match control {
-        SchedulerControl::ProjectDrain => monitor.begin_project_drain().map(|_| true),
-        SchedulerControl::Enabled(enabled) => monitor
-            .set_enabled_with_effect_revocation(enabled)
-            .map(|_| true),
-        SchedulerControl::AutonomousMode(enabled) => monitor
-            .set_autonomous_mode_with_effect_revocation(enabled)
-            .map(|_| true),
+        // These three come from a person's press on the screen; every other
+        // caller sends `ConfigSet`.
+        SchedulerControl::ProjectDrain => {
+            monitor.begin_project_drain()?;
+            monitor.note_person_switch(Some(false), None, now);
+            Some(true)
+        }
+        SchedulerControl::Enabled(enabled) => {
+            monitor.set_enabled_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(Some(enabled), None, now);
+            Some(true)
+        }
+        SchedulerControl::AutonomousMode(enabled) => {
+            monitor.set_autonomous_mode_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(None, Some(enabled), now);
+            Some(true)
+        }
         SchedulerControl::ConfigSet {
             expected_config_token: _,
             enabled,
@@ -5948,9 +6014,21 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
             }
             if let SchedulerControl::ConfigSet {
                 expected_config_token,
+                enabled,
+                autonomous_mode,
                 ..
             } = &accepted.control
             {
+                // The caller checked this too; a person may have stopped the
+                // project since then.
+                if disk
+                    .person_stops
+                    .refusal(*enabled, *autonomous_mode)
+                    .is_some()
+                {
+                    rejected = Some(SchedulerControlCommit::Rejected);
+                    return Ok(());
+                }
                 if !crate::scheduler::machine_managed_monitor_prefs(prefs_path) {
                     if let Err(error) = crate::scheduler::check_expected_scheduler_config_token(
                         disk,
@@ -7006,6 +7084,7 @@ fn project_autonomy_drain_control_keeps_started_work_across_retries() {
     assert_eq!(first.targets[0].issue_number, 42);
     assert_eq!(first.unbound_issues, vec![43]);
     assert!(!monitor.prefs().enabled);
+    assert!(monitor.prefs().person_stops.project.is_some());
     assert_eq!(apply(&mut monitor), first);
     monitor.set_enabled_with_effect_revocation(true).unwrap();
     assert!(monitor.project_drain().is_none());
@@ -11356,11 +11435,11 @@ fn scan_scheduler_from_source(
     }
     timing.next("claim-preparation");
     if let Some(snapshot) = snapshot {
-        if let Some(number) = snapshot.deferred {
-            monitor.record_scan_error(
-                &now,
-                format!("Issue #{number}: waiting for current working-set evidence"),
-            );
+        let unread = WorkingSetReading::of(&scope.project_root, |reading| {
+            reading.unread_head_error(snapshot.deferred, Instant::now())
+        });
+        if let Some(error) = unread {
+            monitor.record_scan_error(&now, error);
         }
         if monitor.config.enabled && gui_connected && monitor.has_launch_profile() {
             let active_cap = monitor.effective_max_active_agents();
@@ -18354,6 +18433,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -18476,6 +18556,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -21716,6 +21797,37 @@ exit 0
         ));
     }
 
+    /// scheduler FR-8651-13: a head that is being read is no failure; one that
+    /// cannot be read, or stays unread, is.
+    #[test]
+    fn an_unread_head_is_a_failure_only_when_reading_it_fails_or_takes_too_long() {
+        let mut reading = super::WorkingSetReading::default();
+        let start = Instant::now();
+        let limit = super::SCHEDULER_UNREAD_HEAD_LIMIT;
+        assert_eq!(reading.unread_head_error(Some(44), start), None);
+        let just_before = start + limit - Duration::from_secs(1);
+        assert_eq!(reading.unread_head_error(Some(44), just_before), None);
+        let late = reading.unread_head_error(Some(44), start + limit).unwrap();
+        assert!(late.contains("#44"), "{late}");
+        // Another head, and one that was read meanwhile, start over.
+        assert_eq!(reading.unread_head_error(Some(45), start + limit), None);
+        assert_eq!(reading.unread_head_error(None, start + limit), None);
+        assert_eq!(reading.unread_head_error(Some(45), start + limit * 2), None);
+
+        reading.passed(&Err("no network".into()));
+        reading.passed(&Ok(None));
+        let failed = reading.unread_head_error(Some(46), start).unwrap();
+        assert!(failed.contains("#46") && failed.contains("no network"));
+        reading.passed(&Ok(Some(crate::issue_cache::MonitorWorkingSetPass {
+            failures: vec!["fill #46: HTTP 502".into()],
+            ..Default::default()
+        })));
+        let failed = reading.unread_head_error(Some(46), start).unwrap();
+        assert!(failed.contains("HTTP 502"), "{failed}");
+        reading.passed(&Ok(Some(Default::default())));
+        assert_eq!(reading.unread_head_error(Some(46), start), None);
+    }
+
     /// A changed queue leaves no Issue with a permission to start until the
     /// reader has read it, so the reader does not wait for its interval.
     #[tokio::test(start_paused = true)]
@@ -24943,6 +25055,7 @@ exit 0
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -25472,6 +25585,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -28988,6 +29102,65 @@ exit 1
     }
 
     #[test]
+    fn a_persons_stop_refuses_every_start_but_a_persons_own() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let running = crate::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..crate::SchedulerPrefs::default()
+        };
+        crate::save_scheduler_prefs(&prefs_path, &running).expect("save prefs");
+        let mut monitor =
+            test_monitor_with_prefs(crate::SchedulerConfig::default(), running.clone());
+        let config = |enabled, autonomous_mode| SchedulerControl::ConfigSet {
+            expected_config_token: None,
+            enabled,
+            autonomous_mode,
+            max_active_agents: None,
+            max_active_auto: false,
+            auto_close_merged_issues: None,
+            launch_agent: None,
+            update_drain: None,
+        };
+        let mut send = |control| {
+            let answer = super::try_apply_scheduler_control_with_disk_migration(
+                &prefs_path,
+                &mut monitor,
+                control,
+            );
+            let saved = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
+            assert_eq!(monitor.prefs().person_stops, saved.person_stops);
+            (
+                matches!(answer, super::SchedulerControlCommit::Committed { .. }),
+                saved.enabled,
+                saved.autonomous_mode,
+            )
+        };
+
+        // What the PM turned off, it may turn on again.
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
+
+        assert_eq!(send(SchedulerControl::ProjectDrain), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (false, false, true));
+        assert_eq!(send(SchedulerControl::Enabled(true)), (true, true, true));
+
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(false)),
+            (true, true, false)
+        );
+        assert_eq!(send(config(None, Some(true))), (false, true, false));
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(true)),
+            (true, true, true)
+        );
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
+    }
+
+    #[test]
     fn live_scan_commit_cancels_only_unowned_excluded_deliveries() {
         let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
@@ -30443,6 +30616,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -30523,6 +30697,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -30655,6 +30830,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -30688,6 +30864,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -30771,6 +30948,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -31738,6 +31916,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -31863,6 +32042,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -32015,6 +32195,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -32448,6 +32629,7 @@ exit 1
             attempts,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -32699,6 +32881,7 @@ exit 1
                     attempts: 6,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -33759,6 +33942,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -34067,6 +34251,7 @@ exit 1
             attempts: 6,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,

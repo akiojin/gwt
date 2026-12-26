@@ -29,6 +29,7 @@ fn run_seat_host() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    gwt::end_on_panic();
     // Issue #8121: one command reads the Work list several times; decode it once.
     gwt_core::workspace_projection::enable_work_items_shared_reads();
     let argv: Vec<String> = std::env::args().collect();
@@ -675,7 +676,10 @@ fn format_board_help() -> String {
         "  resolves                                 Blocked entry id(s) this post closes",
         "  discussion                               How a question or disagreement moves on, e.g.",
         "    {\"type\":\"close_question\",\"question_id\":\"...\",\"ending\":\"resolved\",\"evidence\":[\"...\"]}",
-        "  discussion:true, owner                   board.show: open questions and disagreements",
+        "  conclusion                               State a conclusion, or check another participant's, e.g.",
+        "    {\"type\":\"propose\",\"evidence\":[\"...\"],\"open_points\":[\"...\"]}",
+        "    {\"type\":\"check\",\"conclusion_id\":\"...\",\"result\":\"agrees\",\"evidence\":[\"...\"]}",
+        "  discussion:true, owner                   board.show: questions, disagreements and conclusions",
         "  retry:true                               board.sync: also resend posts given up on",
         "  workspace, all, limit                    board.show filters; latest 20 by default",
         "  all:true removes the default cap; explicit limit always wins (0 is empty).",

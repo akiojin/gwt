@@ -158,6 +158,10 @@ pub struct PersistedWindowState {
     /// `None` is a session with no Issue behind it, which stays a bare terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_issue_number: Option<u64>,
+    /// gwt ended this agent's process because the seat had no work. The window
+    /// stays `Stopped` until Restart, without asking for the person's attention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
     /// SPEC-3885 T-020: wire-only moment this window's agent runtime started,
     /// in milliseconds since the Unix epoch. The Issue row's elapsed time reads
     /// it so a frontend reload does not restart the clock from the last state
@@ -228,6 +232,10 @@ pub struct PersistedSessionTabState {
     pub title: String,
     pub project_root: PathBuf,
     pub kind: ProjectKind,
+    /// The folder's layout has to change before anything starts in it. Kept,
+    /// so that a restart does not start without asking (SPEC-1934 FR-057).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub migration_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +352,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -366,6 +375,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -786,6 +796,7 @@ pub fn migrate_legacy_workspace_state(
                         title: tab.title.clone(),
                         project_root: tab.project_root.clone(),
                         kind: tab.kind,
+                        migration_pending: false,
                     })
                     .collect(),
                 legacy_active_tab_id: legacy.active_tab_id,
@@ -807,6 +818,7 @@ pub fn migrate_legacy_workspace_state(
                     title: title.clone(),
                     project_root: fallback_project_root.to_path_buf(),
                     kind: fallback_kind,
+                    migration_pending: false,
                 }],
                 legacy_active_tab_id: Some("project-1".to_string()),
                 recent_projects: vec![RecentProjectEntry {
@@ -936,6 +948,7 @@ mod tests {
             title: id.to_string(),
             project_root: PathBuf::from(project_root),
             kind: ProjectKind::Git,
+            migration_pending: false,
         }
     }
 
@@ -1043,12 +1056,14 @@ mod tests {
                     title: "demo".to_string(),
                     project_root,
                     kind: ProjectKind::Git,
+                    migration_pending: false,
                 },
                 PersistedSessionTabState {
                     id: "project-2".to_string(),
                     title: "notes".to_string(),
                     project_root: dir.path().join("notes"),
                     kind: ProjectKind::NonRepo,
+                    migration_pending: false,
                 },
             ],
         };
@@ -1144,6 +1159,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1166,6 +1182,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1917,6 +1934,7 @@ mod tests {
                 session_id: Some("sess-1".into()),
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -1993,6 +2011,7 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -2153,6 +2172,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2175,6 +2195,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2380,6 +2401,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2402,6 +2424,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,

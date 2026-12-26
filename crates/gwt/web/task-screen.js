@@ -29,6 +29,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
     openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
+  let drafted = null;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.
   const nothing = number => ({ number, list: [], question: null, said: null });
@@ -62,7 +63,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event.disagreements, event.unsent), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
@@ -146,6 +147,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
     else if (onTerminal) talk.actions.openTab("terminal");
     onTerminal = false;
+    if (drafted !== null) talk.actions.continueDraft(drafted);
+    drafted = null;
   };
   const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];
   return {
@@ -160,13 +163,20 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // `title` is what the caller knows, for a task the queue does not hold.
     // `windowId` names the agent to begin with, when the task has several, and
     // `terminal` starts on that agent's terminal instead of the conversation.
+    // `draft` is a text that was begun elsewhere and goes on here.
     // Without a number, that agent works on no issue and is a task by itself.
-    open(number, { title = "", windowId = null, terminal = false } = {}) {
+    open(number, { title = "", windowId = null, terminal = false, draft = null } = {}) {
+      drafted = draft;
       wanted = windowId;
       onTerminal = terminal;
       const loneWindow = number === null ? windowId : null;
       place.update(state => ({ ...state, number, loneWindow,
         title: title || (number === state.number && loneWindow === state.loneWindow ? state.title : "") }));
+    },
+    // The task in view, as `open` takes it.
+    shown() {
+      const { number, loneWindow, title } = place.read();
+      return { issue: number, lone: loneWindow, title };
     },
     // `host` is where the screen stands, or null once another one takes its
     // place. A screen that left holds no terminal; what was written is kept.

@@ -727,7 +727,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "update_execution_environment": {
           const environment = environmentState.environments.find(item => item.id === message.environment_id);
-          if (!environment) return { kind: "execution_environment_error", message: "This execution environment no longer exists." };
+          if (!environment) return { kind: "execution_environment_error", message: "This tool and account no longer exist here." };
           if (message.name) environment.name = message.name;
           if (message.runtime) environment.runtime = message.runtime;
           break;
@@ -741,7 +741,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           // The saving side refuses an empty list, whatever the screen allowed.
           if (message.environment_ids.length === 0) {
             return { kind: "execution_environment_error", project_root: "/fixture",
-              message: "Keep at least one execution environment. The Project Manager cannot start a session without one." };
+              message: "Keep at least one tool. The Project Manager cannot start a session without one." };
           }
           environmentState.pmList = message.environment_ids;
           environmentState.pmSaved = true;

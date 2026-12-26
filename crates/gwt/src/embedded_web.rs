@@ -229,6 +229,7 @@ root_js_modules! {
     "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "screen-history.js" => "createScreenHistory",
     "project-picture.js" => "drawPicture",
     // hub-app.js imports it at top level.
     "project-list-now.js" => "createProjectListNow",
@@ -310,6 +311,8 @@ root_js_modules! {
     "agents-surface.js" => "createAgentsSurface",
     // Imported by task-sessions.js at module top level.
     "monitor-issues.js" => "issueRecord",
+    // Imported by knowledge-kanban-surface.js at module top level.
+    "start-notes.js" => "createStartNotes",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

@@ -56,6 +56,12 @@ async function openTask(page: any, scenario: string) {
       question: { id: "q1", question: "Should a tab that is closed forget its lines?", lead: "", deferred: false, busy: false, balance: [], facts: [], options: [
         { value: "Keep them", label: "Keep them", effect: "The tab comes back as it was.", recommended: true },
         { value: "Forget them", label: "Forget them", effect: "", recommended: false }] } });
+    else if (scenario === "unheard") {
+      messages.a = [words("a1", "user", "Work on Issue #8231.", 1, { author: "gwt" }), words("a2", "user", "Can the tabs also show how many lines are new?", 2)];
+      rows.a = [];
+      model.show({ ...task, sessions: [agent("a", { name: "Grok Build", tool: "Grok Build", unheard: { cause: "unknown",
+        reason: "It may wait for you in its terminal, for example to sign in or to trust the folder. If nothing is asked there, stop it and start it again." } })] });
+    }
     else model.show({ ...task, sessions: [agent("a")] });
   }, { scenario, at: Array.from({ length: 60 }, (_, minute) => at(minute)) });
   return page.locator("#task-under-test .task-talk");
@@ -85,6 +91,23 @@ for (const [name, viewport] of Object.entries(widths)) {
       await screen.locator("[data-work=k2] [data-step-state=failed] button").click();
       await expect(screen.locator("[data-work=k2] pre")).toContainText("1 failed");
       expect(await list.evaluate((node: HTMLElement) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test("says that an agent has not reported its start, and that it is answering", async ({ page }, info) => {
+      const screen = await openTask(page, "unheard");
+      await expect(screen.locator("[data-typing]")).toBeVisible();
+      const unheard = screen.locator("[data-unheard]");
+      await expect(unheard).toBeInViewport();
+      await expect(unheard).toContainText("Grok Build has not reported yet");
+      const list = screen.locator(".task-talk__list");
+      expect(await list.evaluate((node: HTMLElement) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      const path = info.outputPath(`task-unheard-${name}.png`);
+      await page.screenshot({ path });
+      await info.attach(`task-unheard-${name}`, { path, contentType: "image/png" });
+      await unheard.getByRole("button", { name: "Stop…" }).click();
+      await expect(screen.locator(".task-talk__stop")).toBeVisible();
+      await unheard.getByRole("button", { name: "See its terminal" }).click();
+      await expect(screen.locator(".terminal-root")).toBeVisible();
     });
 
     test("takes text at the keyboard, and leaves the terminal one tab away", async ({ page }) => {

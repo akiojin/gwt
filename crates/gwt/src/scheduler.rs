@@ -34,10 +34,12 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
+pub use person_stop::PersonStops;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -1214,6 +1216,9 @@ pub struct SchedulerPrefs {
     /// Who stopped each held task, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_stops: BTreeMap<u64, TaskStopRecord>,
+    /// What a person turned off on the screen; only a person turns it on again.
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    pub person_stops: PersonStops,
     /// Issue #8950: explicit launch instructions and the Session each opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_reservations: Vec<LaunchReservation>,
@@ -1643,6 +1648,7 @@ impl Default for SchedulerPrefs {
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
+            person_stops: PersonStops::default(),
             launch_reservations: Vec::new(),
             schema_version: SCHEDULER_PREFS_SCHEMA_VERSION,
             enabled: false,
@@ -3793,6 +3799,14 @@ pub struct SchedulerInboxItem {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
+    /// The criteria of the running task changed since it started
+    /// (managed-hooks-v2 FR-065). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_change: Option<crate::scheduler_gate::CriteriaChange>,
 }
 
 /// SPEC-3431 FR-033: the exact identity a PM-requested stop must match.
@@ -4738,6 +4752,9 @@ pub struct SchedulerStatusView {
     /// Tasks somebody stopped, and stops that still wait for a save.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_stops: Vec<TaskStopView>,
+    /// What a person turned off, and when.
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    pub person_stops: PersonStops,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -5857,6 +5874,14 @@ pub struct SchedulerInboxSummary {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
+    /// The criteria of the running task changed since it started
+    /// (managed-hooks-v2 FR-065). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_change: Option<crate::scheduler_gate::CriteriaChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
     pub issue_number: u64,
@@ -6114,6 +6139,8 @@ pub struct SchedulerState {
     agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     task_stops: BTreeMap<u64, TaskStopRecord>,
+    #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
+    person_stops: PersonStops,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     launch_reservations: Vec<LaunchReservation>,
     /// Waiting launches this process already offered to the GUI.
@@ -6938,6 +6965,11 @@ pub struct AutonomousIssueRecord {
     /// Acceptance-criteria snapshot captured at launch; compared at gate time.
     #[serde(default)]
     pub acceptance_snapshot: Option<crate::scheduler_gate::AcceptanceSnapshot>,
+    /// managed-hooks-v2 FR-061, FR-065: the criteria changed while the task
+    /// runs. Its agent and the Project Manager are told; nothing stops, and the
+    /// merge gate still compares with `acceptance_snapshot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_change: Option<crate::scheduler_gate::CriteriaChange>,
     /// Issue #7942: criteria the in-flight review is judged by when they are
     /// not the launch snapshot's — a SPEC slice PR is judged by its slice id.
     /// `None` judges the review by `acceptance_snapshot`.
@@ -7840,6 +7872,14 @@ impl AutonomousIssueRecord {
         .flatten()
     }
 
+    /// Its agent still changes the work, or answers a review.
+    pub(crate) fn is_at_work(&self) -> bool {
+        matches!(
+            self.phase,
+            AutonomousPhase::Implementing | AutonomousPhase::Reviewing
+        )
+    }
+
     /// Review progress is independent of the repository merge policy.
     fn awaits_review_pass(&self) -> bool {
         match self.phase {
@@ -7881,6 +7921,7 @@ impl AutonomousIssueRecord {
             attempts: 0,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -8045,21 +8086,28 @@ pub fn scheduler_launch_prompt_with_requeue_reason(
 /// Append an operator's requeue reason to an already composed launch prompt;
 /// see [`scheduler_launch_prompt_with_requeue_reason`].
 pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&str>) -> String {
-    let Some(reason) = requeue_reason
-        .map(sanitize_requeue_reason)
-        .filter(|reason| !reason.is_empty())
-    else {
+    let Some(reason) = requeue_reason.and_then(fenced_prompt_text) else {
         return prompt;
     };
-    let longest_backtick_run = reason
+    format!(
+        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+    )
+}
+
+/// Words somebody wrote, as a block of a launch prompt that they cannot leave.
+/// `None` when nothing is left of them.
+pub(crate) fn fenced_prompt_text(text: &str) -> Option<String> {
+    let text = sanitize_requeue_reason(text);
+    if text.is_empty() {
+        return None;
+    }
+    let longest_backtick_run = text
         .split(|character| character != '`')
         .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest_backtick_run.max(2) + 1);
-    format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{fence}text\n{reason}\n{fence}"
-    )
+    Some(format!("{fence}text\n{text}\n{fence}"))
 }
 
 /// Normalize a reason for a launch prompt: line endings become `\n` (a `\r`
@@ -9913,6 +9961,7 @@ impl SchedulerState {
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
+            person_stops: PersonStops::default(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
             agent_schedule_source: None,
@@ -10065,6 +10114,7 @@ impl SchedulerState {
         state.agent_issue_schedule = prefs.agent_issue_schedule.clone();
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
         state.task_stops = prefs.task_stops.clone();
+        state.person_stops = prefs.person_stops.clone();
         state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
@@ -10255,6 +10305,7 @@ impl SchedulerState {
             agent_issue_schedule: self.agent_issue_schedule.clone(),
             agent_switch_intents: self.agent_switch_intents.clone(),
             task_stops: self.kept_task_stops(),
+            person_stops: self.person_stops.clone(),
             launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
@@ -11383,7 +11434,60 @@ impl SchedulerState {
         issue_number: u64,
         snapshot: crate::scheduler_gate::AcceptanceSnapshot,
     ) {
-        self.autonomous_record_mut(issue_number).acceptance_snapshot = Some(snapshot);
+        let record = self.autonomous_record_mut(issue_number);
+        record.acceptance_snapshot = Some(snapshot);
+        record.criteria_change = None;
+    }
+
+    /// managed-hooks-v2 FR-061: compare the criteria of a task at work with the
+    /// ones it was started with. `body` is what the scan read anyway.
+    ///
+    /// A body without criteria says nothing: the scan may hold a row whose
+    /// criteria are in a comment it did not read (Issue #7697 AC-7).
+    pub(crate) fn note_criteria_change(&mut self, issue_number: u64, body: &str, now: &str) {
+        if !self.task_is_at_work(issue_number) {
+            return;
+        }
+        let Some(record) = self.autonomous_records.get_mut(&issue_number) else {
+            return;
+        };
+        let Some(snapshot) = &record.acceptance_snapshot else {
+            return;
+        };
+        let current = crate::scheduler_gate::classify_acceptance_criteria(body);
+        if current.ids.is_empty() {
+            return;
+        }
+        let change = snapshot.change_to(&current, now);
+        // Seen before: the same news keeps its time, so nobody hears it twice.
+        let known = change.as_ref().zip(record.criteria_change.as_ref());
+        if known.is_some_and(|(change, known)| change.revision == known.revision) {
+            return;
+        }
+        record.criteria_change = change;
+    }
+
+    fn task_is_at_work(&self, issue_number: u64) -> bool {
+        self.autonomous_records
+            .get(&issue_number)
+            .is_some_and(AutonomousIssueRecord::is_at_work)
+            && self
+                .inbox_item(issue_number)
+                .is_some_and(|item| item.launched_window_id.is_some())
+    }
+
+    fn running_criteria_change(
+        &self,
+        issue_number: u64,
+    ) -> Option<crate::scheduler_gate::CriteriaChange> {
+        self.task_is_at_work(issue_number)
+            .then(|| {
+                self.autonomous_records
+                    .get(&issue_number)?
+                    .criteria_change
+                    .clone()
+            })
+            .flatten()
     }
 
     /// SPEC #3200 T-016/T-022: reset attempt state once work merges or resolves.
@@ -14134,6 +14238,7 @@ impl SchedulerState {
         // Switch intents are written only by explicit controls and Host transactions.
         self.agent_switch_intents = disk.agent_switch_intents.clone();
         self.task_stops = disk.task_stops.clone();
+        self.person_stops = disk.person_stops.clone();
         self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
@@ -14732,6 +14837,8 @@ impl SchedulerState {
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -17053,7 +17160,9 @@ impl SchedulerState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.own_checks = crate::merged_checks::own_checks(&item);
                 item.stuck = item.stuck_reason();
+                item.criteria_change = self.running_criteria_change(item.issue.number);
                 item
             })
             .collect()
@@ -17758,6 +17867,7 @@ impl SchedulerState {
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
+            person_stops: self.person_stops.clone(),
             needs_human_count,
             decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
@@ -18133,6 +18243,8 @@ impl SchedulerState {
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     SchedulerInboxSummary {
                         stuck: item.stuck_reason(),
+                        own_checks: crate::merged_checks::own_checks(item),
+                        criteria_change: self.running_criteria_change(item.issue.number),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
@@ -21841,12 +21953,24 @@ impl SchedulerState {
         // one review.
         if record.review_passed.is_none() {
             if let Some(root) = self.wait_project_root() {
-                if let Err(error) = crate::design_catalog::results::record(
-                    root,
-                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    passed,
-                    verdict_raw,
-                ) {
+                let at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+                let counted =
+                    crate::design_catalog::results::record(root, &at, passed, verdict_raw)
+                        .map_err(|error| error.to_string())
+                        .and_then(|()| {
+                            if !passed {
+                                return Ok(());
+                            }
+                            let items = crate::design_catalog::defect_items(root, issue_number)?;
+                            crate::design_catalog::results::record_defect(
+                                root,
+                                &at,
+                                issue_number,
+                                items,
+                            )
+                            .map_err(|error| error.to_string())
+                        });
+                if let Err(error) = counted {
                     tracing::warn!(issue_number, %error, "the review was not counted");
                 }
             }
@@ -22045,6 +22169,8 @@ impl SchedulerState {
         };
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22336,6 +22462,8 @@ impl SchedulerState {
             });
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22596,6 +22724,8 @@ impl SchedulerState {
         });
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -25015,7 +25145,7 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        format!("gwt switched the tool from {preferred} to {selected}"),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -33417,6 +33547,8 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    own_checks: 0,
+                    criteria_change: None,
                     stuck: Some(gwt_core::stuck_reason::StuckReason::new(
                         gwt_core::stuck_reason::StuckKind::Conflict,
                         "Another gwt works on this task: other-agent.",
@@ -35548,6 +35680,7 @@ mod tests {
             attempts: 2,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -35684,6 +35817,7 @@ mod tests {
             attempts: 6,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -35766,6 +35900,7 @@ mod tests {
                 attempts: 6,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -35848,6 +35983,7 @@ mod tests {
             attempts: 4,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -35919,6 +36055,7 @@ mod tests {
             attempts: 1,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -40645,6 +40782,62 @@ mod tests {
             .as_ref()
             .is_some_and(|request| request.reason.contains("0/0")));
         assert!(record.retry_not_before.is_none());
+    }
+
+    /// managed-hooks-v2 FR-061, FR-065.
+    #[test]
+    fn criteria_that_change_under_running_work_are_noted_and_stop_nothing() {
+        let body = |lines: &str| format!("## Acceptance Criteria\n{lines}");
+        let first = body("- [ ] AC-1: original\n- [ ] AC-2: second\n");
+        let window = "tab-1::agent-5248";
+        let mut monitor = launched_monitor_for_issue(auto_issue(5248, &first), window);
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(
+            5248,
+            crate::scheduler_gate::classify_acceptance_criteria(&first).snapshot(),
+        );
+        monitor.set_autonomous_phase(5248, AutonomousPhase::Implementing);
+        let shown = |monitor: &SchedulerState| {
+            let row = monitor.inbox_view_at(IDLE_NOW).remove(0).criteria_change;
+            let status = monitor.agent_status_at(IDLE_NOW).inbox.remove(0);
+            assert_eq!(status.criteria_change, row);
+            row.map(|change| (change.describe(), change.noticed_at))
+        };
+
+        let ticked = first.replacen("[ ]", "[x]", 1);
+        for same in [first.as_str(), &ticked, "the criteria are in a comment"] {
+            monitor.note_criteria_change(5248, same, "2026-07-02T01:00:00Z");
+            assert_eq!(shown(&monitor), None, "{same}");
+        }
+        let second = body("- [ ] AC-1: other words\n- [ ] AC-3: third\n");
+        let told = "added: AC-3; reworded: AC-1; removed: AC-2".to_string();
+        monitor.note_criteria_change(5248, &second, "2026-07-02T01:01:00Z");
+        monitor.note_criteria_change(5248, &second, "2026-07-02T01:02:00Z");
+        let first_news = (told.clone(), "2026-07-02T01:01:00Z".to_string());
+        assert_eq!(shown(&monitor), Some(first_news), "one news, once");
+        let third = second.replace("other words", "yet other words");
+        monitor.note_criteria_change(5248, &third, "2026-07-02T01:03:00Z");
+        let second_news = (told, "2026-07-02T01:03:00Z".to_string());
+        assert_eq!(
+            shown(&monitor),
+            Some(second_news),
+            "the next change is news"
+        );
+        assert_eq!(
+            monitor.autonomous_record(5248).unwrap().phase,
+            AutonomousPhase::Implementing
+        );
+
+        let saved = serde_json::to_string(&monitor.prefs()).unwrap();
+        assert!(saved.contains("criteria_change"));
+        monitor.note_criteria_change(5248, &first, "2026-07-02T01:04:00Z");
+        assert_eq!(shown(&monitor), None, "it was taken back");
+        monitor.note_criteria_change(5248, &third, "2026-07-02T01:05:00Z");
+        monitor.capture_acceptance_snapshot(
+            5248,
+            crate::scheduler_gate::classify_acceptance_criteria(&third).snapshot(),
+        );
+        assert_eq!(shown(&monitor), None, "the work starts with these");
     }
 
     #[test]
@@ -60979,6 +61172,7 @@ mod tests {
                         met: true,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        measured_by: None,
                         delivery: Some(crate::scheduler_settlement::ProvenDelivery {
                             pr_number: 7,
                             reviewed_sha: "aaa".into(),
@@ -61061,6 +61255,7 @@ mod tests {
                         met,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        measured_by: None,
                         delivery: None,
                         handed_to: None,
                     }],

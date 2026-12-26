@@ -2693,6 +2693,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
     )
 }
 
+/// A task that was added while its page went away still goes into the line the
+/// person asked for. Only gwt itself sends such a request for a project, after
+/// it took the page's own; a page that left can ask for nothing more.
+fn accepted_request_scope(
+    event: &FrontendEvent,
+    project: Option<&app_runtime::ProjectContext>,
+) -> Option<app_runtime::ClientScope> {
+    matches!(event, FrontendEvent::SchedulerQueuePush { .. })
+        .then(|| project.map(|it| app_runtime::ClientScope::Project(it.project_key.clone())))
+        .flatten()
+}
+
 fn browser_project_input_allowed(
     scope: Option<&app_runtime::ClientScope>,
     owner: Option<&gwt_core::repo_hash::ProjectKey>,
@@ -3938,6 +3950,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_task_that_gwt_queues_for_a_project_outlives_its_page() {
+        use crate::{accepted_request_scope, app_runtime::ClientScope};
+        let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+        let context = crate::app_runtime::ProjectContext {
+            tab_id: "a".into(),
+            project_key: project.clone(),
+            project_root: "project".into(),
+            generation: 1,
+        };
+        let queue = gwt::FrontendEvent::SchedulerQueuePush {
+            issue_numbers: vec![2],
+            force: false,
+        };
+        assert_eq!(
+            accepted_request_scope(&queue, Some(&context)),
+            Some(ClientScope::Project(project))
+        );
+        assert_eq!(accepted_request_scope(&queue, None), None, "from a page");
+        let other = gwt::FrontendEvent::ListScheduler;
+        assert_eq!(accepted_request_scope(&other, Some(&context)), None);
+    }
+
+    #[test]
     fn browser_input_fallback_requires_a_matching_project_scope() {
         use crate::{app_runtime::ClientScope, browser_project_input_allowed};
         let a = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
@@ -4439,6 +4474,7 @@ mod tests {
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             needs_human_count: Some(0),
             decision_waits: None,
             max_active_agents: 1,
@@ -5168,6 +5204,7 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -6229,6 +6266,7 @@ mod tests {
             waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
+            idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
             project_marks: Default::default(),
@@ -6298,6 +6336,7 @@ mod tests {
             usage_refresh: None,
             image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
             agent_backend_probe_generation: 0,
+            migrations_running: HashMap::new(),
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         runtime.rebuild_window_lookup();
@@ -7525,10 +7564,20 @@ mod tests {
             .expect("test project state")
             .launch_wizard = Some(sample_launch_wizard_session("tab-2", &other));
 
+        // project-tab-management FR-007: a closed project is found only here.
+        runtime.recent_projects = (1..=20)
+            .map(|number| gwt::RecentProjectEntry {
+                path: temp.path().join(format!("closed-{number}")),
+                title: format!("Closed {number}"),
+                kind: ProjectKind::Git,
+                project_key: None,
+            })
+            .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
         let existing_events = runtime.handle_project_navigation_prepared(
             take_project_navigation_completion(&recorded_events),
         );
+        assert_eq!(runtime.recent_projects.len(), 21);
         assert!(existing_events.iter().any(|event| matches!(&event.event,
             BackendEvent::WorkspaceState { workspace } if workspace.active_tab_id.as_deref() == Some("tab-1"))));
         assert!(
@@ -11573,6 +11622,7 @@ fn bootstrap_app(
 }
 
 fn main() -> std::io::Result<()> {
+    gwt::end_on_panic();
     let _ = PROCESS_STARTED_AT.set(std::time::Instant::now());
     let argv: Vec<String> = std::env::args().collect();
     // POSIX bound launches still host the gate here (the gate `exec`s the target
@@ -12578,7 +12628,9 @@ fn main() -> std::io::Result<()> {
                 watchdog_guard.set_event(dispatch_kind.as_str());
                 // Resolve the immutable registration again after queueing: a disconnected
                 // client cannot retain input authority through the fallback queue.
-                let Some(scope) = clients.scope(&client_id) else {
+                let Some(scope) = clients.scope(&client_id).or_else(|| {
+                    accepted_request_scope(&event, completion_context.as_ref())
+                }) else {
                     return;
                 };
                 if let FrontendEvent::PaneSendInput { session_id, text, request_id } = &event {
@@ -13302,6 +13354,7 @@ fn main() -> std::io::Result<()> {
                     BackendEvent::ProjectIndexStatus {
                         project_root,
                         status,
+                        missing_tools: gwt_core::runtime::missing_search_tools(),
                     },
                 )]);
             }

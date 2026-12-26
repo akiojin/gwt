@@ -140,6 +140,38 @@ test("AC-052: a search that lost its rows by meaning does not pass for a complet
   assert.equal(empty(), "No open task matches “slow start”.");
 });
 
+test("AC-069: a note for the agent is read, saved and kept as a draft when it is refused", async t => {
+  const startNoteModel = createUiStateStore(null);
+  const page = await mount({ surface: { startNoteModel } });
+  t.after(page.close);
+  page.show([issue(4, "queued", { queue_position: 1 }), issue(5, "launch_failed")]);
+  const pane = page.openDetail(issue(4));
+  const field = () => pane.querySelector('[data-issue-draft="start-note:4"]');
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const answer = (request, change) => startNoteModel.update(() => ({ kind: "start_note", request_id: request.request_id, issue_number: 4, ...change }));
+  assert.equal(asked("load_start_note").length, 1);
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Leave a note for the agent");
+  assert.ok(field().disabled, "nothing can be written over a note that was not read");
+  answer(asked("load_start_note")[0], {});
+  assert.ok(!field().disabled);
+
+  typeInto(field(), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  const [save] = asked("save_start_note");
+  assert.deepEqual([save.issue_number, save.text], [4, "Keep the old shortcut."]);
+  answer(save, { error: "The disk is full." });
+  assert.match(pane.querySelector(".issue-edit-error").textContent, /The disk is full/);
+  assert.equal(shownIn(field()), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  answer(asked("save_start_note")[1], { note: { text: "Keep the old shortcut.", written_at: "2026-12-26T00:00:00Z" } });
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Note for the agent");
+  assert.equal(page.action("save-start-note").textContent, "Saved");
+  assert.equal(asked("load_start_note").length, 1, "drawing the task again does not read it again");
+
+  page.openDetail(issue(5));
+  assert.equal(pane.querySelector("[data-start-note]"), null, "a task that was started has its conversation");
+});
+
 test("AC-039: the detail names the state like the list, with the cause beside it", async t => {
   const page = await mount();
   t.after(page.close);
@@ -552,4 +584,14 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
+});
+
+// issue-completion-settlement FR-034.
+test("a merged task that only the person can check needs them, and other checks after the merge do not", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const reason = "The change is in. 2 things are left for you to check.";
+  page.show([issue(4, "awaiting_verification", { own_checks: 2, stuck: { kind: "decision", reason } }), issue(5, "awaiting_verification")]);
+  assert.deepEqual(page.rows(), [[4, "Needs you"], [5, "Stuck"]]);
+  assert.match(page.body.querySelector('[data-issue-number="4"] small').textContent, /2 things are left for you to check/);
 });

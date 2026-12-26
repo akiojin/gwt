@@ -225,6 +225,12 @@ pub enum OwnerCommand {
     UpdateLayout {
         layout: crate::persistence::PersistedWindowRegistry,
     },
+    /// End the process of an agent without work, and keep its window,
+    /// conversation and worktree. Refused while the agent is in use.
+    ReleaseSeat {
+        id: String,
+        incarnation: u64,
+    },
     CloseStoppedSession {
         session_id: String,
         expected: Box<gwt_agent::Session>,
@@ -468,6 +474,9 @@ pub enum OwnerEvent {
         error: Option<String>,
         #[serde(default)]
         explicit_stop: bool,
+        /// The seat had no work and gave back its process.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        released: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         final_screen: Option<OwnerFinalScreen>,
     },

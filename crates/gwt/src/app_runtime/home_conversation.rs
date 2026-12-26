@@ -75,7 +75,7 @@ impl AppRuntime {
                     tab.project_root.clone(),
                     pm_available,
                     (pm_window, pm_limit, pm_hold),
-                    reader,
+                    (reader, self.own_checks_of(&tab.project_root)),
                 ))
             })
             .collect();
@@ -92,7 +92,7 @@ impl AppRuntime {
                         root,
                         pm_available,
                         (pm_window, pm_limit, pm_hold),
-                        reader,
+                        (reader, checks),
                     )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
                             project_key,
@@ -111,6 +111,7 @@ impl AppRuntime {
                                 gwt_core::timestamp::UtcTimestamp::now(),
                             );
                         }
+                        project.checks = checks;
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
                         project.pm_hold = pm_hold;
@@ -198,6 +199,24 @@ impl AppRuntime {
         }
     }
 
+    /// The merged tasks of a project that wait for the person's own checks.
+    fn own_checks_of(&self, root: &Path) -> Vec<gwt::OwnChecksView> {
+        let Some(state) = self.project_state_for_root(root) else {
+            return Vec::new();
+        };
+        let inbox = state.scheduler_inbox_cache.borrow();
+        inbox
+            .iter()
+            .flatten()
+            .filter(|item| item.own_checks > 0)
+            .map(|item| gwt::OwnChecksView {
+                issue_number: item.issue.number,
+                title: item.issue.title.clone(),
+                count: item.own_checks,
+            })
+            .collect()
+    }
+
     /// Why the PM of this project does not answer, when it is not its quota.
     /// The reason of a refused start is read with the conversation.
     fn pm_hold(&self, root: &Path, window: Option<&str>) -> Option<gwt::pm_hold::PmHold> {
@@ -246,6 +265,7 @@ impl AppRuntime {
                 Some((
                     self.project_key_for_tab(&tab.id)?.to_string(),
                     tab.project_root.clone(),
+                    self.own_checks_of(&tab.project_root).len(),
                 ))
             })
             .collect();
@@ -254,8 +274,9 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             let projects = projects
                 .into_iter()
-                .map(|(project_key, root)| gwt::DecisionCountView {
+                .map(|(project_key, root, checks_count)| gwt::DecisionCountView {
                     project_key,
+                    checks_count,
                     waiting_count: gwt::pm_current::waiting_decisions(&root),
                 })
                 .collect();

@@ -212,7 +212,7 @@ export function createProjectShellSurface({
       // Recent projects are read only while they show.
       function renderProjectPicker(activeTab = activeProjectTab()) {
         const shown = !activeTab, error = getProjectError() || "";
-        const recent = shown ? (getAppState()?.recent_projects || []).map(({ title, kind, path }) => ({ title, kind, path })) : null;
+        const recent = shown ? (getAppState()?.recent_projects || []).slice(0, 12).map(({ title, kind, path }) => ({ title, kind, path })) : null;
         entryModel.update(current => {
           const same = !recent || (recent.length === current.recent.length
             && recent.every((project, index) => Object.keys(project).every(key => project[key] === current.recent[index][key])));
@@ -235,26 +235,18 @@ export function createProjectShellSurface({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
           state: { migrationModal: migrationModalState },
-          onMigrate: () => {
+          // "restore" and "keep" are for a change that stopped half way (FR-065).
+          onMigrate: recover => {
             if (!migrationModalState.tabId) return;
             const tabId = migrationModalState.tabId;
             migrationModel.update(current => ({
-              ...current, stage: "running", phase: "validate", percent: 0,
+              ...current, stage: "running", phase: recover ? "rolled_back" : "validate", percent: 0,
             }));
-            send({ kind: "start_migration", tab_id: tabId });
+            send({ kind: "start_migration", tab_id: tabId, ...(recover && { recover }) });
           },
           // SPEC-1934 FR-064: the folder stays as it is, and so does the
           // question: nothing is sent, and this page is left behind.
           onLeave: () => onLeaveProject(),
-          // SPEC-1934 US-7 / FR-032: only the error stage exposes a dismissal
-          // affordance ("Close"), and it must not flip migration_pending —
-          // the tab keeps its pending status so the next Open Project shows
-          // the modal again.
-          onClose: () => {
-            migrationModel.update(current => ({
-              ...current, open: false, stage: "confirm", message: "", recovery: "",
-            }));
-          },
         });
         renderedMigrationSnapshot = migrationModalState;
       }
@@ -364,7 +356,9 @@ export function createProjectShellSurface({
           // swallowed (so the user can't bypass migration), at the error
           // stage it dismisses the failure UI without flipping
           // migration_pending so the next Open Project re-presents Accept.
-          if (migrationModel.read().stage === "error") {
+          // Files that are not back yet are never dismissed that way (FR-065).
+          if (migrationModel.read().stage === "error"
+            && !["interrupted", "partial", "by_hand"].includes(migrationModel.read().recovery)) {
             migrationModel.update(current => ({
               ...current, open: false, stage: "confirm", message: "", recovery: "",
             }));

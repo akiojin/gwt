@@ -15,6 +15,7 @@ import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhen
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { createFolderPickerController } from "./project-clone-modal.js";
+import { createScreenHistory } from "./screen-history.js";
 import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { createAllNotices } from "./all-notices.js";
@@ -340,6 +341,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Home fills the screen and scrolls its own timeline.
   function markView() { markPageView(root, view, { chat: view === "home", setup: setupOnly }); }
 
+  const places = createScreenHistory({ window: win, show: place => showView(place.screen) });
+
   function showView(next) {
     const before = placed;
     said.update(state => state.needs ? { ...state, needs: "" } : state);
@@ -364,6 +367,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       environments.closeLogin(false);
     }
     setActiveSurface(view === "open" ? "projects" : view);
+    // The first setup is left by finishing it.
+    if (view !== "setup") places.seen({ screen: view });
   }
 
   const closeController = createCloseProjectController({
@@ -602,13 +607,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const params = new URL(win.location.href).searchParams;
     const action = params.get("action");
     if (lastPlace) {
-      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      win.history?.replaceState?.(win.history.state, "", HUB_URL_PATH);
       if (!lastPlace.projectKey) showView(lastPlace.screen);
       return;
     }
     showView(params.get("view"));
     if (params.get("focus") === "message") {
-      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      win.history?.replaceState?.(win.history.state, "", HUB_URL_PATH);
       focusMessage();
     }
     if (params.get("from")) openProject.show(params.get("from"));

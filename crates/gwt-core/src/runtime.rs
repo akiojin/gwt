@@ -17,6 +17,18 @@ const REQUIREMENTS_SOURCE: &str = include_str!("../runtime/project_index_require
 const INDEX_PATH_POLICY_FILE: &str = "index_path_policy.json";
 const REQUIREMENTS_FILE: &str = "project_index_requirements.txt";
 const RUNTIME_MANIFEST_FILE: &str = "project_index_runtime_manifest.json";
+/// Exists from the start of an install until it succeeded, and holds why the
+/// last try failed.
+const INSTALL_MARKER_FILE: &str = "search_tools_installing";
+const DOWNLOADS_DIR: &str = "search_tools_downloads";
+/// Free space an install needs to start: what it took on the computer that
+/// was measured (Linux: 6.4 GB of tools and 3.2 GB of downloads), rounded up.
+/// Elsewhere there are no GPU libraries for other computers in it.
+const INSTALL_FREE_BYTES: u64 = if cfg!(target_os = "linux") {
+    12_000_000_000
+} else {
+    5_000_000_000
+};
 const VERSIONED_RUNNER_DIR: &str = "runners";
 const VERSIONED_VENV_DIR: &str = "venvs";
 /// Reports the version, then the executable that is really running.
@@ -77,6 +89,30 @@ pub fn ensure_project_index_runtime() -> Result<ProjectIndexRuntimeReport> {
 /// `~/.gwt/runtime/chroma_index_runner.py`. Newer code executes this versioned
 /// copy after `ensure_project_index_runtime`, so concurrent older processes
 /// cannot downgrade the runner underneath an in-flight search.
+/// The tools that search needs are not in place on this computer yet. The
+/// first install is large and takes minutes, so a screen says so meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissingSearchTools {
+    /// Why the last try failed; `None` before it and while one runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+pub fn missing_search_tools() -> Option<MissingSearchTools> {
+    missing_search_tools_in(&crate::paths::gwt_home())
+}
+
+fn missing_search_tools_in(gwt_home: &Path) -> Option<MissingSearchTools> {
+    let marker = crate::paths::gwt_runtime_dir_from(gwt_home).join(INSTALL_MARKER_FILE);
+    let told = std::fs::read_to_string(marker).ok();
+    if told.is_none() && venv_python_path(&project_index_venv_dir_from(gwt_home)).exists() {
+        return None;
+    }
+    Some(MissingSearchTools {
+        failure: told.filter(|reason| !reason.is_empty()),
+    })
+}
+
 pub fn project_index_runner_path() -> PathBuf {
     project_index_runner_path_from(&crate::paths::gwt_home())
 }
@@ -101,6 +137,8 @@ trait RuntimeProvisioner {
     fn find_python(&self) -> Result<BootstrapPython>;
     fn create_venv(&self, python: &BootstrapPython, venv_dir: &Path) -> Result<()>;
     fn install_requirements(&self, venv_python: &Path, requirements: &Path) -> Result<()>;
+    /// `None` when the free space is not known.
+    fn free_bytes(&self, dir: &Path) -> Option<u64>;
     fn probe_chromadb(&self, venv_python: &Path) -> Result<()>;
     fn probe_runner(&self, venv_python: &Path, runner_script: &Path) -> Result<()>;
 }
@@ -123,6 +161,9 @@ impl RuntimeProvisioner for RealProvisioner {
     }
 
     fn install_requirements(&self, venv_python: &Path, requirements: &Path) -> Result<()> {
+        // The downloads are as large as half of what they install. They stay
+        // for another try after a failure, and go once the tools are in.
+        let downloads = requirements.with_file_name(DOWNLOADS_DIR);
         run_checked(
             venv_python,
             &[
@@ -130,11 +171,19 @@ impl RuntimeProvisioner for RealProvisioner {
                 OsString::from("pip"),
                 OsString::from("install"),
                 OsString::from("--disable-pip-version-check"),
+                OsString::from("--cache-dir"),
+                downloads.as_os_str().to_os_string(),
                 OsString::from("-r"),
                 requirements.as_os_str().to_os_string(),
             ],
             "pip install -r",
-        )
+        )?;
+        let _ = std::fs::remove_dir_all(&downloads);
+        Ok(())
+    }
+
+    fn free_bytes(&self, dir: &Path) -> Option<u64> {
+        fs2::available_space(dir).ok()
     }
 
     fn probe_chromadb(&self, venv_python: &Path) -> Result<()> {
@@ -189,7 +238,7 @@ fn ensure_project_index_runtime_with(
         &runtime_manifest_contents(&report),
     )?;
 
-    let mut venv_python = venv_python_path(&venv_dir);
+    let venv_python = venv_python_path(&venv_dir);
 
     // Phase 70 FR-393 (Issue #3264): successful probes are cached for 24h
     // keyed by runner hash / requirements hash / venv python identity, so
@@ -209,8 +258,52 @@ fn ensure_project_index_runtime_with(
         return Ok(report);
     }
     let _ = std::fs::remove_file(&probe_cache);
+    if missing_search_tools_in(gwt_home).is_some() {
+        std::fs::write(runtime_dir.join(INSTALL_MARKER_FILE), "")?;
+    }
+    let provisioned = provision_search_tools(
+        gwt_home,
+        provisioner,
+        &runtime_dir,
+        &requirements_path,
+        &runner_path,
+        &mut report,
+    );
+    if let Err(error) = &provisioned {
+        if missing_search_tools_in(gwt_home).is_some() {
+            let reason = short_reason(&project_index_runtime_error_text(error));
+            let _ = std::fs::write(runtime_dir.join(INSTALL_MARKER_FILE), reason);
+        }
+    }
+    let venv_python = provisioned?;
+    report.runner_smoke_tested = true;
+    write_probe_cache(&probe_cache, &report, &venv_python);
 
-    let mut needs_install = report.requirements_updated;
+    Ok(report)
+}
+
+/// Make the tools whole: create, install, probe, and rebuild once what does
+/// not answer. The caller holds the probe lock.
+fn provision_search_tools(
+    gwt_home: &Path,
+    provisioner: &impl RuntimeProvisioner,
+    runtime_dir: &Path,
+    requirements_path: &Path,
+    runner_path: &Path,
+    report: &mut ProjectIndexRuntimeReport,
+) -> Result<PathBuf> {
+    let venv_dir = project_index_venv_dir_from(gwt_home);
+    let mut venv_python = venv_python_path(&venv_dir);
+    // An install that was cut off left its marker, and tools that are not whole.
+    let marker = runtime_dir.join(INSTALL_MARKER_FILE);
+    let mut needs_install = report.requirements_updated || marker.exists();
+    let install = |venv_python: &Path| -> Result<()> {
+        std::fs::write(&marker, "")?;
+        ensure_install_space(provisioner.free_bytes(runtime_dir))?;
+        provisioner.install_requirements(venv_python, requirements_path)?;
+        std::fs::remove_file(&marker)?;
+        Ok(())
+    };
     if !venv_python.exists() {
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
@@ -219,7 +312,7 @@ fn ensure_project_index_runtime_with(
         venv_python = venv_python_path(&venv_dir);
     }
     if needs_install {
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.dependencies_installed = true;
     }
 
@@ -233,7 +326,7 @@ fn ensure_project_index_runtime_with(
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
         venv_python = venv_python_path(&venv_dir);
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.venv_rebuilt = true;
         report.dependencies_installed = true;
         provisioner
@@ -241,7 +334,7 @@ fn ensure_project_index_runtime_with(
             .map_err(|_| first_probe_error)?;
     }
 
-    if let Err(first_probe_error) = provisioner.probe_runner(&venv_python, &runner_path) {
+    if let Err(first_probe_error) = provisioner.probe_runner(&venv_python, runner_path) {
         if probe_ran_out_of_time(&first_probe_error) {
             return Err(first_probe_error);
         }
@@ -251,27 +344,43 @@ fn ensure_project_index_runtime_with(
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
         venv_python = venv_python_path(&venv_dir);
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.venv_rebuilt = true;
         report.dependencies_installed = true;
         if provisioner.probe_chromadb(&venv_python).is_err() {
             return Err(first_probe_error);
         }
-        if provisioner
-            .probe_runner(&venv_python, &runner_path)
-            .is_err()
-        {
+        if provisioner.probe_runner(&venv_python, runner_path).is_err() {
             return Err(first_probe_error);
         }
     }
-    report.runner_smoke_tested = true;
-    write_probe_cache(&probe_cache, &report, &venv_python);
-
-    Ok(report)
+    Ok(venv_python)
 }
 
 /// An expired caller deadline says nothing about the venv, which other
 /// processes may be using, so it must never trigger a rebuild.
+/// An installer repeats everything it did; what went wrong is its last line.
+fn short_reason(text: &str) -> String {
+    const LONGEST: usize = 400;
+    let text = text.trim();
+    if text.chars().count() <= LONGEST {
+        return text.to_string();
+    }
+    let last = text.lines().rev().find(|line| !line.trim().is_empty());
+    last.unwrap_or(text).trim().chars().take(LONGEST).collect()
+}
+
+fn ensure_install_space(free: Option<u64>) -> Result<()> {
+    match free {
+        Some(free) if free < INSTALL_FREE_BYTES => Err(GwtError::Other(format!(
+            "The search tools need {} GB of free disk space to install, and {:.1} GB is free. Free some space; gwt tries again by itself.",
+            INSTALL_FREE_BYTES / 1_000_000_000,
+            free as f64 / 1_000_000_000.0,
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn probe_ran_out_of_time(error: &GwtError) -> bool {
     matches!(error, GwtError::Io(error) if crate::operation_deadline::is_deadline_expired(error))
 }
@@ -922,6 +1031,8 @@ mod tests {
         fail_probe_once: Cell<bool>,
         fail_runner_probe_once: Cell<bool>,
         time_out_probe: Cell<Option<&'static str>>,
+        fail_install_once: Cell<bool>,
+        free_bytes: Cell<Option<u64>>,
         python: BootstrapPython,
     }
 
@@ -935,6 +1046,8 @@ mod tests {
                 fail_probe_once: Cell::new(false),
                 fail_runner_probe_once: Cell::new(false),
                 time_out_probe: Cell::new(None),
+                fail_install_once: Cell::new(false),
+                free_bytes: Cell::new(None),
                 python: BootstrapPython {
                     program: python,
                     prefix_args: &[],
@@ -985,7 +1098,15 @@ mod tests {
             self.calls.borrow_mut().push("install_requirements");
             self.assert_provisioning_is_exclusive();
             assert!(requirements.exists());
+            if self.fail_install_once.replace(false) {
+                let log = "Collecting a part\n".repeat(50);
+                return Err(GwtError::Other(format!("{log}the network went away\n")));
+            }
             Ok(())
+        }
+
+        fn free_bytes(&self, _dir: &Path) -> Option<u64> {
+            self.free_bytes.get()
         }
 
         fn probe_chromadb(&self, _venv_python: &Path) -> Result<()> {
@@ -1006,6 +1127,38 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// semantic-search-infrastructure FR-450: tools whose install did not end
+    /// are missing, with the reason, and the next try installs them again.
+    #[test]
+    fn search_tools_are_missing_until_a_whole_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".gwt");
+        let provisioner = FakeProvisioner::new(temp.path());
+        let failure = || missing_search_tools_in(&home).expect("missing").failure;
+        assert_eq!(failure(), None, "nothing was tried yet");
+        provisioner.fail_install_once.set(true);
+        assert!(ensure_project_index_runtime_with(&home, &provisioner).is_err());
+        assert_eq!(failure().as_deref(), Some("the network went away"));
+        let report = ensure_project_index_runtime_with(&home, &provisioner).unwrap();
+        assert!(report.dependencies_installed && !report.venv_created);
+        assert_eq!(missing_search_tools_in(&home), None);
+    }
+
+    /// FR-451
+    #[test]
+    fn search_tools_are_not_downloaded_onto_a_nearly_full_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".gwt");
+        let provisioner = FakeProvisioner::new(temp.path());
+        provisioner.free_bytes.set(Some(INSTALL_FREE_BYTES - 1));
+        let error = ensure_project_index_runtime_with(&home, &provisioner).unwrap_err();
+        assert!(error.to_string().contains("free disk space"), "{error}");
+        assert!(!provisioner.calls().contains(&"install_requirements"));
+        provisioner.free_bytes.set(Some(INSTALL_FREE_BYTES));
+        ensure_project_index_runtime_with(&home, &provisioner).unwrap();
+        assert_eq!(missing_search_tools_in(&home), None);
     }
 
     #[test]

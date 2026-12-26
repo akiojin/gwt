@@ -549,7 +549,7 @@ pub(crate) fn project_list_with_docker(
     let entry = list
         .iter_mut()
         .find(|entry| entry.environment_id == environment_id)
-        .ok_or("This execution environment is no longer on the list. Reload and try again.")?;
+        .ok_or("This tool is no longer on the list. Reload and try again.")?;
     if let Some(service) = docker_service {
         entry.docker_service = service;
     }
@@ -794,7 +794,7 @@ impl AppRuntime {
                 }
             }
             Err(error) => BackendEvent::ExecutionEnvironmentError {
-                message: format!("Could not read the execution environments: {error}"),
+                message: format!("Could not read the tools and accounts: {error}"),
                 project_root: project_root.map(|path| path.display().to_string()),
             },
         }
@@ -1222,7 +1222,7 @@ impl AppRuntime {
                         )
                     },
                 ),
-                None => Err("Open a project to change its execution environments.".into()),
+                None => Err("Open a project to change its tools and accounts.".into()),
             },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))

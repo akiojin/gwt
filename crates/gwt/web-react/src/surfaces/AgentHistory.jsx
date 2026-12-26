@@ -60,7 +60,7 @@ export function historyRows(members = []) {
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment
-      || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
+      || (item.provider ? `${item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
@@ -148,7 +148,7 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
         <HistoryScope projectName={model.projectName} repository={model.repository} />
         <p className="roster-description">
           Every session in this project, newest first, with the model and reasoning recorded when it started.
-          {" "}Execution environment is the one this project uses for the session's tool now.
+          {" "}Tool and account is the one this project uses now for the session's tool.
         </p>
         {history.length === 0 ? (
           <p className="agent-history__empty">No sessions are recorded for this project yet.</p>
@@ -159,7 +159,7 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
                 <tr>
                   <th scope="col">Agent</th>
                   <th scope="col">Task</th>
-                  <th scope="col">Execution environment</th>
+                  <th scope="col">Tool and account</th>
                   <th scope="col">Model</th>
                   <th scope="col">Reasoning</th>
                   <th scope="col">Result</th>

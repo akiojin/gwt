@@ -5,9 +5,10 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
-import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, tasksView } from "./tasks-view.js";
+import { createStartNotes } from "./start-notes.js";
+import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -273,7 +274,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
   }
   if (column !== "backlog") return column;
   if (issueStopReason(entry) !== null) return "stopped";
-  if (entry?.monitor_state === "needs_human") return "needs";
+  if (entry?.monitor_state === "needs_human" || entry?.own_checks > 0) return "needs";
   if (["launch_failed", "agent_failed"].includes(entry?.monitor_state)) return "error";
   return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
     ? "stopped" : "backlog";
@@ -283,7 +284,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
 const agentStuck = work => work?.status_category !== "blocked" ? null
   : [work, ...(work.works || [])].flatMap(item => item.agents || []).find(agent => agent.stuck)?.stuck ?? null;
 // What a stuck task waits for: its own state says it, or its agent did.
-const stuckOn = (group, entry, work) => group === "stopped" ? stuckView(entry.stuck ?? agentStuck(work)) : null;
+const stuckOn = (group, entry, work) => group === "stopped" || entry.own_checks > 0 ? stuckView(entry.stuck ?? agentStuck(work)) : null;
 
 function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, localLive = null }) {
   if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Held", tone: "idle" };
@@ -295,6 +296,7 @@ function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, lo
     }
   }
   const monitor = monitorStateView(entry?.monitor_state);
+  if (entry?.own_checks > 0) return { key: "monitor:own_checks", label: "Ready to check", tone: "needs-input" };
   if (monitor) {
     return { key: `monitor:${monitor.state}`, label: monitor.label, tone: monitor.tone };
   }
@@ -765,6 +767,7 @@ export function createKnowledgeKanbanSurface({
   loadIssueThemes = () => {},
   reloadIssueThemes = () => {},
   taskAddedModel = createUiStateStore({ reply: {} }),
+  startNoteModel,
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
@@ -941,6 +944,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:queued": "This task is queued. The scheduler starts it when a place is free.",
           "monitor:awaiting_measurement": "Only measurement evidence remains after the merged work. Update the acceptance criteria when observations finish, or return the issue to the queue if implementation work remains.",
           "monitor:awaiting_verification": "Only release, main or another host verification remains after the merged work. Update the acceptance criteria after verification, or explicitly return the issue to the queue when verification can run.",
+          "monitor:own_checks": "The change is merged. Open the task and say whether it works as it should.",
           "monitor:not_ready": "This task does not yet meet the scheduler's launch requirements, such as a usable plan and tasks.",
           "monitor:source_excluded": "This issue requires source trust triage before automatic launches.",
           "monitor:launching": "The scheduler is starting an agent for this task.",
@@ -2087,6 +2091,7 @@ export function createKnowledgeKanbanSurface({
       // reconnect restarts a degraded still-open window/query at 5 seconds.
       function handleKnowledgeTransportChange(online, recoverSnapshots = false) {
         const disconnected = knowledgeTransportOnline && !online;
+        if (disconnected) startNotes.disconnected();
         knowledgeTransportOnline = online;
         // The answer went to the lost connection. gwt finds a task it already
         // added by its words, so the same button is the way on.
@@ -2590,11 +2595,11 @@ export function createKnowledgeKanbanSurface({
           steering_attention: schedulerModel.read().steeringAttention.byIssue[entry.number] ?? null,
           waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null, own_checks: live.own_checks ?? 0 };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&
-          diagnosis.startsWith("SessionStart readiness pending:") ? diagnosis : null };
+          unheardView(diagnosis) ? "It has not told gwt yet that it started. Open the task to see why." : null };
         if (!Array.isArray(schedulerModel.read().status.terminal_queue)) return entry;
         const index = schedulerModel.read().status.terminal_queue.findIndex(item => item.number === entry.number);
         const queued = index < 0 ? null : schedulerModel.read().status.terminal_queue[index];
@@ -2749,6 +2754,16 @@ export function createKnowledgeKanbanSurface({
         if (value === undefined) state.issueDrafts.delete(`${field}:${number}`);
         else state.issueDrafts.set(`${field}:${number}`, value);
       }
+
+      // The note for the agent, kept on this computer. Its draft goes once it
+      // was kept, and stays when that was refused.
+      const startNotes = createStartNotes({ send, repliesModel: startNoteModel, onChange({ number, saved }) {
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.selectedNumber !== number || !state.drawing) continue;
+          if (saved) setIssueDraft(state, "start-note", number, undefined);
+          renderKnowledgeDetailOnly(windowId, state);
+        }
+      } });
 
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
         state.issueEdit = { number, field, change, stopWindows, error: "" };
@@ -3045,6 +3060,8 @@ export function createKnowledgeKanbanSurface({
           number,
           ...issueDetailHeaderView(context, detail, at),
           place: open ? issuePlaceView(windowId, context) : null,
+          startNote: detail.state?.toLowerCase() === "open" && ["queued", "backlog"].includes(issueListGroupForEntry(entry, windowId))
+            ? { ...startNotes.view(number), draft: issueDraft(state, "start-note", number) } : null,
           failure: issueDetailFailure(entry, context.work, context.localLive),
           acceptance: { items: criteria, done: criteria.filter(item => item.done).length, total: criteria.length },
           ...issueDetailBodyView(context, detail, at),
@@ -3107,6 +3124,10 @@ export function createKnowledgeKanbanSurface({
             if (!body.trim() || issueEditPending(state(), number())) return;
             if (body.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) cancel("body");
             else submit("body", { kind: "body", body, previous });
+          },
+          saveStartNote() {
+            const text = draftOf("start-note");
+            if (text !== undefined) startNotes.save(number(), text.trim());
           },
           postComment() {
             const body = String(draftOf("comment") || "").trim();
@@ -4067,8 +4088,18 @@ export function createKnowledgeKanbanSurface({
       const isFinished = number => [...knowledgeBridgeStateMap.values()].some(state => state.kind === "issue"
         && (state.baseEntries || state.entries || []).some(entry => entry.number === number && issueQueueColumn(entry) === "done"));
 
+      // What the list says of each of these tasks, for the theme that holds them.
+      function taskStates(numbers) {
+        const [windowId, state] = [...knowledgeBridgeStateMap].find(([, candidate]) => candidate.kind === "issue") ?? [];
+        if (!state) return {};
+        const windows = issueProjectWindows(windowId), wanted = new Set(numbers);
+        return Object.fromEntries(filteredIssueEntries({ entries: state.baseEntries || state.entries, query: "" })
+          .filter(entry => wanted.has(entry.number)).map(entry => [entry.number, taskState(issueTask(entry, windows))]));
+      }
+
       return {
         isFinished,
+        taskStates,
         schedulerModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,

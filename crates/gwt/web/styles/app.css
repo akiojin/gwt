@@ -1445,6 +1445,9 @@ body {
   font-size: var(--type-sm);
 }
 .issue-place :is(h4, p, ol) { margin: 0; }
+.issue-start-note { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.issue-start-note > summary { width: fit-content; color: var(--color-text-strong); font-weight: 600; cursor: pointer; }
+.issue-start-note__form { margin-top: var(--space-2); }
 .issue-place__help { justify-self: start; }
 .issue-detail-wait { display: grid; gap: var(--space-1); }
 .issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
@@ -4592,6 +4595,12 @@ summary.profile-group-title:focus-visible {
   gap: var(--space-3);
   margin-top: 10px;
 }
+#migration-modal .modal-footer {
+  flex-wrap: wrap;
+}
+#migration-modal .modal-footer .wizard-button {
+  white-space: nowrap;
+}
 
 /* SPEC #6476 T-005lw/T-005md: every modal kept its 19-38px desktop control
    sizes on a phone. Checkboxes and toggles sit inside a label, so the label is
@@ -5382,6 +5391,7 @@ summary.profile-group-title:focus-visible {
 
 .launch-advisory-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   font-size: var(--type-xs);
@@ -5396,13 +5406,23 @@ summary.profile-group-title:focus-visible {
 
 .launch-advisory-item-title {
   color: var(--color-text-strong);
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   overflow-wrap: anywhere;
 }
 
 .launch-advisory-item-sub {
   color: var(--color-text-muted);
   flex: 0 0 auto;
+}
+
+.launch-advisory-item .text-button {
+  min-height: 24px;
+  padding: 0 4px;
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .launch-advisory-item .text-button { min-height: 44px; }
 }
 
 @media (max-width: 760px) {
@@ -6428,10 +6448,12 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-title-form > input { flex: 1 1 16rem; }
 .issue-title-form > input,
 .issue-body-form > textarea,
-.issue-comment-form > textarea { box-sizing: border-box; min-width: 0; padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-strong); font: inherit; font-size: var(--type-sm); }
+.issue-comment-form > textarea,
+.issue-start-note__form > textarea { box-sizing: border-box; min-width: 0; padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-strong); font: inherit; font-size: var(--type-sm); }
 .issue-title-form > input:focus-visible,
 .issue-body-form > textarea:focus-visible,
-.issue-comment-form > textarea:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.issue-comment-form > textarea:focus-visible,
+.issue-start-note__form > textarea:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .issue-comments { display: grid; gap: var(--space-2); }
 .issue-comments-count { margin-left: var(--space-2); color: var(--color-text-muted); font-weight: 400; }
 .issue-comments-empty { margin: 0; color: var(--color-text-muted); font-size: var(--type-sm); }
@@ -6439,9 +6461,11 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-comment > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); color: var(--color-text-strong); font-size: var(--type-sm); cursor: pointer; }
 .issue-comment > summary > time { color: var(--color-text-muted); font-size: var(--type-xs); }
 .issue-body-form,
-.issue-comment-form { display: grid; gap: var(--space-2); }
+.issue-comment-form,
+.issue-start-note__form { display: grid; gap: var(--space-2); }
 .issue-body-form > textarea,
-.issue-comment-form > textarea { width: 100%; resize: vertical; }
+.issue-comment-form > textarea,
+.issue-start-note__form > textarea { width: 100%; resize: vertical; }
 .issue-body-form__buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .issue-body-form__note { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-body-edit { justify-self: start; margin: var(--space-2) 0; }
@@ -6455,7 +6479,8 @@ select.issue-new-title { max-width: 100%; }
 .issue-new-similar { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .issue-new-similar > p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-new-similar > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
-.issue-comment-form > button { justify-self: start; }
+.issue-comment-form > button,
+.issue-start-note__form > button { justify-self: start; }
 .issue-edit-error { flex-basis: 100%; margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); overflow-wrap: anywhere; }
 .issue-close-confirm { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--type-sm); }
 .issue-close-confirm > ul { margin: 0; padding-left: var(--space-4); color: var(--color-text); }
@@ -8134,6 +8159,9 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report__state { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--type-xs); font-weight: 600; }
 .bug-report__row:is([data-state="not_sent"], [data-state="uncertain"]) .bug-report__state { color: var(--color-state-blocked); }
 .bug-report__row-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: 0 var(--space-3) var(--space-2) 38px; }
+.bug-report__outcome { flex: 1 1 100%; }
+.bug-report__outcome:empty { display: none; }
+.bug-report__outcome strong { color: var(--color-text); font-weight: 600; }
 .bug-report__detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3) 38px; }
 @media (max-width: 760px) {
   .modal-shell.bug-report { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); }

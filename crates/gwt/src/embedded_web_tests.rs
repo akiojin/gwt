@@ -69,7 +69,13 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = status_strip_jsx();
     assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
-        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
+        "Project",
+        "Running",
+        "Idle",
+        "Blocked",
+        "Work",
+        "Run automatically",
+        "Load",
     ] {
         assert!(
             strip.contains(&format!(
@@ -1395,7 +1401,8 @@ fn embedded_web_project_bar_omits_index_status_badge() {
     assert!(
         // SPEC-3064 Phase 3 (E3): setIndexStatus moved to the extracted
         // Project Index surface module; app.js keeps the receive() case.
-        project_index_search_surface_js().contains("function setIndexStatus(projectRoot, status)")
+        project_index_search_surface_js()
+            .contains("function setIndexStatus(projectRoot, status, missingTools = null)")
             && js.contains("case \"project_index_status\""),
         "frontend must still consume project_index_status events for the Index Health tab",
     );
@@ -1667,7 +1674,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined,\s*unheardView\(effectiveDetail\) \? effectiveDetail : undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 
@@ -2345,7 +2352,7 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
         js.contains("workspace-detail-work-action-rail")
             && js.contains("workspace-detail-work-primary-action")
             && js.contains("Open session")
-            && js.contains("No previous session to open. Continue work can start a new one."),
+            && js.contains("No previous session to open. \"Continue work\" starts a new one."),
         "embedded Work detail must keep producing continuation on Work while historical sessions reopen with input enabled",
     );
     assert!(

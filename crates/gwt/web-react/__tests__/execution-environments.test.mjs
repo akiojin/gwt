@@ -473,12 +473,12 @@ test("an environment offers no agent setting and only clears one saved earlier",
   assert.equal(runtime(plain.document), null, "nothing to set here");
 
   // AC-PERM5: the whole sentences, so the form cannot promise other launches.
-  const scope = "Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.";
+  const scope = "Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.";
   const hints = document => [...runtime(document).querySelectorAll(".exec-env__hint")].map(item => item.textContent);
   const { document, click, calls } = await edit({ model: "claude-opus-4-8", skip_permissions: true, fast_mode: true, runtime_target: "Docker" });
   assert.equal(runtime(document).querySelector("input"), null, "a saved option is only cleared");
   assert.deepEqual(hints(document), [scope,
-    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."]);
+    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when the scheduler starts an agent here. An agent's own Speed overrides Fast mode."]);
   const modelOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
   assert.deepEqual(hints(modelOnly.document), [scope,
     "Saved here earlier: Model opus. The saved model is used instead of an agent's own Model."]);
@@ -524,7 +524,7 @@ test("an environment sets where it runs and its Windows shell without losing its
   assert.equal(field(via.document, "Windows shell").disabled, true, "only Windows has these shells");
   const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
   // AC-RUN5: the whole sentences, so the form cannot promise other launches.
-  const scope = "These apply only when Issues starts an agent here. Launch Agent keeps its own choices.";
+  const scope = "These apply only when the scheduler starts an agent here. Launch Agent keeps its own choices.";
   const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host. "
     + "Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.";
   assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
@@ -566,8 +566,8 @@ test("deleting names what is lost first, and a tool's own sign-in says why it st
 });
 
 test("a refused request is shown where it was made", async () => {
-  const { document } = await mount({ accounts: [claude()] }, { view: detail("claude"), extra: { error: "This execution environment no longer exists." } });
-  assert.equal(document.querySelector('[role="alert"]').textContent, "This execution environment no longer exists.");
+  const { document } = await mount({ accounts: [claude()] }, { view: detail("claude"), extra: { error: "This tool and account no longer exist here." } });
+  assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
 test("sessions can be resumed on the next sign-in", async () => {

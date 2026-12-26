@@ -256,26 +256,109 @@ pub fn clone_project_as_nested_bare(
         ))
     })?;
 
-    fs::create_dir(&target.workspace_home).map_err(GwtError::Io)?;
-    match clone_project_as_nested_bare_inner(url, &target) {
-        Ok(outcome) => Ok(outcome),
-        Err(error) => {
-            let cleanup = fs::remove_dir_all(&target.workspace_home);
-            if let Err(cleanup_error) = cleanup {
+    // The project gets its own name only when it is whole, so a clone that gwt
+    // did not live to finish is never in the way of the next one (FR-066).
+    remove_stopped_clones(parent_dir);
+    let staging = CloneStaging::create(parent_dir, &target.repo_name)?;
+    let staged = derive_github_project_clone_target(url, &staging.dir)?;
+    let cloned = fs::create_dir(&staged.workspace_home)
+        .map_err(GwtError::Io)
+        .and_then(|()| clone_project_as_nested_bare_inner(url, &staged))
+        .and_then(|()| {
+            if target.workspace_home.exists() {
                 return Err(GwtError::Git(format!(
-                    "{error}; cleanup failed for {}: {cleanup_error}",
+                    "clone target already exists: {}",
                     target.workspace_home.display()
                 )));
             }
-            Err(error)
+            fs::rename(&staged.workspace_home, &target.workspace_home).map_err(GwtError::Io)
+        });
+    let staging_dir = staging.dir.clone();
+    let cleaned = staging.remove();
+    match (cloned, cleaned) {
+        (Ok(()), cleaned) => {
+            if let Err(error) = cleaned {
+                tracing::warn!(path = %staging_dir.display(), %error, "the folder of a finished clone was left");
+            }
+            Ok(GitHubProjectCloneOutcome {
+                workspace_home: target.workspace_home,
+                bare_repo_path: target.bare_repo_path,
+            })
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(cleanup_error)) => Err(GwtError::Git(format!(
+            "{error}; cleanup failed for {}: {cleanup_error}",
+            staging_dir.display()
+        ))),
+    }
+}
+
+/// Folders that a clone is made in, next to where the project will be.
+const CLONE_STAGING_PREFIX: &str = ".gwt-clone-";
+/// Held for as long as the clone runs. The system lets go of it when gwt ends
+/// in any way, which tells a stopped clone from one that is still running.
+const CLONE_LOCK_NAME: &str = "gwt-clone.lock";
+
+struct CloneStaging {
+    dir: PathBuf,
+    lock: fs::File,
+}
+
+impl CloneStaging {
+    fn create(parent_dir: &Path, repo_name: &str) -> Result<Self> {
+        let mut number = std::process::id();
+        let dir = loop {
+            let dir = parent_dir.join(format!("{CLONE_STAGING_PREFIX}{repo_name}-{number}"));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    number = number.wrapping_add(1);
+                }
+                Err(error) => return Err(GwtError::Io(error)),
+            }
+        };
+        let lock = fs::File::create(dir.join(CLONE_LOCK_NAME)).map_err(GwtError::Io)?;
+        // Where locks do not work, nobody can take this one either, and the
+        // folder is then only never cleaned up.
+        if let Err(error) = lock.try_lock() {
+            tracing::debug!(path = %dir.display(), %error, "the clone could not be marked as running");
+        }
+        Ok(Self { dir, lock })
+    }
+
+    fn remove(self) -> std::io::Result<()> {
+        // Windows does not remove a file that is open.
+        drop(self.lock);
+        fs::remove_dir_all(&self.dir)
+    }
+}
+
+/// Remove what clones left in `parent_dir` when gwt ended before they did.
+/// Only a folder with gwt's own name and lock file, whose lock nobody holds.
+fn remove_stopped_clones(parent_dir: &Path) {
+    for entry in fs::read_dir(parent_dir).into_iter().flatten().flatten() {
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(CLONE_STAGING_PREFIX)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !ours {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(lock) = fs::File::open(dir.join(CLONE_LOCK_NAME)) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        if let Err(error) = (CloneStaging { dir, lock }).remove() {
+            tracing::warn!(%error, "a stopped clone could not be removed");
         }
     }
 }
 
-fn clone_project_as_nested_bare_inner(
-    url: &str,
-    target: &GitHubProjectCloneTarget,
-) -> Result<GitHubProjectCloneOutcome> {
+fn clone_project_as_nested_bare_inner(url: &str, target: &GitHubProjectCloneTarget) -> Result<()> {
     let bare_path = target.bare_repo_path.to_str().ok_or_else(|| {
         GwtError::Git(format!(
             "invalid bare repository path: {}",
@@ -309,11 +392,7 @@ fn clone_project_as_nested_bare_inner(
         migrated_from: None,
     }
     .save(&target.workspace_home)?;
-
-    Ok(GitHubProjectCloneOutcome {
-        workspace_home: target.workspace_home.clone(),
-        bare_repo_path: target.bare_repo_path.clone(),
-    })
+    Ok(())
 }
 
 fn git_stderr(output: &std::process::Output) -> String {

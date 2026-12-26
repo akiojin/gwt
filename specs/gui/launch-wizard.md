@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on:
@@ -75,6 +75,8 @@ gwt のエージェント起動は branch、agent、model、reasoning、runtime 
 5. `Shell` を選んだ場合、agent 固有 UI は非表示になる。
 
 ### US-3: エージェント・モデル・推論・実行モードを選択する（P0）
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 ユーザーとして、agent 種別に応じた model / reasoning / version / permissions / fast mode を設定したい。
 
@@ -185,6 +187,8 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 
 ### US-13: Agent 切替後に同一 Wizard 内の Agent 設定を復元する（P1、2026-05-07）
 
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
+
 ユーザーとして、Launch Agent の通常フォームで agent を切り替えても、同じ Wizard を開いている間は agent ごとの入力内容を失わないでほしい。
 
 1. Codex で model / reasoning / version / execution mode / skip permissions / Codex fast mode を設定し、Claude Code に切り替えてから Codex に戻ると、Codex の各設定は切替前の値に復元される。
@@ -195,6 +199,8 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 エッジケース：Draft は現在開いている Launch Wizard 内だけで保持し、repo-local 永続設定や app restart 後の復元ストアは追加しない。Codex fast mode は Codex 以外の agent では view と launch config のどちらにも反映しない。previous profile / QuickStart 復元は開いた時点の初期値として維持し、agent 切替 draft はその上に同一 Wizard 内の一時状態として機能する。
 
 ### US-17（2026-05-11）: Agent 起動 preference を開発者ごとに復元する（P0）
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 ユーザーとして、agent 起動 preference をプロジェクトを跨いで再利用したい。
 
@@ -425,6 +431,8 @@ US-3 は提示する選択肢を規定していたが、各入力をどの操作
 
 ### US-34: Claude Code Ultracode を起動時に選択できる（2026-05-30）
 
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
+
 ユーザーとして、Launch Wizard で Claude Code (Opus) を起動する時に、最上位 effort tier `ultracode` を選びたい。ultracode はモデルへ xhigh を送りつつ dynamic workflow orchestration を有効化する Claude Code 固有の session setting であり、effort level には含まれない。前提：利用可能なのは xhigh をサポートする Opus 4.7 / 4.8 のみ。Claude Code >= v2.1.154 かつ workflows 有効（`disableWorkflows:true` または env `CLAUDE_CODE_DISABLE_WORKFLOWS=1` で無効化される。キー不在=有効）。
 
 1. Claude Code (Opus) を選択し、installed Claude Code が v2.1.154 以上かつ workflows 有効である時、Reasoning ステップを表示すると reasoning 候補に `Ultracode` が `Max` の下（最上位）に opt-in として表示される（既定は xHigh のまま）。
@@ -505,6 +513,8 @@ Claude Code v2.1.170 で新モデル Fable 5（model ID `claude-fable-5`、CLI a
 対象外（本追記）：frontend の変更（model/reasoning options は backend から動的レンダリング）。`gwt-core` usage/context-limit 周りの fable 専用扱い。fast mode のモデル別 gating。
 
 ### US-3 への追記（2026-06-10）: Claude 既定 effort の追従と Auto への変更
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 同日に2段の改訂がある。前段「Claude 既定 effort を Claude Code model defaults に追従」は reasoning 既定を `high` としたが、後段「Claude reasoning 既定を Auto（Claude Code 既定への委譲）に変更」がこれを supersede し、既定を Auto（`CLAUDE_CODE_EFFORT_LEVEL` 非 export）として effort 既定の解決を Claude Code 自身へ委譲する。2026-05-29 追記の「xHigh effort の説明は Opus 4.8 default を指す」も後段で supersede される。現行は後段：
 
@@ -808,6 +818,12 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
   - 作業枠は gwt が空いているものを取り、画面には出さない。空きが無い時は、どのツールも選べず、同時に動かす数がいっぱいであることと、できることを出す。
   - モデルと推論は、課題の熟練度から gwt が決める。選んだツールで始まる値を、行に出す。
   - 保存した設定を直す画面も、担当ではなくツールの一覧から選ぶ。前に保存した名前と性格は、消さずに残し、画面には出さない。
+- **FR-190**: 手で始める画面で作業の内容を書くと、前にあった似た作業を最大 5 件出す。始めることは止めない。
+  - 1 件ずつに、種類（前の作業、タスク、仕様、連絡）と題名を、画面の言葉で出す。
+  - gwt に開く画面がある物には「Open」を出す。押すと起動の画面を閉じ、検索の結果を開く時と同じ所で開く。開く画面が無い物（タスクに結び付いていない前の作業など）は、題名だけを出し、押せるように見せない。
+  - 「Open」で離れた時は、書いた内容を失わない。同じプロジェクトで次に手で始める画面を開くと、書いた内容が 1 度だけ戻り、gwt にも渡る。Cancel で閉じた時と、別のプロジェクトでは戻さない。
+  - そのまま新しく始める時は、何も選ばずに進めばよい。
+  - 内容を書かずに始めた時に、後から探し直して知らせることはしない。同じ作業が前にあるかは、PM がタスクを登録する時に確かめるため、担当が始まるたびに意味の検索を動かさない（移行元の記録 work-session-continuation の FR-418 は引き継がない。FR-416 はこの要件に置き換える）。
 
 ## 受け入れ基準
 
@@ -935,6 +951,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-122**: 一覧とスライダーで続けて選ぶ間に、前の値を持つ更新が届いても、選んだ値と欄の要素とフォーカスが変わらない。全部の返事が届いた後は、gwt の値が出る（FR-187、FR-188）。
 - **AC-123**: branch 名を書いている途中で更新が届いても、つながりが切れて戻っても、書いた文が残り、起動した時にその名前が送られる（FR-188）。
 - **AC-124**: 課題に対する起動の最初の段に、「gwt が選ぶ」とプロジェクトのツールが並び、担当の名前と性格がどこにも出ない。入っていないツールと上限のツールは、理由つきで押せない。選んだツールで起動要求が作られ、空いている枠が 1 つ使われる。空きが無い時は、次へ進めず、理由が出る。（検証方法：自動テストと画面のテスト）（FR-189）
+- **AC-125**: 内容を書いて似た作業が出た時、開ける物だけに「Open」が並ぶ。押すと、起動の画面が閉じ、その物が開く。もう一度手で始める画面を開くと、書いた内容が戻って gwt にも渡り、その次に開いた時は空になる。別のプロジェクトでは空のまま始まる。（検証方法：自動テスト）（FR-190）
 
 ## 非機能要件
 
@@ -956,6 +973,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 
 ## 変更履歴
 
+- v10 r1（2026-12-26、#8153）：意味追加。手で始める画面に出る「前にあった似た作業」から、その物を開けるようにした（FR-190、AC-125）。移行元の記録 work-session-continuation の FR-416 をここへ引き取り、FR-418 は引き継がないと決めた。
 - v9 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。エージェントの登録をなくすのに合わせ、起動の画面から担当を選ぶ段を外し、ツールを選ぶ段に替えた（FR-189、AC-124）。
 - v8 r1（2026-12-25、#9181）：意味変更。起動画面を React に移し、描き直しを後回しにする仕組みをなくした。FR-187・FR-188・AC-122・AC-123 を加え、FR-086〜FR-089 と AC-049・AC-050・AC-052 に「置き換え」を明記した。
 - v7 r1（2026-12-25、#8153）：道具の導入で branch と worktree を作らないこと、更新の期限（FR-185・AC-120）、同時の Docker 起動の出力を分けること（FR-186・AC-121）を定めた。
@@ -972,3 +990,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。
 - v4 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う FR-111・FR-112 に「置き換え」を明記した。 既存の文面は変えていない。
 - v5 r1（2026-12-23、#8925）：起動と設定で共有するツール別モデル候補を FR-182・AC-118 に定めた。
+- v10 r1（2026-12-26、#8149）：意味変更。モデルと担当を選ぶ昔のシナリオ（US-3・US-13・US-17・US-34）の頭に、FR-183・FR-189 への置き換えを明記した。文面は変えていない。

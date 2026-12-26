@@ -48,6 +48,28 @@ pub fn awaits_checks(item: &SchedulerInboxItem) -> bool {
         )
 }
 
+/// How many of the open checks of a delivered task only the person makes.
+///
+/// The boxes of the Issue say it, without a read from disk. A specification's
+/// boxes stay open after its criteria are certified, so it is not counted.
+pub fn own_checks(item: &SchedulerInboxItem) -> usize {
+    if !awaits_checks(item) || item.issue.is_spec() {
+        return 0;
+    }
+    let criteria = classify_acceptance_criteria(item.issue.body.as_deref().unwrap_or(""));
+    let own = |id: &&String| {
+        criteria
+            .criterion_texts
+            .iter()
+            .any(|(known, text)| known == *id && criterion_checker(text) == CriterionChecker::User)
+    };
+    criteria.unchecked.iter().filter(own).count()
+}
+
+pub(crate) fn is_none(count: &usize) -> bool {
+    *count == 0
+}
+
 /// The checks each of `items` waits for. Ordinary criteria are left out once
 /// they are certified: they say what was built, not what is left to look at.
 pub fn merged_checks(
@@ -198,6 +220,23 @@ mod tests {
         - [ ] AC-4: uses less CPU (measurement)\n\
         - [x] AC-5: closes\n";
 
+    /// FR-034: only the person's own open checks, and only after the merge.
+    #[test]
+    fn only_the_persons_open_checks_of_a_delivered_task_are_counted() {
+        let body = format!("{BODY}- [ ] AC-6: feels right (owner)\n- [x] AC-7: fits (visual)\n");
+        let mut task = item(7, MonitorInboxState::AwaitingVerification, &body);
+        assert_eq!(own_checks(&task), 2);
+        task.state = MonitorInboxState::Launched;
+        assert_eq!(own_checks(&task), 0);
+        task.state = MonitorInboxState::AwaitingMeasurement;
+        assert_eq!(own_checks(&task), 2);
+        task.issue.state = SchedulerIssueState::Closed;
+        assert_eq!(own_checks(&task), 0);
+        let others = "## Acceptance Criteria\n- [ ] AC-1: opens (host-verification)\n";
+        let others = item(8, MonitorInboxState::AwaitingVerification, others);
+        assert_eq!(own_checks(&others), 0);
+    }
+
     #[test]
     fn a_delivered_task_lists_what_is_left_to_check_and_who_looks() {
         let home = tempfile::tempdir().unwrap();
@@ -236,6 +275,7 @@ mod tests {
             met,
             evidence: evidence.into(),
             owner_approval: None,
+            measured_by: None,
             delivery: Some(crate::scheduler_settlement::ProvenDelivery {
                 pr_number: 31,
                 reviewed_sha: "aaa".into(),

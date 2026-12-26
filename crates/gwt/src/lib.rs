@@ -44,6 +44,7 @@ pub mod daemon_runtime;
 pub mod daemon_subscriber;
 pub mod daemon_supervisor;
 pub mod daily_tokens;
+pub mod decision_premises;
 pub mod design_catalog;
 mod discussion_resume;
 pub mod disk_space;
@@ -59,6 +60,7 @@ mod gwtctl;
 pub mod handlers;
 pub mod hook_ledger;
 pub mod host_operations;
+pub mod idle_seats;
 pub mod index_resources;
 pub mod index_search;
 mod index_status_projection;
@@ -102,6 +104,7 @@ pub mod pm_hold;
 pub mod pm_limit;
 pub mod pm_planning;
 pub mod pm_policy;
+pub mod pm_quiet;
 pub mod pm_registry;
 pub mod pm_report_board;
 pub mod preset;
@@ -113,10 +116,11 @@ pub mod project_lanes;
 pub mod project_memory;
 pub mod project_notifications;
 pub mod project_open_control;
-pub mod project_runtime;
 pub mod project_pictures;
+pub mod project_runtime;
 pub mod project_specs;
 pub mod project_store_maintenance;
+pub mod project_task_list;
 pub mod project_transport;
 pub mod project_work_events;
 pub mod protocol;
@@ -145,6 +149,7 @@ pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
+pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;
@@ -298,12 +303,13 @@ pub use protocol::{
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
     FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
     HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
-    LocalAgentActivityView, LogMessageView, LogScopeSelection, ManagedHookHealthView,
-    ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
-    PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
-    ProjectFolderState, ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary,
-    SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
+    LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
+    ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
+    ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
+    ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
+    ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskConclusion, TaskDisagreement,
     UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
     WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
     WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
@@ -370,3 +376,31 @@ pub use scheduler::{
     UPDATE_DRAIN_RELEASE_OPERATION,
 };
 pub use window_registry::WindowRegistry;
+
+/// Ends the process on a panic that no lane of the terminal gwtd takes in, as
+/// a release always did. Every program of a release calls it first in `main`.
+/// A debug build keeps going, so that a test can look at the panic.
+pub fn end_on_panic() {
+    #[cfg(not(debug_assertions))]
+    gwt_lanes::abort_outside_lanes();
+}
+
+#[cfg(test)]
+mod end_on_panic_tests {
+    /// Without the call, a program built to unwind would go on after a panic
+    /// with a thread missing.
+    #[test]
+    fn every_program_of_a_release_ends_on_a_panic() {
+        let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+        for program in manifest["bin"].as_array().unwrap() {
+            let path = program["path"].as_str().unwrap();
+            let source = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path),
+            )
+            .unwrap();
+            let (_, main) = source.split_once("\nfn main() ").expect(path);
+            let first = main.lines().nth(1).unwrap().trim();
+            assert_eq!(first, "gwt::end_on_panic();", "{path}");
+        }
+    }
+}

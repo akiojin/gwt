@@ -208,15 +208,6 @@ impl KnowledgeMonitorSnapshotCache {
         Some(snapshot)
     }
 
-    /// The Issues in line, with their places counted from 1.
-    pub(super) fn queue_positions(&mut self, project_root: &Path) -> HashMap<u64, usize> {
-        self.get(project_root)
-            .iter()
-            .flat_map(|snapshot| snapshot.iter())
-            .filter_map(|(number, item)| Some((*number, item.queue_position?)))
-            .collect()
-    }
-
     fn replace(&mut self, project_root: &Path, items: &[gwt::SchedulerInboxItem]) {
         self.replace_normalized(&normalized_snapshot_project_root(project_root), items);
     }
@@ -579,6 +570,8 @@ mod monitor_snapshot_cache_tests {
     ) -> gwt::SchedulerInboxItem {
         gwt::SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: gwt::SchedulerIssue {

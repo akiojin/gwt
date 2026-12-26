@@ -536,7 +536,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   const failure = root.locator('[data-action="monitor-diagnostics"]');
   for (const [extra, text, failed] of [
     [{ enabled: false, state: "disabled", active_count: 0 }, "Off", false],
-    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 0 queued · 0 of 2 active", false],
+    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 2 queued · 0 of 2 active", false], // the tasks in line on this computer count too
     [{ enabled: true, state: "active", active_count: 1, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 1 of 2 active", false],
     [{ enabled: true, state: "active", active_count: 2, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 2 of 2 active", false],
     [{ enabled: true, state: "error", active_count: 0, last_error: "Fixture current failure" }, "Error · 2 queued · 0 of 2 active", true],
@@ -549,7 +549,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
   await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
-  await expect(strip).toHaveText("Idle · 0 queued · 0 of 2 active");
+  await expect(strip).toHaveText("Idle · 2 queued · 0 of 2 active");
   await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');
@@ -802,13 +802,14 @@ test("pending SessionStart diagnosis clears when late readiness arrives", async 
   const diagnosis = "SessionStart readiness pending: hooks.json missing; check hook discovery and works.lock contention";
   await page.evaluate(diagnosis => (window as any).__queueInbox([
     {issue:{number:5},state:"launching",error_message:diagnosis}]), diagnosis);
-  await expect(row(page,5)).toContainText(diagnosis);
+  await expect(row(page,5)).toContainText("It has not told gwt yet that it started.");
+  await expect(row(page,5)).not.toContainText("hooks.json");
   await expect(inGroup(page, "active", 5)).toBeVisible();
   const pendingScreenshot = test.info().outputPath("readiness-pending.png");
   await page.screenshot({path:pendingScreenshot});
   await test.info().attach("readiness-pending", {path:pendingScreenshot,contentType:"image/png"});
   await page.evaluate(() => (window as any).__queueInbox([{issue:{number:5},state:"launched"}]));
-  await expect(row(page,5)).not.toContainText("SessionStart readiness pending:");
+  await expect(row(page,5)).not.toContainText("has not told gwt");
   await expect(inGroup(page, "active", 5)).toBeVisible();
 });
 
@@ -1428,6 +1429,32 @@ for (const width of [1440, 390]) {
     await openTaskIssue(page.locator(".surface-knowledge"), 2);
     await expect(detail.locator('[data-action="move-to-top"]')).toHaveCount(1);
     await page.screenshot({ path: info.outputPath(`task-one-move-to-top-${width}.png`) });
+  });
+}
+
+// SPEC issue-window-sole-work-surface FR-072 (AC-069).
+for (const width of [1440, 390]) {
+  test(`a task that has not started takes a note for its agent at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    const detail = page.locator(".knowledge-detail-pane");
+    await openTaskIssue(page.locator(".surface-knowledge"), 3);
+    const asked = (kind: string) => page.evaluate(kind => (window as any).__queueMessages.filter((message: any) => message.kind === kind).at(-1), kind);
+    const answer = (request: any, note?: object) => page.evaluate(event => (window as any).__queueEvent(event),
+      { kind: "start_note", request_id: request.request_id, issue_number: 3, ...(note ? { note } : {}) });
+    await expect.poll(() => asked("load_start_note")).toMatchObject({ issue_number: 3 });
+    await answer(await asked("load_start_note"));
+    await detail.getByText("Leave a note for the agent").click();
+    const field = detail.getByLabel("Note for the agent that starts on task #3");
+    await field.fill("Keep the old keyboard shortcut. The sales team uses it every day.");
+    await page.screenshot({ path: info.outputPath(`task-start-note-draft-${width}.png`) });
+    await detail.getByRole("button", { name: "Save note" }).click();
+    const save = await asked("save_start_note");
+    expect(save).toMatchObject({ issue_number: 3, text: "Keep the old keyboard shortcut. The sales team uses it every day." });
+    await answer(save, { text: save.text, written_at: "2026-12-26T05:00:00Z" });
+    await expect(detail.getByRole("button", { name: "Saved" })).toBeDisabled();
+    await expect(field).toHaveValue(save.text);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: info.outputPath(`task-start-note-saved-${width}.png`) });
   });
 }
 

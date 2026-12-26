@@ -15,6 +15,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-screen.test.mjs \
   crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/screen-history.test.mjs \
+  crates/gwt/web/__tests__/project-picture.test.mjs \
   crates/gwt/web/__tests__/project-list-now.test.mjs \
   crates/gwt/web/__tests__/tasks-view.test.mjs \
   crates/gwt/web/__tests__/finished-work.test.mjs \
@@ -124,6 +126,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/ui-trace-wiring.test.mjs \
   crates/gwt/web/__tests__/agent-completion-notifications.test.mjs \
   crates/gwt/web/__tests__/project-page-metadata.test.mjs \
+  crates/gwt/web/__tests__/project-picture.test.mjs \
   crates/gwt/web/__tests__/toast-host.test.mjs \
   crates/gwt/web/__tests__/notification-center.test.mjs \
   crates/gwt/web/__tests__/notification-fanout.test.mjs \

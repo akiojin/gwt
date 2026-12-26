@@ -514,10 +514,10 @@ test("View release notes leaves the staged release and shows the screen", () => 
 
 test("what a user can notice comes first, and the builders' part is folded", () => {
   const { document, load } = makeFixture();
-  const sections = ["Documentation", "Bug Fixes", "Testing", "Features"].map(heading => ({ heading, items: [`${heading} text`] }));
+  const sections = ["Documentation", "UX", "Bug Fixes", "Testing", "Features", "Security"].map(heading => ({ heading, items: [`${heading} text`] }));
   load({ entries: [{ version: "1.0.0", sections }] });
   const detail = document.querySelector(".gwt-updates__detail"), headings = root => [...root.querySelectorAll("h3")].map(node => node.textContent);
-  assert.deepEqual(headings(detail), ["Features", "Bug Fixes", "Documentation", "Testing"]);
+  assert.deepEqual(headings(detail), ["Security", "Features", "Bug Fixes", "UX", "Documentation", "Testing"]);
   const folded = detail.querySelector("details");
   assert.deepEqual(headings(folded), ["Documentation", "Testing"]);
   assert.equal(folded.hasAttribute("open"), false);
@@ -692,6 +692,21 @@ test("the history lists every update, and goes back from the one in use", () => 
   q(".release-notes-downgrade-confirm__confirm").click();
   assert.deepEqual(kinds("set_auto_apply_updates"), [{ kind: "set_auto_apply_updates", enabled: false }]);
   assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.36.0" }]);
+});
+
+// FR-015: candidates of one version differ only after its number.
+test("a candidate goes back to the one before it, and a release to its candidate", () => {
+  for (const [from_version, to_version] of [["9.38.0-rc.99", "9.38.0-rc.100"], ["9.38.0-rc.100", "9.38.0"]]) {
+    const { q, qa, cta, load, kinds } = makeFixture();
+    load({ current_version: to_version });
+    cta.handleUpdateSettings({ auto_apply_updates_effective: false, history: [
+      { outcome: "success", from_version, to_version, recorded_at: "2026-12-26T01:00:00Z", attempt: 1 }] });
+    assert.equal(q(".gwt-updates__history-row strong").textContent, `Updated to ${to_version}`);
+    assert.equal(qa("[data-updates-go-back]").length, 1);
+    q("[data-updates-go-back]").click();
+    q(".release-notes-downgrade-confirm__confirm").click();
+    assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: from_version }]);
+  }
 });
 
 test("a gwt that was replaced by hand offers no way back", () => {

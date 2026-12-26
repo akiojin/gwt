@@ -98,7 +98,15 @@ pub fn run<E: CliEnv>(
             issue,
             include_closed,
         } => {
-            let decisions = queue::list(&repo, issue, include_closed).map_err(failed)?;
+            let mut decisions =
+                serde_json::json!(queue::list(&repo, issue, include_closed).map_err(failed)?);
+            for gone in crate::decision_premises::gone(&repo, &[]) {
+                for decision in decisions.as_array_mut().into_iter().flatten() {
+                    if decision["id"] == gone.id.as_str() {
+                        decision["premise_gone"] = gone.why.as_str().into();
+                    }
+                }
+            }
             let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
             let unrecorded: Vec<_> = queue::unrecorded(&repo)
                 .map_err(failed)?
@@ -485,6 +493,17 @@ mod tests {
         assert_eq!(all["waiting_count"], 0);
         let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let open = invoke(&repo, "decision.register", product("format")).unwrap();
+        // What it asked about is over: the list says so, and the card waits on.
+        let entry =
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo).join("7742");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("meta.json"), r#"{"state":"closed"}"#).unwrap();
+        let marked = invoke(&repo, "decision.list", json!({})).unwrap();
+        assert_eq!(marked["waiting_count"], 1);
+        assert_eq!(
+            marked["decisions"][0]["premise_gone"],
+            "Issue #7742 is closed"
+        );
         let withdraw = |gone: &str| {
             invoke(
                 &repo,

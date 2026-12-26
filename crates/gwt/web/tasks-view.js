@@ -7,7 +7,7 @@ import { AGENT_STATES } from "./task-sessions.js";
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
   needs: { label: "Needs you", mark: "waiting", rank: 0,
-    help: "Work that waits for a person: a decision, or an agent that asked for input." },
+    help: "Work that waits for a person: a decision, an agent that asked for input, or a merged change that only a person can check." },
   error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
   active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
   stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
@@ -43,6 +43,12 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
     who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
     pills: task.pills, selectable, checked,
   };
+}
+
+// The same words where a task is shown outside the list.
+export function taskState(task) {
+  const { mark, help, state, reason, failed } = taskRow(task, {});
+  return { mark, help, state, reason, failed };
 }
 
 // Each theme with its tasks: what moves first, then the first few that wait.

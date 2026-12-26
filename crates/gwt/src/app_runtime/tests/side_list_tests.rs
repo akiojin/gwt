@@ -99,13 +99,17 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
     register_pm(&mut runtime, &root);
-    let inbox = [
+    let mut inbox = [
         (42, gwt::MonitorInboxState::AgentFailed),
         (43, gwt::MonitorInboxState::NeedsHuman),
         (44, gwt::MonitorInboxState::LaunchFailed),
         (45, gwt::MonitorInboxState::Queued),
+        (46, gwt::MonitorInboxState::AwaitingVerification),
+        (47, gwt::MonitorInboxState::AwaitingVerification),
     ]
     .map(|(number, state)| pm_wake_inbox_item(number, state));
+    // issue-completion-settlement FR-034: only the person can check it.
+    inbox[4].own_checks = 1;
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
 
     let list = change(&mut runtime).unwrap();
@@ -130,6 +134,7 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
             (42, "Issue 42", "waiting", Some("a::second")),
             (43, "Issue 43", "waiting", None),
             (44, "Issue 44", "error", None),
+            (46, "Issue 46", "waiting", None),
         ]
     );
     assert_eq!(list["projects"][0]["error"], true);
@@ -177,10 +182,15 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
             serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
         })
         .into();
-    runtime.replace_knowledge_terminal_queue(&root, &queue);
+    // More projects than the Tasks screen keeps the queues of.
+    for index in 0..8 {
+        let other = temp.path().join(format!("other-{index}"));
+        runtime.replace_knowledge_terminal_queue(&other, &[]);
+    }
     let starts_tasks = |runtime: &AppRuntime, enabled| {
         let mut status = test_monitor(gwt::SchedulerConfig::default()).status_view();
         status.enabled = enabled;
+        status.terminal_queue.clone_from(&queue);
         let context = runtime.project_context("a").unwrap();
         let state = runtime.project_state(&context).unwrap();
         state.scheduler_status_cache.replace(Some(status));

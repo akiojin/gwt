@@ -81,6 +81,7 @@
   font-size: var(--type-xs);
 }
 .task-talk__glance .text-button { max-width: 100%; overflow: hidden; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.task-talk__checks { margin: var(--space-1) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
 .task-talk__stalled { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
 .task-talk__progress > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: var(--space-2); }
@@ -222,6 +223,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__waits h2,
 .task-talk__question h2 { color: var(--color-text-strong); font-size: var(--type-md); font-weight: 600; }
 .task-talk__failure .wizard-button { justify-self: start; }
+.task-talk__waits > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .task-talk__question .need-card__body { padding: 0; }
 
 .task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }

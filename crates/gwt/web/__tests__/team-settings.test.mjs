@@ -118,6 +118,22 @@ test("a switch keeps the people on screen and shows what gwt saved", async () =>
   assert.match(text(), /disk full/);
 });
 
+// SPEC team-work-on-github FR-036 (AC-025).
+test("one switch stops the questions of every project", async () => {
+  const { sent, text, labelled, answer } = setUp();
+  await answer({ team: TEAM, all_questions_stopped: false });
+  labelled("Stop them in every project").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "stop_all_questions", stopped: true });
+  await answer({ all_questions_stopped: true, questions_stopped: true });
+  assert.ok(labelled("Stop them in every project").checked);
+  assert.match(text(), /in any project until you turn this off/);
+  assert.doesNotMatch(text(), /in this project until/, "one reason at a time");
+  const mark = sharingMark({ ...VIEW, all_questions_stopped: true });
+  assert.deepEqual([mark.label, mark.paused], ["Questions stopped", true]);
+  assert.match(mark.title, /stopped in every project\./);
+});
+
 test("questions say whose turn it is, and what to do at the limit", async () => {
   const { text, answer } = setUp();
   const replies = Array.from({ length: 6 }, (_, id) => ({ id: String(id), from: null, by_person: false, at: "2026-12-25T01:00:00Z", text: "x" }));

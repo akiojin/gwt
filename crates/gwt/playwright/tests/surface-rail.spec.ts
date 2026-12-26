@@ -55,6 +55,31 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // gui-full-refresh FR-010, AC-012
+  test("the browser's Back and Forward go between the screens of the project", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "logs-window")).toBeVisible();
+    const address = page.url();
+    const open = (surface: string) => expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toHaveAttribute("aria-current", "page");
+    for (const surface of ["agents", "specs", "logs"]) {
+      await chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
+      await open(surface);
+    }
+    await page.goBack();
+    await open("specs");
+    await page.goBack();
+    await open("agents");
+    await page.goForward();
+    await open("specs");
+    await page.goForward();
+    await open("logs");
+    expect(page.url()).toBe(address);
+    expect(errors).toEqual([]);
+  });
+
   test.afterEach(async ({ page }) => {
     await expect(page.locator(".render-degradation-banner")).toHaveCount(0);
   });
@@ -152,7 +177,7 @@ test.describe("Surface rail", () => {
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
-    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued tasks automatically/);
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
     const load = page.locator("#op-strip-runtime-health-value");
@@ -1493,9 +1518,9 @@ test("#8715 the shared header does not present a partial queue total as zero", a
     ] });
   }, { id, other });
   await counts(1, 1);
-  await expect(pm).toHaveAttribute("aria-label", /1 decision waiting$/);
+  await expect(pm).toHaveAttribute("aria-label", /1 waiting for you$/);
   await counts(2, null);
   await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
   await counts(3, 0);
-  await expect(pm).toHaveAttribute("aria-label", /no decisions waiting$/);
+  await expect(pm).toHaveAttribute("aria-label", /nothing waits for you$/);
 });
