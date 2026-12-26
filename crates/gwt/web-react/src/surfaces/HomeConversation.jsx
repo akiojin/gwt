@@ -333,7 +333,7 @@ export function HomeConversation({ store, actions, drafts }) {
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
   const target = composer.replyTo
-    ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
+    ? { key: composer.replyTo.projectKey }
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
