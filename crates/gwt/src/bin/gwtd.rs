@@ -573,7 +573,9 @@ fn format_scheduler_help() -> String {
         "  launch_agent                          Switch the saved launch profile's agent",
         "                                        (codex / claude); model resets to default",
         "  handoff_id, answer                    Answer one parked autonomous question",
-        "  enabled=true / autonomous_mode=true require an explicit GUI action",
+        "  enabled=true / autonomous_mode=true   Only the screen or this project's registered",
+        "                                        PM turns these on; what a person turned off",
+        "                                        on the screen, only a person turns on again",
         "",
     ]
     .join("\n")
@@ -1981,7 +1983,8 @@ mod tests {
             "autonomous_mode=false",
             "enabled=true",
             "autonomous_mode=true",
-            "explicit GUI action",
+            "Only the screen or this project's registered",
+            "only a person turns on again",
         ] {
             assert!(
                 help.contains(expected),
