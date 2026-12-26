@@ -2617,7 +2617,8 @@ mod tests {
             use std::io::BufRead;
             let mut launcher = gwt_core::process::hidden_command("sh");
             launcher
-                .args(["-c", "sleep 60 & echo started; wait"])
+                .args(["-c", "sh -c 'echo started; read _'; :"])
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped());
             let mut launcher = OwnedChild(launcher.spawn().unwrap());
             let mut started = String::new();
