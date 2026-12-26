@@ -521,35 +521,37 @@ test("an environment through a tool that reads its own settings shows them read-
 
 // Issue #4777, runtime-environment-model FR-024: where a session runs and the
 // Windows shell are set on the environment, whatever tool it goes through.
-test("an environment sets where it runs and its Windows shell without losing its other options", async () => {
+test("an account sets its Windows shell, and only gives up a place it saved earlier", async () => {
   const edit = (environment, supported) => mount({ accounts: [claude()] }, {
     definitions: { ...definitionsOf(environment), windows_shell_supported: supported },
     view: { name: "detail", key: environment.id },
   });
   const field = (document, label) => [...document.querySelectorAll('[aria-label="Where it runs"] label')]
     .find(item => item.querySelector("span").textContent === label).querySelector("select");
-  const values = select => [...select.options].map(option => option.value);
 
   const own = await edit(definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7" } }), true);
-  assert.deepEqual(values(field(own.document, "Runs on")), ["", "Host", "Docker"]);
-  assert.equal(field(own.document, "Runs on").value, "");
+  const places = document => [...document.querySelectorAll('[aria-label="Where it runs"] label')].map(item => item.querySelector("span").textContent);
+  // runtime-environment-model FR-042: each project says where its tasks run.
+  assert.deepEqual(places(own.document), ["Windows shell"]);
   assert.equal(field(own.document, "Windows shell").value, "power_shell_7");
-  await own.change(field(own.document, "Runs on"), "Docker");
+  assert.equal(own.document.querySelector("[data-runs-on-earlier]"), null);
+  await own.change(field(own.document, "Windows shell"), "command_prompt");
   assert.deepEqual(own.calls.updated, [["claude", { runtime: {
-    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7", runtime_target: "Docker",
+    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "command_prompt",
   } }]]);
 
   const via = await edit(hermes({ runtime: { runtime_target: "Docker" } }), false);
-  assert.equal(field(via.document, "Runs on").value, "Docker");
   assert.equal(field(via.document, "Windows shell").disabled, true, "only Windows has these shells");
   const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
   // AC-RUN5: the whole sentences, so the form cannot promise other launches.
-  const scope = "For the tasks that gwt starts by itself. When you start one by hand, you choose there.";
-  const runsOn = "A project without a Docker setup runs on this computer itself. "
-    + "Not set keeps what each project saved earlier. Without a saved choice, tasks run on this computer in the default shell.";
-  assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when a task runs on this computer itself."]);
-  assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
-  await via.change(field(via.document, "Runs on"), "");
+  const scope = "For the tasks that gwt starts by itself. When you start one by hand, you choose there. "
+    + "Whether they run on this computer or in Docker is chosen for each project, in its settings.";
+  assert.deepEqual(hints(own.document), [scope,
+    "Windows shell is used when a task runs on this computer itself. Not set keeps what each project saved earlier, or the default shell."]);
+  assert.deepEqual(hints(via.document), [scope,
+    "Saved here earlier: runs on Docker. It still applies in the projects that have not chosen.",
+    "Windows shell can be changed only on Windows."]);
+  await via.click(via.button("Clear saved place"));
   assert.deepEqual(via.calls.updated, [["claude:hermes", { runtime: {
     model: null, skip_permissions: false, fast_mode: false, runtime_target: null,
   } }]]);
