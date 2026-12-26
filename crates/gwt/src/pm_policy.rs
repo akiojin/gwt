@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub mod theme_progress;
+pub mod waits;
 
 /// Compare the locked prior record with the proposed planning-only change.
 /// Capture only changed fields; legacy values need redaction too.
