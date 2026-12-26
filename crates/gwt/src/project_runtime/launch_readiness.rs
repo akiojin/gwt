@@ -288,7 +288,7 @@ pub fn record_readiness_handoff(
     };
     let message = format!(
         "{} {detail} {work_diagnosis}",
-        crate::issue_monitor::SESSION_START_READINESS_PENDING_PREFIX
+        crate::scheduler::SESSION_START_READINESS_PENDING_PREFIX
     );
     let issue = owner_root.map(|(owner, _)| owner.number);
     crate::error_report::report_error_and_publish(

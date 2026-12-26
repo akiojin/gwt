@@ -14,11 +14,11 @@ use gwt_github::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    issue_monitor_settlement::{
+    monitor_issue_state::notify_monitor_of_issue_state,
+    scheduler_settlement::{
         certify_completion, post_delivery_warning, remove_closed_queue_label, retire_certification,
         settle_issue, IssueSettlement,
     },
-    monitor_issue_state::notify_monitor_of_issue_state,
 };
 
 /// GitHub refuses a longer title.

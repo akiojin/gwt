@@ -21,7 +21,7 @@ use gwt_github::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor_settlement::{settle_issue, IssueSettlement};
+use crate::scheduler_settlement::{settle_issue, IssueSettlement};
 
 mod ending;
 pub use ending::{

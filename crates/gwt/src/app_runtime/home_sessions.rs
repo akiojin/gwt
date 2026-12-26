@@ -189,7 +189,7 @@ impl AppRuntime {
                 .queue_positions(&tab.project_root);
             let inbox = self
                 .project_state_for_root(&tab.project_root)
-                .map(|state| state.issue_monitor_inbox_cache.borrow());
+                .map(|state| state.scheduler_inbox_cache.borrow());
             let inbox = inbox.iter().flat_map(|inbox| inbox.iter().flatten());
             for item in inbox.filter(|item| !shown.contains(&item.issue.number)) {
                 let number = item.issue.number;

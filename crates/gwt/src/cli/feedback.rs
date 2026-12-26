@@ -280,9 +280,9 @@ pub fn run<E: super::CliEnv>(
 }
 
 pub(super) fn auto_policy(root: &Path) -> Result<bool, AutoReason> {
-    crate::issue_monitor::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(root),
-    )
+    crate::scheduler::load_scheduler_prefs(&crate::scheduler::scheduler_prefs_path_for_repo_path(
+        root,
+    ))
     .map(|prefs| prefs.autonomous_mode)
     .map_err(|_| AutoReason::PolicyUnavailable)
 }
@@ -2064,9 +2064,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2329,9 +2329,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2402,9 +2402,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2478,11 +2478,11 @@ mod tests {
             r#"{"autonomous_mode":true}"#,
         )
         .unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: false,
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Auto,
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Auto,
                 ..Default::default()
             },
         )
@@ -2503,9 +2503,9 @@ mod tests {
         );
         assert!(store.read(receipt["request_id"].as_str().unwrap()).is_ok());
         // Switching the preference never silently promotes that legacy raw job.
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2530,7 +2530,7 @@ mod tests {
             let case_home = tempfile::tempdir().unwrap();
             let _case_home = gwt_core::test_support::ScopedGwtHome::set(case_home.path());
             let (dir, _, sample) = report(origin);
-            let prefs = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
+            let prefs = crate::scheduler_prefs_path_for_repo_path(dir.path());
             std::fs::create_dir_all(&prefs).unwrap();
             assert_eq!(auto_policy(dir.path()), Err(AutoReason::PolicyUnavailable));
             let original = sample.input;
@@ -2599,12 +2599,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        let prefs = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        let auto = crate::IssueMonitorPrefs {
+        let prefs = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        let auto = crate::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&prefs, &auto).unwrap();
+        crate::save_scheduler_prefs(&prefs, &auto).unwrap();
         let mut env = super::super::TestEnv::new(dir.path().join("cache"));
         env.repo_path = dir.path().to_path_buf();
         let mut output = String::new();
@@ -2625,7 +2625,7 @@ mod tests {
             gwt_core::paths::gwt_project_dir_for_repo_path(dir.path()).join("feedback"),
         );
         let snapshot = store.read_auto(id).unwrap().snapshot;
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
         run(
             &mut env,
             FeedbackCommand::Process { id: id.into() },
@@ -2640,7 +2640,7 @@ mod tests {
         .unwrap();
         assert_eq!(store.read_auto(id).unwrap().state, FeedbackState::Withheld);
         assert_eq!(env.feedback_worker_ids.len(), 1);
-        crate::save_issue_monitor_prefs(&prefs, &auto).unwrap();
+        crate::save_scheduler_prefs(&prefs, &auto).unwrap();
         run(
             &mut env,
             FeedbackCommand::Retry { id: id.into() },
@@ -2699,9 +2699,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/akiojin/gwt.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
