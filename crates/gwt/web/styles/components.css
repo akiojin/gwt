@@ -1710,15 +1710,16 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     left: calc(50% + 6px);
   }
 
+  /* The other corner: the two marks never lie on each other. */
   .app-tabs .app-head__error {
-    top: auto;
-    bottom: 22px;
+    right: calc(50% + 6px);
+    left: auto;
   }
 
-  /* Alone, it takes the count's place, where it does not lie on the name. */
+  /* Alone, it takes the count's place. */
   .app-tabs .app-head__count[hidden] + .app-head__error {
-    top: var(--space-1);
-    bottom: auto;
+    right: auto;
+    left: calc(50% + 6px);
   }
 
   .app-tabs .task-mark {

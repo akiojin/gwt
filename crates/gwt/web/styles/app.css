@@ -3342,6 +3342,7 @@ summary.profile-group-title:focus-visible {
    one: they never cover what sends a message. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
+  .gwt-home__composer, .task-talk__composer { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }

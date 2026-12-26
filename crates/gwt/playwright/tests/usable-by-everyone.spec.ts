@@ -94,6 +94,22 @@ test("the window that adds a task keeps its buttons off its fields in little roo
   await expect(add).toBeFocused();
 });
 
+test("a notice never lies on the box one writes in", async ({ page }) => {
+  await chooseInNavigation(page, SCREENS.chat);
+  await page.evaluate(() => {
+    const card = document.createElement("div");
+    card.className = "toast-alerts__item";
+    card.textContent = "A task waits for your answer.";
+    document.getElementById("operator-notice-stack")!.append(card);
+  });
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    const gap = await page.evaluate(() => (CSS.supports("anchor-name: --a")
+      ? document.querySelector("form.gwt-home__composer")!.getBoundingClientRect().top - document.querySelector(".toast-alerts__item")!.getBoundingClientRect().bottom : 1));
+    expect(gap, `${size.width}x${size.height}`).toBeGreaterThan(0);
+  }
+});
+
 test("Tab goes past the navigation, and never to something out of sight", async ({ page }) => {
   await page.keyboard.press("Tab");
   expect(await focused(page)).toEqual({ tag: "button", words: "Skip to the page", seen: true });

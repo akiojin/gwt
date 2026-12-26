@@ -98,11 +98,13 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
     const tab = page.locator('[data-destination="tab-notifications"]');
     await expect(tab.locator(".app-head__count")).toBeVisible();
     await expect(tab.locator(".app-head__error")).toBeVisible();
-    expect(await tab.evaluate(bell => {
-      const box = (selector: string) => bell.querySelector(selector)!.getBoundingClientRect();
-      const icon = box(".app-head__icon");
-      return Math.max(...[".app-head__count", ".app-head__error"].map(mark => icon.right - box(mark).left)) / icon.width;
-    }), `the marks leave the bell in sight at ${width}px`).toBeLessThan(0.25);
+    const marks = await tab.evaluate(bell => {
+      const [icon, count, error] = [".app-head__icon", ".app-head__count", ".app-head__error"].map(selector => bell.querySelector(selector)!.getBoundingClientRect());
+      const over = (one: DOMRect, other: DOMRect) => Math.max(0, Math.min(one.right, other.right) - Math.max(one.left, other.left));
+      return { apart: over(count, error) === 0, hidden: Math.max(over(icon, count), over(icon, error)) / icon.width };
+    });
+    expect(marks.apart, `the two marks lie side by side at ${width}px`).toBe(true);
+    expect(marks.hidden, `the marks leave the bell in sight at ${width}px`).toBeLessThan(0.25);
     await expect(page.locator("#close-project-button")).toBeInViewport({ ratio: 1 });
     expect(await page.locator(".app-head__row").evaluate(row => row.scrollWidth - row.clientWidth), `header at ${width}px`).toBeLessThanOrEqual(0);
     const short = await screen.locator("button:visible, label.notification-settings__switch, input[type=time]").evaluateAll(nodes => nodes

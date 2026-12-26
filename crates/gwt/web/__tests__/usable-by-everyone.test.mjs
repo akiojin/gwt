@@ -134,3 +134,14 @@ test("quiet words can still be read, and what is hidden cannot be reached", () =
   const hidden = components.slice(components.indexOf("\n.op-hotkey-overlay {")).split("}")[0];
   assert.match(hidden, /visibility: hidden/);
 });
+
+test("a notice rests above the box one writes in, on every screen that has one", () => {
+  const css = app + components, uses = [...css.matchAll(/anchor\((--[\w-]+)/g)].map(([, name]) => name);
+  assert.ok(uses.includes("--notice-composer"));
+  for (const name of new Set(uses)) assert.match(css, new RegExp(`anchor-name: ${name};`), `something carries ${name}`);
+  const boxes = ["HomeConversation", "TaskConversation"].flatMap(surface => [...readFileSync(new URL(`../../web-react/src/surfaces/${surface}.jsx`, import.meta.url), "utf8")
+    .matchAll(/<form className="([\w-]+__composer)"/g)].map(([, name]) => name));
+  assert.ok(boxes.length >= 2);
+  const carriers = css.match(/([^{}]*)\{ anchor-name: --notice-composer; \}/)[1];
+  for (const name of boxes) assert.match(carriers, new RegExp(`\\.${name}\\b`));
+});
