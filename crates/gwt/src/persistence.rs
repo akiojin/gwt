@@ -158,6 +158,10 @@ pub struct PersistedWindowState {
     /// `None` is a session with no Issue behind it, which stays a bare terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_issue_number: Option<u64>,
+    /// gwt ended this agent's process because the seat had no work. The window
+    /// stays `Stopped` until Restart, without asking for the person's attention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
     /// SPEC-3885 T-020: wire-only moment this window's agent runtime started,
     /// in milliseconds since the Unix epoch. The Issue row's elapsed time reads
     /// it so a frontend reload does not restart the clock from the last state
@@ -340,6 +344,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -362,6 +367,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -1078,6 +1084,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1100,6 +1107,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1810,6 +1818,7 @@ mod tests {
                 session_id: Some("sess-1".into()),
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -1886,6 +1895,7 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -2046,6 +2056,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2068,6 +2079,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2273,6 +2285,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2295,6 +2308,7 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,

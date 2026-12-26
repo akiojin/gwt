@@ -1413,6 +1413,7 @@ fn assert_monitor_fresh_terminal_predecessor_materializes_usable_successor_work(
                 &fixture.sessions_dir,
                 fixture.runtime.terminal_window_snapshots(),
                 Duration::from_secs(60),
+                None,
             );
         let now = Instant::now();
         fixture.runtime.terminal_convergence_observed_events_at(

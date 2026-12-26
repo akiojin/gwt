@@ -449,7 +449,10 @@ pub(super) fn prepare_open_project_window_restores(
         .windows
         .iter()
         .filter(|window| {
-            window.preset.requires_process() && window.status == WindowProcessStatus::Stopped
+            window.preset.requires_process()
+                && window.status == WindowProcessStatus::Stopped
+                // A seat without work comes back when the person restarts it.
+                && !window.released
         })
         .filter_map(|window| {
             if crate::runtime_support::window_is_agent_pane(window) {
