@@ -197,6 +197,7 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
             session_id: "session-1".to_string(),
             lifecycle_generation: Some(generation),
             eligibility,
+            without_work: false,
         }]
     };
     let eligible = TerminalCloseEligibility::Eligible(TerminalCloseReason::SettledExecution);
@@ -298,6 +299,65 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
         1,
         "the terminal close queues exactly one detached finalizer"
     );
+}
+
+/// agent-seat-and-conversation FR-038 and FR-039: a released seat is looked at
+/// with the idle ones, and its window goes once its Issue has ended.
+#[test]
+fn a_released_seat_closes_when_its_issue_ends() {
+    use crate::app_runtime::terminal_convergence::{
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowObservation,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut tab = sample_project_tab_with_window(
+        "tab-1",
+        "agent-1",
+        WindowPreset::Agent,
+        WindowProcessStatus::Idle,
+    );
+    tab.workspace
+        .set_session_id("agent-1", Some("session-1".into()));
+    tab.workspace.set_released("agent-1");
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let (spawner, scans) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let scans = || std::mem::take(&mut *scans.lock().unwrap()).len();
+    let start = Instant::now();
+
+    runtime.terminal_convergence_tick_events_at(start);
+    assert_eq!(scans(), 1);
+    runtime.terminal_convergence_scan_in_flight = false;
+    runtime.terminal_convergence_tick_events_at(start + Duration::from_secs(15));
+    assert_eq!(scans(), 0, "seats at rest are not read on every tick");
+    runtime.terminal_convergence_tick_events_at(start + gwt::idle_seats::CHECK_EVERY);
+    assert_eq!(scans(), 1);
+
+    let mut observe = |session_id: &str, eligibility| {
+        runtime.terminal_convergence_observed_events_at(
+            Duration::from_secs(60),
+            vec![TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: None,
+                eligibility,
+                without_work: false,
+            }],
+            start,
+        );
+        runtime.window_lookup.contains_key(&window_id)
+    };
+    let ended = TerminalCloseEligibility::Eligible(TerminalCloseReason::ClosedIssue);
+    assert!(observe(
+        "session-1",
+        TerminalCloseEligibility::Ineligible("not_terminal")
+    ));
+    assert!(observe("another-session", ended));
+    assert!(!observe("session-1", ended));
 }
 
 /// Issue #5078 AC-4: a restored Completed holder with no Workspace identity
@@ -629,6 +689,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             snapshots,
             Duration::from_secs(5),
+            None,
         );
     });
     assert_eq!(
@@ -696,6 +757,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             runtime.terminal_window_snapshots(),
             Duration::from_secs(5),
+            None,
         );
         assert_eq!(
             latest[0].eligibility,
@@ -876,6 +938,7 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
             snapshot("tab-1::agent-7", "session-manual"),
         ],
         Duration::from_secs(5),
+        None,
     );
     assert_eq!(
         observations[0].eligibility,

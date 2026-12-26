@@ -1385,7 +1385,11 @@ body cannot hold `plan` / `tasks` sections.
 - A design Issue is finished when `design.check` with its `number` answers
   `ready`. Certify it and queue the implementation only then; `owed` says what
   is missing.
-- When reviews keep failing on the same item, read whether the rule or the work
+- `reviews` in the same answer counts, by month, the failed reviews per item,
+  the Issues that `stopped` because of the design, and `defects_again`: fixed
+  `bug` Issues whose design names an item an earlier one named. Name the item
+  in the design of a `bug` Issue so that it can be counted.
+- When the same item keeps coming back, read whether the rule or the work
   is wrong, and register an Issue that corrects the one that is.
 
 ## What waits for the user first

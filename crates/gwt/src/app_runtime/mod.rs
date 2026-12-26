@@ -984,6 +984,7 @@ pub(crate) enum RemoteRuntimeCommandKind {
     },
     Resize,
     Stop,
+    ReleaseSeat,
     SwitchExecutionAccount,
     AttachmentInput(Box<attachments::AttachmentOperation>),
 }
@@ -2604,6 +2605,8 @@ pub struct AppRuntime {
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
+    /// When a scan last looked for seats without work.
+    pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
     pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
@@ -5723,6 +5726,7 @@ impl AppRuntime {
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
+            idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
             project_marks: Default::default(),
@@ -14665,7 +14669,12 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| (id, status))
+                status_for(&id).map(|status| {
+                    (
+                        id,
+                        gwt::idle_seats::status_for_attention(status, window.released),
+                    )
+                })
             })
             .collect()
     }
@@ -15844,6 +15853,7 @@ impl AppRuntime {
                 let combined = combined_window_id(&tab.id, &window.id);
                 if crate::runtime_support::window_is_agent_pane(window) {
                     let detail = match self.restored_window_session(window) {
+                        Some(_) if window.released => gwt::idle_seats::RELEASED_DETAIL,
                         Some(session) if session.interrupted_repeatedly() => {
                             gwt::project_runtime::installation::INTERRUPTED_REPEATEDLY_DETAIL
                         }
@@ -16625,7 +16635,16 @@ impl AppRuntime {
         };
         self.set_window_status(&address.tab_id, &address.raw_id, status);
         self.observe_pm_agent_idle_transition(id, status);
-        self.observe_notification_transition_at(id, status, Instant::now());
+        let released = self
+            .addressed_window(&address)
+            .is_some_and(|window| window.released);
+        self.observe_notification_transition_at(
+            id,
+            gwt::idle_seats::status_for_attention(status, released),
+            Instant::now(),
+        );
+        let detail =
+            detail.or_else(|| released.then(|| gwt::idle_seats::RELEASED_DETAIL.to_string()));
         match detail.as_ref() {
             Some(detail) => {
                 self.window_details.insert(id.to_string(), detail.clone());
@@ -16956,6 +16975,7 @@ impl AppRuntime {
                 incarnation,
                 error,
                 explicit_stop,
+                released,
                 final_screen,
             } => {
                 let alias = self.window_id_for_owner_pane(context, identity, &id, incarnation);
@@ -17027,13 +17047,16 @@ impl AppRuntime {
                     self.rescan_work_branches(&context.project_root);
                 }
                 self.schedule_sign_in_removal();
+                if released {
+                    self.mark_seat_released(&id);
+                }
                 let mut events = Vec::new();
                 if let Some(snapshot) = final_snapshot {
                     self.pending_runtime_outputs.remove(&id);
                     events.push(snapshot);
                 }
                 let status_events = self.apply_owner_status_projection(&id, status, detail);
-                if explicit_stop {
+                if explicit_stop || released {
                     // Retain the transcript before the status projection's
                     // empty census can remove its live Works entry.
                     events.push(self.workspace_state_broadcast(context));
