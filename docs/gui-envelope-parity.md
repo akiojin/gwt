@@ -40,6 +40,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `FrontendReady` | GUI 内部 | — | ブラウザ接続ごとに初期スナップショットの配信を開始する。 |
 | `ProjectClientAttention` | GUI 内部 | — | 可視性・フォーカス・通知許可を現在のブラウザ接続に記録する。 |
 | `NativeNotificationPermission` | GUI 内部 | — | このパソコンの通知の許可の状態を読む。利用者がボタンを押した時だけ、OS に許可を求める。 |
+| `MarkNotices` | GUI 内部 | — | 利用者が読んだ知らせ、消した知らせを、全部のページの一覧に反映する。タスクにもプロジェクトにも作用しない。 |
 | `RetryWorkspaceStateLoad` | GUI 内部 | — | ワークスペース表示の初期ロードを再試行する。 |
 | `ProjectAggregateAck` | GUI 内部 | — | 集約スナップショットの受領を接続ごとに伝える。 |
 | `SetClaudeAccountUsageEnabled` | 対応 | `usage.claude_account.set` | Claude の使用量収集のオン・オフ。利用者の確認が要る。 |

@@ -225,6 +225,8 @@ root_js_modules! {
     "pm-notices.js" => "pmState",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
+    // The notices of every project; hub-app.js imports it at top level.
+    "all-notices.js" => "createAllNotices",
     "home-tasks.js" => "createHomeTasks",
     "home-tasks-model.js" => "createHomeTasksModel",
     // Issue #7731 — host of the first-run setup. hub-app.js and
