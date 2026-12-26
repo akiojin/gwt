@@ -8902,6 +8902,8 @@ fn spawn_scheduler_scan_with_deadline(
         // Issue #5767: the same pass hands over the tasks that completed.
         #[cfg(not(test))]
         crate::worktree::maintain(&scope.project_root, &monitor);
+        // Issue #9163: what the PM left for an Issue that ended is given up.
+        crate::pm_held_messages::drop_ended(&scope.project_root);
         #[cfg(any(test, feature = "test-gh-guard"))]
         if !test_hooks.working_set_reader {
             return scan_scheduler_from_source(

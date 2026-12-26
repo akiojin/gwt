@@ -582,27 +582,215 @@ async fn run_async(
         }
         PaneCommand::PmSend {
             project_root: explicit_project_root,
-            id,
+            to,
             text,
             operation_id,
             reply_timeout_secs,
             replaces,
         } => {
+            let tracking = message_log.map(|receipt_path| PmMessageTracking {
+                receipt_path,
+                reply_timeout_secs,
+                replaces: replaces.as_deref(),
+                for_issue: None,
+            });
+            match to {
+                PmMessageTarget::Agent(id) => {
+                    send_pm_pane_input(
+                        ws_url,
+                        explicit_project_root.as_deref(),
+                        &id,
+                        &text,
+                        operation_id.as_deref(),
+                        tracking,
+                    )
+                    .await
+                }
+                PmMessageTarget::AgentOfIssue(issue) => {
+                    let tracking = tracking.ok_or_else(|| {
+                        "pm.message.send with issue requires this project's registered PM"
+                            .to_string()
+                    })?;
+                    send_pm_message_to_issue(
+                        ws_url,
+                        project_root,
+                        issue,
+                        &text,
+                        operation_id,
+                        tracking,
+                    )
+                    .await
+                }
+            }
+        }
+    }
+}
+
+/// Who `pm.message.send` is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PmMessageTarget {
+    /// The agent of this pane.
+    Agent(String),
+    /// The agent at work on this Issue, or its next one (Issue #9163).
+    AgentOfIssue(u64),
+}
+
+/// Issue #9163: deliver to the agent at work on `issue`. When there is none,
+/// keep the message for the one that starts or goes on next.
+async fn send_pm_message_to_issue(
+    ws_url: &str,
+    project_root: &str,
+    issue: u64,
+    text: &str,
+    operation_id: Option<String>,
+    tracking: PmMessageTracking<'_>,
+) -> Result<String, String> {
+    use pm_registry::messages;
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let refused = |error: std::io::Error| format!("pm.message.send refused: {error}");
+    let kept = |message: &messages::PmMessage| {
+        let what = match message.state {
+            messages::PmMessageState::Held => format!(
+                "pm message kept for Issue #{issue}: no agent is at work on it. Its next agent gets it once, with its first input. Keeping it starts nobody"
+            ),
+            _ => format!(
+                "pm message for Issue #{issue} is no longer kept; read it with pm.message.read"
+            ),
+        };
+        format!("{what} (operation {})\n", message.operation_id)
+    };
+    // The Issue is looked up by one folder and the message kept by the other.
+    if crate::cli::message_receipts_path(Path::new(project_root)) != tracking.receipt_path {
+        return Err(
+            "pm.message.send refused: this session's folder and GWT_PROJECT_ROOT name different projects".into(),
+        );
+    }
+    if let Some(operation_id) = &operation_id {
+        // Asked again: what is kept stays kept, though an agent came since.
+        if let Ok(message) = messages::read_pm_message(tracking.receipt_path, operation_id, now) {
+            if message.held_for == Some(issue) {
+                return Ok(kept(&message));
+            }
+            // It went to an agent then; what became of it is told from there.
+            if message.held_for.is_none() {
+                return send_pm_pane_input(
+                    ws_url,
+                    Some(project_root),
+                    &message.target_window_id,
+                    text,
+                    Some(operation_id),
+                    Some(tracking),
+                )
+                .await;
+            }
+        }
+    }
+    match crate::pm_held_messages::issue_state(Path::new(project_root), issue) {
+        Some(gwt_github::client::IssueState::Open) => {}
+        Some(gwt_github::client::IssueState::Closed) => {
+            return Err(format!(
+                "pm.message.send refused: Issue #{issue} is closed, so no agent will take it"
+            ))
+        }
+        None => {
+            return Err(format!(
+                "pm.message.send refused: this project has no Issue #{issue} that gwt has read"
+            ))
+        }
+    }
+    let windows = request_window_list(ws_url, project_root).await?;
+    match agents_of_issue(&windows, issue).as_slice() {
+        [] => {
+            // A message in the log speaks with the PM's voice later on, so gwt
+            // vouches for the sender first, as it does for a live one.
+            prove_registered_pm(ws_url).await?;
+            messages::hold_pm_message(
+                tracking.receipt_path,
+                issue,
+                &messages::PmMessageRequest {
+                    operation_id: operation_id
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string()),
+                    target_window_id: String::new(),
+                    text: text.to_string(),
+                    reply_timeout_secs: tracking.reply_timeout_secs,
+                    replaces: tracking.replaces.map(str::to_string),
+                },
+                now,
+            )
+            .map(|message| kept(&message))
+            .map_err(refused)
+        }
+        [window] => {
             send_pm_pane_input(
                 ws_url,
-                explicit_project_root.as_deref(),
-                &id,
-                &text,
+                Some(project_root),
+                &window.id,
+                text,
                 operation_id.as_deref(),
-                message_log.map(|receipt_path| PmMessageTracking {
-                    receipt_path,
-                    reply_timeout_secs,
-                    replaces: replaces.as_deref(),
+                Some(PmMessageTracking {
+                    for_issue: Some(issue),
+                    ..tracking
                 }),
             )
             .await
         }
+        several => Err(format!(
+            "pm.message.send refused: Issue #{issue} has {} live agents; name one with id: {}",
+            several.len(),
+            several
+                .iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
+}
+
+/// Ask the running gwt whether this connection is the project's PM. It knows
+/// that from the pane the connection was made for, not from what the caller
+/// says of itself. Nothing is sent to any pane.
+async fn prove_registered_pm(ws_url: &str) -> Result<(), String> {
+    let mut socket = connect_pane_websocket(ws_url).await?;
+    let operation_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    send_frontend_event(
+        &mut socket,
+        json!({
+            "kind": "pm_pane_send_input",
+            "operation_id": operation_id,
+            "window_id": "",
+            "text": "\r",
+        }),
+    )
+    .await?;
+    let reply =
+        wait_for_pm_message_send_result(&mut socket, &operation_id, "", PM_MESSAGE_RESULT_DEADLINE)
+            .await?;
+    if reply.status == pm_registry::messages::PM_SENDER_IS_PM {
+        return Ok(());
+    }
+    Err(format!(
+        "pm.message.send refused: {}",
+        reply
+            .reason
+            .unwrap_or_else(|| "gwt did not recognize the project's PM".to_string())
+    ))
+}
+
+/// The live agents that work on `issue`; its reviewers do not.
+fn agents_of_issue(windows: &[PersistedWindowState], issue: u64) -> Vec<&PersistedWindowState> {
+    windows
+        .iter()
+        .filter(|window| {
+            window.linked_issue_number == Some(issue)
+                && !window.is_pm
+                && resolve_pm_send_target(std::slice::from_ref(window), &window.id).is_ok()
+                && !window
+                    .session_id
+                    .as_deref()
+                    .and_then(crate::criteria_notice::load_session)
+                    .is_some_and(|session| session.review_dispatch)
+        })
+        .collect()
 }
 
 async fn name_pane(ws_url: &str, candidate: &str) -> Result<String, String> {
@@ -641,6 +829,8 @@ struct PmMessageTracking<'a> {
     receipt_path: &'a Path,
     reply_timeout_secs: Option<u64>,
     replaces: Option<&'a str>,
+    /// The Issue the pane was picked for; the pane may work on another by now.
+    for_issue: Option<u64>,
 }
 
 /// SPEC-3431 FR-111 (T-206): PM-privileged delivery into another agent pane
@@ -676,6 +866,17 @@ async fn send_pm_pane_input(
             let mut socket = connect_pane_websocket(ws_url).await?;
             send_frontend_event(&mut socket, json!({ "kind": "frontend_ready" })).await?;
             let windows = next_pm_workspace_windows(&mut socket, project_root).await?;
+            if let Some(issue) = tracking.as_ref().and_then(|tracking| tracking.for_issue) {
+                if !recorded
+                    && windows.iter().any(|window| {
+                        window.id == requested_id && window.linked_issue_number != Some(issue)
+                    })
+                {
+                    return Err(format!(
+                        "pm.message.send refused: {requested_id} no longer works on Issue #{issue}; nothing was sent, so send it again"
+                    ));
+                }
+            }
             let window_id = if let Some(expected) = expected_window_id.as_deref() {
                 expected.to_string()
             } else if requested_operation_id.is_some()
@@ -3434,6 +3635,38 @@ mod tests {
     // SPEC-3671 FR-005 / T-012: PM observability must never depend on placement. An
     // Issue-preview window is listed, resolvable, and addressable exactly like a canvas
     // window — losing this is what would take down autonomous operation.
+    /// Issue #9163: a stopped agent of the Issue does not count, and neither
+    /// does one of another Issue.
+    #[test]
+    fn a_message_for_an_issue_finds_only_its_live_agents() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let agent = |id: &str, issue: u64, status: WindowState| {
+            let mut window = window(id, WindowPreset::Codex, Some("codex"));
+            window.session_id = Some(format!("session-{id}"));
+            window.linked_issue_number = Some(issue);
+            window.status = status;
+            window
+        };
+        let mut pm = agent("pm", 7, WindowState::Running);
+        pm.is_pm = true;
+        let windows = [
+            pm,
+            agent("stopped", 7, WindowState::Stopped),
+            agent("elsewhere", 8, WindowState::Running),
+            agent("live", 7, WindowState::Idle),
+        ];
+        let found = |issue| {
+            agents_of_issue(&windows, issue)
+                .into_iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(7), ["live"]);
+        assert!(found(9).is_empty());
+        assert!(agents_of_issue(&windows[..2], 7).is_empty());
+    }
+
     #[test]
     fn pm_operations_treat_issue_preview_windows_like_canvas_windows() {
         let mut canvas = window("tab-1::agent-1", WindowPreset::Agent, Some("codex"));
@@ -5583,6 +5816,87 @@ mod tests {
             let operation_id = server.await.expect("response-loss mock task");
             assert!(error.contains(&operation_id), "{error}");
             assert!(error.contains("(target tab::codex-1)"), "{error}");
+        });
+    }
+
+    /// Issue #9163: a message for an Issue reaches no agent of another one, and
+    /// is looked up and kept in one project.
+    #[test]
+    fn a_message_for_an_issue_is_refused_when_its_pane_or_project_is_another() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        gwt_github::Cache::new(
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo),
+        )
+        .write_snapshot(&gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(7),
+            author_login: None,
+            title: "Task".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        })
+        .unwrap();
+        let root = repo.display().to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/internal/pane-ws", listener.local_addr().unwrap());
+            let project = root.clone();
+            // The pane is picked for Issue 7 and works on Issue 8 a moment later.
+            let server = tokio::spawn(async move {
+                for issue in [7, 8] {
+                    let mut agent = window("tab::codex-1", WindowPreset::Codex, Some("codex"));
+                    agent.session_id = Some("codex-session".into());
+                    agent.linked_issue_number = Some(issue);
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    next_frontend_kind(&mut socket).await;
+                    let workspace = workspace_state_for_test(&project, vec![agent]);
+                    socket
+                        .send(Message::Text(workspace.to_string().into()))
+                        .await
+                        .unwrap();
+                    // Nothing follows: the caller hangs up.
+                    if issue == 8 {
+                        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                    }
+                }
+            });
+            let receipts = crate::cli::message_receipts_path(&repo);
+            let elsewhere = home.path().join("other/pm-delivery-receipts.jsonl");
+            let send = |receipt_path| {
+                send_pm_message_to_issue(
+                    &url,
+                    &root,
+                    7,
+                    "rebase",
+                    None,
+                    PmMessageTracking {
+                        receipt_path,
+                        reply_timeout_secs: None,
+                        replaces: None,
+                        for_issue: None,
+                    },
+                )
+            };
+            let error = send(&elsewhere).await.unwrap_err();
+            assert!(error.contains("different projects"), "{error}");
+            let error = send(&receipts).await.unwrap_err();
+            assert!(error.contains("no longer works on Issue #7"), "{error}");
+            server.await.unwrap();
+            assert!(!receipts.with_file_name("pm-messages.jsonl").exists());
         });
     }
 

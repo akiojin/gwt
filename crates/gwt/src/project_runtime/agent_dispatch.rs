@@ -555,6 +555,10 @@ pub fn authenticated_pm_pane_send_input_events(
         Ok(pty) => pty,
         Err(error) => return finish("failed", Some(error)),
     };
+    // Issue #9163: the PM keeps a message for an agent that does not run yet.
+    if window_id.is_empty() {
+        return finish(pm_registry::messages::PM_SENDER_IS_PM, None);
+    }
 
     let Some(body) = text.strip_suffix('\r') else {
         return finish(
