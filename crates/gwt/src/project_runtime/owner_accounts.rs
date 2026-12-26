@@ -600,7 +600,7 @@ impl OwnerState {
             return;
         };
         let detail = if request.selected.is_some() {
-            "Resuming with another account".into()
+            crate::pm_limit::RESUMING_ELSEWHERE.into()
         } else if missing_conversation && !pool.signed_in.is_empty() {
             "Waiting to resume (the tool has no saved conversation)".into()
         } else if request.account_deleted && reset.is_none() {

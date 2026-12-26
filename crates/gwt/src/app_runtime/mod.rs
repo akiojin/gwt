@@ -2362,6 +2362,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// The notices of every project (notification-toast-center FR-033).
+    pub(crate) notices: gwt::notices::NoticeList,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -5612,6 +5614,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -12687,6 +12690,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -14352,6 +14356,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -14436,6 +14441,7 @@ impl AppRuntime {
             },
         )];
         events.push(self.side_list_reply(client_id));
+        events.push(self.notice_list_reply(client_id));
         if let Some(state) = &self.pending_update {
             events.push(OutboundEvent::reply(
                 client_id,
@@ -15762,6 +15768,7 @@ impl AppRuntime {
         self.invalidate_launch_delivery_ack(window_id);
         self.pending_launch_completions.remove(window_id);
         self.window_pty_statuses.remove(window_id);
+        self.notices.forget_window(window_id);
         self.window_output_bytes.remove(window_id);
         self.pending_runtime_outputs.remove(window_id);
         self.remote_terminal_previews.remove(window_id);

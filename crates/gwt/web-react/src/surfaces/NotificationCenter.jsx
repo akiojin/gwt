@@ -31,6 +31,7 @@ const COPY = {
   dismiss: "Dismiss notification",
   details: "Details",
   occurrences: "When it happened",
+  settings: "Notification settings",
   latest: (shown, count) => `The latest ${shown} of ${count}.`,
   detailsGone: "The diagnostic details are not kept after a reload. Logs has the original output.",
 };
@@ -148,7 +149,7 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
 
 export function NotificationCenter({
   rows, categories, categoryCounts, categoryLabels, filter, dropped, unread, now,
-  setFilter, clear, markAllRead, bindFooter, ...actions
+  setFilter, clear, markAllRead, bindFooter, lead = COPY.lead, openSettings, ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
   const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
@@ -156,7 +157,7 @@ export function NotificationCenter({
     <section className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
       <header className="notification-center__header">
         <h2 id="notification-center-title">{COPY.title}</h2>
-        <p>{COPY.lead}</p>
+        <p>{lead}</p>
       </header>
       <div className="notification-center__bar">
         <div className="notification-center__categories" role="group" aria-label={COPY.filters}>
@@ -187,7 +188,13 @@ export function NotificationCenter({
         ))}
       </div>
       {dropped ? <p className="notification-center__dropped">{COPY.dropped(dropped)}</p> : null}
-      <footer className="notification-center__footer" ref={bindFooter} />
+      <footer className="notification-center__footer" ref={bindFooter}>
+        {openSettings ? (
+          <div className="notification-settings">
+            <button type="button" className="notification-settings__toggle" onClick={openSettings}>{COPY.settings}</button>
+          </div>
+        ) : null}
+      </footer>
     </section>
   );
 }

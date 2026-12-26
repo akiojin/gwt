@@ -2679,6 +2679,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
         onOpenNeeds: () => openSurface("needs"),
+        // What puts a PM right that does not answer (pm-conversation-home FR-042).
+        onPmAction: (id, { windowId }, { refused }) => {
+          if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
+          else if (id === "pm-accounts") openExecutionEnvironments();
+          else if (id === "pm-settings") openToolSettings("pm");
+          else if (id === "pm-start" && send({ kind: "restart_pm_agent" }) === "unavailable") refused("This page is not connected to gwt. Try again once it is.");
+        },
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
 
@@ -4056,7 +4063,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
-      pmRestartRejection.subscribe(event => event, event => pmSettingsPanel.applyRestartRejected(event));
+      pmRestartRejection.subscribe(event => event, event => {
+        pmSettingsPanel.applyRestartRejected(event);
+        if (event?.project_key === routeProjectKey) projectChat?.pmStartRefused(event.message);
+      });
       const pmRepairModel = createUiStateStore(null);
       pmRepairModel.subscribe(event => event, event => pmSettingsPanel.applyRepair(event));
 

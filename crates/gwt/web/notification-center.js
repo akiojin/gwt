@@ -36,14 +36,14 @@ const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 // work finished, and everything else is information. Issue #8522: the source
 // decides the category and names it with `category`; the center shows that
 // value and never infers one. A notice without a category is information.
-const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
-const CATEGORY_LABEL = Object.freeze({
+export const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
+export const CATEGORY_LABEL = Object.freeze({
   decision: "Needs answer",
   report: "Completed",
   info: "Info",
 });
 
-function countByCategory(rows) {
+export function countByCategory(rows) {
   const counts = { decision: 0, report: 0, info: 0 };
   for (const row of rows) counts[row.category] += 1;
   return counts;

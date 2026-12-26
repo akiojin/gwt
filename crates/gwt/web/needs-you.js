@@ -13,7 +13,7 @@ const GONE = {
 
 // gwt's own cards carry the effect in the option itself: "Keep — ratify what
 // the PM did". The full option is still what is sent.
-function optionOf(text, index, item) {
+export function optionOf(text, index, item) {
   const effect = item.effects[index];
   const at = effect ? -1 : text.indexOf(" — ");
   return { value: text, label: at > 0 ? text.slice(0, at) : text, effect: effect || (at > 0 ? text.slice(at + 3) : ""),
