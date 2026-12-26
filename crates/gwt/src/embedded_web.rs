@@ -220,6 +220,8 @@ root_js_modules! {
     "task-sessions.js" => "taskOf",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    // hub-app.js imports it at top level.
+    "project-list-now.js" => "createProjectListNow",
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
     "tasks-view.js" => "tasksView",

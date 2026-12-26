@@ -136,6 +136,66 @@ test("the navigation lists the projects and tasks; what this page shows opens in
   assert.equal(calls.length, 2);
 });
 
+test("a phone switches the project from its name, with the rows of the navigation", async () => {
+  const { document, chrome, calls } = projectPage();
+  chrome.receive(sideList);
+  chrome.setProject({ name: "gwt" });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  await settle();
+  const name = document.querySelector("[data-project-switch]"), menu = document.getElementById("project-switch-menu");
+  assert.equal(name.getAttribute("aria-label"), "Switch project: gwt");
+  assert.deepEqual([name.getAttribute("aria-expanded"), menu.hidden], ["false", true]);
+  await click(name);
+  await settle();
+  assert.deepEqual([name.getAttribute("aria-expanded"), menu.hidden], ["true", false]);
+  const rows = [...menu.querySelectorAll("[data-switch-project]")];
+  assert.deepEqual(rows.map(row => [row.getAttribute("href"), row.getAttribute("aria-current")]),
+    [[`/p/${KEY}?view=chat`, "page"], [`/p/${OTHER}?view=chat`, null]]);
+  assert.equal(rows[1].querySelector(".task-mark").dataset.state, "error");
+  const focused = [];
+  name.focus = () => focused.push("name");
+  document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
+  await settle();
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(focused, ["name"]);
+  await click(name);
+  await settle();
+  await click(document.body);
+  assert.equal(menu.hidden, true, "a press beside the menu closes it");
+  await click(name);
+  await settle();
+  await click(menu.querySelector("[data-switch-open]"));
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(calls, ["open"]);
+});
+
+test("the PM entry says what the PM of all projects is doing", async () => {
+  const { chrome, item } = projectPage();
+  const state = () => item("pm").querySelector(".app-head__state");
+  chrome.receive(sideList);
+  assert.equal(state(), null, "a machine without one says nothing");
+  chrome.setPm({ decisions: 2 });
+  for (const [pm, label] of [["running", "Running"], ["starting", "Starting"], ["limit", "Waits for its limit"], ["stopped", "Not running"]]) {
+    chrome.receive({ kind: "side_list", full: false, projects: [], tasks: [], removed: [], pm });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state().textContent, label);
+    assert.equal(item("pm").getAttribute("aria-label"), `Project Manager: 2 decisions waiting. ${label}`);
+  }
+});
+
+test("gwt updates is marked while a newer version waits", async () => {
+  const { chrome, item } = projectPage();
+  const pill = () => item("updates").querySelector(".app-head__pill")?.textContent ?? null;
+  assert.equal(pill(), null);
+  chrome.setUpdate("9.9.10");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pill(), "Update");
+  assert.equal(item("updates").getAttribute("aria-label"), "gwt updates: version 9.9.10 is available");
+  chrome.setUpdate("");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pill(), null);
+});
+
 // Akio, 2026-12-25: only what runs turns, slowly, and only while it is seen.
 test("only a running task's mark turns, and the motion moves nothing but transform", async () => {
   const { document, chrome } = projectPage();

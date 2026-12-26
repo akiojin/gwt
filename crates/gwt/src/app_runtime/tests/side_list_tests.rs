@@ -149,3 +149,72 @@ fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
     assert_eq!(serde_json::to_value(&list.event).unwrap(), before);
     assert_eq!(ids(&change(&mut runtime).unwrap()["tasks"]), ["b::agent"]);
 }
+
+#[test]
+fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
+    use gwt::MonitorInboxState::{Merged, Queued};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    // #45 is at work already, and #42 waits outside of the line.
+    runtime.tabs[0]
+        .workspace
+        .set_linked_issue_number("agent", Some(45));
+    let mut inbox = vec![pm_wake_inbox_item(41, Merged)];
+    inbox.extend([42, 43, 44, 45, 46, 47].map(|number| pm_wake_inbox_item(number, Queued)));
+    runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+    let queue: Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> = [45, 44, 43, 46, 47]
+        .map(|number| {
+            serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
+        })
+        .into();
+    runtime.replace_knowledge_terminal_queue(&root, &queue);
+    let starts_tasks = |runtime: &AppRuntime, enabled| {
+        let mut status = test_monitor(gwt::IssueMonitorConfig::default()).status_view();
+        status.enabled = enabled;
+        let context = runtime.project_context("a").unwrap();
+        let state = runtime.project_state(&context).unwrap();
+        state.issue_monitor_status_cache.replace(Some(status));
+    };
+
+    starts_tasks(&runtime, false);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(list["projects"][0]["next"], serde_json::json!([]));
+
+    starts_tasks(&runtime, true);
+    let list = change(&mut runtime).expect("the line shows");
+    assert_eq!(list["full"], false);
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["projects"][0]["next"],
+        serde_json::json!([
+            {"issue_number": 44, "title": "Issue 44", "position": 2},
+            {"issue_number": 43, "title": "Issue 43", "position": 3},
+            {"issue_number": 46, "title": "Issue 46", "position": 4},
+        ])
+    );
+    assert_eq!(change(&mut runtime), None);
+}
+
+#[test]
+fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let mut persisted = tab.workspace.persisted().clone();
+    let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
+    pm.is_pm = true;
+    persisted.windows.push(pm);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(list["projects"][0]["pm_error"], true);
+    assert_eq!(list["projects"][0]["error"], false);
+    assert_eq!(list["projects"][1]["pm_error"], false);
+    assert_eq!(
+        list["pm"],
+        serde_json::Value::Null,
+        "no PM for all projects"
+    );
+}

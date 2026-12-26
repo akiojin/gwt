@@ -1,6 +1,7 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { OpenProjectPathForm } from "./OpenProjectPath.jsx";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
+import { TaskMark } from "../components/TaskMark.jsx";
 
 const selectState = state => state;
 
@@ -17,6 +18,58 @@ export function HubNotices({ store }) {
       </> : null}</p>
       <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
     </>
+  );
+}
+
+// What this computer did today and how many tasks it runs at once. A number
+// that is not known is not here (project-list-screen FR-010).
+function Now({ store, canChange, onChange }) {
+  const { today, atOnce } = useStoreSelector(store, selectState);
+  if (!today.length && !atOnce) return null;
+  return (
+    <div className="gwt-hub__now" data-hub-now="">
+      {today.length ? (
+        <p className="gwt-hub__today">
+          <span>Today</span>
+          {today.map(({ kind, value, label }) => <span key={kind} data-today={kind}><b>{value}</b> {label}</span>)}
+        </p>
+      ) : null}
+      {atOnce ? (
+        <p className="gwt-hub__at-once" data-at-once="">
+          <span>Tasks at once</span>
+          <span><b>{atOnce.running}</b> of {atOnce.limit}</span>
+          <span className="gwt-hub__places" aria-hidden="true">
+            {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} />)}
+          </span>
+          <span>{atOnce.free ? `${atOnce.free} more can start` : "No more can start now"}</span>
+          {canChange ? <button type="button" className="text-button" data-hub-action="change-at-once" onClick={onChange}>Change</button> : null}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const selectNext = state => state.next;
+
+// The first tasks in line of all projects (project-list-screen FR-009).
+function NextTasks({ store }) {
+  const next = useStoreSelector(store, selectNext);
+  if (!next.length) return null;
+  return (
+    <section className="gwt-hub__section" aria-labelledby="gwt-hub-next-title">
+      <h2 className="gwt-hub__section-title" id="gwt-hub-next-title">Next to start</h2>
+      <ul className="gwt-hub__list" data-hub-list="next">
+        {next.map(task => (
+          <li className="gwt-hub__item" key={task.id}>
+            <a className="gwt-hub__next" href={task.url} data-next-task={task.id}>
+              <TaskMark state="queued" />
+              <span className="gwt-hub__next-title">{task.title}</span>
+              <span className="gwt-hub__next-place">{task.project} · No. {task.position} in line</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -76,7 +129,7 @@ function Section({ id, title, list, copy, hidden, items, empty, row, children })
   );
 }
 
-export function HubProjects({ store, actions }) {
+export function HubProjects({ store, side, now, actions }) {
   const { shown, open, closed, orphans, search, choosing } = useStoreSelector(store, selectState);
   return (
     <section className="gwt-hub" data-hub-projects="" aria-labelledby="gwt-hub-title" hidden={!shown}>
@@ -84,6 +137,7 @@ export function HubProjects({ store, actions }) {
         <h1 className="gwt-hub__title" id="gwt-hub-title">Projects</h1>
         <p className="gwt-hub__lead">The projects on this computer.</p>
       </header>
+      <Now store={now} canChange={open.total > 0} onChange={actions.changeAtOnce} />
       <input type="search" className="gwt-hub__search" data-hub-search="" aria-label="Search projects" placeholder="Search projects…"
         hidden={search === null} value={search ?? ""} onInput={event => actions.search(event.currentTarget.value)} />
       <Section id="gwt-hub-orphans-title" title="Still shutting down" list="orphans" hidden={!orphans.length} items={orphans.filter(project => project.shown)} empty="No project matches."
@@ -92,6 +146,7 @@ export function HubProjects({ store, actions }) {
       </Section>
       <Section id="gwt-hub-open-title" title="Open" list="open" items={open.rows} empty={open.total ? "No project matches." : "No open projects"}
         row={project => <OpenRow project={project} actions={actions} />} />
+      <NextTasks store={side} />
       <Section id="gwt-hub-recent-title" title="Closed projects" list="recent" items={closed.rows} empty={closed.total ? "No project matches." : "No closed projects"}
         row={project => <ClosedRow project={project} />} />
       <section className="gwt-hub__section gwt-hub__add" data-hub-add="" aria-labelledby="gwt-hub-add-title">

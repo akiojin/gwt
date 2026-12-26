@@ -885,6 +885,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           versionState.latest = latest;
         }
         footerInfo.setVersion(formatVersionLabel());
+        appChrome.setUpdate(versionState.latest);
         if (pendingAboutHashOpen && versionState.current) {
           pendingAboutHashOpen = false;
           releaseNotesWindow.openAbout(versionState.current || null);

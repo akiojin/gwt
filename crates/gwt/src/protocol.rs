@@ -794,8 +794,9 @@ pub enum FrontendEvent {
         message_id: String,
         request_id: u64,
     },
-    /// The Issue sessions of every open project, for Home.
-    LoadHomeSessions {
+    /// What the open projects finished today, for the list of projects
+    /// (project-list-screen FR-010).
+    LoadToday {
         request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
@@ -2167,9 +2168,43 @@ pub struct SideProjectView {
     pub title: String,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
+    /// A task of it failed.
     pub error: bool,
+    /// Its own PM could not start or ended with an error.
+    pub pm_error: bool,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
+    /// The first tasks in line, while the project starts tasks by itself.
+    pub next: Vec<SideNextView>,
+}
+
+/// One task in line, for the list of projects (project-list-screen FR-009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideNextView {
+    pub issue_number: u64,
+    pub title: String,
+    /// Its place in this project's line, counted from 1.
+    pub position: usize,
+}
+
+/// What the PM of the whole computer is doing, beside its entry in the
+/// navigation (gui-full-refresh FR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePmState {
+    Running,
+    Starting,
+    /// It waits until its account can be used again.
+    Limit,
+    Stopped,
+}
+
+/// How many of something today, over the open projects. A project that could
+/// not be read is counted apart, so that nothing unknown reads as zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TodayCount {
+    pub count: usize,
+    pub unread_projects: usize,
 }
 
 /// What a task in the navigation is doing, the most pressing first.
@@ -2286,38 +2321,6 @@ pub struct HomePmView {
     pub name: String,
     #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
     pub avatar: crate::agent_names::AgentAvatar,
-}
-
-/// One Issue session on Home, whichever project it belongs to (#8152).
-#[derive(Debug, Clone, Serialize)]
-pub struct HomeSessionView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: Option<u64>,
-    pub title: String,
-    pub theme: Option<String>,
-    /// The tool it runs on. A session is known by its task, not by a name.
-    pub tool: String,
-    pub state: crate::WindowProcessStatus,
-    pub window_id: Option<String>,
-    pub updated_at: Option<String>,
-}
-
-/// An Issue without a session on Home's work list: what starts next, or what
-/// stopped and waits for the owner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HomeIssueView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: u64,
-    pub title: String,
-    pub theme: Option<String>,
-    /// Its place in this project's queue, counted from 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<usize>,
-    /// Why it stopped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
 }
 
 impl HomeProjectConversationView {
@@ -3496,6 +3499,8 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+        /// The PM of the whole computer; unset while there is none.
+        pm: Option<SidePmState>,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -3613,15 +3618,13 @@ pub enum BackendEvent {
         ok: bool,
         error: Option<String>,
     },
-    /// Reply to [`FrontendEvent::LoadHomeSessions`].
-    HomeSessions {
+    /// Reply to [`FrontendEvent::LoadToday`].
+    Today {
         request_id: u64,
-        sessions: Vec<HomeSessionView>,
-        /// Issues whose work stopped without a session to open.
-        stopped: Vec<HomeIssueView>,
-        /// The first Issues in line, across the open projects.
-        next: Vec<HomeIssueView>,
-        unreadable: Vec<crate::overall_pm::home::Unreadable>,
+        /// Tasks whose work landed.
+        finished: TodayCount,
+        /// Pull requests merged into the branch the project works on.
+        landed: TodayCount,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -5675,7 +5678,7 @@ impl BackendEvent {
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
             BackendEvent::HomeMessageResult { .. } => "home_message_result",
-            BackendEvent::HomeSessions { .. } => "home_sessions",
+            BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",

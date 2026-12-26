@@ -28,6 +28,7 @@ node_check crates/gwt/web/task-conversation.js
 node_check crates/gwt/web/task-screen.js
 node_check crates/gwt/web/task-sessions.js
 node_check crates/gwt/web/side-list.js
+node_check crates/gwt/web/project-list-now.js
 node_check crates/gwt/web/tasks-view.js
 node_check crates/gwt/web/finished-work.js
 node_check crates/gwt/web/needs-you.js

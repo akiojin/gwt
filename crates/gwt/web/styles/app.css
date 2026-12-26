@@ -5743,6 +5743,104 @@ body.route-body {
   color: var(--color-text-strong);
 }
 
+/* What this computer did today and how many tasks it runs at once. */
+.gwt-hub__now {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.gwt-hub__today,
+.gwt-hub__at-once {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.gwt-hub__at-once {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.gwt-hub__at-once .text-button {
+  margin-inline-start: auto;
+}
+
+.gwt-hub__now b {
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.gwt-hub__places {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.gwt-hub__places i {
+  width: 9px;
+  height: 14px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 3px;
+}
+
+.gwt-hub__places i[data-on] {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+
+/* One task in line: its title, and where it stands. */
+.gwt-hub__next {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  text-decoration: none;
+}
+
+.gwt-hub__next:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.gwt-hub__next-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gwt-hub__next-place {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+/* A phone gives the title the whole line. */
+@media (max-width: 600px) {
+  .gwt-hub__next {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+
+  .gwt-hub__next-title {
+    flex-basis: 60%;
+  }
+
+  .gwt-hub__next-place {
+    flex-basis: 100%;
+    padding-inline-start: 22px;
+  }
+}
+
 .gwt-hub__section + .gwt-hub__section {
   margin-top: var(--space-6);
 }

@@ -31,6 +31,7 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, s
 import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
+import { createProjectListNow } from "./project-list-now.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
@@ -98,6 +99,9 @@ const OPEN_EVENT_KINDS = new Set([
   "project_open_error",
 ]);
 
+// What the list of projects says about all of them.
+const NOW_EVENT_KINDS = new Set(["today", "side_list", "provider_usage", "machine_settings"]);
+
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
   "orphan_daemon_result",
@@ -129,7 +133,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
@@ -141,6 +145,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // The navigation takes each change whole; its own store draws the rows.
   const sideListEvents = createUiStateStore(null);
   sideListEvents.subscribe(event => event, event => { if (event) receiveSideList(event); });
+  const now = createProjectListNow({ send });
+  const nowEvents = createUiStateStore(null), updates = createUiStateStore(null);
+  nowEvents.subscribe(event => event, event => { if (event) now.receive(event); });
+  // Another gwt is out, or this one is the newest. A failed check says neither.
+  updates.subscribe(event => event, event => { if (event) setUpdate(event.state === "available" ? event.latest : null); });
+  side.subscribe(state => state.projects, () => now.setProjects(side.read()));
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
   const machineResults = createUiStateStore(null);
@@ -344,6 +354,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     drawOffline();
     for (const [name, element] of VIEWS) placeIslandContainer(element, name === view ? root : null, root);
     page.update(state => ({ ...state, shown: view === "projects" }));
+    now.show(view === "projects");
     if (view === "tasks") tasks.open();
     else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
@@ -404,8 +415,10 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
   })(...how);
   mountIsland("hub-notices", noticesView, { store: said });
-  mountIsland("hub-projects", projectsView, { store: page, actions: {
+  mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
+    // How many tasks run at once is one of gwt's settings.
+    changeAtOnce: () => openSettings(),
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
     close: key => closeController.request(key, { projectWide: true }),
     // One try for each look at a project that did not finish.
@@ -600,6 +613,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   });
 
   function receive(event) {
+    if (NOW_EVENT_KINDS.has(event?.kind)) nowEvents.update(() => ({ ...event }));
+    if (event?.kind === "update_state" && event.state !== "failed") updates.update(() => ({ ...event }));
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
     if (event && picker.receive(event)) return;
     if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
@@ -642,7 +657,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       return "sent";
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
-      "load_home_sessions", "home_message_move", "home_message_cancel",
+      "load_today", "home_message_move", "home_message_cancel",
       "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
@@ -667,6 +682,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       projectsFolder.connected();
       connection.send(JSON.stringify({ kind: "get_machine_settings" }));
       openProject.connected();
+      now.connected();
       const replayedCloneSearchQueries = [];
       for (const message of queued.splice(0)) {
         connection.send(JSON.stringify(message));
@@ -701,6 +717,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       githubApps.connectionLost();
       projectsFolder.connectionLost();
       openProject.connectionLost();
+      now.connectionLost();
       environments.connectionLost();
       closeCloneTab();
       if (cloneState.cloning) {
@@ -708,7 +725,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "load_home_sessions", "home_message_move", "home_message_cancel"].includes(kind));
+        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
@@ -788,7 +805,7 @@ export function mountHubApp({ window: win, document: doc }) {
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
-    setWaiting: chrome.setWaiting, receiveSideList: chrome.receive });
+    setWaiting: chrome.setWaiting, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
   replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs]);
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.

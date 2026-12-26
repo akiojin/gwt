@@ -25,7 +25,14 @@ const COPY = {
     title: "Project Manager",
     waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
     none: "no decisions waiting",
+    // What the PM of all projects is doing, as the shape and the word beside it.
+    states: {
+      running: ["active", "Running"], starting: ["launching", "Starting"],
+      limit: ["quota_hold", "Waits for its limit"], stopped: ["error", "Not running"],
+    },
   },
+  update: { label: "Update", title: version => `gwt updates: version ${version} is available` },
+  switchProject: "Switch project",
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
     unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
@@ -134,7 +141,20 @@ function chromeView(shown, handlers) {
       const waiting = countOf(state.decisions);
       if (!view.reason) {
         view.title = `${COPY.pm.title}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        const now = COPY.pm.states[state.pmState];
+        if (now) {
+          view.state = { tone: now[0], label: now[1] };
+          view.title += `. ${now[1]}`;
+        }
         view.ariaLabel = view.title;
+      }
+    } else if (destination.id === "updates") {
+      if (state.update) {
+        view.pill = COPY.update.label;
+        if (!view.reason) {
+          view.title = COPY.update.title(state.update);
+          view.ariaLabel = view.title;
+        }
       }
     } else if (destination.kind === "decisions" || destination.kind === "needs") {
       // Unknown is never drawn as zero (gui-full-refresh, edge cases): the
@@ -185,6 +205,7 @@ function chromeView(shown, handlers) {
     project: state.project,
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
+    switchLabel: COPY.switchProject,
     machineLabel: COPY.machineLabel,
     tabsLabel: COPY.tabsLabel,
     navigationOpen: state.navigationOpen,
@@ -200,7 +221,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null, update: null,
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -258,7 +279,15 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       const needs = counts[currentKey] ?? null;
       if (currentKey && needs !== state.needs) set({ needs });
     },
-    receive: event => sideList.receive(event),
+    receive: event => {
+      const taken = sideList.receive(event), { pm } = sideList.store.read();
+      if (pm !== state.pmState) set({ pmState: pm });
+      return taken;
+    },
+    // The projects and tasks, for a page that says more of them.
+    side: sideList.store,
+    // The version of gwt that waits to be installed, if any.
+    setUpdate: version => { if ((version || null) !== state.update) set({ update: version || null }); },
     // The machine this page is served from; several can be open in one browser.
     setDevice: device => { if ((device || "") !== state.device) set({ device: device || "" }); },
     // The project this page shows and its one-word state, or null on `/`.

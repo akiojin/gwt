@@ -18,17 +18,13 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let client_factory = Arc::clone(&self.issue_client_factory);
         let proxy = self.proxy.for_project(context.clone());
-        let known_themes = Arc::clone(&self.known_themes);
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let event = match theme_request(&project_root, &client_factory, delete) {
-                Ok(view) => {
-                    super::home_sessions::remember_themes(&known_themes, &project_root, &view);
-                    BackendEvent::Themes {
-                        request_id,
-                        view: Box::new(view),
-                    }
-                }
+                Ok(view) => BackendEvent::Themes {
+                    request_id,
+                    view: Box::new(view),
+                },
                 Err(refusal) => BackendEvent::ThemeError {
                     request_id,
                     message: refusal.0,

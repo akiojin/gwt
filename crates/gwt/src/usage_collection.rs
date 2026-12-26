@@ -92,6 +92,11 @@ pub fn landed_metric_for_project(root: &std::path::Path) -> Option<(usize, u64)>
     landed_measurement(&observation, &base, UtcTimestamp::now(), &zone)
 }
 
+/// When this computer's day started, for what is counted as today's.
+pub fn landed_local_today() -> Option<UtcTimestamp> {
+    landed_local_day_bounds(UtcTimestamp::now(), &landed_host_timezone()?).map(|(start, _)| start)
+}
+
 pub fn landed_host_timezone() -> Option<jiff::tz::TimeZone> {
     let value = match gwt_core::env::var("TZ") {
         Ok(value) => Some(value),
