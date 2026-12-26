@@ -24,7 +24,8 @@ import { parseFrontMatter, withoutFences } from "./validate-specs.mjs";
 
 const SPEC_PATH = /^specs\/([^/]+)\/([^/]+)\.md$/;
 const BIND_PATH = /^specs\/([^/]+)\/([^/]+)\.bind\.yaml$/;
-const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)\*\*/;
+// A title may stand with the ID: `**FR-074（execution lifecycle）**`.
+const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)(?:\s*(?:（[^*]*）|\([^*]*\))|\s*[:：])?\*\*/;
 const CRITERION_KEYS = ["impl", "verify", "excluded"];
 const INVARIANT_KEYS = ["from", "to"];
 // FR-026: the meaning of an invariant belongs to the spec file.

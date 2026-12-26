@@ -88,6 +88,7 @@ pub mod mobile_coordinator;
 pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
+pub mod mobile_project;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
@@ -166,6 +167,8 @@ pub mod user_hooks;
 pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
+#[cfg(windows)]
+pub(crate) mod windows_private;
 pub mod work_notes;
 pub mod work_results;
 pub mod work_turns;

@@ -396,6 +396,105 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
     );
 }
 
+/// Issue #6476 AC-032: a phone's answer goes the way Home's does, checked
+/// against what waits, and only while its access is open.
+#[test]
+fn a_phone_reads_and_answers_only_its_own_project() {
+    use gwt::mobile_project::{MobileAsk, MobileProjectRequest};
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let register = |target: &str| {
+        queue::register(
+            temp.path(),
+            &queue::Registration {
+                issue: Some(6476),
+                kind: Some("product".into()),
+                target: Some(target.into()),
+                question: Some("Which name?".into()),
+                materials: Some("Both fit.".into()),
+                options: vec!["Keep".into(), "Rename".into()],
+                option_effects: Vec::new(),
+                recommendation: Some("Keep".into()),
+                reason: None,
+                session_id: Some("waiting-agent".into()),
+                against: Some("Links to the old name break.".into()),
+                unknowns: Some("None".into()),
+                from_pm: false,
+            },
+        )
+        .unwrap()
+        .item
+        .id
+    };
+    let (name, report) = (register("name"), register("feedback:1"));
+    let (mut runtime, recorded, tasks, project_key) = home_runtime(temp.path());
+    let project = gwt_core::repo_hash::ProjectKey::parse(&project_key).unwrap();
+    let other = gwt_core::repo_hash::ProjectKey::parse("ffffffffffffffff").unwrap();
+    let run = || tasks.lock().unwrap().drain(..).for_each(|task| task());
+
+    let mut view = |project: &gwt_core::repo_hash::ProjectKey| {
+        let (reply, mut view) = tokio::sync::mpsc::channel(1);
+        let project = project.clone();
+        let events = runtime.mobile_project_events(MobileProjectRequest::View { project, reply });
+        assert!(events.is_empty());
+        run();
+        view.try_recv().ok()
+    };
+    assert!(view(&other).is_none(), "another project is not shown");
+    let seen = view(&project).unwrap();
+    assert_eq!(seen.questions.len(), 2);
+
+    let choose = |question: &str| MobileAsk::Choose {
+        question: question.into(),
+        option: 1,
+    };
+    let mut ask = |project, id, ask, allowed: bool| {
+        let events = runtime.carry_out_ask(project, "home".into(), id, ask, move || allowed);
+        run();
+        let mut results = decision_results(&recorded);
+        results.extend(
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    UserEvent::Dispatch(events) => Some(events.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .chain(events)
+                .map(|event| serde_json::to_value(&event.event).unwrap())
+                .filter(|value| value["kind"] == "pane_send_result"),
+        );
+        results
+            .into_iter()
+            .find(|result| result["request_id"] == id)
+            .map(|result| result["error"].as_str().map(str::to_owned))
+    };
+    let waiting = || queue::snapshot(temp.path()).unwrap().waiting_count;
+    assert_eq!(ask(&project, 1, choose(&name), false), None);
+    for (id, project, asked, words) in [
+        (2, &other, choose(&name), "not open"),
+        (3, &project, choose(&report), "on your computer"),
+        (4, &project, choose("gone"), "no longer waits"),
+        (
+            5,
+            &project,
+            MobileAsk::Tell { text: "Hi".into() },
+            "No Project Manager",
+        ),
+    ] {
+        let error = ask(project, id, asked, true).unwrap().unwrap();
+        assert!(error.contains(words), "{error}");
+    }
+    assert_eq!(waiting(), 2);
+    assert_eq!(ask(&project, 6, choose(&name), true), Some(None));
+    assert_eq!(waiting(), 1);
+    let pending = queue::pending_deliveries(temp.path()).unwrap();
+    assert!(pending[0].message.contains("2. Rename"));
+}
+
 /// tray-only-browser-front-door FR-017: the menu bar counts what Home counts,
 /// with no page open, and an older scan never replaces a newer one.
 #[test]

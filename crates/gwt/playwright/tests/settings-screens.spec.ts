@@ -291,6 +291,10 @@ test.describe("Machine settings", () => {
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+      stopped: {
+        ...base, enabled: false, devices: [],
+        stopped: { unsaved: "ended_access", cause: "No space left on device (os error 28)" },
+      },
     };
     let view: object = states.off;
     await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
@@ -300,8 +304,10 @@ test.describe("Machine settings", () => {
       for (const [width, height] of WIDTHS) {
         await page.setViewportSize({ width, height });
         await openSettingsTab(settings, "system");
-        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
-        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        // Stopped, gwt cannot read its phones, so it lists none.
+        await expect(phone.getByText(name === "stopped" ? "No space left on device (os error 28)" : "Allowed phones (1)")).toBeVisible();
+        const turnOn = { off: "Turn on", stopped: "Turn on again" }[name];
+        if (turnOn) await expect(phone.getByRole("button", { name: turnOn, exact: true })).toBeVisible();
         else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
         await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
         expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),

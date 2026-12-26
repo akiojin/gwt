@@ -3155,6 +3155,10 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.backend.delete {agent, id}`,
   `container.change {folder, service, action}` (`start`, `stop`, `restart` or
   `recreate`; take folder and service from `container.list`),
+  `project.container_use.set {environment_id, docker_service?,
+  docker_lifecycle_intent?}` (in which container the project's next agents
+  start, one account at a time; take the ids and services from
+  `project.container_use.read`, and `null` undoes the choice),
   `settings.environment_set.default.set {name}`,
   `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
@@ -3174,6 +3178,7 @@ They work only from the registered PM session. Read `status` in the reply:
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
   `project.base_branch.read`,
+  `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,

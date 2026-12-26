@@ -61,6 +61,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         createLaunchPendingController,
         isStrongContinueWorkSuccess,
         launchTimeoutNotice,
+        workCloseNotice,
+        workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
@@ -504,7 +506,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // task-conversation-screen: the last answer to a task's screen.
       const taskReplyModel = createUiStateStore(null);
       const startNoteModel = createUiStateStore(null);
-      taskReplyModel.subscribe(reply => reply, reply => { if (reply) taskScreen?.receive(reply); });
+      taskReplyModel.subscribe(reply => reply, reply => {
+        if (!reply) return;
+        taskScreen?.receive(reply);
+        projectChat?.receiveSession(reply);
+      });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -2695,6 +2701,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
+        sendToProject: message => send(message),
         onOpenThemes: () => openTasks(),
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
@@ -3865,6 +3872,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const continueWorkOutcomeModel = createUiStateStore(null);
       continueWorkOutcomeModel.subscribe(outcome => outcome, outcome => {
         if (outcome) handleContinueWorkOutcome(outcome);
+      });
+
+      const workCloseModel = createUiStateStore(null);
+      workCloseModel.subscribe(result => result, result => {
+        if (!result) return;
+        launchPending.settle(workClosePendingKey(result.work_id));
+        const id = `close-work-${result.work_id}`, notice = workCloseNotice(result);
+        if (notice) alertsToasts.push({ id, ...notice, dismissible: true, timeoutMs: 0 });
+        else alertsToasts.dismiss(id);
       });
 
       function handleContinueWorkOutcome(event) {
@@ -5202,6 +5218,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "merged_checks":
             taskReplyModel.update(() => event);
             break;
+          case "work_close_result":
+            workCloseModel.update(() => ({ ...event }));
+            break;
           case "continue_work_outcome":
             continueWorkOutcomeModel.update(() => ({ ...event }));
             taskReplyModel.update(() => event);
@@ -5622,7 +5641,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, repliesModel: themeRepliesModel, // An issue under a theme opens in the Issues screen, like an Issue link
         // in a window header.
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onOpenConversation: ({ messageId }) => projectChat?.openMessage(messageId),
+        onOpenConversation: ({ messageId, sessionId }) => projectChat?.openMessage(messageId, sessionId),
         getProjectKey: activeProjectKey, taskStates,
         onHierarchyChange: () => { renderAllKnowledgeBridgeWindows(); taskScreen?.redraw(); },
         onTellProjectManager: text => projectChat?.tell(text),

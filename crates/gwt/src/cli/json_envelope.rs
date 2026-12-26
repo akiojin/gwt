@@ -1594,6 +1594,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "project.base_branch.read"
         | "project.base_branch.set"
         | "project.clone"
+        | "project.container_use.read"
+        | "project.container_use.set"
         | "project.environment_set.read"
         | "project.environment_set.set"
         | "project.mark.set"

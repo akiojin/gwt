@@ -103,6 +103,9 @@ impl ServerState {
                 TransportEvent::MobileResync(request) => {
                     state.proxy.send(UserEvent::MobileResync(request))
                 }
+                TransportEvent::MobileProject(request) => {
+                    state.proxy.send(UserEvent::MobileProject(request))
+                }
                 TransportEvent::FreshExecutionReadyResend {
                     grant,
                     request,

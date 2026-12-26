@@ -76,6 +76,79 @@ fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() 
     );
 }
 
+/// A tool that gwt may not start on a task is refused only after the owner
+/// answers. What the person wrote must still be there then.
+#[test]
+fn a_refused_permission_check_keeps_the_start_screen() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    run_git(&repo, &["branch", "-M", "work/issue-4544"]);
+    let branch = git_stdout(&repo, &["branch", "--show-current"]);
+    let owner = owner_fixture_block_on(production_owner_fixture(&repo));
+    for closed_meanwhile in [false, true] {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let (mut runtime, recorded) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let context = runtime.test_context();
+        let mut session = sample_launch_wizard_session("tab-1", &repo);
+        session.project_context = context.clone();
+        session.wizard.initial_prompt = "Look at the login first".to_string();
+        let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::MuseCode)
+            .working_dir(&repo)
+            .branch(&branch)
+            .linked_issue_number(4544)
+            .build();
+        runtime.materialize_launch_wizard_agent_with(
+            session,
+            true,
+            Box::new(config),
+            |runtime, session, config| runtime.spawn_agent_window(&session.tab_id, *config, None),
+        );
+        let waiting = runtime
+            .launch_wizard_for(&context)
+            .expect("the screen stays while the tool is checked");
+        assert!(waiting.wizard.view().launch_materialization_pending);
+        if closed_meanwhile {
+            runtime.take_launch_wizard(&context);
+        }
+        tasks.lock().unwrap().pop().unwrap()();
+        let checked = recorded
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(into_recorded_project_payload)
+            .find_map(|event| match event {
+                UserEvent::LaunchPermissionChecked(checked) => Some(*checked),
+                _ => None,
+            })
+            .expect("the owner answers");
+        let events = runtime.handle_launch_permission_checked(checked);
+        assert!(runtime.permission_check_wizards.is_empty());
+        let toast = events.iter().any(|event| {
+            matches!(&event.event, BackendEvent::SchedulerToast { message, .. }
+                if message.contains("launch refused:"))
+        });
+        assert_eq!(toast, closed_meanwhile, "{events:?}");
+        let kept = runtime.launch_wizard_for(&context);
+        assert_eq!(kept.is_none(), closed_meanwhile);
+        if let Some(kept) = kept {
+            assert_eq!(kept.wizard.initial_prompt, "Look at the login first");
+            assert!(!kept.wizard.view().launch_materialization_pending);
+            let error = kept.wizard.error.as_deref().unwrap_or_default();
+            assert!(error.contains("launch refused:"), "{error}");
+        }
+    }
+    owner_fixture_block_on(owner.shutdown());
+}
+
 #[test]
 fn producing_permission_checks_precede_gui_rows() {
     let _env_lock = env_test_lock()
@@ -1589,7 +1662,12 @@ fn app_runtime_close_work_done_removes_paused_work_from_active_surface() {
     assert_eq!(paused_view.active_works[0].lifecycle_state, "paused");
 
     // Close (Done): the Work leaves the active surface.
-    let events = runtime.close_work(&runtime.test_context(), stopped_work_id.as_str(), "done");
+    let events = runtime.close_work(
+        &runtime.test_context(),
+        "client-1",
+        stopped_work_id.as_str(),
+        "done",
+    );
     assert!(
         events.is_empty(),
         "close_work schedules the refreshed projection off the event-loop path"
@@ -1656,6 +1734,7 @@ fn app_runtime_close_work_discarded_marks_terminal_and_removes_from_surface() {
     assert!(pane.pty.try_wait().unwrap().is_some());
     let events = runtime.close_work(
         &runtime.test_context(),
+        "client-1",
         stopped_work_id.as_str(),
         "discarded",
     );
@@ -1737,12 +1816,35 @@ fn app_runtime_close_work_blocks_when_owning_agent_is_live() {
     let mut runtime = managed_project_owner_projection(temp.path(), &repo, &owner, &[&pane]);
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let events = runtime.close_work(&runtime.test_context(), &work_id, "done");
+    let (proxy, recorded) = AppEventProxy::stub();
+    runtime.proxy = proxy;
+    let events = runtime.close_work(&runtime.test_context(), "client-1", &work_id, "done");
     assert!(
         events.is_empty(),
         "a blocked close must not broadcast a projection change"
     );
     tasks.lock().unwrap().remove(0)();
+    // The page that asked is told, in plain words.
+    let answers: Vec<_> = recorded
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(into_recorded_project_payload)
+        .filter_map(|event| match event {
+            UserEvent::Dispatch(events) => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .filter(|event| matches!(&event.event, BackendEvent::WorkCloseResult { .. }))
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(matches!(&answers[0], OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::WorkCloseResult { work_id: refused, ok: false, error: Some(error), .. },
+        ..
+    } if client == "client-1"
+        && refused == &work_id
+        && error == "Its agent is still running. Stop the agent first."));
     assert!(
         worktree_path.exists(),
         "blocked close must never remove the live worktree"
@@ -1864,6 +1966,7 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
     // No live agent session: close the Work without cleaning its materialization.
     let events = runtime.close_work(
         &runtime.test_context(),
+        "client-1",
         "work-session-session-cleanup",
         "done",
     );
@@ -3011,6 +3114,13 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
             "active_launch_authority_rejected",
             false,
         ),
+        (
+            AgentLaunchError::from(
+                "Codex installed runner failed its health check. installed executable not resolved.",
+            ),
+            "launch_failed",
+            true,
+        ),
     ] {
         let tab = sample_project_tab_with_window_at(
             "tab-1",
@@ -3049,6 +3159,16 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         // This is a read-model classification contract. Keep the actual owner
         // identity/Session fingerprint while exercising each canonical error's
         // presentation scalars; none of these observations authorizes input.
+        // A new PM whose tool is not installed never ran, so its pane goes
+        // (clean-environment-bootstrap AC-004).
+        let without_tool = error.detail.contains("not resolved");
+        if without_tool {
+            runtime
+                .project_state_mut(&context)
+                .unwrap()
+                .pending_pm_launches
+                .insert(window_id.clone(), context.project_root.clone());
+        }
         let mut failure = captured.clone();
         failure.detail = error.detail;
         failure.error_code = error.error_code.into();
@@ -3079,6 +3199,7 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         let value = serde_json::to_value(&response.event).unwrap();
         assert_eq!(value["error_code"], error_code);
         assert_eq!(value["retryable"], retryable);
+        assert_eq!(runtime.window_lookup.contains_key(&window_id), !without_tool);
     }
     pane_control_tests::control_close(&owner, &caller);
 }
