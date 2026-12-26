@@ -921,7 +921,7 @@ async function installAgentsBackend(page: Page) {
         } else socket.emit(phase === "catalog" ? workspace() : activity());
       },
       setCodexTiers(reason: string | null) {
-        tuningChoices = [{ id: "claude", name: "Claude Code", models: [], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } }, { id: "codex", name: "Codex", default_model: "tiered", level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null },
+        tuningChoices = [{ id: "claude", name: "Claude Code", models: [] }, { id: "codex", name: "Codex", default_model: "tiered",
           models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
         socket.emit(rosterSnapshot());
       },
