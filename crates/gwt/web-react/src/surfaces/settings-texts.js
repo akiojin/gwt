@@ -100,3 +100,13 @@ export function lastUpdateText(result) {
   return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
     + (result.message ? ` · ${result.message}` : "");
 }
+
+// How long gwt can wait for a merge. The value of this project is always one
+// of the choices, also when it was set elsewhere.
+const MERGE_WAITS = [30, 60, 180, 360, 720, 1440, 4320, 10080];
+export function mergeWaitText(minutes) {
+  const [count, unit] = minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+export const mergeWaitChoices = minutes =>
+  [...new Set([...MERGE_WAITS, minutes])].sort((a, b) => a - b).map(choice => [choice, mergeWaitText(choice)]);

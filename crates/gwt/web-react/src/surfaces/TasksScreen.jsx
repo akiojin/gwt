@@ -31,6 +31,8 @@ const COPY = {
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
   fewer: "Show fewer",
+  queueAnyway: "Add here anyway",
+  queueAnywayHelp: "and take the place in the queue from the other computer.",
   more: rest => `Show more (${rest} left)`,
 };
 
@@ -265,6 +267,7 @@ function List({ view, selected, actions }) {
         </span>
       </div>
       <p className="issue-queue-feedback" role="status">{view.feedback}</p>
+      {view.held ? <p className="task-note"><button type="button" className="task-link" data-action="queue-anyway" onClick={() => act.change(view.held)}>{COPY.queueAnyway}</button>{" "}{COPY.queueAnywayHelp}</p> : null}
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}
       {view.failure ? <button type="button" className="task-link" data-action="load-failure" data-tone="blocked" aria-haspopup="dialog" onClick={actions.openFailure}>{view.failure}</button> : null}
       {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}

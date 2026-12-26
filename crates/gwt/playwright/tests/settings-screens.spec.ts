@@ -323,6 +323,34 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
   });
 
+  // issue-monitor-autonomous-mode FR-177.
+  test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, active_count: 0, max_active_agents: 3,
+        delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } } }), { merge_wait_minutes, fix_rounds });
+    await status(60, 5);
+    const wait = page.getByRole("combobox", { name: "Wait for a merge", exact: true });
+    const rounds = page.getByRole("spinbutton", { name: "Corrections of one pull request", exact: true });
+    await expect(wait).toHaveValue("60");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rounds.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-delivery-limits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-delivery-limits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await wait.selectOption("1440");
+    await rounds.fill("2");
+    await rounds.press("Enter");
+    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
+      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    await status(1440, 2);
+    await expect(wait).toHaveValue("1440");
+    await expect(rounds).toHaveValue("2");
+  });
+
   // settings-and-profiles FR-039, FR-040.
   test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
     await openSettingsTab(page, "pm");
