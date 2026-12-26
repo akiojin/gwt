@@ -1083,6 +1083,7 @@ impl AppRuntime {
         self.queue_remote_runtime_command(id, command, kind)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_window_close_finalizer(
         &mut self,
         window_id: &str,
