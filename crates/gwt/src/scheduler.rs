@@ -4645,6 +4645,14 @@ pub struct SchedulerProviderQuotaHoldRelease {
     /// The reset deadline the hold carried when it was released, for audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_reset_at: Option<String>,
+    /// How many times in a row gwt itself ended a hold with no stated reset
+    /// to try the provider again; 0 for an operator's or account's release.
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub retries: u32,
+}
+
+fn u32_is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Issue #3923 AC-5: why a CLI launch-profile switch was refused.
@@ -6255,6 +6263,8 @@ pub struct SchedulerState {
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
     scan_observed_dependency_facts: BTreeSet<u64>,
+    /// Issues known to be open whose content is being read again.
+    unread_dependencies: BTreeSet<u64>,
     #[serde(skip)]
     dependency_sources: SchedulerDependencySources,
     legacy_git_launch_failure_migration_version: u32,
@@ -7211,6 +7221,10 @@ pub enum AutonomousReviewFailureOutcome {
 /// handed over; a pane that dies right after it never ran a hook.
 const REVIEW_PTY_HANDOFF_MARKER: &str = "PTY handoff complete";
 
+/// How long a delivered PR may stay without auto-merge before it counts as
+/// one that a person merges.
+const AUTO_MERGE_ARMING_SECS: i64 = 10 * 60;
+
 /// Issue #4726: why a `Delivering` record stops watching for its merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveringExit {
@@ -7220,6 +7234,8 @@ pub enum DeliveringExit {
     Unmergeable(&'static str),
     /// A reviewer asked for changes on GitHub.
     ChangesRequested,
+    /// The PR is ready, and this repository has nothing that merges it.
+    NobodyMerges,
     /// The PR stayed unmerged past `merge_watch_timeout_secs`.
     MergeWatchTimeout,
 }
@@ -7240,12 +7256,25 @@ impl DeliveringExit {
     /// the readback wins; otherwise an expired watch exits on its own — also
     /// when the readback failed, so a readback that keeps failing cannot hold
     /// the record (and its launch slot) past `merge_watch_timeout_secs`.
+    ///
+    /// `hand_over_due`: the repository's own automation had time to arm the
+    /// merge. An unarmed PR that could merge is a person's to merge; making
+    /// the agent start over would change nothing about it.
     pub fn decide(
         readback: Option<&gwt_git::pr_status::PrMergeReadback>,
         watch_expired: bool,
+        hand_over_due: bool,
     ) -> Option<Self> {
+        let nobody_merges = readback.is_some_and(|readback| {
+            readback.state == "OPEN"
+                && !readback.auto_merge_enabled
+                && (watch_expired
+                    || (hand_over_due
+                        && readback.mergeability == gwt_git::pr_status::PrMergeability::Mergeable))
+        });
         readback
             .and_then(Self::from_readback)
+            .or_else(|| nobody_merges.then_some(Self::NobodyMerges))
             .or_else(|| watch_expired.then_some(Self::MergeWatchTimeout))
     }
 }
@@ -10043,6 +10072,7 @@ impl SchedulerState {
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
+            unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -15017,6 +15047,7 @@ impl SchedulerState {
                 released_at,
                 reason: reason.to_string(),
                 released_reset_at: released_reset_at.clone(),
+                retries: 0,
             },
         );
         let mut released_issues = Vec::new();
@@ -15047,6 +15078,65 @@ impl SchedulerState {
         SchedulerProviderQuotaHoldClearOutcome::Cleared {
             released_reset_at,
             released_issues,
+        }
+    }
+
+    /// Every provider refused and none said when it is back: the one to try
+    /// again first, when, and how many tries in a row came before.
+    fn unknown_quota_retry(
+        &self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> {
+        let mut first: Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> = None;
+        for provider in self.saved_launch_providers() {
+            if hold_reset_after(&self.provider_quota_holds, &provider, now)?
+                != PROVIDER_QUOTA_UNKNOWN_RESET_AT
+            {
+                return None;
+            }
+            let evidence = self.provider_quota_hold_evidence.get(&provider);
+            let refused_at = evidence
+                .and_then(|evidence| {
+                    let last = evidence.attempts.last().map(|attempt| attempt.at.as_str());
+                    parse_rfc3339_utc(last.unwrap_or(&evidence.recorded_at))
+                })
+                .unwrap_or(now);
+            let retries = self
+                .provider_quota_hold_releases
+                .get(&provider)
+                .filter(|release| {
+                    // A provider that worked for a while starts over.
+                    parse_rfc3339_utc(&release.released_at).is_some_and(|released_at| {
+                        refused_at - released_at < quota::UNKNOWN_RESET_FIRST_RETRY * 2
+                    })
+                })
+                .map_or(0, |release| release.retries);
+            let due = refused_at + quota::unknown_reset_retry_after(retries);
+            if first
+                .as_ref()
+                .is_none_or(|(_, earliest, _)| due < *earliest)
+            {
+                first = Some((provider, due, retries));
+            }
+        }
+        first
+    }
+
+    /// Scheduler FR-044: with no candidate left and no reset to wait for, let
+    /// one provider be tried again, less and less often.
+    fn retry_unknown_quota_hold(&mut self, now: &str) {
+        if !self.config.enabled {
+            return;
+        }
+        let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
+            self.unknown_quota_retry(now)
+                .filter(|(_, due, _)| *due <= now)
+        }) else {
+            return;
+        };
+        self.clear_provider_quota_hold(&provider, "no reset was stated; trying again", now);
+        if let Some(release) = self.provider_quota_hold_releases.get_mut(&provider) {
+            release.retries = retries.saturating_add(1);
         }
     }
 
@@ -16881,6 +16971,12 @@ impl SchedulerState {
         self.dependency_sources = SchedulerDependencySources(std::sync::Arc::new(sources));
     }
 
+    /// Not being read yet is not being done: an Issue that waits for one of
+    /// these keeps waiting.
+    pub(crate) fn observe_unread_dependencies(&mut self, unread: &BTreeSet<u64>) {
+        self.unread_dependencies.clone_from(unread);
+    }
+
     fn observe_dependency_candidate(&mut self, issue: &SchedulerIssue) {
         self.scan_observed_dependency_facts.remove(&issue.number);
         self.observe_dependency_facts(issue);
@@ -17143,9 +17239,16 @@ impl SchedulerState {
             {
                 continue;
             }
-            let Some(_) = self.dependency_facts.get(&blocker) else {
-                continue; // Unknown dependencies retain the specified fail-open policy.
-            };
+            if !self.dependency_facts.contains_key(&blocker) {
+                // Unknown dependencies retain the specified fail-open policy;
+                // one known to be open that is being read again does not.
+                if self.unread_dependencies.contains(&blocker) {
+                    status
+                        .blocked_by
+                        .push(SchedulerDependencyBlocker { number: blocker });
+                }
+                continue;
+            }
             if self.dependency_reaches(blocker, number, delivery) {
                 status.cycle = true;
             } else {
@@ -18750,32 +18853,29 @@ impl SchedulerState {
         })
     }
 
-    /// Issue #4908 C: human action is needed only when every candidate is
-    /// held and none has a known reset. B resumes automatically at its reset.
+    /// Issue #4908 C: every candidate is held and none has a known reset. A
+    /// person can bring a tool back sooner than gwt's own next try. B resumes
+    /// automatically at its reset.
     fn fleet_needs_human_at(&self, now: &str) -> Option<SchedulerFleetNeedsHuman> {
         if !self.config.enabled {
             return None;
         }
         let now = parse_rfc3339_utc(now)?;
-        let providers = self.saved_launch_providers();
-        if providers.is_empty() {
-            return None;
-        }
-        let mut refused = Vec::new();
-        for provider in &providers {
-            let reset_at = hold_reset_after(&self.provider_quota_holds, provider, now)?;
-            if reset_at != PROVIDER_QUOTA_UNKNOWN_RESET_AT {
-                return None;
-            }
-            refused.push(format!("{provider} (reset unknown)"));
-        }
+        let (next, due, _) = self.unknown_quota_retry(now)?;
+        let refused: Vec<_> = self
+            .saved_launch_providers()
+            .iter()
+            .map(|provider| format!("{provider} (reset unknown)"))
+            .collect();
         Some(SchedulerFleetNeedsHuman {
             kind: "launch_candidates_exhausted".to_string(),
             reason: format!(
                 "Every launch candidate provider refused its launches, so nothing can start: \
-                 {}. Add a launch candidate with issue.monitor.profiles.set \
-                 or release a hold that is false with issue.monitor.quota_hold.clear.",
-                refused.join(", ")
+                 {}. gwt tries {next} again after {}. To start sooner, add a launch candidate \
+                 with issue.monitor.profiles.set or release a hold that is false with \
+                 issue.monitor.quota_hold.clear.",
+                refused.join(", "),
+                format_rfc3339_utc(due)
             ),
         })
     }
@@ -22225,6 +22325,15 @@ impl SchedulerState {
     /// daemon starts its window on the first scan that reads it.
     pub fn merge_watch_expired(&mut self, issue_number: u64, now: &str) -> bool {
         let timeout = self.autonomous_tuning.merge_watch_timeout_secs as i64;
+        self.delivery_watched_for(issue_number, timeout, now)
+    }
+
+    /// Whether the repository's own automation had time to arm the merge.
+    pub fn merge_hand_over_due(&mut self, issue_number: u64, now: &str) -> bool {
+        self.delivery_watched_for(issue_number, AUTO_MERGE_ARMING_SECS, now)
+    }
+
+    fn delivery_watched_for(&mut self, issue_number: u64, secs: i64, now: &str) -> bool {
         let record = self.autonomous_record_mut(issue_number);
         if record.phase != AutonomousPhase::Delivering {
             return false;
@@ -22232,7 +22341,7 @@ impl SchedulerState {
         let since = record
             .delivering_since
             .get_or_insert_with(|| now.to_string());
-        rfc3339_elapsed_secs(since, now).is_some_and(|elapsed| elapsed >= timeout)
+        rfc3339_elapsed_secs(since, now).is_some_and(|elapsed| elapsed >= secs)
     }
 
     /// Issue #4726 AC-2..AC-4: take a `Delivering` record off the merge-watch.
@@ -22245,6 +22354,7 @@ impl SchedulerState {
     ///   from landing whatever the relaunched agent pushes before re-review);
     /// - returned by a reviewer ⇒ disarm, and back to `Reviewing`, whose gate
     ///   stays closed and asks the PM until the reviewer agrees;
+    /// - nothing in the repository merges it ⇒ `NeedsHuman`, no try spent;
     /// - merge-watch timeout ⇒ the same disarm + requeue, plus a steering
     ///   request so the PM sees that a delivery stalled for an unknown reason.
     pub fn exit_delivering(
@@ -22261,6 +22371,16 @@ impl SchedulerState {
                     NeedsHumanKind::UserChoiceRequired,
                     format!(
                         "PR #{pr_number} was closed without merging; reopen it, or decide whether the Issue should be relaunched"
+                    ),
+                );
+                return;
+            }
+            DeliveringExit::NobodyMerges => {
+                self.escalate_to_needs_human(
+                    issue_number,
+                    NeedsHumanKind::UserChoiceRequired,
+                    format!(
+                        "PR #{pr_number} passed its review and checks, but auto-merge is not on for it; merge it, or turn on auto-merge, on GitHub"
                     ),
                 );
                 return;
@@ -31875,6 +31995,7 @@ pub fn scan_scheduler_candidates(
     // claim planner — the row holds no slot to notice.
     monitor.requeue_stranded_launched_rows(now);
     monitor.reconcile_terminal_queue();
+    monitor.retry_unknown_quota_hold(now);
 
     // Issue #3628 (AC-5): observe the fleet after stranded rows are recovered
     // so the blackout check sees the runnable backlog from this scan.
@@ -33391,6 +33512,28 @@ mod tests {
             DEPENDENCY_SOURCE_HASHES.with(std::cell::Cell::get),
             candidates.len()
         );
+    }
+
+    /// The Issue in front is open and being read again: the one that waits
+    /// for it does not start in between.
+    #[test]
+    fn an_issue_waits_while_its_dependency_is_being_read_again() {
+        let mut waiting = issue(42);
+        waiting.labels = vec![gwt_github::issue_auto_claim::QUEUED_LABEL.into()];
+        waiting.body = Some("Blocked-by: #41".into());
+        for (unread, state) in [
+            (vec![41], MonitorInboxState::BlockedByDependency),
+            // Nothing is known about #41: the wait is not invented.
+            (vec![], MonitorInboxState::Queued),
+        ] {
+            let mut monitor = test_monitor(SchedulerConfig::default());
+            monitor.terminal_queue_push(&[42], "test", IDLE_NOW);
+            monitor.observe_unread_dependencies(&unread.iter().copied().collect());
+            scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&waiting), IDLE_NOW);
+            let view = monitor.inbox_view_at(IDLE_NOW);
+            let item = view.iter().find(|item| item.issue.number == 42).unwrap();
+            assert_eq!(item.state, state, "{unread:?}");
+        }
     }
 
     #[test]
@@ -58149,6 +58292,7 @@ mod tests {
             state: "OPEN".to_string(),
             mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
             changes_requested: false,
+            auto_merge_enabled: true,
         }
     }
 
@@ -58188,6 +58332,7 @@ mod tests {
             state: state.to_string(),
             mergeability,
             changes_requested: false,
+            auto_merge_enabled: true,
         };
         assert_eq!(
             DeliveringExit::from_readback(&readback("CLOSED", PrMergeability::Unknown)),
@@ -58208,6 +58353,7 @@ mod tests {
         }
         let returned = PrMergeReadback {
             changes_requested: true,
+            auto_merge_enabled: true,
             ..readback("OPEN", PrMergeability::Mergeable)
         };
         assert_eq!(
@@ -58389,22 +58535,65 @@ mod tests {
         // Delivering record — and its slot — past the timeout.
         use gwt_git::pr_status::{PrMergeReadback, PrMergeability};
         assert_eq!(
-            DeliveringExit::decide(None, true),
+            DeliveringExit::decide(None, true, true),
             Some(DeliveringExit::MergeWatchTimeout)
         );
-        assert_eq!(DeliveringExit::decide(None, false), None);
+        assert_eq!(DeliveringExit::decide(None, false, false), None);
         let conflicting = PrMergeReadback {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
             changes_requested: false,
+            auto_merge_enabled: true,
         };
         assert!(
             matches!(
-                DeliveringExit::decide(Some(&conflicting), true),
+                DeliveringExit::decide(Some(&conflicting), true, true),
                 Some(DeliveringExit::Unmergeable(_))
             ),
             "a known cause beats the generic timeout"
         );
+    }
+
+    /// issue-monitor-autonomous-mode FR-019: nothing in the repository merges
+    /// a ready PR. A person is asked, and the agent does not start over.
+    #[test]
+    fn a_ready_pr_without_auto_merge_goes_to_a_person_without_spending_a_try() {
+        use gwt_git::pr_status::PrMergeability;
+        let armed = mergeable_pr();
+        let mut unarmed = mergeable_pr();
+        unarmed.auto_merge_enabled = false;
+        let decide = |readback: &gwt_git::pr_status::PrMergeReadback, expired, due| {
+            DeliveringExit::decide(Some(readback), expired, due)
+        };
+        assert_eq!(decide(&unarmed, false, false), None);
+        assert_eq!(
+            decide(&unarmed, false, true),
+            Some(DeliveringExit::NobodyMerges)
+        );
+        assert_eq!(decide(&armed, false, true), None);
+        assert_eq!(
+            decide(&armed, true, true),
+            Some(DeliveringExit::MergeWatchTimeout)
+        );
+        unarmed.mergeability = PrMergeability::Unknown;
+        assert_eq!(decide(&unarmed, false, true), None);
+        unarmed.state = "MERGED".into();
+        assert_eq!(decide(&unarmed, false, true), None);
+
+        let mut monitor = delivering_monitor();
+        assert!(!monitor.merge_hand_over_due(7, "2026-07-02T00:00:00Z"));
+        assert!(!monitor.merge_hand_over_due(7, "2026-07-02T00:09:59Z"));
+        assert!(monitor.merge_hand_over_due(7, "2026-07-02T00:10:00Z"));
+        monitor.exit_delivering(7, 99, DeliveringExit::NobodyMerges, "2026-07-02T00:10:00Z");
+        let record = monitor.autonomous_record(7).expect("record");
+        assert_eq!(record.phase, AutonomousPhase::NeedsHuman);
+        assert_eq!((record.attempts, record.non_agent_attempts), (0, 0));
+        assert_eq!(monitor.active_count(), 0);
+        assert!(!merge_watch_disarm_prepared(&monitor));
+        assert!(monitor
+            .inbox_item(7)
+            .and_then(|item| item.error_message.as_deref())
+            .is_some_and(|reason| reason.contains("PR #99") && reason.contains("merge it")));
     }
 
     #[test]
@@ -62566,6 +62755,7 @@ mod tests {
                 released_at: "not-a-timestamp".to_string(),
                 reason: "corrupt".to_string(),
                 released_reset_at: None,
+                retries: 0,
             },
         );
         daemon.rebase_daemon_driver_prefs(&garbage);
@@ -62596,6 +62786,7 @@ mod tests {
                         released_at: "2026-09-02T09:11:00Z".to_string(),
                         reason: "PM ruling".to_string(),
                         released_reset_at: Some("2026-09-07T03:58:00Z".to_string()),
+                        retries: 0,
                     },
                 )]),
                 ..SchedulerPrefs::default()

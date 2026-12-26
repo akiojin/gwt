@@ -3195,6 +3195,17 @@ mod tests {
                 &prefs,
                 t,
             );
+            assert!(!pending.unread.contains(&7));
+            let later = crate::scheduler_worker::CandidateSnapshot::select(
+                Some(&aged),
+                &targets,
+                &prefs,
+                t + time::Duration::seconds(2),
+            );
+            assert!(
+                later.unread.contains(&7),
+                "still open, only its evidence is too old"
+            );
             assert!(pending.current_for(&aged, &prefs, 3, t));
             assert!(!pending.current_for(&aged, &prefs, 3, t + time::Duration::seconds(2)));
             assert!(pending.current_for(&held, &prefs, 3, t + time::Duration::seconds(2)));

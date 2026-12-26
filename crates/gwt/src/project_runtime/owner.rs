@@ -15407,7 +15407,7 @@ mod tests {
         }
     }
 
-    fn unbound_fixture(root: &std::path::Path) -> (gwt_agent::Session, Pane) {
+    pub(super) fn unbound_fixture(root: &std::path::Path) -> (gwt_agent::Session, Pane) {
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let session = gwt_agent::Session::new(
             root,
@@ -15573,7 +15573,10 @@ mod tests {
         assert!(drained, "accepted close must not leave deferred retirement");
     }
 
-    fn active_fixture(root: &std::path::Path, session: &gwt_agent::Session) -> ActiveAgentSession {
+    pub(super) fn active_fixture(
+        root: &std::path::Path,
+        session: &gwt_agent::Session,
+    ) -> ActiveAgentSession {
         ActiveAgentSession {
             window_id: "pane".into(),
             session_id: session.id.clone(),
