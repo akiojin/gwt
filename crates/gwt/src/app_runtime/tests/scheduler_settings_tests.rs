@@ -3324,7 +3324,8 @@ fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::SchedulerToast { message, .. } if message.starts_with("No account on this computer")
+        BackendEvent::ProjectStartRefused { message, needs_account: true }
+            if message.starts_with("No account on this computer")
     )));
     assert!(
         gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(&repo))
