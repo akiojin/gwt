@@ -732,7 +732,7 @@ impl AppRuntime {
                     Self::record_pm_start_block(
                         &project_root,
                         pm_registry::PmStartBlockKind::RegistrationReview,
-                        format!("{error} Use Repair PM registration in Settings, under PM."),
+                        format!("{error} Choose the conversation again in Settings, under PM."),
                     );
                     return Vec::new();
                 }
@@ -1078,11 +1078,12 @@ impl AppRuntime {
             state.pending_pm_launches.remove(window_id);
             state.failed_pm_windows.insert(window_id.to_owned());
         }
+        let raw = detail;
         let detail = Self::user_facing_launch_error_detail(detail);
         tracing::error!(
             project_root = %context.project_root.display(),
             window_id,
-            error = %detail,
+            error = %raw,
             "Project Manager failed to start; this project has no running PM"
         );
         Self::record_pm_start_block(
@@ -1775,7 +1776,7 @@ impl AppRuntime {
             }
             Ok(Some(_)) => {
                 return refuse(
-                    "Use Repair PM registration in Settings, under PM, before restarting.",
+                    "Choose the conversation again in Settings, under PM, before restarting.",
                 )
             }
             Err(error) => {
@@ -1796,7 +1797,7 @@ impl AppRuntime {
                     )
                 })
             {
-                return refuse(&format!("Cannot clear PM registration: {error} Use Repair PM registration in Settings, under PM, before retrying."));
+                return refuse(&format!("Cannot clear PM registration: {error} Choose the conversation again in Settings, under PM, before retrying."));
             }
             self.sync_pm_session_cache(&project_root, None);
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {

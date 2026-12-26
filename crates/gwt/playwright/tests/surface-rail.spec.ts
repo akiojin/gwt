@@ -294,7 +294,7 @@ test.describe("Surface rail", () => {
     await expect(main).toHaveAttribute("data-surface", "settings");
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
     await expect(main).toHaveAttribute("data-surface", "settings");
-    await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(main.getByRole("tab", { name: "Phone & system", exact: true })).toHaveAttribute("aria-selected", "true");
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
@@ -968,7 +968,7 @@ test.describe("Surface rail", () => {
         await tabs.filter({ hasText: "Custom Agents" }).tap();
         await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
         await expect(tabs.filter({ hasText: "Custom Agents" })).toHaveAttribute("aria-selected", "true");
-        await settings.getByRole("tab", { name: "System", exact: true }).tap();
+        await settings.getByRole("tab", { name: "Phone & system", exact: true }).tap();
         await expect(settings.locator('[data-settings-panel="system"]')).toBeVisible();
         await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeHidden();
         await page.screenshot({ path: info.outputPath(`settings-tabs-${width}.png`) });
@@ -1055,7 +1055,7 @@ test.describe("Surface rail", () => {
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
-      await settings.getByRole("tab", { name: "Work", exact: true }).tap();
+      await settings.getByRole("tab", { name: "Tasks", exact: true }).tap();
       await expect(trust).toBeEnabled();
       const before = await trust.isChecked();
       const box = (await trust.boundingBox())!;

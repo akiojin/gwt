@@ -75,7 +75,7 @@ test("this computer and this project have a screen each, and a link leads to the
   document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
   body.querySelector("[data-settings-switch]").click();
   assert.deepEqual(at(), ["machine", "general"]);
-  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends", "usage"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"]);
   assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
   openTab(body, "metrics");
   open({ section: "team" });
@@ -128,11 +128,11 @@ test("the project's state stands below its stop and start", () => {
   show(body);
   const row = body.querySelector('[data-settings-launch-action="project-autonomy"]');
   const line = row.querySelector("[data-project-execution-status]");
-  assert.equal(line?.textContent, "Project · Project A: Unknown · Saved choice: Unknown · Observation unavailable · Observed Not observed");
+  assert.equal(line?.textContent, "Project A: Unknown · Not known yet");
   assert.ok([...row.querySelectorAll('[role="status"]')].at(-1) === line, "below the control's own state");
   surface.applyIssueSettingsStatus({ enabled: true, active_count: 0 }, "/projects/A");
   policy.applyStatus({ project_key: "0123456789abcdef", generation: 1, revision: 1, choice: "continue", effective_state: "running", start_reason: "user_continue" });
-  assert.match(row.textContent, /Project A: Running · Saved choice: Continue/);
+  assert.match(row.textContent, /Project A: Running · Continued by you/);
   assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
@@ -147,7 +147,7 @@ test("this project starts, stops and works without asking, and never writes a ca
   show(body);
   const project = panel(body, "issues"), [control] = controls;
   assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Run automatically", "Work without asking", "At the same time"]);
+  assert.deepEqual(rowTitles(project).slice(0, 5), ["Folder of this project", "Project Manager", "Run automatically", "Work without asking", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
   assert.equal(control.switchLabel, "Run automatically");
@@ -169,9 +169,9 @@ test("this project starts, stops and works without asking, and never writes a ca
   assert.deepEqual(sent.at(-1), { kind: "set_project_autonomy", running: false, force_stop: true });
   for (const [status, note] of [
     [{ max_active_agents_override: null }, "Not known yet."],
-    [{ max_active_agents: 2, max_active_agents_override: 8 }, "Up to 2 things, the limit of this computer."],
-    [{ agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 }, "Up to 2 things: the lower of 5 agents and this computer's limit of 2."],
-    [{ agent_roster_capacity: 1, max_active_agents: 4 }, "Up to 1 thing: the lower of 1 agent and this computer's limit of 4."],
+    [{ max_active_agents: 2, max_active_agents_override: 8 }, "Up to 2 tasks, the limit of this computer. All projects share it."],
+    [{ agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 }, "Up to 2 tasks, the limit of this computer. All projects share it."],
+    [{ agent_roster_capacity: 1, max_active_agents: 4 }, "Up to 4 tasks, the limit of this computer. All projects share it."],
   ]) {
     surface.applyIssueSettingsStatus({ ...status, autonomous_mode: true }, "/projects/A");
     assert.equal(project.querySelector("[data-project-capacity] .settings-help").textContent, note);
@@ -265,7 +265,7 @@ test("the update settings show what is saved, what is in effect and what an upda
   flush();
   assert.match(shown.textContent, /Saved: Default \(Off\).*Effective: Off.*Update 9\.120\.0 pending/);
   assert.deepEqual([...shown.querySelectorAll("li")].map(item => item.textContent),
-    ["Agent: Fix #4271 (Running)", "Pending claim: #12", "Active execution: /work/issue-13", "Verification: verification-14"]);
+    ["Agent: Fix #4271 (Running)", "Task #12, which is about to start", "A change being made in /work/issue-13", "A check of finished work"]);
   answer(UPDATE, "/projects/B");
   answer(UPDATE);
   flush();

@@ -5,7 +5,7 @@ import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { retentionChoices, tasksAtOnceNote } from "./settings-texts.js";
 
-// The settings of this computer that stand under Work, Notifications & Board,
+// The settings of this computer that stand under Tasks, Notifications & messages,
 // Measurement and System.
 const selectState = state => state;
 
@@ -17,9 +17,9 @@ const SPEED_HELP = {
   fastest: "For the Project Managers and every task. Only some Codex models have Ultra Fast. The others work at Fast or at the standard speed.",
 };
 
-const PRESETS = [["automatic", "Automatic (recommended)"], ["gui-responsiveness", "Prioritize GUI responsiveness"],
-  ["build-speed", "Prioritize build speed"], ["custom", "Custom"]];
-const PRIORITIES = [["normal", "Normal (same as gwt)"], ["below-normal", "Below normal"], ["idle", "Idle"]];
+const PRESETS = [["automatic", "Automatic (recommended)"], ["gui-responsiveness", "Keep this computer quick"],
+  ["build-speed", "Finish builds sooner"], ["custom", "Custom"]];
+const PRIORITIES = [["normal", "Same as gwt"], ["below-normal", "Lower"], ["idle", "Lowest"]];
 
 // The note counts what this project's scheduler last measured.
 function WorkerNote({ machine, issues, projectRoot }) {
@@ -59,19 +59,24 @@ function Slots({ stores, project, save }) {
 
 // worktree-cleanup FR-022. Removing files without being asked each time is
 // confirmed once, here as for one project.
-const CLEANUPS = [["off", "Keep them"], ["propose", "Only tell me"], ["auto", "Clean up automatically"]];
+export const CLEANUPS = [["off", "Keep them"], ["propose", "Only tell me"], ["auto", "Clean up automatically"]];
+export function AskAutomaticCleanup({ onCancel, onConfirm }) {
+  return <div className="settings-ask" role="group" aria-label="Clean up without asking each time?" data-machine-setting="cleanup-ask">
+    <b>Clean up without asking each time?</b>
+    <Help>Once an issue is closed, gwt deletes its folder and its local branch by itself. It keeps a folder with uncommitted changes, commits that are not merged, files such as .env, or an agent at work. Tasks that are already finished are left alone.</Help>
+    <div className="settings-link-row">
+      <SettingsButton onClick={onCancel}>Cancel</SettingsButton>
+      <SettingsButton onClick={onConfirm}>Turn on</SettingsButton>
+    </div>
+  </div>;
+}
+
 function FinishedFolders({ store, save }) {
   const { loaded, draft, worktreeCleanup } = useStoreSelector(store, selectState);
   const [asking, setAsking] = useState(false);
-  return <SettingsRow title="Folders of finished tasks" help="What gwt does with the folder of a task once its issue is closed. It keeps whatever it cannot prove safe to delete. A project can have its own choice, in Branches."
-    details={asking ? <div className="settings-ask" role="group" aria-label="Clean up without asking each time?" data-machine-setting="cleanup-ask">
-      <b>Clean up without asking each time?</b>
-      <Help>Once an issue is closed, gwt deletes its folder and its local branch by itself. It keeps a folder with uncommitted changes, commits that are not merged, files such as .env, or an agent at work. Tasks that are already finished are left alone.</Help>
-      <div className="settings-link-row">
-        <SettingsButton onClick={() => setAsking(false)}>Cancel</SettingsButton>
-        <SettingsButton onClick={() => { setAsking(false); save({ worktree_cleanup: "auto" }); }}>Turn on</SettingsButton>
-      </div>
-    </div> : null}>
+  return <SettingsRow title="Folders of finished tasks" help="What gwt does with the folder of a task once its issue is closed. It keeps whatever it cannot prove safe to delete. A project can have its own choice, in its Project settings."
+    details={asking ? <AskAutomaticCleanup onCancel={() => setAsking(false)}
+      onConfirm={() => { setAsking(false); save({ worktree_cleanup: "auto" }); }} /> : null}>
     <SettingsSelect data-machine-setting="cleanup" aria-label="Folders of finished tasks" disabled={!loaded} choices={CLEANUPS}
       value={asking ? "auto" : draft.worktree_cleanup ?? worktreeCleanup}
       onChoose={mode => { setAsking(mode === "auto"); if (mode !== "auto") save({ worktree_cleanup: mode }); }} />
@@ -85,29 +90,29 @@ function AgentResources({ id, store, actions }) {
   const on = resource.enabled !== false, change = actions.setAgentResource;
   const control = name => `${id}-settings-system-${name}`;
   return <div className="settings-slot">
-    <SettingsRow title="Isolate agent process trees" labelFor={control("agent-resource-enabled")}
-      help="Enabled by default. Agent launches (and everything they spawn: cargo, bun, tsc, docker build, ...) run below gwt's scheduling priority; on Windows the whole tree also gets a CPU cap.">
+    <SettingsRow title="Let tasks give way to your own work" labelFor={control("agent-resource-enabled")}
+      help="Tasks, and everything they start such as builds, get the computer after gwt and your other apps. On Windows each task also has a limit on the CPU.">
       <SettingsSwitch id={control("agent-resource-enabled")} checked={on} onSwitch={enabled => change({ enabled })} />
     </SettingsRow>
-    <SettingsRow title="Resource preset" labelFor={control("agent-preset")}
-      help="Automatic: below-normal priority, CPU and build parallelism shared by the max active agents. GUI responsiveness: idle priority and half of that budget. Build speed: below-normal priority with no CPU cap and full parallelism.">
+    <SettingsRow title="How tasks share this computer" labelFor={control("agent-preset")}
+      help="Automatic divides the CPU between the tasks that can run at once. Keep this computer quick gives them half of that, at the lowest priority. Finish builds sooner sets no limit.">
       <SettingsSelect id={control("agent-preset")} value={resource.preset || "automatic"} choices={PRESETS} disabled={!on} onChoose={preset => change({ preset })} />
     </SettingsRow>
     <div className="settings-slot" data-role="agent-resource-custom" hidden={resource.preset !== "custom"}>
-      <SettingsRow title="Agent process priority" labelFor={control("agent-priority")}>
+      <SettingsRow title="Priority of a task" labelFor={control("agent-priority")}>
         <SettingsSelect id={control("agent-priority")} value={resource.priority || "below-normal"} choices={PRIORITIES} disabled={!on} onChoose={priority => change({ priority })} />
       </SettingsRow>
-      <SettingsRow title="CPU limit per agent (%, Windows)" labelFor={control("agent-cpu-limit")}
-        help="Empty is automatic: 100 / max active agents. macOS and Linux have no CPU cap; there, use the priority.">
+      <SettingsRow title="CPU limit of a task (%, Windows)" labelFor={control("agent-cpu-limit")}
+        help="Empty is automatic: the CPU divided by the tasks that can run at once. macOS and Linux have no such limit. Use the priority there.">
         <SettingsNumber id={control("agent-cpu-limit")} min="1" max="100" placeholder="Automatic" disabled={!on} value={resource.cpuLimitPercent} onCommit={actions.setCpuLimit} />
       </SettingsRow>
-      <SettingsRow title="Build parallelism per agent (jobs)" labelFor={control("agent-build-jobs")}
-        help="Empty is automatic: logical cores / max active agents. The value is handed to build tools through their environment (CARGO_BUILD_JOBS, MAKEFLAGS); an explicit value already in the launch environment always wins.">
+      <SettingsRow title="Build steps of a task at once" labelFor={control("agent-build-jobs")}
+        help="Empty is automatic: the cores of this computer divided by the tasks that can run at once. Build tools such as Cargo and Make follow it. A value your project already sets for them wins.">
         <SettingsNumber id={control("agent-build-jobs")} min="1" placeholder="Automatic" disabled={!on} value={resource.buildJobs} onCommit={actions.setBuildJobs} />
       </SettingsRow>
     </div>
-    <SettingsRow title="Trust gwt-managed Codex hooks" labelFor={control("codex-hooks")}
-      help="Enabled by default. Registers only generated gwt hook commands in Codex hook trust state.">
+    <SettingsRow title="Let Codex run gwt's checks" labelFor={control("codex-hooks")}
+      help="Codex asks before it runs a command it does not know. With this on, gwt marks the commands it wrote itself as trusted, and no others.">
       <SettingsSwitch id={control("codex-hooks")} checked={codexTrustManagedHooks !== false} onSwitch={actions.setCodexTrust} />
     </SettingsRow>
   </div>;
@@ -189,15 +194,15 @@ function autostartStatus(state) {
   return { text: !state.autostartLoaded && message ? `Login launch status unavailable. ${message}` : message, kind: state.autostartStatusKind || undefined };
 }
 
-function Autostart({ id, store, onSwitch }) {
+function Autostart({ id, store, onSwitch, onRetry }) {
   const state = useStoreSelector(store, selectState);
-  const { text, kind } = autostartStatus(state), path = state.autostartInstallPath;
+  const { text, kind } = autostartStatus(state), busy = state.autostartChecking || state.autostartPending;
   return <SettingsRow title="Launch GWT at login" labelFor={id}
     help="Starts GWT in the menu bar when you log in. The browser does not open automatically."
     details={<>
-      {state.autostartLoaded ? <Help>{`Autostart: ${state.autostartMechanism || "Unknown"}${path ? ` · ${path}` : ""}`}</Help> : null}
       <p className="settings-status" data-role="autostart-settings-status" role="status" aria-live="polite" data-kind={kind}>{text}</p>
     </>}>
+    {!state.autostartLoaded && !busy && text ? <SettingsButton data-action="retry-autostart" onClick={onRetry}>Try again</SettingsButton> : null}
     <SettingsSwitch id={id} checked={state.autostartEnabled === true}
       disabled={!state.autostartLoaded || state.autostartChecking === true || state.autostartPending === true} onSwitch={onSwitch} />
   </SettingsRow>;
@@ -208,7 +213,7 @@ export function SettingsSystem({ id, active, project, stores, actions, mounts })
     <div className="settings-card">
       <SettingsRow title="Menu bar icon"
         help="gwt stays in the menu bar or system tray while it runs. Its menu opens gwt or one of your projects, shows how many agents run or fail in each, copies the server URL and quits gwt." />
-      <Autostart id={`${id}-settings-system-autostart`} store={stores.system} onSwitch={actions.setAutostart} />
+      <Autostart id={`${id}-settings-system-autostart`} store={stores.system} onSwitch={actions.setAutostart} onRetry={actions.retryAutostart} />
       <SettingsRow title="Logs" help="What gwt, its background process, updates and terminals recorded.">
         <SettingsButton data-action="open-logs" onClick={actions.openLogs}>Open logs</SettingsButton>
       </SettingsRow>

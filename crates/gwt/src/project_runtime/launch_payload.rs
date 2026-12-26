@@ -304,12 +304,11 @@ pub struct PendingFreshExecutionLaunch {
 
 impl WorkspaceResumeContext {
     pub fn purpose_title(&self) -> Option<String> {
-        self.title
-            .as_deref()
-            .or(self.summary.as_deref())
-            .or(self.owner.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        [&self.title, &self.summary, &self.owner]
+            .into_iter()
+            .flatten()
+            .map(|value| value.trim())
+            .find(|value| !value.is_empty() && !crate::window_registry::names_no_work(value))
             .map(str::to_string)
     }
 }

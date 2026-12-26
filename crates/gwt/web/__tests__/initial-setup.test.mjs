@@ -80,6 +80,13 @@ test("AC-022: a ready machine goes to Home with one press, with what is proposed
   assert.equal(document.body.classList.contains("route-body--setup"), false);
 });
 
+test("the setup names the computer it is for", () => {
+  const { socket, setup, find } = fixture();
+  assert.equal(find("[data-setup-computer]"), null);
+  socket.deliver({ kind: "hub_state", hub: { device_name: "Studio Mac", projects: [], recent_projects: [] } });
+  assert.equal(setup().querySelector("[data-setup-computer]").textContent, "Studio Mac");
+});
+
 test("AC-027: what every machine needs comes first and in order, then the tools", () => {
   const { find, setup } = fixture({ found: checks({
     git: { id: "git", state: "missing", reason: "identity_needed" },

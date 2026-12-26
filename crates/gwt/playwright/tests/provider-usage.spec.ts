@@ -216,7 +216,7 @@ test.describe("Accounts", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("usage is shown nowhere else: no status-strip summary, Settings only links to the accounts (AC-3)", async ({ page }, info) => {
+  test("usage is shown nowhere else: no status-strip summary, and Settings leads to the accounts (AC-3)", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await expect(page.locator(".op-status-strip")).toBeVisible();
@@ -224,12 +224,9 @@ test.describe("Accounts", () => {
     await expect(page.locator(".op-status-strip")).not.toContainText(/USAGE|% used|\d+%\s*$/);
     await expect(page.locator("#provider-usage-popover")).toHaveCount(0);
 
-    await page.getByRole("tab", { name: "Usage & Limits" }).click();
-    const panel = page.locator('[data-settings-panel="usage"]');
-    await expect(panel.getByRole("checkbox")).toHaveCount(0);
-    await expect(panel.locator(".op-usage-card")).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("settings-usage-link.png"), fullPage: true });
-    await panel.getByRole("button", { name: "Open accounts" }).click();
+    // A link of an earlier version to the section leads to the accounts.
+    await expect(page.getByRole("tab", { name: "Usage & Limits" })).toHaveCount(0);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "usage" } })));
     await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     await expect(surface(page).locator("[data-account]")).toHaveCount(2);
 
@@ -373,8 +370,8 @@ test.describe("Execution environment definitions", () => {
     await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page)).toContainText("Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
-    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when the scheduler starts an agent here. An agent's own Speed overrides Fast mode.");
+    await expect(surface(page)).toContainText("gwt chooses the model and the speed now. These were saved here earlier and still apply to the tasks that start here.");
+    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of the one gwt would choose. Skip permissions counts only when gwt starts the task by itself.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");

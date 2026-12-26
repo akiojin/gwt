@@ -4,6 +4,20 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 // (crates/gwt/web/projects-folder.js) derives everything shown here.
 const selectView = view => view;
 
+function Inside({ view }) {
+  if (!view.inside.length) return null;
+  return (
+    <figure className="gwt-folder__inside">
+      <figcaption>{view.inside_title}</figcaption>
+      <ul>
+        {view.inside.map(({ depth, name, note }) => (
+          <li key={name} data-depth={depth}><code>{name}</code><span>{note}</span></li>
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
 function Editor({ view, actions }) {
   return (
     <form className="gwt-folder__form" onSubmit={event => { event.preventDefault(); actions.save(); }}>
@@ -15,16 +29,7 @@ function Editor({ view, actions }) {
         <button type="button" className="wizard-button" data-projects-folder-choose disabled={view.busy} onClick={actions.choose}>{view.choose}</button>
       </div>
       {view.error ? <p className="gwt-folder__error" role="alert">{view.error}</p> : null}
-      {view.inside.length ? (
-        <figure className="gwt-folder__inside">
-          <figcaption>{view.inside_title}</figcaption>
-          <ul>
-            {view.inside.map(({ depth, name, note }) => (
-              <li key={name} data-depth={depth}><code>{name}</code><span>{note}</span></li>
-            ))}
-          </ul>
-        </figure>
-      ) : null}
+      <Inside view={view} />
       <div className="gwt-folder__end">
         <button type="button" className="wizard-button" data-projects-folder-cancel onClick={actions.cancel}>{view.cancel}</button>
         <button type="submit" className="wizard-button primary" data-projects-folder-save disabled={!view.canSave}>{view.save}</button>
@@ -52,7 +57,7 @@ export function ProjectsFolder({ store, actions, place }) {
           </div>
         )}
       </div>
-      {view.editing ? <Editor view={view} actions={actions} /> : null}
+      {view.editing ? <Editor view={view} actions={actions} /> : settings ? <Inside view={view} /> : null}
     </div>
   );
 }

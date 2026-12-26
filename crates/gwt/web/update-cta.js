@@ -52,6 +52,27 @@ export function updateApplyResultNotice(result) {
   };
 }
 
+const TOLD_KEY = "gwt:update-told";
+const TELL_WITHIN_MS = 24 * 60 * 60 * 1000;
+
+/** Notification-center row for an update that worked. This browser is told once,
+ * and not about one of long ago. */
+export function updateDoneNotice(result, { storage, now = Date.now() }) {
+  if (!result || result.outcome === "failure" || !(now - Date.parse(result.recorded_at) < TELL_WITHIN_MS)) return null;
+  try {
+    if (storage.getItem(TOLD_KEY) === result.recorded_at) return null;
+    storage.setItem(TOLD_KEY, result.recorded_at);
+  } catch {
+    // Without a storage it would be told on every page.
+    return null;
+  }
+  return {
+    key: `update-apply-result:${result.recorded_at}`,
+    title: `gwt was updated to v${result.to_version}`,
+    message: "What changed is under gwt updates.",
+  };
+}
+
 /** What a manual check found, for the header menu and Settings > General. */
 export function updateCheckLabel(payload) {
   if (payload?.checking) return "Checking…";
@@ -436,11 +457,11 @@ export function createUpdateCtaController({
       case "active_pane":
         return `${blocker.label} (${blocker.state})`;
       case "pending_acquire_claim":
-        return `claim for #${blocker.issue_number}`;
+        return `task #${blocker.issue_number}, which is about to start`;
       case "active_execution":
-        return `execution in ${blocker.worktree}`;
+        return `a change being made in ${blocker.worktree}`;
       case "held_verification_lease":
-        return `verification lease ${blocker.lease_id}`;
+        return "a check of finished work";
       default:
         return null;
     }
@@ -465,7 +486,7 @@ export function createUpdateCtaController({
 
   function waitingForText() {
     const names = drainBlockers.map(describeBlocker).filter(Boolean);
-    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting for the host to go quiet.";
+    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting until nothing is running.";
   }
 
   function showDraining(drain) {
@@ -632,7 +653,7 @@ export function createUpdateCtaController({
       }
       case "postponed":
         pendingVersion = version;
-        renderCta("draining", `Update v${version} pending — waiting for the host to go quiet`);
+        renderCta("draining", `Update v${version} pending — waiting until nothing is running`);
         return;
       case "cancelled":
         pendingVersion = version;

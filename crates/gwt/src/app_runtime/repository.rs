@@ -100,6 +100,9 @@ fn answer(
                 |(entries, truncated)| RepositoryReply::Files { entries, truncated },
             ),
         ),
+        RepositoryRequest::AutoCleanup => reply(RepositoryReply::AutoCleanup {
+            auto_cleanup: repository_screen::auto_cleanup(project_root),
+        }),
         RepositoryRequest::SetAutoCleanup { mode } => reply(
             repository_screen::set_auto_cleanup(project_root, mode)
                 .map_or_else(refused, |auto_cleanup| RepositoryReply::AutoCleanup {

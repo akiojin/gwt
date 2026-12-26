@@ -73,7 +73,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateDoneNotice, updateCheckLabel } from "/update-cta.js";
       import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
@@ -92,6 +92,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createProjectCleanup } from "/project-cleanup.js";
       import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
@@ -1859,6 +1860,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
+        // A window saved by an earlier version still holds the old name.
+        if (windowData?.preset === "index") return "Search";
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
@@ -2783,7 +2786,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // usage card, and Settings usage link live in
       // /provider-usage-surface.js. app.js keeps the receive() and Settings
       // call sites and wires them through this factory.
-      const { applyProviderUsageUi, getAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
+      const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
         // Issue #3862 — name popover session rows by their window title.
         sessionLabel: (sessionId) => {
@@ -4160,6 +4163,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const updateApplyResultModel = createUiStateStore(null);
       updateApplyResultModel.subscribe(result => result, result => {
         recordUpdateFailureNotice(updateApplyResultNotice(result));
+        const done = updateDoneNotice(result, { storage: window.localStorage });
+        if (done) notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: UPDATES_SCREEN, ...done });
       });
       // Issue #7248 AC-1: the CTA modal opens only for the flow it is
       // showing; every failure, in any CTA status, is recorded in the
@@ -4432,6 +4437,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
       const projectContainers = createProjectContainers({ send, replies: containersReplyModel });
+      const pmStatusModel = createUiStateStore({ kind: "loading", text: "" });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4469,7 +4475,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusWindowLocally,
         activeProjectTab,
         focusOrSpawnPreset,
-        renderUsagePanel,
+        onOpenAccounts: () => document.dispatchEvent(new CustomEvent("environments:open", { detail: { view: "accounts" } })),
+        onOpenProjectChat: () => openSurface("chat"),
+        onCloseProject: () => closeProjectController.request(routeProjectKey),
+        pmStatusModel,
+        projectCleanup: createProjectCleanup({ send, repliesModel: repositoryRepliesModel }),
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         projectHooks,
         projectMemory,
@@ -4787,6 +4797,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       schedulerModel.subscribe(model => model.statusObserved ? model.status : null,
         status => pmSettingsPanel.applyMonitorStatus(status));
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
+        pmStatusModel.update(() => projectStatus);
         projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
         syncAppChromeProject();
