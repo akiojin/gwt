@@ -594,6 +594,11 @@ fn publish_update_download(
         };
         if let Some((label, stage, error)) = failure {
             gwt_core::update::log_update_event("fail", &[("stage", stage), ("reason", &error)]);
+            if let Some(gwt_core::update::UpdateState::Available { latest, .. }) =
+                &app.pending_update
+            {
+                gwt_core::update::record_update_download_failure(latest, &error);
+            }
             events.push(update_download_failure(
                 label,
                 error,
@@ -6036,6 +6041,7 @@ mod tests {
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
+            update_hours: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),

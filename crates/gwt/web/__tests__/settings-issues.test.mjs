@@ -196,6 +196,23 @@ test("the update settings show what is saved, what is in effect and what an upda
   assert.equal(toggle.checked, true, "failed OFF must not look saved");
 });
 
+// installer-and-update FR-RC6.
+test("the hours of automatic updates are chosen while they are on", () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const answer = status => surface.applyGlobalUpdateSettings({ status: { ...UPDATE, ...status }, project_root: "/projects/A" });
+  const select = () => body.querySelector("[data-update-hours]");
+  answer({ auto_apply_updates_effective: false });
+  assert.equal(select(), null);
+  answer({ update_hours: "any" });
+  assert.equal(select().value, "any");
+  choose(select(), "night");
+  assert.deepEqual(sent.at(-1), { kind: "set_update_hours", hours: "night" });
+  assert.equal(select().value, "night");
+  surface.applyGlobalUpdateSettings({ kind: "system_settings_error" });
+  assert.equal(select().value, "any", "hours that were not saved must not look saved");
+});
+
 // Issue #7248 AC-2.
 test("the last update says how it went, and a failure opens its log", () => {
   const { surface, body, show, flush, sent } = createSettings();

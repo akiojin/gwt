@@ -10,6 +10,7 @@ const selectState = state => state;
 const FRAME = { frame: true };
 const LANGUAGES = [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
+const UPDATE_HOURS = [["any", "Any time"], ["night", "At night only"]];
 const themeButton = choice => ({ "data-theme-choice": choice });
 
 // The same preference as the navigation's toggle, which owns the page-wide ids,
@@ -44,6 +45,15 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
 function AutoApplyUpdates({ store, onSwitch }) {
   const { loaded, auto_apply_updates_effective: effective, draft } = useStoreSelector(store, selectState);
   return <SettingsSwitch aria-label="Auto-apply updates" checked={draft ?? effective} disabled={!loaded} onSwitch={onSwitch} />;
+}
+
+// installer-and-update FR-RC6: it only matters while gwt updates by itself.
+function UpdateHours({ store, onChoose }) {
+  const { loaded, auto_apply_updates_effective: effective, draft, update_hours: hours, hoursDraft } = useStoreSelector(store, selectState);
+  if (!loaded || !(draft ?? effective)) return null;
+  return <SettingsRow title="When to update" help="At night only means from 23:00 to 6:00. Until then an update waits, and tasks start as usual. You can still update by hand at any time.">
+    <SettingsSelect data-update-hours aria-label="When to update" choices={UPDATE_HOURS} value={hoursDraft ?? hours ?? "any"} onChoose={onChoose} />
+  </SettingsRow>;
 }
 
 function UpdateCheck({ store }) {
@@ -149,6 +159,7 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
         <SettingsButton data-action="check-for-updates" onClick={actions.checkForUpdates}>Check for updates</SettingsButton>
         <AutoApplyUpdates store={stores.update} onSwitch={actions.setAutoApplyUpdates} />
       </SettingsRow>
+      <UpdateHours store={stores.update} onChoose={actions.setUpdateHours} />
       <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt.">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
       </SettingsRow>

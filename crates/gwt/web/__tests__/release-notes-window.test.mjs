@@ -638,3 +638,49 @@ test("does not interpret HTML-like text inside items", () => {
   assert.equal(li.querySelectorAll("script").length, 0);
   assert.ok(li.textContent.includes("<script>"));
 });
+
+// FR-036, FR-037.
+test("the history lists every update, and goes back from the one in use", () => {
+  const { q, qa, cta, load, kinds } = makeFixture();
+  load({ current_version: "9.37.0" });
+  assert.equal(q(".gwt-updates__history"), null, "nothing was updated yet");
+  const result = (outcome, from_version, to_version, recorded_at, extra = {}) => ({
+    outcome, from_version, to_version, observed_version: to_version, attempt: 1, recorded_at, ...extra });
+  const answer = (history, auto) => cta.handleUpdateSettings({ auto_apply_updates_effective: auto, history });
+  answer([
+    result("success", "9.36.0", "9.37.0", "2026-12-24T01:00:00Z"),
+    result("failure", "9.36.0", "9.37.0", "2026-12-23T01:00:00Z", { attempt: 3, message: "The connection was lost." }),
+    result("success", "9.37.0", "9.36.0", "2026-12-22T01:00:00Z"),
+  ], true);
+  const rows = qa(".gwt-updates__history-row");
+  assert.deepEqual(rows.map((row) => row.querySelector("strong").textContent),
+    ["Updated to 9.37.0", "Could not update to 9.37.0", "Went back to 9.36.0"]);
+  assert.match(rows[1].textContent, /tried 3 times · The connection was lost\./);
+  assert.equal(qa("[data-updates-go-back]").length, 1, "only the update in use can be undone");
+
+  q("[data-updates-go-back]").click();
+  assert.deepEqual(kinds("apply_update_to_version"), [], "it asks first");
+  assert.match(q("[data-downgrade-stops-automatic]").textContent, /Automatic updates turn off/);
+  q(".release-notes-downgrade-confirm__confirm").click();
+  assert.deepEqual(kinds("set_auto_apply_updates"), [{ kind: "set_auto_apply_updates", enabled: false }]);
+  assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.36.0" }]);
+});
+
+test("a gwt that was replaced by hand offers no way back", () => {
+  const { qa, cta, load } = makeFixture();
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false, history: [
+    { outcome: "success", from_version: "9.35.0", to_version: "9.36.0", recorded_at: "2026-12-24T01:00:00Z", attempt: 1 }] });
+  assert.equal(qa(".gwt-updates__history-row").length, 1);
+  assert.equal(qa("[data-updates-go-back]").length, 0);
+});
+
+// installer-and-update FR-RC6.
+test("the screen says when automatic updates keep to the night", () => {
+  const { q, cta, load } = makeFixture();
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateSettings({ auto_apply_updates_effective: true, update_hours: "night" });
+  assert.match(q(".gwt-updates__facts").textContent, /by itself between 23:00 and 6:00/);
+  cta.handleUpdateSettings({ auto_apply_updates_effective: true, update_hours: "any" });
+  assert.doesNotMatch(q(".gwt-updates__facts").textContent, /23:00/);
+});

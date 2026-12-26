@@ -7333,6 +7333,7 @@ mod tests {
                 "auto_apply_updates": null,
                 "auto_apply_updates_effective": false,
                 "update_drain": null,
+                "update_hours": "any",
             })
         );
         assert!(!gwt_core::paths::gwt_config_path().exists());

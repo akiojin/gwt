@@ -173,3 +173,41 @@ test("a downgrade is confirmed before anything is requested", async ({ page }, i
   expect(kinds("apply_update_to_version")).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+// FR-036, FR-037.
+test("the history is read at every width, and going back asks first", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, host, screen, kinds } = await openProject(page, theme);
+  const result = (outcome: string, from_version: string, to_version: string, recorded_at: string, extra = {}) =>
+    ({ outcome, from_version, to_version, observed_version: to_version, attempt: 1, recorded_at, ...extra });
+  host.status = { ...host.status, auto_apply_updates: true, auto_apply_updates_effective: true, update_hours: "night", history: [
+    result("success", "9.60.0", "9.61.0", "2026-12-20T14:02:00Z"),
+    result("failure", "9.60.0", "9.61.0", "2026-12-20T13:40:00Z", { attempt: 3,
+      message: "Could not download https://github.com/akiojin/gwt/releases/download/v9.61.0/gwt-macos-arm64.tar.gz: the connection was lost" }),
+    result("success", "9.61.0", "9.60.0", "2026-12-18T02:10:00Z"),
+  ] };
+  host.send({ kind: "update_settings", project_root: "/fixture", status: host.status });
+  const rows = screen.locator(".gwt-updates__history-row");
+  await expect(rows).toHaveCount(3);
+  await expect(screen).toContainText("gwt updates by itself between 23:00 and 6:00");
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    await rows.first().scrollIntoViewIfNeeded();
+    expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+    const path = info.outputPath(`gwt-updates-history-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`gwt-updates-history-${width}`, { path, contentType: "image/png" });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await screen.getByRole("button", { name: "Go back to 9.60.0" }).click();
+  const dialog = page.getByRole("dialog", { name: "Downgrade to v9.60.0?" });
+  await expect(dialog).toContainText("Automatic updates turn off");
+  expect(kinds("apply_update_to_version")).toEqual([]);
+  const path = info.outputPath("gwt-updates-go-back.png");
+  await page.screenshot({ path });
+  await info.attach("gwt-updates-go-back", { path, contentType: "image/png" });
+  await dialog.getByRole("button", { name: "Confirm downgrade" }).click();
+  expect(kinds("set_auto_apply_updates")).toMatchObject([{ enabled: false }]);
+  expect(kinds("apply_update_to_version")).toMatchObject([{ version: "9.60.0" }]);
+  expect(errors).toEqual([]);
+});

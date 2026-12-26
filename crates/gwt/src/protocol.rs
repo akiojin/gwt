@@ -1356,6 +1356,10 @@ pub enum FrontendEvent {
     SetAutoApplyUpdates {
         enabled: bool,
     },
+    /// When gwt may update by itself. Answered like the preference above.
+    SetUpdateHours {
+        hours: crate::update_settings::UpdateHours,
+    },
     /// Read the current project's complete saved launch profile pool.
     GetIssueMonitorProfiles,
     /// Issue #7731: read what the first-run setup shows. Hub connections

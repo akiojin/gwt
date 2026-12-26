@@ -22,6 +22,115 @@ pub struct Status {
     /// SPEC release-notes-window FR-030: the downloaded release of this install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_update: Option<StagedUpdate>,
+    /// When gwt may update by itself.
+    #[serde(default)]
+    pub update_hours: UpdateHours,
+    /// The updates of this install, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<gwt_core::update::UpdateApplyResult>,
+}
+
+/// How many updates the screen lists.
+pub const HISTORY_ROWS: usize = 20;
+
+/// When gwt may update by itself (installer-and-update FR-RC6). An update the
+/// person asks for never waits for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateHours {
+    #[default]
+    Any,
+    /// 23:00 to 6:00 in this computer's time.
+    Night,
+}
+
+impl UpdateHours {
+    const NIGHT_STARTS: u32 = 23 * 60;
+    const NIGHT_ENDS: u32 = 6 * 60;
+
+    fn from_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("night") => Self::Night,
+            _ => Self::Any,
+        }
+    }
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Night => "night",
+        }
+    }
+
+    /// Whether an update may start at `minute` of the local day. An unknown
+    /// time zone never blocks updates for good.
+    pub fn allow(self, minute: Option<u32>) -> bool {
+        match (self, minute) {
+            (Self::Any, _) | (_, None) => true,
+            (Self::Night, Some(minute)) => {
+                !(Self::NIGHT_ENDS..Self::NIGHT_STARTS).contains(&minute)
+            }
+        }
+    }
+
+    pub fn allow_at(self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        // Only a restriction needs the time zone.
+        self == Self::Any || self.allow(local_minute_at(now))
+    }
+}
+
+/// Minute of the day of `at` in this computer's time zone.
+fn local_minute_at(at: gwt_core::timestamp::UtcTimestamp) -> Option<u32> {
+    let zone = crate::usage_collection::landed_host_timezone().filter(|zone| !zone.is_unknown())?;
+    let local = jiff::Timestamp::from_second(at.timestamp())
+        .ok()?
+        .to_zoned_datetime(zone);
+    Some(u32::try_from(local.hour()).ok()? * 60 + u32::try_from(local.minute()).ok()?)
+}
+
+/// The saved hours. Settings that cannot be read do not restrict updates:
+/// automatic updates themselves are off then.
+pub fn hours() -> UpdateHours {
+    let path = gwt_core::paths::gwt_config_path();
+    if !path.exists() {
+        return UpdateHours::Any;
+    }
+    Settings::load_from_path(&path).map_or(UpdateHours::Any, |settings| {
+        UpdateHours::from_setting(settings.update_hours.as_deref())
+    })
+}
+
+pub fn set_hours(hours: UpdateHours) -> io::Result<()> {
+    let path = gwt_core::paths::gwt_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Settings::persist_update_hours(&path, hours.as_setting()).map_err(io::Error::other)
+}
+
+/// The hours as the running gwt last saw them. The drain tick asks every few
+/// seconds, so it reads memory and never the settings file.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateHoursGate {
+    hours: Option<UpdateHours>,
+    was_open: Option<bool>,
+}
+
+impl UpdateHoursGate {
+    /// The settings were read or saved.
+    pub fn learn(&mut self, hours: UpdateHours) {
+        self.hours = Some(hours);
+    }
+
+    pub fn is_open(&mut self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        self.hours.get_or_insert_with(hours).allow_at(now)
+    }
+
+    /// Whether the hours began since the last call.
+    pub fn just_opened(&mut self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        let open = self.is_open(now);
+        self.was_open.replace(open) == Some(false) && open
+    }
 }
 
 /// A downloaded release that waits to be applied by the running executable.
@@ -82,6 +191,8 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         update_drain,
         last_apply_result: gwt_core::update::load_update_apply_result(),
         staged_update: staged_update(),
+        update_hours: hours(),
+        history: gwt_core::update::load_own_update_history(HISTORY_ROWS),
     })
 }
 
@@ -382,6 +493,68 @@ mod tests {
                 "a skipped project keeps its bytes"
             );
         }
+    }
+
+    #[test]
+    fn night_hours_run_from_23_to_6_in_local_time() {
+        use super::UpdateHours::{Any, Night};
+        let at = |hour: u32, minute: u32| Some(hour * 60 + minute);
+        for (minute, open) in [
+            (at(22, 59), false),
+            (at(23, 0), true),
+            (at(0, 0), true),
+            (at(5, 59), true),
+            (at(6, 0), false),
+            (at(14, 0), false),
+            // An unknown time zone must not hold updates back for good.
+            (None, true),
+        ] {
+            assert_eq!(Night.allow(minute), open, "{minute:?}");
+            assert!(Any.allow(minute));
+        }
+        let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "JST-9");
+        let utc = |text| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(text).unwrap();
+        assert!(
+            Night.allow_at(utc("2026-12-26T14:00:00Z")),
+            "23:00 in Japan"
+        );
+        assert!(
+            !Night.allow_at(utc("2026-12-26T23:00:00Z")),
+            "8:00 in Japan"
+        );
+
+        let mut gate = super::UpdateHoursGate::default();
+        gate.learn(Night);
+        assert!(!gate.just_opened(utc("2026-12-26T13:59:00Z")));
+        assert!(gate.just_opened(utc("2026-12-26T14:00:00Z")));
+        assert!(!gate.just_opened(utc("2026-12-26T14:01:00Z")));
+        gate.learn(Any);
+        assert!(!gate.just_opened(utc("2026-12-26T23:00:00Z")));
+    }
+
+    #[test]
+    fn update_hours_change_only_their_own_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        assert_eq!(super::hours(), super::UpdateHours::Any);
+        let config_path = gwt_core::paths::gwt_config_path();
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            "# preserved comment\nauto_apply_updates = true\n[future]\nvalue = 7\n",
+        )
+        .unwrap();
+        super::set_hours(super::UpdateHours::Night).unwrap();
+        assert_eq!(super::hours(), super::UpdateHours::Night);
+        let config = fs::read_to_string(&config_path).unwrap();
+        assert!(config.contains("# preserved comment") && config.contains("[future]"));
+        assert!(super::enabled());
+        fs::write(&config_path, "update_hours = \"weekends\"\n").unwrap();
+        assert_eq!(
+            super::hours(),
+            super::UpdateHours::Any,
+            "a value of a newer gwt never blocks updates"
+        );
     }
 
     #[test]

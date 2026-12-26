@@ -400,6 +400,9 @@ pub struct Settings {
     /// Release channel the update check follows: `rc` or `stable`. None
     /// follows the channel of the running build (Issue #8213).
     pub update_channel: Option<String>,
+    /// When gwt may update by itself: `any` or `night`. None, and a value
+    /// this version does not know, mean any time.
+    pub update_hours: Option<String>,
     /// Where this computer puts new projects. None follows the project used
     /// last. A project that is already here never moves.
     pub projects_folder: Option<PathBuf>,
@@ -466,6 +469,7 @@ impl Default for Settings {
         Self {
             auto_apply_updates: None,
             update_channel: None,
+            update_hours: None,
             projects_folder: None,
             protected_branches: vec![
                 "main".to_string(),
@@ -748,6 +752,31 @@ impl Settings {
     where
         F: FnOnce(Option<bool>) -> Result<bool>,
     {
+        Self::persist_top_level(path, "auto_apply_updates", |settings| {
+            let enabled = decide(settings.auto_apply_updates)?;
+            Ok((enabled, settings.auto_apply_updates == Some(enabled)))
+        })
+    }
+
+    /// Merge only the hours automatic updates keep to.
+    pub fn persist_update_hours(path: &Path, hours: &str) -> Result<()> {
+        Self::persist_top_level(path, "update_hours", |settings| {
+            Ok((
+                hours.to_string(),
+                settings.update_hours.as_deref() == Some(hours),
+            ))
+        })
+        .map(|_| ())
+    }
+
+    /// Writes one top-level key under the settings writer lock and leaves the
+    /// rest of the file as it is. `decide` answers the value, and whether the
+    /// file already holds it.
+    fn persist_top_level<T, F>(path: &Path, key: &str, decide: F) -> Result<T>
+    where
+        T: Clone + Into<toml_edit::Value>,
+        F: FnOnce(&Self) -> Result<(T, bool)>,
+    {
         let guard = settings_write_guard(path)?;
         let target = &guard.target;
         let content = match std::fs::read_to_string(target) {
@@ -762,9 +791,9 @@ impl Settings {
         let settings: Self = toml::from_str(&content).map_err(|error| ConfigError::ParseError {
             reason: error.to_string(),
         })?;
-        let enabled = decide(settings.auto_apply_updates)?;
-        if settings.auto_apply_updates == Some(enabled) {
-            return Ok(enabled);
+        let (saved, unchanged) = decide(&settings)?;
+        if unchanged {
+            return Ok(saved);
         }
         let mut document =
             content
@@ -772,9 +801,9 @@ impl Settings {
                 .map_err(|error| ConfigError::ParseError {
                     reason: error.to_string(),
                 })?;
-        document["auto_apply_updates"] = value(enabled);
+        document[key] = value(saved.clone());
         write_atomic(target, &document.to_string())?;
-        Ok(enabled)
+        Ok(saved)
     }
 
     /// Read the fixed workflow's policy without creating directories or locks.

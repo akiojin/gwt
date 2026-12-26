@@ -296,9 +296,13 @@ export function createSettingsSurface({
     globalUpdateModel.update(state => ({ ...state, draft: enabled }));
     send({ kind: "set_auto_apply_updates", enabled });
   }
+  function setUpdateHours(hours) {
+    globalUpdateModel.update(state => ({ ...state, hoursDraft: hours }));
+    send({ kind: "set_update_hours", hours });
+  }
   // An answer without a status is a refusal: what is saved shows again.
   function applyGlobalUpdateSettings({ status, project_root: root }) {
-    globalUpdateModel.update(state => ({ ...state, draft: null, ...(status && { ...status, loaded: true,
+    globalUpdateModel.update(state => ({ ...state, draft: null, hoursDraft: null, ...(status && { ...status, loaded: true,
       drains: { ...state.drains, [root || ""]: status.update_drain } }) }));
   }
   function applyUpdateApplyFailure(failure) {
@@ -522,7 +526,7 @@ export function createSettingsSurface({
       copyText: text => document.defaultView.navigator.clipboard?.writeText(text),
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
-      setAutoApplyUpdates, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
         send({ kind: "update_system_settings", language });

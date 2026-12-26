@@ -198,6 +198,8 @@ export function createUpdateCtaController({
       noAsset,
       autoUpdate: settings ? Boolean(settings.auto_apply_updates_effective) : null,
       staged: settings?.staged_update || null,
+      nightOnly: settings?.update_hours === "night",
+      history: settings?.history || [],
       waiting: phase === "draining" ? waitingForText() : "",
       waitingFor: phase === "draining" ? drainBlockers.map(waitingRow).filter(Boolean) : [],
       remainingSeconds: null,

@@ -890,6 +890,13 @@ impl AppRuntime {
     /// Issue #4801: discovery enters the same staging path as the Update
     /// button when an open project opted into unattended updates.
     pub(crate) fn start_automatic_update_download(&mut self) {
+        self.start_automatic_update_download_at(gwt_core::timestamp::UtcTimestamp::now());
+    }
+
+    pub(super) fn start_automatic_update_download_at(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) {
         let Some(gwt_core::update::UpdateState::Available {
             latest,
             asset_url: Some(_),
@@ -907,7 +914,12 @@ impl AppRuntime {
             );
             return;
         }
-        if let Some(reason) = self.automatic_update_skip_reason() {
+        // The settings are read here anyway, a few times an hour.
+        self.update_hours.learn(gwt::update_settings::hours());
+        let skipped = self
+            .automatic_update_skip_reason()
+            .or_else(|| (!self.update_hours.is_open(now)).then_some("outside_update_hours"));
+        if let Some(reason) = skipped {
             gwt_core::update::log_update_event(
                 "auto_apply_skipped",
                 &[("version", latest), ("reason", reason)],
@@ -985,6 +997,10 @@ impl AppRuntime {
                     update_drain: None,
                     last_apply_result: gwt_core::update::load_own_update_apply_result(),
                     staged_update: gwt::update_settings::staged_update(),
+                    update_hours: gwt::update_settings::hours(),
+                    history: gwt_core::update::load_own_update_history(
+                        gwt::update_settings::HISTORY_ROWS,
+                    ),
                 })
             }
         };
@@ -1020,6 +1036,35 @@ impl AppRuntime {
                 message: error.to_string(),
             },
         }
+    }
+
+    /// The next drain tick acts on the new hours.
+    pub(super) fn set_update_hours_events(
+        &mut self,
+        client_id: &str,
+        hours: gwt::update_settings::UpdateHours,
+    ) -> Vec<OutboundEvent> {
+        if let Err(error) = gwt::update_settings::set_hours(hours) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::SystemSettingsError {
+                    message: error.to_string(),
+                },
+            )];
+        }
+        self.update_hours.learn(hours);
+        let mut events: Vec<_> = self
+            .project_contexts()
+            .into_iter()
+            .map(|context| {
+                OutboundEvent::project(
+                    context.project_key,
+                    self.update_settings_event(Some(&context.project_root)),
+                )
+            })
+            .collect();
+        events.push(OutboundEvent::hub(self.update_settings_event(None)));
+        events
     }
 
     pub(super) fn set_global_auto_apply_updates_events(

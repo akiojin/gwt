@@ -31,6 +31,7 @@ const COPY = {
   checked: time => `Last checked: ${time}`,
   auto: "Update automatically",
   autoHelp: "While a project runs automatically, gwt updates by itself after its agents finish.",
+  nightHelp: "While a project runs automatically, gwt updates by itself between 23:00 and 6:00, after its agents finish.",
   check: "Check for updates",
   update: version => `Update to ${version}`,
   updateNow: "Update now",
@@ -52,6 +53,14 @@ const COPY = {
   openLog: "Open log",
   retry: "Retry update",
   install: "Manual install",
+  history: "Update history",
+  historyLead: "The updates of this gwt, newest first.",
+  updated: version => `Updated to ${version}`,
+  wentBack: version => `Went back to ${version}`,
+  notUpdated: version => `Could not update to ${version}`,
+  attempts: count => `tried ${count} times`,
+  stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
+  goBack: version => `Go back to ${version}`,
   changes: "What changed",
   changesLead: "Open a version to read the details.",
   loading: "Loading release notes…",
@@ -227,7 +236,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
               onClick={() => actions.setAutoUpdate(!overview.autoUpdate)} />
             <span>{COPY.auto}</span>
           </div>
-          <p className="gwt-updates__meta">{COPY.autoHelp}</p>
+          <p className="gwt-updates__meta">{overview.autoUpdate && overview.nightOnly ? COPY.nightHelp : COPY.autoHelp}</p>
         </div>
         <div className="gwt-updates__actions">
           <Actions overview={overview} nextStart={nextStart} actions={actions} />
@@ -238,7 +247,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
   );
 }
 
-function DowngradeConfirm({ version, cancel, apply }) {
+function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
   const ref = useFocusTrap(true);
   return (
     <div className="modal-backdrop open update-modal release-notes-downgrade-confirm">
@@ -251,6 +260,7 @@ function DowngradeConfirm({ version, cancel, apply }) {
             Downgrading installs an older build. Data formats are not guaranteed
             to be backward-compatible across versions.
           </p>
+          {stopsAutomatic ? <p className="update-modal__hint" data-downgrade-stops-automatic>{COPY.stopsAutomatic}</p> : null}
         </div>
         <div className="update-modal__actions modal-footer">
           <button type="button" className="update-modal__btn update-modal__btn--secondary release-notes-downgrade-confirm__cancel" onClick={cancel}>Cancel</button>
@@ -312,6 +322,41 @@ const Release = memo(function Release({ entry, open, focus, currentVersion, togg
   );
 });
 
+// FR-036: every update, and the way back from the one in use. The version
+// before it is downloaded again, with the same confirmation as in the list.
+function History({ rows, currentVersion, busy, apply, confirm }) {
+  if (!rows.length) return null;
+  const [newest] = rows;
+  const back = newest.outcome === "success" && compareVersions(newest.to_version, currentVersion) === 0
+    ? { version: newest.from_version, comparison: compareVersions(newest.from_version, currentVersion) } : null;
+  return (
+    <section className="gwt-updates__changes" aria-labelledby="gwt-updates-history">
+      <h2 id="gwt-updates-history">{COPY.history}</h2>
+      <p className="gwt-updates__meta">{COPY.historyLead}</p>
+      <ul className="gwt-updates__history">
+        {rows.map((row, index) => {
+          const updated = row.outcome === "success";
+          return (
+            <li key={`${row.recorded_at}-${row.to_version}`} className="gwt-updates__history-row" data-update-outcome={row.outcome}>
+              <span className="gwt-updates__history-mark" data-tone={updated ? undefined : "error"}><Icon name={updated ? "done" : "alert"} /></span>
+              <span className="gwt-updates__history-text">
+                <strong>{updated ? (compareVersions(row.to_version, row.from_version) === -1 ? COPY.wentBack : COPY.updated)(row.to_version) : COPY.notUpdated(row.to_version)}</strong>
+                <span className="gwt-updates__meta" title={row.at.title}>
+                  {[row.at.text, row.attempt > 1 ? COPY.attempts(row.attempt) : "", updated ? "" : row.message].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+              {index === 0 && back?.comparison ? (
+                <button type="button" className="gwt-updates__button" data-updates-go-back={back.version} disabled={busy}
+                  onClick={() => (back.comparison === -1 ? confirm : apply)(back.version)}>{COPY.goBack(back.version)}</button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 // Releases do not change while the countdown ticks, so they are not redrawn.
 const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, confirm }) {
   return (
@@ -337,7 +382,7 @@ const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, co
   );
 });
 
-export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, actions }) {
+export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, history = [], actions }) {
   const [downgrade, setDowngradeState] = useState(null);
   // The confirmation must be visible before another action can be dispatched.
   const setDowngrade = useCallback(version => flushSync(() => setDowngradeState(version)), []);
@@ -350,11 +395,16 @@ export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt,
           <p className="gwt-updates__meta">{COPY.lead}</p>
         </header>
         <VersionCard overview={overview} currentVersion={currentVersion} checkedAt={checkedAt} actions={actions} />
+        <History rows={history} currentVersion={currentVersion} busy={overview.phase === "applying"} apply={actions.apply} confirm={setDowngrade} />
         <Changes notes={notes} currentVersion={currentVersion} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
       </div>
       {downgrade ? createPortal(
-        <DowngradeConfirm version={downgrade} cancel={() => setDowngrade(null)}
-          apply={version => { setDowngrade(null); actions.apply(version); }} />,
+        <DowngradeConfirm version={downgrade} stopsAutomatic={overview.autoUpdate === true} cancel={() => setDowngrade(null)}
+          apply={version => {
+            setDowngrade(null);
+            if (overview.autoUpdate) actions.setAutoUpdate(false);
+            actions.apply(version);
+          }} />,
         root.current.ownerDocument.body,
       ) : null}
     </div>
