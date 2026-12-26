@@ -48,6 +48,7 @@ fn route_test_runtime(
             path: path.to_path_buf(),
             title: gwt::project_title_from_path(path),
             kind: ProjectKind::NonRepo,
+            project_key: None,
         })
         .collect();
     (runtime, recorded_events, queued_tasks)
@@ -137,6 +138,58 @@ fn project_route_for_an_unknown_hash_replies_not_found_to_that_client_only() {
     );
     assert!(again.iter().any(|event| matches!(event.event, BackendEvent::ProjectNotFound { .. })
         && event.target == DispatchTarget::Client("client-b".to_string())));
+}
+
+/// The page of a project whose folder is away: what it is told, and where the
+/// person goes on once the folder is back.
+#[test]
+fn project_route_without_its_folder_says_where_it_looked_and_follows_the_folder_back() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let folder = temp.path().join("disk").join("shop");
+    let key = gwt_core::repo_hash::ProjectKey::parse("abcdefabcdefabcd").expect("key");
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[folder.as_path()]);
+    runtime.recent_projects[0].project_key = Some(key.to_string());
+    runtime.project_route = crate::app_runtime::project_route::ProjectRouteState::at_startup(&runtime.recent_projects);
+
+    let ready = |runtime: &mut AppRuntime| {
+        runtime.handle_frontend_event_in_scope(
+            "client-a".into(),
+            FrontendEvent::FrontendReady,
+            &crate::app_runtime::ClientScope::Project(key.clone()),
+        )
+    };
+    let told = |events: &[OutboundEvent]| {
+        let replies: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event.event, BackendEvent::ProjectNotFound { .. }))
+            .collect();
+        assert_eq!(replies.len(), 1, "{events:?}");
+        assert_eq!(replies[0].target, DispatchTarget::Project(key.clone()));
+        serde_json::to_value(&replies[0].event).expect("serialize")
+    };
+
+    assert!(ready(&mut runtime).is_empty());
+    let events = commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
+    let away = told(&events);
+    assert_eq!(away["folder"]["title"], "shop");
+    assert_eq!(away["folder"]["path"], folder.display().to_string());
+    assert_eq!(away["folder"]["state"], "unreachable");
+    assert!(runtime.tabs.is_empty());
+
+    fs::create_dir_all(&folder).expect("the disk is connected again");
+    assert!(ready(&mut runtime).is_empty());
+    let events = commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
+    let back = told(&events);
+    let now = gwt_core::paths::resolve_project_scope(&folder).hash;
+    assert!(back.get("folder").is_none());
+    assert_eq!(back["moved_to"], now.to_string());
+    assert_eq!(runtime.tabs.len(), 1);
+    assert_eq!(
+        runtime.recent_projects[0].project_key,
+        Some(now.to_string())
+    );
 }
 
 #[test]

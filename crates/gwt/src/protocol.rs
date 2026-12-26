@@ -2377,6 +2377,33 @@ impl HomeProjectConversationView {
     }
 }
 
+/// How the folder of a project was found when the project did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolderState {
+    /// Moved, renamed or deleted: the place that held it is there without it.
+    Gone,
+    /// The place that held it is not there either, or is empty, as after a
+    /// disk was unplugged.
+    Unreachable,
+    /// The system does not let gwt read it.
+    NoAccess,
+    /// It is there, and the project did not open for another reason.
+    Failed,
+}
+
+/// The folder of a closed project whose page was opened. Only the pages at
+/// that project's own address receive it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolderView {
+    pub title: String,
+    pub path: String,
+    pub state: ProjectFolderState,
+    /// What went wrong, when the folder itself was there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Lightweight project catalog. No workspace, terminal, or agent payloads.
 #[derive(Debug, Clone, Serialize)]
 pub struct HubProjectView {
@@ -3522,8 +3549,14 @@ pub enum BackendEvent {
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
+    /// A project gwt knows but could not open also carries its `folder`, and
+    /// one that now has another address says so in `moved_to`.
     ProjectNotFound {
         project_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<ProjectFolderView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no

@@ -1203,9 +1203,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Project. Show the path-free not-found view and stop reconnecting.
       const projectRouteNotFoundModel = createUiStateStore(false);
       projectRouteNotFoundModel.subscribe(missing => missing, missing => {
-        if (missing) showProjectRouteNotFound();
+        if (missing) showProjectRouteNotFound(missing);
       });
-      function showProjectRouteNotFound() {
+      function showProjectRouteNotFound({ folder = null, movedTo = null }) {
         routeProjectMissing = true;
         connectionOverlay.dispose();
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -1216,7 +1216,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           try { connection?.close(); } catch { /* already closed */ }
         }
         socketInputHandoff = null;
-        renderRouteNotFound(document);
+        // The project opened under another address: this page goes on there.
+        if (movedTo) window.location.replace(`${projectUrlPath(movedTo)}${window.location.search}`);
+        else renderRouteNotFound(document, folder);
       }
 
       function resyncSocketSurfaces() {
@@ -4908,7 +4910,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             sideListEvents.update(() => ({ ...event }));
             break;
           case "project_not_found": {
-            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
+            if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => ({ folder: event.folder, movedTo: event.moved_to }));
             break;
           }
           case "project_owner_health": {
