@@ -86,6 +86,15 @@ function openLoginTerminal(doc, element, onData) {
   };
 }
 
+// What an open sign-in to GitHub looks at first.
+const GITHUB_SIGN_IN_EVENT_KINDS = new Set([
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+  "setup_checks",
+  "first_run_setup_error",
+]);
+
 // What the setup in two steps waits for.
 const SETUP_EVENT_KINDS = new Set([
   "setup_checks",
@@ -188,6 +197,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const githubSignIn = createGithubSignIn({
     document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+  });
+  // What belongs to this sign-in alone stops here; the rest goes on to the
+  // setup and the accounts.
+  const githubSignInEvents = createUiStateStore(null);
+  githubSignInEvents.subscribe(event => event, event => {
+    if (!event || githubSignIn.receive(event) || setup.receive(event)) return;
+    receiveEnvironments(event);
   });
   const homeView = home.element;
   const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
@@ -510,7 +526,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       machineResults.update(() => event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
-    if (event && githubSignIn.receive(event)) return;
+    if (GITHUB_SIGN_IN_EVENT_KINDS.has(event?.kind)) { githubSignInEvents.update(() => ({ ...event })); return; }
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;

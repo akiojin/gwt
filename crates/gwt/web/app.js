@@ -491,6 +491,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onProblem: problem => chatNotices.setGithubSignIn(problem),
       });
       placeIslandContainer(githubSignIn.element, document.body);
+      // What belongs to this sign-in alone stops here; the rest goes on to the
+      // accounts and the setup.
+      const githubSignInEvents = createUiStateStore(null);
+      githubSignInEvents.subscribe(event => event, event => {
+        if (!event || githubSignIn.receive(event)) return;
+        if (event.kind.startsWith("pool_account_")) poolLoginEventModel.update(() => event);
+        else applySetupChecks(event);
+      });
       const githubAppsReplyModel = createUiStateStore(null);
       githubAppsReplyModel.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
       const { model: scheduleModel, applyAgentScheduleSnapshot, applyAgentScheduleError,
@@ -5085,7 +5093,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pool_account_login_started":
           case "pool_account_login_output":
           case "pool_account_login_finished":
-            if (!githubSignIn.receive(event)) poolLoginEventModel.update(() => event);
+            githubSignInEvents.update(() => event);
             break;
           case "project_environment_set":
             projectEnvironmentSetsModel.update(state => ({ ...state, [event.project_root]: event }));
@@ -5401,7 +5409,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "setup_checks":
           case "first_run_setup_error":
-            if (!githubSignIn.receive(event)) applySetupChecks(event);
+            githubSignInEvents.update(() => event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);
