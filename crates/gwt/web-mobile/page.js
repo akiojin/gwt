@@ -357,7 +357,7 @@ async function enter(computer, connection) {
     kept: kept.words,
   });
   root.replaceChildren(project.node);
-  view = new TerminalScreen(project.terminal, connection, element);
+  view = new TerminalScreen(project.terminal, connection, element, kept.words);
   session = { connection, asks, view };
   connection.onEvent = event => {
     if (event.kind === "mobile_project") return project.receive(event);

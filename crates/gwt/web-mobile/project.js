@@ -77,7 +77,7 @@ export class Asks {
 }
 
 /// What is typed and not yet sent. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, lines: new Map() });
 
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
