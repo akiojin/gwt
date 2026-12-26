@@ -24,6 +24,7 @@ fn populated_goal(id: &str) -> Goal {
         horizon: "2026-Q4".to_string(),
         owner: "project-pm".to_string(),
         status: "active".to_string(),
+        theme: None,
     }
 }
 
