@@ -1500,6 +1500,26 @@ impl WorktreeManager {
         Ok(())
     }
 
+    /// Take the registration of one worktree whose folder is gone, and no other:
+    /// one on a drive that is not connected now would lose its own as well. A
+    /// locked one stays.
+    pub fn forget_missing(&self, path: &Path) -> Result<()> {
+        if path.exists() {
+            return Err(GwtError::Git(format!("{} exists", path.display())));
+        }
+        let output = gwt_core::process::run_git_logged(
+            &["worktree", "remove", "--force", &path.to_string_lossy()],
+            Some(&self.repo_path),
+        )
+        .map_err(|e| GwtError::Git(format!("worktree remove: {e}")))?;
+        if !output.status.success() {
+            return Err(GwtError::Git(
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Force-remove the worktree bound to `branch` (when one exists) and
     /// then delete the local branch (FR-018f, FR-018g). Mirrors the old
     /// the legacy GUI cleanup command implementation.

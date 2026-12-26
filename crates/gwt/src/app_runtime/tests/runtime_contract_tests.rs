@@ -1648,6 +1648,31 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
     }
 }
 
+/// The session that waits was restarted since: its conversation runs in another
+/// session, and the answer goes there.
+#[test]
+fn a_decision_answer_follows_the_conversation_that_waits() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, _) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let mut session = probe.session.as_ref().unwrap().clone();
+    let item = queue::register(&repo, &decision_registration("session-before", "storage"))
+        .unwrap()
+        .item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+
+    session.restore_source_session_id = Some("session-before".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+}
+
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the
 /// session that waits for it. No PM session takes part in the delivery.
 #[test]
