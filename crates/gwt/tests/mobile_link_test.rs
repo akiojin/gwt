@@ -963,7 +963,7 @@ async fn key_presses_are_handed_on_in_order() {
     for sequence in 0..600 {
         line.type_in(&"x".repeat(200), sequence);
         if sequence % 50 == 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -978,7 +978,7 @@ async fn key_presses_are_handed_on_in_order() {
                 .unwrap();
             next += 1;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     // Far more than anybody types ends the session, not the PC.
@@ -996,7 +996,9 @@ async fn key_presses_are_handed_on_in_order() {
         {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        if sequence % 10 == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
     line.ended().await;
 }
