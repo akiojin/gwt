@@ -1399,9 +1399,10 @@ impl MobileAuthorization {
         self.approve_pairing(request_id, Some(peer), now)
     }
 
-    /// Approve a proven peer-bound request on its still open connection, for
-    /// the PC control plane, which holds no peer: a closed connection already
-    /// withdrew its request ([`Self::close_pairing_connection`]).
+    /// Approve a proven peer-bound request for the PC control plane, which
+    /// holds no peer. The pairing's own task withdraws the request when the
+    /// phone ends the connection or the code's time is over
+    /// ([`Self::close_pairing_connection`]).
     pub(crate) fn approve_proven(
         &mut self,
         request_id: &str,
@@ -1465,7 +1466,10 @@ impl MobileAuthorization {
             self.devices.remove(&oldest_revoked);
         }
         let device = DeviceRecord {
-            id: Uuid::new_v4().to_string(),
+            // The phone knows this random ID from the challenge it signed. If
+            // its connection broke before the approval, it still finds its way
+            // back, by the same proof of its key as any later connection.
+            id: pending.request.id,
             name: pending.request.name,
             public_key: pending.public_key,
             project: pending.request.project.to_string(),
