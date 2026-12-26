@@ -48,7 +48,7 @@ function plainReason(raw) {
   const words = raw.split(" ");
   const plain = [...raw].length <= 160 && words.length >= 4 && /^[A-Z]/.test(raw)
     && !/[{}[\]<>|=_\\`\n]|::|:\/\//.test(raw)
-    && !words.some(word => word.startsWith("/") || word.startsWith("~/"));
+    && raw.split(": ").length <= 2 && !words.some(word => word.startsWith("/") || word.startsWith("~/"));
   return plain ? `${raw}${/[.!?]$/.test(raw) ? "" : "."}` : "";
 }
 

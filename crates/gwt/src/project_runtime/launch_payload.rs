@@ -308,7 +308,7 @@ impl WorkspaceResumeContext {
             .into_iter()
             .flatten()
             .map(|value| value.trim())
-            .find(|value| !value.is_empty() && !crate::window_registry::tells_what_happened(value))
+            .find(|value| !value.is_empty() && !crate::window_registry::names_no_work(value))
             .map(str::to_string)
     }
 }

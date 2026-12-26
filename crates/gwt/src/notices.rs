@@ -379,6 +379,7 @@ fn plain_reason(text: &str) -> Option<String> {
         && text.starts_with(|first: char| first.is_ascii_uppercase())
         && !text.contains(internal)
         && !text.contains("::")
+        && text.matches(": ").count() <= 1
         && !text.contains("://")
         && !text
             .split(' ')

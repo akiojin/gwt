@@ -421,7 +421,7 @@ fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
         // Saved by an earlier version.
         window
             .purpose_title
-            .take_if(|title| crate::window_registry::tells_what_happened(title));
+            .take_if(|title| crate::window_registry::names_no_work(title));
     }
     state
         .windows

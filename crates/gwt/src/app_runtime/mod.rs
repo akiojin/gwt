@@ -18563,7 +18563,10 @@ impl AppRuntime {
                                 notification_transition: None,
                                 notification_transition_id: None,
                                 level: "info".into(),
-                                message: format!("Automatic restore skipped: {}", refusal.code),
+                                message: gwt::project_runtime::installation::not_started_again(
+                                    &refusal.code,
+                                )
+                                .into(),
                                 issue_number: restore_feedback
                                     .as_ref()
                                     .and_then(|feedback| feedback.source.as_ref())

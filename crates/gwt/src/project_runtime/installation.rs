@@ -98,7 +98,7 @@ pub(crate) struct OwnerRestoreRefusal {
 
 /// Why gwt did not start an agent again after it was opened, in the words the
 /// person reads on its window. The code itself goes to the log.
-fn not_started_again(code: &str) -> &'static str {
+pub fn not_started_again(code: &str) -> &'static str {
     match code {
         "completed_work_retained"
         | "landed_worktree"
@@ -114,6 +114,12 @@ fn not_started_again(code: &str) -> &'static str {
         "launch_revoked" | "revoked_launch" | "lost_ownership" => {
             "This agent does not hold its task any more, so it was not started again."
         }
+        "auto_capacity_hold" | "auto_capacity_reconciliation_required" => {
+            "As many agents as this computer allows were at work already, so this one was not started again."
+        }
+        "window_closed" => "This agent was closed before, so it was not started again.",
+        "unregistered_pm" => "This was an earlier PM. The project has a newer one.",
+        "interrupted_repeatedly" => INTERRUPTED_REPEATEDLY_DETAIL,
         "monitor_stopped" => {
             "The project was stopped, so this agent was not started again. Turn on Run automatically to go on."
         }
@@ -6651,6 +6657,10 @@ mod not_started_again_tests {
     #[test]
     fn a_restart_that_does_not_come_says_why_without_its_code() {
         for code in [
+            "auto_capacity_hold",
+            "window_closed",
+            "unregistered_pm",
+            "interrupted_repeatedly",
             "completed_work_retained",
             "landed_worktree",
             "closed_issue",
