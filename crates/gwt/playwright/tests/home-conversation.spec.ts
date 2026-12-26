@@ -938,7 +938,7 @@ for (const width of [1440, 390]) {
     await expect(sent).toContainText("Please review these attachments.");
     await expect(sent.getByText("brief.txt")).toBeVisible();
     await expect(sent.getByText("notes.txt")).toBeVisible();
-    const preview = sent.getByRole("img", { name: "clipboard.png" });
+    const preview = sent.locator('[data-picture="clipboard.png"] img');
     await expect(preview).toBeVisible();
     await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
     await expect(list).toHaveCount(0);
@@ -956,11 +956,29 @@ for (const width of [1440, 390]) {
     });
     await expect(sent).toHaveCount(0, { timeout: 10000 });
     const native = home.getByRole("list", { name: "Attachments", exact: true });
-    await expect(native.getByRole("img", { name: "clipboard.png" })).toBeVisible();
+    const picture = home.getByRole("button", { name: "See clipboard.png large" });
+    await expect(picture).toBeVisible();
     await expect(native.getByText("brief.txt")).toBeVisible();
     const screenshot = info.outputPath(`pm-attachments-${theme}-${width}.png`);
     await home.screenshot({ path: screenshot });
     await info.attach("PM chat attachments", { path: screenshot, contentType: "image/png" });
+    // FR-062 (AC-062).
+    await picture.click();
+    const viewer = page.getByRole("dialog", { name: "clipboard.png" });
+    await expect(viewer.getByRole("img")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`pm-picture-${theme}-${width}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await expect(picture).toBeFocused();
+    // A file dropped on the words goes to the box as well (FR-053, AC-053).
+    await home.locator(".gwt-home__msg").first().evaluate(node => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["Dropped"], "beside.txt", { type: "text/plain" }));
+      node.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await expect(list.getByRole("listitem")).toHaveText(/beside\.txt/);
     expect(errors).toEqual([]);
   });
 }

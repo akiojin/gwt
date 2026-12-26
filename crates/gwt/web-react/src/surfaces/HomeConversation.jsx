@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { AttachButton, ComposerFiles } from "../components/ComposerFiles.jsx";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
+import { Pictures } from "../components/Pictures.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
@@ -269,9 +270,11 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
 // The files of a sent message: pictures while this page still has them, names after.
 function Attachments({ attachments }) {
   if (!attachments?.length) return null;
-  return <ul className="gwt-home__attachments" aria-label="Attachments">
-    {attachments.map(({ name, preview, id }) => <li key={id}>{preview ? <img src={preview} alt={name} /> : <span>{name}</span>}</li>)}
-  </ul>;
+  const pictures = attachments.filter(({ preview }) => preview), others = attachments.filter(({ preview }) => !preview);
+  return <>
+    {pictures.length ? <Pictures pictures={pictures} /> : null}
+    {others.length ? <ul className="gwt-home__attachments" aria-label="Attachments">{others.map(({ name, id }) => <li key={id}>{name}</li>)}</ul> : null}
+  </>;
 }
 
 // The first read: the shape of words, and what it is for a screen reader.

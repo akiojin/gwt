@@ -7669,16 +7669,93 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   overflow-wrap: anywhere;
 }
 
-.gwt-home__attachments li:has(img) {
+/* Pictures of a sent message, and one of them large. */
+.gwt-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
   padding: 0;
-  overflow: hidden;
+  list-style: none;
 }
 
-.gwt-home__attachments img {
+.gwt-home__msg--me .gwt-pictures { justify-content: flex-end; }
+
+.gwt-pictures button {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: zoom-in;
+}
+
+.gwt-pictures img {
   display: block;
   width: 7rem;
   height: 7rem;
   object-fit: cover;
+}
+
+.gwt-pictures[data-one] img {
+  width: auto;
+  min-width: 4.5rem;
+  max-width: min(17.5rem, 100%);
+  height: auto;
+  min-height: 3rem;
+  max-height: 14rem;
+  object-fit: contain;
+}
+
+.modal-shell.picture-viewer {
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+  width: fit-content;
+  max-width: min(96vw, 1200px);
+  max-height: 94vh;
+}
+
+.picture-viewer__stage {
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+  background: var(--color-canvas);
+}
+
+.picture-viewer__stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  object-fit: contain;
+}
+
+.picture-viewer__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--type-sm);
+}
+
+.picture-viewer__foot b {
+  flex: 1;
+  min-width: 6rem;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picture-viewer__foot span {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  white-space: nowrap;
 }
 
 .gwt-home__draft:focus-visible { outline: none; }

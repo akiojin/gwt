@@ -1216,6 +1216,69 @@ function NoteReply({ state, onChange, onSend }) {
 }
 });
 
+define("src/components/Pictures.jsx", (module, require) => {
+var Pictures_exports = {};
+__export(Pictures_exports, {
+  Pictures: () => Pictures
+});
+module.exports = __toCommonJS(Pictures_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_react_dom = require("react-dom");
+var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
+const COPY = {
+  open: (name) => `See ${name} large`,
+  of: (index, count) => `${index + 1} of ${count}`,
+  previous: "Previous picture",
+  next: "Next picture",
+  close: "Close"
+};
+function Viewer({ pictures, index, onShow, onClose, document }) {
+  const dialog = (0, import_useFocusTrap.useFocusTrap)(true, null, { focusDialog: true });
+  const { name, preview } = pictures[index], several = pictures.length > 1;
+  const step = (by) => onShow((index + by + pictures.length) % pictures.length);
+  const latest = (0, import_react.useRef)(null);
+  latest.current = (event) => {
+    if (event.key === "Escape") onClose();
+    else if (several && event.key === "ArrowLeft") step(-1);
+    else if (several && event.key === "ArrowRight") step(1);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  (0, import_react.useEffect)(() => {
+    const onKeyDown = (event) => latest.current(event);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [document]);
+  return (0, import_react_dom.createPortal)(
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-backdrop open", "data-picture-viewer": "", onClick: (event) => {
+      if (event.target === event.currentTarget) onClose();
+    }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell picture-viewer", role: "dialog", "aria-modal": "true", "aria-label": name, tabIndex: -1, ref: dialog, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "picture-viewer__stage", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "picture-viewer__foot", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { title: name, children: name }),
+        several ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", children: COPY.of(index, pictures.length) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": COPY.previous, title: COPY.previous, onClick: () => step(-1), children: "‹" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": COPY.next, title: COPY.next, onClick: () => step(1), children: "›" })
+        ] }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onClose, children: COPY.close })
+      ] })
+    ] }) }),
+    document.body
+  );
+}
+function Pictures({ pictures }) {
+  const [shown, setShown] = (0, import_react.useState)(null);
+  const list = (0, import_react.useRef)(null);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-pictures", "aria-label": "Pictures", "data-one": pictures.length === 1 || void 0, ref: list, children: pictures.map(({ id, name, preview }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-picture": name, "aria-label": COPY.open(name), title: name, onClick: () => setShown(index), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name }) }) }, id)) }),
+    shown !== null && pictures[shown] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Viewer, { pictures, index: shown, onShow: setShown, onClose: () => setShown(null), document: list.current.ownerDocument }) : null
+  ] });
+}
+});
+
 define("src/components/ProjectIcon.jsx", (module, require) => {
 var ProjectIcon_exports = {};
 __export(ProjectIcon_exports, {
@@ -6800,6 +6863,7 @@ var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
+var import_Pictures = require("src/components/Pictures.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
@@ -7079,7 +7143,11 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
 }
 function Attachments({ attachments }) {
   if (!attachments?.length) return null;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-home__attachments", "aria-label": "Attachments", children: attachments.map(({ name, preview, id }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: preview ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: name }) }, id)) });
+  const pictures = attachments.filter(({ preview }) => preview), others = attachments.filter(({ preview }) => !preview);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    pictures.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pictures.Pictures, { pictures }) : null,
+    others.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-home__attachments", "aria-label": "Attachments", children: others.map(({ name, id }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: name }, id)) }) : null
+  ] });
 }
 const Loading = ({ label }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__loading", role: "status", "aria-label": label, children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),

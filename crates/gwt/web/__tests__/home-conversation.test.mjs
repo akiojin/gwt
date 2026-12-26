@@ -842,3 +842,30 @@ test("while gwt cannot be reached, what is written stays and cannot be sent", as
   await settle();
   assert.deepEqual([send().disabled, said(), handlers(home().querySelector(".gwt-home__draft")).value], [false, "", "Look at the footer"]);
 });
+
+// pm-conversation-home FR-062 (AC-062).
+test("a sent picture is seen large when it is pressed, one after the other, and Escape goes back", async () => {
+  const { document, home, load, sends, socket } = fixture();
+  load([alpha], [project(alpha, [])]);
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: `id-${file.name}` });
+  const made = URL.createObjectURL;
+  URL.createObjectURL = file => `blob:${file.name}`;
+  try {
+    handlers(home()).onDrop({ dataTransfer: { files: [{ name: "a.png", type: "image/png" }, { name: "notes.txt" }, { name: "b.png", type: "image/png" }] }, preventDefault() {} });
+    await settle();
+  } finally { URL.createObjectURL = made; }
+  handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: true });
+  await settle();
+  const sent = home().querySelector("[data-home-sent]");
+  assert.deepEqual([...sent.querySelectorAll("[data-picture]")].map(node => node.dataset.picture), ["a.png", "b.png"]);
+  assert.equal(sent.querySelector(".gwt-home__attachments").textContent, "notes.txt");
+  await click(sent.querySelector('[data-picture="b.png"]'));
+  const viewer = () => document.querySelector("body > [data-picture-viewer] [role=dialog]");
+  assert.deepEqual([viewer().getAttribute("aria-label"), viewer().querySelector("img").getAttribute("src")], ["b.png", "blob:b.png"]);
+  await click(viewer().querySelector('[aria-label="Next picture"]'));
+  assert.match(viewer().textContent, /a\.png1 of 2/);
+  document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+  await settle();
+  assert.equal(viewer(), null);
+});
