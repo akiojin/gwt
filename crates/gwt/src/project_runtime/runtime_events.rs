@@ -1192,7 +1192,7 @@ mod tests {
     #[test]
     fn a_clean_exit_counts_as_cut_off_only_in_the_middle_of_a_turn() {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
-        use crate::WindowProcessStatus::{Idle, Interrupted, Running, Stopped, Waiting};
+        use crate::WindowState::{Idle, Interrupted, Running, Stopped, Waiting};
         let exit = |hook_state, is_pm, has_agent_session, final_screen| {
             classify_exit(
                 &mut RuntimePolicyState::default(),
