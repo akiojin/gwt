@@ -1289,6 +1289,8 @@ mod seat_wait;
 mod session_history;
 mod side_list;
 mod task_notes;
+mod task_stop;
+pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -12320,6 +12322,7 @@ impl AppRuntime {
             | FrontendEvent::LoadMergedChecks { .. }
             | FrontendEvent::ReportMergedCheck { .. }
             | FrontendEvent::StageSessionFiles { .. }
+            | FrontendEvent::StopTask { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13852,6 +13855,21 @@ impl AppRuntime {
                 session_id,
                 files,
             } => self.stage_session_files_events(context, client_id, request_id, session_id, files),
+            FrontendEvent::StopTask {
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            } => self.stop_task_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            ),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,

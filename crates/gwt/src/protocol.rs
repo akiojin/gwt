@@ -1308,6 +1308,17 @@ pub enum FrontendEvent {
         session_id: String,
         files: Vec<FileAttachment>,
     },
+    /// Stop the agents of one task, or take a stop back that still waits for
+    /// its save. The task leaves the queue unless `next` puts it in front.
+    StopTask {
+        request_id: u64,
+        issue_number: u64,
+        how: crate::issue_monitor::TaskStopHow,
+        #[serde(default)]
+        next: crate::issue_monitor::TaskStopNext,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
         /// Retry correlation only; this value grants no authority.
@@ -4370,6 +4381,14 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::StopTask`]. Without an error the
+    /// stop was taken; `task_stops` of the status says how far it is.
+    StopTaskResult {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
     /// Client-scoped reply to [`FrontendEvent::ReplyToTaskNote`]. The answer is
@@ -5869,6 +5888,7 @@ impl BackendEvent {
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
             BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
+            BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
