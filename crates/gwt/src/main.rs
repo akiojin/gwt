@@ -2600,6 +2600,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
             | FrontendEvent::LoadToday { .. }
+            | FrontendEvent::StartOverallPm { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }

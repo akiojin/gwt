@@ -20,6 +20,7 @@ fn with_start_block(mut row: PmRow, root: &Path) -> PmRow {
         row.state = PmCondition::Blocked;
         row.detail = Some(block.reason);
         row.next_step = Some(block.required_operation);
+        row.block = Some(block.kind);
     }
     row
 }
@@ -44,6 +45,7 @@ impl AppRuntime {
             state: PmCondition::Stopped,
             detail: None,
             next_step: None,
+            block: None,
             returns_at: None,
         };
         if let Some(window) = &window {

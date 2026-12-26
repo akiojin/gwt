@@ -105,7 +105,7 @@ export function createLogsSurface({
             // Every alert this window has received in the current scope.
             seenAlerts: new Set(),
             error: "",
-            scope: "project",
+            scope: opensMachineLog ? "global" : "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
             // Another open project whose log is shown; "" for the page's own.
             otherProject: "",
@@ -123,6 +123,7 @@ export function createLogsSurface({
             unreadAlerts: 0,
             unreadEntryId: null,
           });
+          opensMachineLog = false;
         }
         return logStateMap.get(windowId);
       }
@@ -320,6 +321,26 @@ export function createLogsSurface({
         wantedMessageId = messageId || null;
         for (const windowId of logStateMap.keys()) showWantedMessage(windowId);
         focusOrSpawnPreset("logs");
+      }
+
+      // gwt's own log, where updates are recorded (FR-010). A window that is
+      // made for it starts there.
+      let opensMachineLog = false;
+      function openMachineLog() {
+        opensMachineLog = logStateMap.size === 0;
+        for (const windowId of logStateMap.keys()) showScope(windowId, "global");
+        focusOrSpawnPreset("logs");
+      }
+
+      function showScope(windowId, scope) {
+        const state = logStateMap.get(windowId);
+        if (state.scope !== scope) {
+          state.scope = scope;
+          resetLogSlice(state);
+          state.error = "";
+          requestLogs(windowId);
+        }
+        renderLogs(windowId);
       }
 
       function showWantedMessage(windowId) {
@@ -534,11 +555,7 @@ export function createLogsSurface({
             jumpToUnreadLogs(id);
           },
           onScope(scope) {
-            state.scope = scope;
-            resetLogSlice(state);
-            state.error = "";
-            requestLogs(id);
-            renderLogs(id);
+            showScope(id, scope);
           },
           onProject(key) {
             showProject(id, key);
@@ -638,6 +655,7 @@ export function createLogsSurface({
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,

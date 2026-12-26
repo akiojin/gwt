@@ -632,6 +632,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "StartMigration",
         "Open the project in gwt and choose Change the layout in the dialog that names the copy it saves first.",
     ),
+    (
+        "StartOverallPm",
+        "Press Start again on gwt's Home, or in its Settings under PM.",
+    ),
     ("StartToolSignIn", SIGN_IN),
     (
         "StopWindow",

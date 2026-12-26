@@ -833,6 +833,13 @@ pub enum FrontendEvent {
     LoadPmOverview {
         request_id: u64,
     },
+    /// Start the overall PM again, from Home or from Settings > PM.
+    StartOverallPm {
+        request_id: u64,
+        /// Leave its conversation as it is and begin another one.
+        #[serde(default)]
+        new_conversation: bool,
+    },
     /// Read the standing instructions for the settings, add one or withdraw one.
     StandingInstructions {
         request_id: u64,
@@ -2471,6 +2478,9 @@ pub struct PmRow {
     /// What the person can do about a start that failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
+    /// What stopped that start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::pm_registry::PmStartBlockKind>,
     /// When its quota is back, if the provider said so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returns_at: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -4129,6 +4139,13 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
+    },
+    /// Reply to [`FrontendEvent::StartOverallPm`].
+    OverallPmStart {
+        request_id: u64,
+        /// Why it was not started.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Reply to [`FrontendEvent::StandingInstructions`].
     StandingInstructions {

@@ -12431,6 +12431,10 @@ impl AppRuntime {
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
             FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -13001,6 +13005,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,

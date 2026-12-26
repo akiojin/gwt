@@ -152,6 +152,20 @@ test("Logs scope selector exposes Project and Global and sends its state in load
   assert.equal(sent.at(-1)?.scope, "global");
 });
 
+// logs-window FR-010, AC-007.
+test("what asks for gwt's own log gets it, in a new window and in an open one", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const shown = [];
+  const { body, sent, surface } = createFixture(createLogsSurface, { focusOrSpawnPreset: preset => shown.push(preset) });
+  surface.openMachineLog();
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  assert.deepEqual(shown, ["logs"]);
+  assert.equal(sent.find(message => message.kind === "load_logs").scope, "global");
+  assert.equal(surface.ensureLogState("logs-2").scope, "project", "only that window");
+  surface.openMachineLog();
+  assert.equal(surface.ensureLogState("logs-2").scope, "global");
+});
+
 test("Project and Global modes accept mutually exclusive live log scopes", async () => {
   const { createLogsSurface } = await importLogsSurface();
   const { surface } = createFixture(createLogsSurface);

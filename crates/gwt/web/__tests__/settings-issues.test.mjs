@@ -296,7 +296,8 @@ test("the hours of automatic updates are chosen while they are on", () => {
 
 // Issue #7248 AC-2.
 test("the last update says how it went, and a failure opens its log", () => {
-  const { surface, body, show, flush, sent } = createSettings();
+  let logs = 0;
+  const { surface, body, show, flush } = createSettings({ onOpenLogs: () => { logs += 1; } });
   show(body);
   const shown = body.querySelector("[data-update-settings-status]");
   const answer = last_apply_result => { surface.applyGlobalUpdateSettings({ status: { ...UPDATE, last_apply_result }, project_root: "/projects/A" }); flush(); };
@@ -310,7 +311,7 @@ test("the last update says how it went, and a failure opens its log", () => {
   flush();
   assert.match(shown.querySelector("[data-update-last-apply-error]").textContent, /Download — Offline/);
   shown.querySelector("[data-update-open-log]").click();
-  assert.deepEqual(sent.at(-1), { kind: "open_update_log", log_path: "/logs/update.log" });
+  assert.equal(logs, 1, "gwt's own log, on the page itself");
   surface.applyUpdateCheckLabel("Up to date");
   assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
   assert.match(readFileSync(new URL("../app.js", import.meta.url), "utf8"), /case "system_settings_error":\s*applyGlobalUpdateSettings\(event\)/);

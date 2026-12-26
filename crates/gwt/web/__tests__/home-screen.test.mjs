@@ -356,6 +356,46 @@ test("AC-039: the overall PM tells its own limit in All", async () => {
   assert.match(hint(home), /You can send now/);
 });
 
+// FR-054, AC-054.
+test("AC-054: Home says why the overall PM could not start, and starts it again", async () => {
+  const home = fixture();
+  const held = pm_hold => overall([], { pm_state: "stopped", pm_hold });
+  const block = kind => ({ why: "stopped", block: { kind, reason: "claude ended at once.", required_operation: "x", restart_clears_it: true } });
+  const buttons = () => [...pmNotice(home).querySelectorAll("button")].map(button => button.textContent);
+  await home.load([projectView(ALPHA, "Alpha")], held(block("launch_failed")));
+  assert.match(pmNotice(home).textContent, /overall Project Manager could not start.*claude ended at once\./);
+  assert.ok(!home.$("[data-home-pm-note]"), "it is said once");
+  assert.deepEqual(buttons(), ["Start again", "Start a new conversation"]);
+  await click(pmNotice(home).querySelector("button"));
+  const [asked] = home.sent("start_overall_pm");
+  assert.equal(asked.new_conversation, undefined);
+  assert.deepEqual(buttons(), ["Starting…", "Start a new conversation"]);
+  assert.ok([...pmNotice(home).querySelectorAll("button")].every(button => button.disabled));
+  home.socket.deliver({ kind: "overall_pm_start", request_id: asked.request_id, error: "The Project Manager is already starting." });
+  await settle();
+  assert.match(pmNotice(home).textContent, /already starting/);
+  assert.deepEqual(buttons(), ["Start again", "Start a new conversation"]);
+  // Its earlier conversation may be another one's, so only a new one is offered.
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: held(block("registration_review")) });
+  await settle();
+  assert.match(pmNotice(home).textContent, /claude ended at once/, "the refusal went with the state it was for");
+  assert.deepEqual(buttons(), ["Start a new conversation"]);
+  await click(pmNotice(home).querySelector("button"));
+  assert.equal(home.sent("start_overall_pm")[1].new_conversation, true);
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: overall([], { pm_state: "starting", pm_hold: { why: "starting" } }) });
+  await settle();
+  assert.ok(!pmNotice(home));
+  assert.match(home.$("[data-home-pm-note]").textContent, /is starting/);
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: held({ why: "asking", detail: "Approval needed" }) });
+  await settle();
+  assert.match(pmNotice(home).textContent, /waits for an answer in its terminal.*Approval needed/);
+  await home.type("Hello");
+  assert.equal(home.$("[data-home-send]").disabled, false, "what is sent is kept");
+});
+
 test("AC-041: Home says why a project's PM does not answer and leads to the project", async () => {
   const cases = [
     [{ why: "stopped" }, /is not running/, false],

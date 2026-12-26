@@ -12018,7 +12018,26 @@ function Project({ row, own, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => actions.chat(row.project_key), "aria-label": `Open the chat with the PM of ${row.name}`, children: "Open chat" })
   ] });
 }
-function PmOverview({ store, projectKey, open }) {
+function Overall({ row, start, startOverall, open }) {
+  const { asked, error } = (0, import_useStoreSelector.useStoreSelector)(start, selectState);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: "Overall PM",
+      "data-pm-row": "overall",
+      help: "You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back.",
+      details: !row ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-pm-state": "off", children: "Not in use on this computer. Each project has a PM of its own." }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Condition, { row }),
+        error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: error }) : null
+      ] }),
+      children: [
+        (row?.starts ?? []).map(({ id, label }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-pm-start": id, disabled: Boolean(asked), onClick: () => startOverall(id), children: asked === id ? "Starting…" : label }, id)),
+        row ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => open.home(), children: "Open Home" }) : null
+      ]
+    }
+  );
+}
+function PmOverview({ store, projectKey, open, start, startOverall }) {
   const { view, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-pm-overview": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Project Managers" }),
@@ -12026,16 +12045,7 @@ function PmOverview({ store, projectKey, open }) {
       error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: error }) : null,
       !view && !error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading how they are…" }) : null,
       view ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          import_SettingsRow.SettingsRow,
-          {
-            title: "Overall PM",
-            "data-pm-row": "overall",
-            help: "You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back.",
-            details: view.overall ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Condition, { row: view.overall }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-pm-state": "off", children: "Not in use on this computer. Each project has a PM of its own." }),
-            children: view.overall ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => open.home(), children: "Open Home" }) : null
-          }
-        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Overall, { row: view.overall, start, startOverall, open }),
         view.projects.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Project, { row, own: row.project_key === projectKey, actions: open }, row.project_key))
       ] }) : null
     ] })
@@ -16043,7 +16053,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
         type: "button",
         className: "wizard-button is-compact",
         "data-update-open-log": "true",
-        onClick: () => onOpenLog(error?.log_path),
+        onClick: onOpenLog,
         children: "Open update log"
       }
     ) : null,
@@ -16214,7 +16224,7 @@ function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions
           title: "Auto-apply updates",
           help: "Applies across all projects when at least one open project works without asking. Updates wait until agents finish.",
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { "data-update-settings-status": true, role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateState, { store: stores.update, projectRoot: project.root, onOpenLog: actions.openUpdateLog }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { "data-update-settings-status": true, role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateState, { store: stores.update, projectRoot: project.root, onOpenLog: actions.openLogs }) }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateCheck, { store: stores.updateCheck })
           ] }),
           children: [

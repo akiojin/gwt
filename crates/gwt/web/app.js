@@ -1076,6 +1076,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        showLog: () => openMachineLog(),
         findTask: windowId => appChrome.taskInWindow(windowId),
         openTask: task => openWaitingTask(task),
       });
@@ -3811,6 +3812,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,
@@ -4429,7 +4431,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
       teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
-      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+      const overallPmStartModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
           home: () => window.location.assign(HUB_URL_PATH),
@@ -4473,6 +4476,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         customAgentsModel,
       } = createSettingsSurface({
         onOpenTools: toolActions.tools,
+        onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
         activeProjectTab,
@@ -5074,6 +5078,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "containers":
             containersReplyModel.update(() => event);
+            break;
+          case "overall_pm_start":
+            overallPmStartModel.update(() => event);
             break;
           case "standing_instructions":
             standingReplyModel.update(() => event);

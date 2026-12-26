@@ -73,6 +73,8 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   onOpenTools = () => {},
+  // gwt's own log, which also holds what updates recorded.
+  onOpenLogs = () => {},
   // What is left of each plan stands on the accounts.
   onOpenAccounts = () => {},
   onCloseProject = null,
@@ -605,11 +607,10 @@ export function createSettingsSurface({
       openChat: onOpenProjectChat,
       closeProject: onCloseProject,
       retryAutostart: checkAutostart,
-      openLogs: () => focusOrSpawnPreset("logs"),
+      openLogs: onOpenLogs,
       manageTools: onOpenTools,
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });

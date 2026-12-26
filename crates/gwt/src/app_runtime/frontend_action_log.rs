@@ -858,6 +858,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
         }
+        FrontendEvent::StartOverallPm { .. } => {
+            FrontendUserActionLog::new("start_overall_pm", "pm")
+        }
         FrontendEvent::HomeMessageMove { message_id, .. } => {
             FrontendUserActionLog::new("home_message_move", "pm").target(message_id)
         }
