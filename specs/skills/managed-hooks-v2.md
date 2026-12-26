@@ -3,7 +3,7 @@ id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
 version: 7
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -169,6 +169,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 
 > 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
+> 今の形（2026-12-26 に明記）：自動で進めているタスクの受け入れ基準を、見回りが読んだ課題の本文と、始めた時の基準とで比べる。違いは番号（足した、書き換えた、外した）と時刻で記録し、担当には次の操作の時に 1 度、PM には手が空いた時に 1 度知らせ、`scheduler.status` の行に `criteria_change` として出す。作業は止めず、課題を余分に読まない。取り込みの関門は、今までどおり始めた時の基準と比べる。
+
 - FR-058: Execution Control Record must store Owner Artifact Snapshots for the Primary owner and all bundled-required owners at launch and after each accepted refresh
 - FR-059: `issue.spec.edit`, Issue/SPEC update operations, and issue cache refresh/pull must produce or expose Artifact Revisions that include updated_at, section/body hashes, labels, acceptance digest, and tasks digest where available.
 - FR-060: Completion and PR gates must refresh or validate latest owner Artifact Revisions before accepting evidence. They must reject stale snapshots for Primary or bundled-required owners.
@@ -300,6 +302,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-151: gwt must add User Directive Records and Directive Epochs, and bind Action Obligations, Action Bundles, Recovery Action Plans, Execution Control Records, Verification Evidence, PR Lifecycle Evidence, and accepted completion evidence to the active epoch
 - FR-152: UserPromptSubmit / Intake classifiers must recognize cancel, withdraw, pause, replace, ignore-previous, scope-shrink, scope-expand, split-follow-up, and priority-change directives.
 - FR-153: Action Obligation settlement must support `cancelled`, `superseded`, `scope_update_required`, and `needs-human-conflict` states with `superseded_by`, `cancelled_by`, source, reason, timestamp, and scope delta.
+  - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、何も変えない。止めておく（pause）、範囲を変える、の見分けと、FR-156 の実行の記録の状態は、まだ無い。
 - FR-154: Source Precedence Gate must define conflict handling between explicit user directives, safety gates, Intake artifacts, Issue Monitor, autonomous monitor, and agent prose. Ambiguous contradictions fail closed as `needs-human`
 - FR-155: Action Bundles and Recovery Action Plans must carry Directive Leases bound to directive epoch, owner revision, gate decision id, phase slice, expiry, and required readback. Stale or expired leases cannot settle obligations.
 - FR-156: Execution Control Records must support `paused_by_user`, `cancelled_by_user`, `scope_update_required`, and `directive_conflict` states. PreToolUse, verification acceptance, completion, PR Ready, Deliver, merge, and autonomous monitor gates must respect them.
@@ -953,3 +956,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 H02 を反映し、FR-H02-1〜FR-H02-3 と AC-H02-1 を追加した（フックの規則は順序に依存しない前提で統一、拒否は最終決定、書き換えの競合だけ後勝ち）。FR-006 の「順序付き gate pipeline」は 1 つのフックの中の処理順であり、フックどうしの順序ではないので変えていない。 既存の文面は変えていない。
 - v6 r1（2026-12-24、#5170）：整形と rustdoc の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-301 と AC-5197-2 から両方を外した。
 - v7 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。
+- v7 r2（2026-12-26、#8149）：受け入れ基準が途中で変わったことの検出と知らせを作り、FR-058〜FR-066 の節に今の形を書いた。頼みの取り下げ（FR-152・FR-153 の一部）も作り、今の形を書いた。
