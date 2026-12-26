@@ -1905,6 +1905,8 @@ pub(crate) fn refresh_monitor_working_set_with(
                 pass.delta_rows += rows.len();
                 for snapshot in issue_list_snapshots(&rows) {
                     let number = snapshot.number.0;
+                    // It is here, whatever an earlier read said.
+                    dirty |= set.absent.remove(&number);
                     match set.rows.get_mut(&number) {
                         Some(held) => {
                             let newer = UtcTimestamp::parse_from_rfc3339(&snapshot.updated_at.0)
@@ -2043,7 +2045,9 @@ pub(crate) fn refresh_monitor_working_set_with(
             }
             Err(error) => {
                 if issue_read_found_none(&error) {
-                    dirty |= set.absent.insert(number);
+                    let learned = set.absent.insert(number);
+                    dirty |= learned;
+                    pass.rows_changed |= learned;
                     if requests.contains(&number) {
                         clear_monitor_working_set_request(cache_root, number);
                     }
@@ -2082,10 +2086,32 @@ pub(crate) fn refresh_monitor_working_set_with(
                 .position(|target| target == number)
                 .unwrap_or(usize::MAX)
         });
-        match gwt_core::operation_deadline::ensure_remaining("Issues working set evidence")
-            .map_err(|error| error.to_string())
-            .and_then(|_| fetch_linked_prs(&numbers))
-        {
+        let mut linked =
+            gwt_core::operation_deadline::ensure_remaining("Issues working set evidence")
+                .map_err(|error| error.to_string())
+                .and_then(|_| fetch_linked_prs(&numbers));
+        // GitHub refuses the whole batch for one Issue that is gone, so find
+        // it and ask again for the others.
+        if linked.as_ref().is_err_and(|e| issue_read_found_none(e)) {
+            let before = numbers.len();
+            numbers.retain(|number| {
+                let gone = matches!(fetch_issue(*number), Err(e) if issue_read_found_none(&e));
+                if gone {
+                    set.rows.remove(number);
+                    set.absent.insert(*number);
+                }
+                !gone
+            });
+            if numbers.len() < before {
+                dirty = true;
+                pass.rows_changed = true;
+                linked =
+                    gwt_core::operation_deadline::ensure_remaining("Issues working set evidence")
+                        .map_err(|error| error.to_string())
+                        .and_then(|_| fetch_linked_prs(&numbers));
+            }
+        }
+        match linked {
             Ok(mut linked) => {
                 for number in &numbers {
                     let (Some(row), Some(prs)) = (set.rows.get_mut(number), linked.remove(number))
@@ -2728,6 +2754,57 @@ mod tests {
                 "the first cursor is the pass start"
             );
             assert!(pending_monitor_working_set_requests(cache_root).is_empty());
+        }
+
+        const GONE: &str = "gh api graphql failed: gh: Could not resolve to an Issue with the \
+                            number of 3.";
+
+        /// The reader finds the Issue that is gone, also one it held before,
+        /// and still reads the evidence of the others.
+        #[test]
+        fn an_issue_that_is_gone_does_not_take_the_others_evidence() {
+            let cache = tempfile::TempDir::new().unwrap();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.queue = vec![3, 7];
+            for number in [3, 7] {
+                set.rows
+                    .insert(number, row(number, T0, MonitorWorkingSetScope::Head));
+            }
+            seed(cache.path(), &mut set, T0);
+            let mut asked = Vec::new();
+            let mut woken = 0;
+            refresh_monitor_working_set_with(
+                cache.path(),
+                REPO,
+                &MonitorWorkingSetTargets {
+                    queue: vec![3, 7],
+                    head: vec![3, 7],
+                    active: Vec::new(),
+                },
+                at("2026-12-16T10:10:00Z"),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut |number| match number {
+                        3 => Err(GONE.into()),
+                        _ => Ok(snapshot(number, T0, &["bug"])),
+                    },
+                    linked_prs: &mut |numbers| {
+                        asked.push(numbers.to_vec());
+                        if numbers.contains(&3) {
+                            return Err(GONE.into());
+                        }
+                        none_linked(numbers)
+                    },
+                },
+                &mut |_| woken += 1,
+            )
+            .unwrap();
+            assert_eq!(asked, vec![vec![3, 7], vec![7]]);
+            assert!(woken > 0, "the scan looks at the queue again");
+            let set = load_monitor_working_set(cache.path(), REPO).unwrap();
+            assert_eq!(set.absent, BTreeSet::from([3]));
+            assert!(!set.rows.contains_key(&3));
+            assert!(set.rows[&7].evidence.linked_prs.is_some());
         }
 
         #[test]
