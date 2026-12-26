@@ -15,7 +15,7 @@
 //! - R4: gh 2.103.3 found the same credential with the default and an empty
 //!   `GH_CONFIG_DIR`. Copilot CLI prefers its own saved sign-in to gh fallback.
 //!   The default probe asks the Copilot CLI itself for its authenticated login.
-//!   An isolated account uses its own gwt Keychain item and the CLI's highest
+//!   An isolated account uses its own item in the OS credential store and the CLI's highest
 //!   precedence token environment variable. Grok Build 1.0.92 uses `auth.json`
 //!   in its home and supports `grok login --device-auth`. In a temporary
 //!   `GROK_HOME`, `grok inspect --json` found that home's `config.toml`.
@@ -35,6 +35,8 @@ use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
 use serde_json::Value;
+
+use crate::github_apps::keys::{OsSecretStore, SecretStore};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
@@ -94,8 +96,10 @@ pub struct AccountLogin {
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
         Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
-        Some(AgentId::Copilot) if cfg!(target_os = "macos") => None,
-        Some(AgentId::Copilot) => Some("Adding Copilot accounts requires macOS Keychain."),
+        Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
+        Some(AgentId::Copilot) => Some(
+            "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
+        ),
         _ => Some("This provider allows only one account."),
     }
 }
@@ -203,7 +207,7 @@ pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<
                     .is_some_and(|actual| actual.eq_ignore_ascii_case(identity))
             });
         }
-        let token = keychain_copilot_token(&account.id)?;
+        let token = saved_copilot_token(&account.id)?;
         let cwd = user_home().ok()?;
         let (key, path) = account_launch_env(&account.tool, home)?;
         let env = HashMap::from([(key.into(), path)]);
@@ -490,8 +494,9 @@ pub fn verified_copilot_launch(
     let (token, env_override) = if let Some(home) = home {
         let (key, value) =
             account_launch_env("gh", Some(home)).ok_or("Copilot credential home is not valid")?;
-        let token = keychain_copilot_token(account_id)
-            .ok_or("Copilot account has no Keychain credential")?;
+        let token = saved_copilot_token(account_id).ok_or(
+            "The token of this Copilot account is no longer in this computer's credential store",
+        )?;
         let mut env = env.clone();
         env.insert(key.into(), value);
         (Some(token), Some(env))
@@ -580,28 +585,36 @@ fn copilot_enrollment_identity(
     Ok(identity)
 }
 
-#[cfg(target_os = "macos")]
-mod copilot_keychain;
-
-#[cfg(target_os = "macos")]
-pub(crate) use copilot_keychain::{
-    read as keychain_copilot_token, remove as remove_copilot_token, save as save_copilot_token,
-};
-
-#[cfg(not(target_os = "macos"))]
-fn keychain_copilot_token(_account_id: &str) -> Option<String> {
-    None
+fn saved_copilot_token(id: &str) -> Option<String> {
+    let token = OsSecretStore::COPILOT_TOKENS.get(id).ok()?;
+    token.filter(|token| !token.is_empty())
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn save_copilot_token(_id: &str, _token: &str, _replace: bool) -> io::Result<()> {
-    Err(io::Error::other(
-        "Adding Copilot accounts requires macOS Keychain.",
-    ))
+pub(crate) fn save_copilot_token(id: &str, token: &str, replace: bool) -> io::Result<()> {
+    keep_copilot_token(&OsSecretStore::COPILOT_TOKENS, id, token, replace)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn remove_copilot_token(_id: &str) {}
+/// Without `replace`, a token that another account left under this id is not
+/// written over.
+fn keep_copilot_token(
+    tokens: &dyn SecretStore,
+    id: &str,
+    token: &str,
+    replace: bool,
+) -> io::Result<()> {
+    if !replace && tokens.get(id).map_err(io::Error::other)?.is_some() {
+        return Err(io::Error::other(
+            "This computer already keeps a Copilot token for this account.",
+        ));
+    }
+    tokens.put(id, token).map_err(io::Error::other)
+}
+
+pub(crate) fn remove_copilot_token(id: &str) {
+    if let Err(error) = OsSecretStore::COPILOT_TOKENS.delete(id) {
+        tracing::warn!(%error, "Could not remove an unused Copilot token");
+    }
+}
 
 mod sign_in_removal;
 pub(crate) use sign_in_removal::note_api_key;
@@ -1372,6 +1385,39 @@ mod tests {
         );
         env.insert("PATH".into(), "bin".into());
         assert_eq!(copilot_executable(&env, &[], root.path()), None);
+    }
+
+    #[test]
+    fn a_copilot_token_is_replaced_only_on_request() {
+        #[derive(Default)]
+        struct Tokens(std::cell::RefCell<HashMap<String, String>>);
+        impl SecretStore for Tokens {
+            fn put(&self, name: &str, secret: &str) -> Result<(), String> {
+                self.0.borrow_mut().insert(name.into(), secret.into());
+                Ok(())
+            }
+            fn get(&self, name: &str) -> Result<Option<String>, String> {
+                Ok(self.0.borrow().get(name).cloned())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!("a save removes no token")
+            }
+        }
+        let tokens = Tokens::default();
+        keep_copilot_token(&tokens, "gh-2", "first", false).unwrap();
+        let refused = keep_copilot_token(&tokens, "gh-2", "second", false).unwrap_err();
+        assert!(!refused.to_string().contains("second"));
+        assert_eq!(tokens.0.borrow()["gh-2"], "first");
+        keep_copilot_token(&tokens, "gh-2", "second", true).unwrap();
+        assert_eq!(tokens.0.borrow()["gh-2"], "second");
+    }
+
+    /// Wherever gwt can keep the token, a second account can be added.
+    #[test]
+    fn copilot_accounts_need_a_credential_store_and_no_certain_system() {
+        let refusal = pool_login_tool_refusal("gh");
+        let has_store = cfg!(any(target_os = "macos", windows));
+        assert_eq!(refusal.is_none(), has_store, "{refusal:?}");
     }
 
     #[test]
