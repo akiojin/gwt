@@ -374,6 +374,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   doc.addEventListener("keydown", event => {
     if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
   });
+  // Beside the conversation a file goes nowhere; the browser would leave gwt to open it.
+  for (const kind of ["dragover", "drop"]) {
+    doc.addEventListener(kind, event => {
+      if (event.defaultPrevented || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
@@ -746,6 +754,12 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
     notifications: () => app?.toggleNotices(),
+    // The numbers in the bar at the foot.
+    tasksAtWork: () => {
+      const { counts } = chrome.side.read();
+      if (counts?.url) win.location.assign(counts.url);
+      else app?.openInProject("issues");
+    },
     // These are served by a project's page.
     ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });

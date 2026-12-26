@@ -2,7 +2,7 @@
 id: release-notes-window
 title: gwt の更新の画面 — 版と更新の状態・CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 area: gui
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -120,7 +120,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 - **FR-028**: 版の枠に、動いている版、更新の状態、最後に確認した時刻、`Update automatically` の切り替え（端末全体の `auto_apply_updates`。読めるまで操作できない）、状態に合う操作を出す。状態と操作は更新 CTA と同じものを使い、画面だけの状態を作らない。この画面を見ている間は、同じ内容の右下の知らせ（`#update-cta` と確認の詳細）を隠す。新しい版があるときは `Update to v{x}` と `Update when gwt next opens`、ないときは `Check for updates` を出す。この端末に合う配布物が無いときは更新の操作を出さず、理由とリリースのページを出す
 - **FR-029**: 画面のどの操作も、確かめずに gwt を入れ替えない。`Update to v{x}` は取得を始めて `#update-modal` を開き、再起動の前に影響の確認（`Restart now` の確認）を必ず通る。版の枠には、更新の仕上げに gwt が再起動して担当が止まることと、再起動の前に止まる担当を示し、全員が終わるまで待てることを書く。担当が止まらない仕組みが入るまで、作業が止まらないという案内は出さず、`Restart now` の確認と `Apply after all agents finish` を残す
 - **FR-030**: `Update when gwt next opens` は、まだなら版を取得し、取得が済んだら `apply_update_later` を送る。このとき `#update-modal` は再起動を勧める表示へ進まずに閉じる。次に開いた時の更新があるときは `Updates when gwt next opens` と示し、操作を `Update now` と `Cancel` にする。`Cancel` は取得済みの版を捨てる（`cancel_update_download`）。予定の有無は backend が答えた値（`update_settings` の `status.staged_update`：版と `applies_on_next_start`）だけで決め、画面で推測しない。値は、画面を開いた時と、取得・保留・取り消しの知らせが来た時に読み直し、定期の問い合わせはしない
-- **FR-031**: 自動更新の予定（`scheduled`）の間は、残り秒数と `Skip this time`（`cancel_update_auto_apply`）を出す。担当が終わるのを待つ間（`draining`）は、待っている相手と `Stop waiting` を出す。前回の更新の版の食い違い（FR-6769-3）は、期待した版、実際の版、記録にある説明、`Retry update`、`Manual install` をこの画面にも出す。取得や適用に失敗したときは、どこで失敗したか、理由、`Open log`、`Try again` を出し、失敗の dialog を閉じた後も次に始めるまで残す。管理者の許可が要る版（FR-101）は、その理由を出す
+- **FR-031**: 自動更新の予定（`scheduled`）の間は、残り秒数と `Skip this time`（`cancel_update_auto_apply`）を出す。担当が終わるのを待つ間（`draining`）は、待っている相手と `Stop waiting` を出す。前回の更新の版の食い違い（FR-6769-3）は、期待した版、実際の版、記録にある説明、`Retry update`、`Manual install` をこの画面にも出す。取得や適用に失敗したときは、どこで失敗したか、理由、`Open log`、`Try again` を出し、失敗の dialog を閉じた後も次に始めるまで残す。あわせて、今の版のまま動いていて、担当を止めていないことを1文で出し、その間は、再起動で担当が止まるという説明（FR-029）を出さない。管理者の許可が要る版（FR-101）は、その理由を出す
 - **FR-032**: 変わったことは、版ごとの1行を新しい順に並べる。行には版、`In use` または `New`、種類ごとの件数（例 `Features 2 · Bug Fixes 5`）、日付を出す。行を押すと詳しい内容が開き、いくつでも同時に開ける。開いた時に選ぶ版（focus version）の行は、開いた状態で見える位置に出す。開いた行には、これまでの更新／ダウングレード／使用中のボタン（FR-015、FR-016）を置く
 - **FR-033**: `#update-modal` の `View release notes` を押すと、modal を閉じてこの画面を開く。取得済みの版はそのまま残る。画面から版を選んで適用しても画面は閉じず、`#update-modal` がその上に開く（FR-017 の「閉じる」を置き換える）
 - **FR-034**: 画面は幅 360px から使え、横にあふれない。押せるものはキーボードで届き、行の開閉は `aria-expanded` で伝える
@@ -182,7 +182,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 - **AC-036**: `Update when gwt next opens` を押すと、取得が済んだ時に `apply_update_later` が1回だけ送られ、再起動を勧める modal は出ない。backend が `applies_on_next_start: true` を返すと `Updates when gwt next opens` が出る。`Cancel` で `cancel_update_download` が送られ、backend の答えが変わるまで取り消しできたとは出さない（FR-030）
 - **AC-037**: `update_settings` の `status.staged_update` は、この実行ファイルが取得した、動いている版より新しい、利用者が後回しにした版だけを `applies_on_next_start: true` とする。自動で取得した版、明示して止めた版、古い版は `false`、別の実行ファイルが取得した版は出さない（FR-030、installer-and-update FR-RC3・FR-100）
 - **AC-038**: `scheduled` の間、画面の残り秒数が更新 CTA と同じ値で減り、`Skip this time` で `cancel_update_auto_apply` が1回だけ送られる。`draining` の間は、待っている相手と `Stop waiting` が出る（FR-031）
-- **AC-042**: 取得や適用に失敗すると、失敗の dialog を閉じた後もこの画面に、失敗した所、理由、`Open log` が出て、更新の操作が使える。次に始めると消える（FR-031、installer-and-update FR-063）
+- **AC-042**: 取得や適用に失敗すると、失敗の dialog を閉じた後もこの画面に、失敗した所、理由、今の版のまま担当も動いていること、`Open log` が出て、更新の操作が使える。次に始めると消える（FR-031、installer-and-update FR-063）
 - **AC-039**: 行は `aria-expanded` を持ち、2つ以上を同時に開ける。focus version の行が最初に開いている。`In use` は動いている版の行だけに、`New` はそれより新しい版の行だけに付く（FR-032）
 - **AC-040**: `#update-modal` の `View release notes` を押すと modal が閉じて画面が開き、取得済みの版は残る。画面から版を選んで適用しても画面は開いたままである（FR-033）
 - **AC-041**: 幅 1440、1024、390、360 で、画面が横にあふれない（FR-034）
@@ -211,6 +211,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 変更履歴
 
+- v8 r1（2026-12-26、#7007）：意味変更。更新に失敗した時に、今の版のまま動いていて、担当が止まっていないことを出すようにした（FR-031・AC-042）。
 - v7 r1（2026-12-26、#7007）：意味変更。使う人に分かる変更を先に出すことにした（FR-039、AC-047）。
 - v6 r1（2026-12-26、#7007）：意味変更。Windows の再起動を待っている間の出し方を FR-038・AC-046 に足した。
 - v5 r1（2026-12-26、全体のモックの反映）：意味変更。更新の記録と、そこから前の版に戻す操作を FR-036・FR-037・AC-044・AC-045 に足した。

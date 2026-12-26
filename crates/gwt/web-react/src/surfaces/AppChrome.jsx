@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { Connection, FootCount, ServerUrl } from "../components/FootParts.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useSheet } from "../hosts/useSheet.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
@@ -137,7 +138,8 @@ const Badge = ({ project }) => project.needs
 function TaskRow({ task, onFollow }) {
   return (
     <li>
-      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
+      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`}
+        aria-current={task.current ? "page" : undefined} onClick={event => onFollow(task, event)}>
         <ProjectIcon project={task} small />
         <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
@@ -446,16 +448,45 @@ export function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation 
   );
 }
 
-// Hub and not-found pages have no project telemetry.
-export function AppFooter({ store }) {
-  const version = useStoreSelector(store, selectFooterVersion);
-  const connection = useStoreSelector(store, state => state.footer.connection);
+const selectConnection = state => state.footer.connection;
+const selectConnected = state => state.footer.connected;
+const selectUrl = state => state.footer.url;
+const selectOpensTasks = state => state.footer.opensTasks;
+const selectVersionTitle = state => state.footer.versionTitle;
+const selectCounts = state => state.counts;
+
+// The tasks of all projects by state, from the list that the navigation draws.
+// Until it has arrived there is no number, never a zero.
+function TaskCounts({ side, onOpen }) {
+  const counts = useStoreSelector(side, selectCounts);
+  if (!counts) return null;
+  return (
+    <button type="button" className="op-status-strip__tasks" data-foot-tasks aria-label={counts.label} title={counts.label} onClick={onOpen}>
+      <FootCount kind="running" mark="running" label="Running" count={counts.running} />
+      <FootCount kind="waiting" mark="waiting" label="Needs you" count={counts.waiting} alert={counts.waiting > 0} />
+      <FootCount kind="error" mark="error" label="Error" count={counts.error} alert={counts.error > 0} />
+    </button>
+  );
+}
+
+// The same bar on a page without a project: only what reaches that page.
+export function AppFooter({ store, side, onChoose }) {
+  const version = useStoreSelector(store, selectFooterVersion), versionTitle = useStoreSelector(store, selectVersionTitle);
+  const connection = useStoreSelector(store, selectConnection), connected = useStoreSelector(store, selectConnected);
+  const url = useStoreSelector(store, selectUrl), opensTasks = useStoreSelector(store, selectOpensTasks);
   return (
     <footer className="app-foot">
       <div className="op-status-strip" role="status" aria-label="Operator status strip">
-        <span className="op-status-strip__label">{connection}</span>
+        <ServerUrl url={url} />
+        <span className="op-status-strip__space" />
+        {opensTasks ? <TaskCounts side={side} onOpen={() => onChoose("tasksAtWork")} /> : null}
+        <Connection connected={connected} label={connection} />
       </div>
-      <div className="app-foot__info">{version ? <span className="app-foot__version">{version}</span> : null}</div>
+      <div className="app-foot__info">
+        {!version ? null : versionTitle
+          ? <button type="button" className="app-foot__version" title={versionTitle} onClick={() => onChoose("updates")}>{version}</button>
+          : <span className="app-foot__version">{version}</span>}
+      </div>
     </footer>
   );
 }
