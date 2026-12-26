@@ -458,6 +458,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("RepairPmRegistration", CHOOSE_PM),
     (
+        "ReportMergedCheck",
+        "Look at it, then press the button beside the check in the task, or tell the PM what you saw.",
+    ),
+    (
         "Repository",
         "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
     ),

@@ -466,7 +466,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 /// deterministic push (instead of relying on each instance's file
 /// watcher debounce). Any error is logged at debug level and ignored.
 #[cfg(unix)]
-fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
+pub(super) fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
     // Fire-and-forget: spawn a detached thread so the GUI handler's
     // `Vec<OutboundEvent>` return is never delayed by the daemon
     // round-trip. The publish itself is bounded by the
@@ -494,7 +494,7 @@ fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
 }
 
 #[cfg(not(unix))]
-fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) {
+pub(super) fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) {
     // Daemon publishing is gated on Unix; the local file watcher
     // continues to drive single-instance updates on other platforms.
 }
@@ -975,7 +975,7 @@ pub(crate) fn run_board_projection_refresh(
         .board
         .entries
         .iter()
-        .filter(|entry| entry.kind == BoardEntryKind::Decision)
+        .filter(|entry| gwt::board_provider::wakes_mentioned_sessions(entry))
         .flat_map(|entry| {
             entry
                 .mentions

@@ -1303,6 +1303,41 @@ pub enum FrontendEvent {
         request_id: u64,
         issue_number: u64,
     },
+    /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
+    /// that wrote in it are told.
+    ReplyToTaskNote {
+        request_id: u64,
+        issue_number: u64,
+        /// The post that is answered.
+        note_id: String,
+        text: String,
+    },
+    /// What delivered tasks still wait for: all of them, or one task's.
+    LoadMergedChecks {
+        request_id: u64,
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// The user made one of these checks. The words go to the Project Manager,
+    /// which certifies the criterion or adds a task for the fix; the reply is
+    /// [`BackendEvent::PaneSendResult`].
+    ReportMergedCheck {
+        request_id: u64,
+        issue_number: u64,
+        criterion_id: String,
+        /// The check as the user read it.
+        text: String,
+        works: bool,
+        #[serde(default)]
+        note: String,
+    },
+    /// Put uploaded files where the agent of this Session can read them. The
+    /// words that name them come back, for the message that goes with them.
+    StageSessionFiles {
+        request_id: u64,
+        session_id: String,
+        files: Vec<FileAttachment>,
+    },
     /// Go on from a finished task: `text` becomes a new Issue under the same
     /// theme, last in the queue.
     AddFollowUpTask {
@@ -2779,6 +2814,15 @@ pub struct ActiveWorkspaceWorkView {
     pub execution_diagnosis: Option<WorkspaceExecutionDiagnosisView>,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// Two findings about a task that cannot both hold
+/// (multi-agent-discussion-mode FR-017).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskDisagreement {
+    pub entry_id: String,
+    /// Two round trips without new evidence (FR-060).
+    pub stalled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4462,6 +4506,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// The ones of `entries` that opened a disagreement nobody has ended.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        disagreements: Vec<TaskDisagreement>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4488,6 +4535,33 @@ pub enum BackendEvent {
     },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
+    /// Client-scoped reply to [`FrontendEvent::ReplyToTaskNote`]. The answer is
+    /// on record unless there is an `error`.
+    TaskNoteReply {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadMergedChecks`].
+    MergedChecks {
+        request_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
+        tasks: Vec<crate::merged_checks::MergedTaskView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::StageSessionFiles`].
+    SessionFiles {
+        request_id: u64,
+        session_id: String,
+        /// Goes after the words of the message.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -5589,9 +5663,24 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "merged_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes_changed",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
+    ),
+    BackendEventPolicy::new(
+        "task_note_reply",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
+        "session_files",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "session_continue_result",
@@ -5961,6 +6050,9 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::MergedChecks { .. } => "merged_checks",
+            BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
             BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
