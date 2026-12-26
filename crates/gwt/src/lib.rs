@@ -79,6 +79,7 @@ pub mod machine_memory_guard;
 pub mod machine_settings;
 pub mod managed_assets;
 pub mod memory_pressure;
+pub mod merged_checks;
 pub mod migration;
 pub mod mobile_connection;
 pub mod mobile_coordinator;
