@@ -1367,6 +1367,7 @@ mod tests {
             title: "Project".to_string(),
             project_root: root,
             kind: gwt::ProjectKind::Git,
+            migration_pending: false,
         };
         let recent = [entry(&kept), entry(&moved), entry(&unplugged)];
 
