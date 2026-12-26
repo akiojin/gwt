@@ -27,10 +27,19 @@ fn what_happens_while_no_page_is_open_is_told_to_the_next_one() {
         message: "Issue #8 finished".into(),
         issue_number: Some(8),
     };
-    // An answer to one page is no news for the others.
+    // What a project's page asked for belongs to the project. Home shows its
+    // answers itself, and the PM reads its own.
+    let _page = clients.register_scoped("page".into(), ClientScope::Project(a.clone()));
+    clients.register_scoped("gone".into(), ClientScope::Project(a.clone()));
+    clients.unregister("gone");
+    clients.register("home".into());
+    clients.register_operation("pm".into(), ClientScope::Project(a.clone()));
     clients.dispatch(vec![
         OutboundEvent::project(a.clone(), toast("done")),
-        OutboundEvent::reply("page", toast("info")),
+        OutboundEvent::reply("page", toast("error")),
+        OutboundEvent::reply("gone", toast("error")),
+        OutboundEvent::reply("home", toast("info")),
+        OutboundEvent::reply("pm", toast("info")),
         OutboundEvent::global_update_notice("info", "Host update ready"),
     ]);
     clients.dispatch(runtime.status_events("b::agent", WindowProcessStatus::Waiting, None));
@@ -55,9 +64,11 @@ fn what_happens_while_no_page_is_open_is_told_to_the_next_one() {
         [
             (Some(b.as_str()), "decision", Some("b::agent")),
             (None, "info", None),
+            (Some(a.as_str()), "info", None),
             (Some(a.as_str()), "report", None),
         ]
     );
+    assert_eq!(rows[2]["count"], 2, "also for a page that is gone");
     assert!(lists(&runtime.collect_project_notifications(&clients).0).is_empty());
 
     let hub = |runtime: &mut AppRuntime, event| {
@@ -92,5 +103,5 @@ fn what_happens_while_no_page_is_open_is_told_to_the_next_one() {
     let BackendEvent::NoticeList { notices, .. } = &whole.event else {
         unreachable!()
     };
-    assert_eq!(notices.len(), 3);
+    assert_eq!(notices.len(), 4);
 }

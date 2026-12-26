@@ -1230,6 +1230,7 @@ enum WorktreeFormProjection {
     Resolve,
 }
 
+mod add_task;
 mod execution_environments;
 mod finished_work;
 mod follow_up_task;
@@ -1256,7 +1257,6 @@ mod team;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
-mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -1297,6 +1297,7 @@ mod task_stop;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
+mod today;
 mod ui_trace;
 pub(crate) mod waiting_decisions;
 mod window;
@@ -2589,8 +2590,6 @@ pub struct AppRuntime {
     pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
-    /// Theme names by Issue, as last read, for the work list on Home.
-    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -5211,35 +5210,6 @@ fn scheduler_prefs_need_local_claim_cleanup(prefs: &gwt::SchedulerPrefs) -> bool
     })
 }
 
-fn quick_issue_body(title: &str) -> String {
-    format!(
-        "## Summary\n\n{title}\n\n## Background\n\nRegistered from the legacy Quick issue compatibility path. Intake session plus gwt-register-issue remains the primary intake workflow.\n\n## Spec Status\n\nALIGNED - Compatibility guard preserves existing web bundle payloads until the withdrawn Quick issue toolbar is fully removed.\n\n## Related SPECs\n\n- SPEC-3214\n\n## Expected Outcome\n\nTriage and route this issue through the normal gwt workflow.\n\n## Notes\n\nCreated by the SPEC-3214 Quick issue compatibility guard.\n"
-    )
-}
-
-fn issue_registration_failure_message(error: &gwt_github::ApiError) -> String {
-    format!(
-        "Issue registration failed: {error}. Fallback: create the Issue manually on GitHub, then launch it from Issues or retry from an intake session after fixing access."
-    )
-}
-
-fn scheduler_issue_from_snapshot(snapshot: &gwt_github::IssueSnapshot) -> gwt::SchedulerIssue {
-    gwt::SchedulerIssue {
-        author_login: snapshot.author_login.clone(),
-        number: snapshot.number.0,
-        title: snapshot.title.clone(),
-        labels: snapshot.labels.clone(),
-        state: match snapshot.state {
-            gwt_github::IssueState::Closed => gwt::SchedulerIssueState::Closed,
-            gwt_github::IssueState::Open => gwt::SchedulerIssueState::Open,
-        },
-        body: (!snapshot.body.is_empty()).then(|| snapshot.body.clone()),
-        url: None,
-        readiness: gwt::SchedulerReadiness::NotApplicable,
-        updated_at: Some(snapshot.updated_at.0.clone()),
-    }
-}
-
 impl AppRuntime {
     pub(crate) fn accept_project_completion(&self, mut event: UserEvent) -> Option<UserEvent> {
         while let UserEvent::ProjectCompletion {
@@ -5738,7 +5708,6 @@ impl AppRuntime {
             decision_answers_in_flight: HashMap::new(),
             waiting_decisions: Default::default(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -9000,164 +8969,6 @@ impl AppRuntime {
         )
     }
 
-    fn quick_register_issue_events(
-        &mut self,
-        context: &ProjectContext,
-        client_id: &str,
-        title: String,
-        launch: bool,
-    ) -> Vec<OutboundEvent> {
-        let title = title.trim().to_string();
-        if title.is_empty() {
-            return vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "error".to_string(),
-                    message: "Issue title is required".to_string(),
-                    issue_number: None,
-                },
-            )
-            .with_error_project_root(&context.project_root)];
-        }
-
-        let project_root = context.project_root.clone();
-        let (owner, repo) = match gwt::scheduler_worker::github_remote_owner_and_repo(&project_root)
-        {
-            Ok(value) => value,
-            Err(error) => {
-                return vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::SchedulerToast {
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                        level: "error".to_string(),
-                        message: format!("GitHub origin remote is unavailable: {error}"),
-                        issue_number: None,
-                    },
-                )
-                .with_error_project_root(&context.project_root)];
-            }
-        };
-
-        let client = match (self.issue_client_factory)(&owner, &repo) {
-            Ok(client) => client,
-            Err(error) => {
-                return vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::SchedulerToast {
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                        level: "error".to_string(),
-                        message: issue_registration_failure_message(&error),
-                        issue_number: None,
-                    },
-                )
-                .with_error_project_root(&context.project_root)];
-            }
-        };
-
-        let body = quick_issue_body(&title);
-        let snapshot = match client.create_issue(&title, &body, &[]) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::SchedulerToast {
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                        level: "error".to_string(),
-                        message: issue_registration_failure_message(&error),
-                        issue_number: None,
-                    },
-                )
-                .with_error_project_root(&context.project_root)];
-            }
-        };
-
-        let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path(&project_root)
-            .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
-        let mut events = Vec::new();
-        match gwt_github::Cache::new(cache_root.clone()).write_snapshot(&snapshot) {
-            Ok(()) => {}
-            Err(error) => events.push(
-                OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::SchedulerToast {
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                        level: "error".to_string(),
-                        message: format!(
-                            "Issue #{} registered, but local cache update failed: {error}",
-                            snapshot.number.0
-                        ),
-                        issue_number: Some(snapshot.number.0),
-                    },
-                )
-                .with_error_project_root(&context.project_root),
-            ),
-        }
-
-        events.push(OutboundEvent::reply(
-            client_id,
-            BackendEvent::SchedulerToast {
-                host_notice: false,
-                notification_transition: None,
-                notification_transition_id: None,
-                level: "info".to_string(),
-                message: "Issue registered".to_string(),
-                issue_number: Some(snapshot.number.0),
-            },
-        ));
-        events.extend(self.quick_scheduler_snapshot_events(
-            Some(client_id),
-            &project_root,
-            &cache_root,
-            &snapshot,
-        ));
-        if launch {
-            events.extend(self.open_scheduler_launch_wizard_events(
-                context,
-                client_id,
-                snapshot.number.0,
-                gwt::LinkedIssueKind::Issue,
-            ));
-        }
-        events
-    }
-
-    fn quick_scheduler_snapshot_events(
-        &self,
-        client_id: Option<&str>,
-        project_root: &Path,
-        cache_root: &Path,
-        snapshot: &gwt_github::IssueSnapshot,
-    ) -> Vec<OutboundEvent> {
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
-        let prefs = gwt::load_scheduler_prefs(&prefs_path)
-            .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
-        let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
-        gwt::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
-        let mut issues =
-            gwt::scheduler_worker::load_cached_scheduler_candidates(cache_root).unwrap_or_default();
-        if !issues.iter().any(|issue| issue.number == snapshot.number.0) {
-            issues.push(scheduler_issue_from_snapshot(snapshot));
-        }
-        gwt::scan_scheduler_candidates(&mut monitor, &issues, &now);
-        // Cache-backed quick view: a read model, not monitor-driven activity —
-        // it must not feed (or reset) the PM wake fingerprint.
-        self.replace_knowledge_terminal_queue(project_root, &monitor.status_view().terminal_queue);
-        self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox);
-        self.scheduler_snapshot_events_without_wake(client_id, Some(project_root), monitor)
-    }
-
     fn local_scheduler_events_with_policy(
         &mut self,
         context: &ProjectContext,
@@ -12409,8 +12220,7 @@ impl AppRuntime {
             | FrontendEvent::SchedulerQueueMove { .. }
             | FrontendEvent::GetRepositoryLabels { .. }
             | FrontendEvent::SchedulerRequeue { .. }
-            | FrontendEvent::SchedulerConfigureIssue { .. }
-            | FrontendEvent::QuickRegisterIssue { .. } => {
+            | FrontendEvent::SchedulerConfigureIssue { .. } => {
                 context.map(|context| context.tab_id.as_str())
             }
             // Settings, updates and project-picker operations remain machine diagnostics.
@@ -12507,9 +12317,7 @@ impl AppRuntime {
                 message_id,
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
-            FrontendEvent::LoadHomeSessions { request_id } => {
-                self.home_sessions_events(client_id, request_id)
-            }
+            FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -13036,7 +12844,7 @@ impl AppRuntime {
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
             FrontendEvent::LoadHomeConversation { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
@@ -14208,9 +14016,6 @@ impl AppRuntime {
             // Internal agent-listener command. Browser-scoped requests are
             // deliberately inert; the authenticated route below owns it.
             FrontendEvent::AgentSchedulerScanNow { .. } => Vec::new(),
-            FrontendEvent::QuickRegisterIssue { title, launch } => {
-                self.quick_register_issue_events(context, &client_id, title, launch)
-            }
             FrontendEvent::SchedulerLaunchNow {
                 issue_number,
                 linked_issue_kind,
@@ -14366,6 +14171,11 @@ impl AppRuntime {
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
             }
+            FrontendEvent::AddTask {
+                request_id,
+                task,
+                queue,
+            } => self.add_task_events(client_id, context, request_id, task, queue),
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }

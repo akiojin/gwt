@@ -1484,7 +1484,10 @@ impl AppRuntime {
             return;
         };
         for project in projects {
-            let mut choice = project.prefs.environment_choice();
+            // `projects` was read before the account went.
+            let path = gwt::scheduler_prefs_path_for_repo_path(&project.root);
+            let prefs = gwt::load_scheduler_prefs(&path).unwrap_or_else(|_| project.prefs.clone());
+            let mut choice = prefs.environment_choice();
             let Some(known) = &mut choice.known else {
                 continue;
             };
@@ -1494,7 +1497,7 @@ impl AppRuntime {
                         .environment(id)
                         .is_some_and(|environment| store.account(&environment.account_id).is_none())
             });
-            if Some(&*known) == project.prefs.environments_known.as_ref() {
+            if Some(&*known) == prefs.environments_known.as_ref() {
                 continue;
             }
             if let Err(error) = self.save_project_environment_choice(&project.root, choice) {

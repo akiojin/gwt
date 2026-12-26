@@ -132,6 +132,52 @@ test("an answer moves to Answered with the queue's own reply, and a refused one 
   assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
 });
 
+test("an answer is taken back, and what the PM took back is decided after all", async () => {
+  const answered = [
+    { id: "old", issue: 7, question: "Which storage?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(30) } },
+    { id: "once", issue: null, question: "Allow it once?", can_take_back: false, answer: { text: "1. Approve", by: "user", answered_at: at(40) } },
+  ];
+  const gone = (id, why) => question(id, { withdrawal: { gone: why, subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(60) } });
+  const { chat, card, find, press, last } = await page({ decisions: [], answered, withdrawn: [gone("gone", "pr_merged"), gone("replaced", "replaced")] });
+  const button = selector => find(selector).querySelector("[data-need-reopen]");
+  assert.equal(button('[data-need-answered="once"]'), null, "what it allowed has happened");
+  await press(button('[data-need-answered="old"]'));
+  const asked = last("home_reopen_decision");
+  assert.deepEqual([asked.project_key, asked.decision_id], [KEY, "old"]);
+  assert.match(find('[data-need-answered="old"] [role="status"]').textContent, /Putting the question back/);
+  const reply = (id, ok, decisions, error = null) => chat.receive({ kind: "decision_result", id: KEY, decision_id: id, action: "reopen", ok, error,
+    request_id: last("home_reopen_decision").request_id, decisions });
+  reply("old", false, null, "#7 is finished.");
+  await settle();
+  assert.equal(find('[data-need-answered="old"] [role="alert"]').textContent, "#7 is finished.");
+  await press(button('[data-need-answered="old"]'));
+  const back = question("old", { question: "Which storage?", earlier: [{ answer: answered[0].answer, reopened_at: at(0) }] });
+  reply("old", true, { waiting_count: 1, items: [back], answered: [answered[1]], withdrawn: [gone("gone", "pr_merged"), gone("replaced", "replaced")] });
+  await settle();
+  await press(card("old").querySelector("[data-need-details]"));
+  assert.match(card("old").querySelector(".need-facts").textContent, /Answer you took backKeep JSON/);
+
+  for (const id of ["gone", "replaced"]) await press(find(`[data-need-taken-back="${id}"] .need-head`));
+  assert.equal(button('[data-need-taken-back="replaced"]'), null, "a newer question asks it");
+  assert.equal(button('[data-need-taken-back="gone"]').textContent, "Decide this myself");
+  await press(button('[data-need-taken-back="gone"]'));
+  assert.equal(last("home_reopen_decision").decision_id, "gone");
+});
+
+test("a question answered here waits here again once its answer was taken back", async () => {
+  const { card, press, chat, last, deliver, host } = await page({ decisions: [question("a")] });
+  await press(card("a").querySelector('[data-home-option="0"]'));
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok: true, error: null,
+    request_id: last("home_answer_decision").request_id, decisions: { waiting_count: 0, items: [] } });
+  await settle();
+  await deliver({ decisions: [question("a")] });
+  assert.ok(!card("a"), "a read from before the answer brings nothing back");
+  chat.setHost("needs", null);
+  chat.setHost("needs", host("needs"));
+  await deliver({ decisions: [question("a", { earlier: [{ answer: { text: "1. Keep it" }, reopened_at: at(0) }] })] });
+  assert.ok(card("a"));
+});
+
 test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {
   const { chat, card, press, type, host } = await page({ decisions: [question("a")] });
   const draft = () => host("chat").querySelector(".gwt-home__draft");

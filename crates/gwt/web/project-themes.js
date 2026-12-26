@@ -12,21 +12,41 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 
-// A theme whose every issue is completed is still open on GitHub: it only
-// waits to be closed, so it reads as almost done.
-function themeRows(view) {
-  return (view?.themes || []).map(theme => {
+// The finished themes that stay in sight. Every stopped one does, because it
+// can be started again.
+const FINISHED_SHOWN = 3;
+const CHANGES = ["delete_theme", "change_theme"];
+
+const statusOf = (theme, total, completed) => {
+  const kind = theme.state?.kind;
+  if (kind === "stopped") return "stopped";
+  if (kind === "done") return "finished";
+  // Every issue is completed and the theme is still open: the PM checks its
+  // conditions.
+  return total > 0 && completed === total ? "almost_done" : "in_progress";
+};
+
+function endedRows(view) {
+  let finished = 0;
+  return themeRows(view?.ended).filter(theme => theme.status === "stopped" || (theme.status === "finished" && ++finished <= FINISHED_SHOWN));
+}
+
+function themeRows(themes) {
+  return (themes || []).map(theme => {
     const total = Math.max(0, Number(theme.issues_total) || 0);
     const completed = Math.min(total, Math.max(0, Number(theme.issues_completed) || 0));
     return {
       number: theme.number,
       title: theme.title,
       summary: theme.summary || "",
+      purpose: theme.purpose ?? theme.summary ?? "",
+      doneWhen: theme.done_when || [],
+      state: theme.state || null,
       url: theme.url,
       total,
       completed,
       percent: total ? Math.round((completed / total) * 100) : 0,
-      status: total > 0 && completed === total ? "almost_done" : "in_progress",
+      status: statusOf(theme, total, completed),
       recordedFrom: theme.recorded_from?.session_id && theme.recorded_from?.message_id ? {
         sessionId: theme.recorded_from.session_id,
         messageId: theme.recorded_from.message_id,
@@ -46,10 +66,21 @@ function themeRows(view) {
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, themes: [], completedToday: 0, truncated: false,
   selected: null, dialog: null, deleting: false, deleteError: null,
+  // What is being changed: "describe", "stop", "restart" or "unfinished", from
+  // the moment its form is open.
+  change: null, changing: false, changeError: null,
 });
 
+// What the Project Manager is told, in the person's words. It brings the
+// running work to an end, or adds what is missing.
+const TOLD = {
+  stop: ({ title, number }) => `I stopped the theme “${title}” (#${number}). Bring the work that is running under it to a clean end, and queue nothing of it.`,
+  restart: ({ title, number }) => `I started the theme “${title}” (#${number}) again. The tasks that were waiting are back in the queue.`,
+  unfinished: ({ title, number }, why) => `The theme “${title}” (#${number}) is not finished yet: ${why}\nAdd the work that is missing.`,
+};
+
 export function createProjectThemes({
-  document, send, repliesModel, onOpenIssue, onOpenConversation, onClose = () => {}, scheduleFrame,
+  document, send, repliesModel, onOpenIssue, onOpenConversation, onClose = () => {}, onTellProjectManager = () => {}, onAskProjectManager, scheduleFrame,
   getProjectKey = () => null, onHierarchyChange = () => {},
 }) {
   const model = createUiStateStore(INITIAL, { scheduleFrame });
@@ -60,20 +91,23 @@ export function createProjectThemes({
   let parents = new Map();
   let interruptedProject = null;
 
+  const failure = (kind, message) => ({ [kind === "delete_theme" ? "deleteError" : kind === "change_theme" ? "changeError" : "error"]: message });
+
   function request(message, waiting) {
     const requestId = nextRequestId++;
     if (send({ ...message, request_id: requestId }) === "unavailable") {
       pending = null;
       model.update(state => ({
-        ...state, loading: false, deleting: false,
-        ...(message.kind === "delete_theme" ? { deleteError: NOT_CONNECTED } : { error: NOT_CONNECTED }),
+        ...state, loading: false, deleting: false, changing: false, ...failure(message.kind, NOT_CONNECTED),
       }));
       return;
     }
-    pending = { requestId, kind: message.kind, number: message.number ?? null, project: getProjectKey() };
+    pending = { requestId, kind: message.kind, number: message.number ?? null, project: getProjectKey(), change: message.change ?? null, why: message.why };
     model.update(state => ({ ...state, ...waiting }));
   }
   function reload() {
+    // A change answers with the themes too, and its own answer must be seen.
+    if (CHANGES.includes(pending?.kind) && pending.project === getProjectKey()) return;
     request({ kind: "load_themes" }, { loading: true, error: null });
   }
   function applyReply(reply) {
@@ -82,12 +116,13 @@ export function createProjectThemes({
     pending = null;
     if (reply.kind === "theme_error") {
       model.update(state => ({
-        ...state, loading: false, deleting: false,
-        ...(answered.kind === "delete_theme" ? { deleteError: reply.message } : { error: reply.message }),
+        ...state, loading: false, deleting: false, changing: false, ...failure(answered.kind, reply.message),
       }));
       return;
     }
-    const themes = themeRows(reply.view);
+    const changed = answered.kind === "change_theme";
+    const theme = changed ? model.read().themes.find(candidate => candidate.number === answered.number) : null;
+    const themes = [...themeRows(reply.view?.themes), ...endedRows(reply.view)];
     hierarchyProject = answered.project;
     const nextParents = new Map();
     for (const theme of themes) {
@@ -102,19 +137,21 @@ export function createProjectThemes({
       completedToday: Math.max(0, Number(reply.view?.completed_today) || 0),
       truncated: Boolean(reply.view?.truncated),
       dialog: deleted ? null : state.dialog,
+      ...(changed ? { change: null, changing: false, changeError: null } : {}),
       selected: themes.some(theme => theme.number === state.selected) ? state.selected : null,
     }));
     parents = nextParents;
     onHierarchyChange();
     if (deleted) onClose({ deleted: answered.number });
+    if (theme) TOLD[answered.change] && onTellProjectManager(TOLD[answered.change](theme, answered.why));
   }
   const release = repliesModel.subscribe(state => state.reply, applyReply);
 
   const actions = {
     reload,
-    openTheme: number => model.update(state => ({ ...state, selected: number })),
+    openTheme: number => model.update(state => ({ ...state, selected: number, change: null, changeError: null })),
     closeTheme: () => {
-      model.update(state => ({ ...state, selected: null, dialog: null, deleteError: null }));
+      model.update(state => ({ ...state, selected: null, dialog: null, deleteError: null, change: null, changeError: null }));
       onClose({});
     },
     openIssue: number => onOpenIssue(number),
@@ -126,6 +163,21 @@ export function createProjectThemes({
       if (number == null || model.read().deleting) return;
       request({ kind: "delete_theme", number }, { deleting: true, deleteError: null });
     },
+    // A change starts with its form, except starting again, which undoes one.
+    startChange: change => model.update(state => (state.changing ? state : { ...state, change, changeError: null })),
+    cancelChange: () => {
+      const { changing, changeError } = model.read();
+      if (changing) return;
+      model.update(state => ({ ...state, change: null, changeError: null }));
+      // The refusal may have been about newer words on GitHub.
+      if (changeError) reload();
+    },
+    confirmChange: (change, details = {}) => {
+      const { selected: number, changing } = model.read();
+      if (number == null || changing) return;
+      request({ kind: "change_theme", number, change, ...details }, { change, changing: true, changeError: null });
+    },
+    askProjectManager: onAskProjectManager && (theme => onAskProjectManager({ theme: theme.number, title: theme.title })),
   };
   const container = createDetachedIslandContainer(document);
   const island = mountIsland("project-themes", container, { store: model, actions });

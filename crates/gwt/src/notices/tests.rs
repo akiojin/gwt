@@ -198,6 +198,36 @@ fn a_failure_keeps_its_details_out_of_the_file_and_an_old_window_cannot_clear_it
 }
 
 #[test]
+fn the_same_stall_and_a_repeated_launch_request_are_no_news_once_read() {
+    let mut list = NoticeList::default();
+    let events = [
+        issues(
+            "error",
+            "Issues scan stalled for 95s (poll interval 15s)",
+            None,
+        ),
+        issues("info", "Issues launch requested", Some(7)),
+        issues("warn", "Process exited with status 1", Some(7)),
+    ];
+    for seconds in [1, 5] {
+        for event in &events {
+            observe(&mut list, event.clone(), seconds);
+        }
+        let ids: Vec<_> = list.rows().iter().map(|row| row.id.clone()).collect();
+        if seconds == 1 {
+            assert!(list.rows().iter().all(|row| row.unread));
+            list.apply(&ids, NoticeAction::Read);
+        }
+    }
+    let told: Vec<_> = list
+        .rows()
+        .iter()
+        .map(|row| (row.count, row.unread))
+        .collect();
+    assert_eq!(told, [(2, true), (2, false), (2, false)]);
+}
+
+#[test]
 fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
     let mut list = NoticeList::default();
     let standing = |last_error: Option<&str>, blackout: Option<&str>| NoticeSignal::Standing {
@@ -210,12 +240,27 @@ fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
     for seconds in 2..5 {
         observe(
             &mut list,
-            standing(Some(failure), Some("no agent")),
+            standing(Some(&format!("Issues: {failure}")), Some("no agent")),
             seconds,
         );
     }
     assert_eq!(list.rows().len(), 2, "the status tells of the same failure");
     assert!(list.rows().iter().all(|row| row.count == 1 && row.unread));
+    observe(&mut list, issues("error", failure, None), 5);
+    let states: Vec<_> = list.rows().iter().map(|row| row.state).collect();
+    assert_eq!(
+        states,
+        [Some(NoticeState::IssuesFailure), Some(NoticeState::NoAgent)],
+        "a page can lead to each"
+    );
+    // A row kept by an earlier gwt says nothing of its state.
+    let mut kept = NoticeList {
+        rows: list.rows().to_vec(),
+        ..Default::default()
+    };
+    kept.rows[1].state = None;
+    observe(&mut kept, standing(None, Some("no agent")), 6);
+    assert_eq!(kept.rows()[1].state, Some(NoticeState::NoAgent));
     observe(&mut list, standing(None, None), 6);
     assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
 

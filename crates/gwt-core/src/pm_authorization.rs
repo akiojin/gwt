@@ -84,10 +84,15 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
 /// Neither autonomous authority, an instruction nor a stored approval replaces
 /// it.
 pub fn needs_confirmation(operation: &str) -> bool {
-    HOST_OPERATIONS
-        .iter()
-        .any(|(name, confirm)| *name == operation && *confirm)
+    operation == BOARD_COPY
+        || HOST_OPERATIONS
+            .iter()
+            .any(|(name, confirm)| *name == operation && *confirm)
 }
+
+/// Copies Board posts to the repository's Discussions, where everybody who can
+/// open the repository reads them, so only the user allows it.
+pub const BOARD_COPY: &str = "board.config.set";
 
 fn is_supported(operation: &str) -> bool {
     OPERATIONS.contains(&operation) || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
@@ -1346,7 +1351,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         let intent = OperationIntent {
-            operation: "board.config.set".into(),
+            operation: "discussion.create".into(),
             params: serde_json::json!({"enabled":true}),
         };
         let approval =

@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
 import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
 import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
@@ -259,6 +260,8 @@ test.describe("Surface rail", () => {
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
+    await tellNotices(page, { id: "wait", category: "decision", level: "warn", title: "Waiting for input",
+      message: "Split the report is waiting for your input.", window_id: "agent-one" });
     const notice = page.locator(".toast-alerts__item").filter({ hasText: "Split the report is waiting for your input." });
     await expect(notice).toBeVisible();
     await expect(notice).not.toContainText("agent-one");
@@ -293,7 +296,7 @@ test.describe("Surface rail", () => {
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
-        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
+        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
         withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
       };
       await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
@@ -310,6 +313,9 @@ test.describe("Surface rail", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
       await back.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
+      // decision-queue FR-028 and FR-029: both ended questions can be put back.
+      await expect(back.getByRole("button", { name: "Decide this myself" })).toBeVisible();
+      await expect(needs.locator('[data-need-answered="old"] [data-need-reopen]')).toHaveText("Take back the answer");
       await needs.getByRole("button", { name: "Undo", exact: true }).click();
       await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "home_answer_decision").map(message => message.answer))
         .toEqual(["2. Undo — the PM rolls the change back"]);
@@ -901,6 +907,9 @@ test.describe("Surface rail", () => {
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
         await openSettingsTab(settings, "system");
+        // A long project name gives way, so the button beside it is not cut off.
+        const row = (await page.locator(".app-head__row").boundingBox())!, close = (await page.locator("#close-project-button").boundingBox())!;
+        expect(close.x + close.width, `Close Project is whole at ${width}px`).toBeLessThanOrEqual(row.x + row.width + 0.5);
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');

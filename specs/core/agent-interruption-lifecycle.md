@@ -3,7 +3,7 @@ id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
 version: 10
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -139,7 +139,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-047**（#3927、restore admission fence、#4143 reopen amendment を含む）: Automatic startup と project-open restore は terminal cleanup と canonical Work facts を共有するが、spawn-admission decision は別に行う。local HEAD が origin/develop に既に含まれる場合は spawn しない。closed/merged owner は、診断 window を AS-42 の下で保持すべき場合でも spawn しない。Restore は active、queued、in-flight launches を通じて worktree あたり最大 1 Session を admit する。pending window の close は reservation を解放する。Manual Restart は明示的な user action のままで、automatic suppression は保持された診断を破棄しない。（v5 で例外を追加：「worktree あたり最大 1 Session」は既定として残す。PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで、同じ予約のまま復元する。割当のない窓は、この例外の対象にしない。上記のほかの条件は、同居の席にもそのまま適用する。根拠：2026-12-23 に承認された追補案、Issue #8144、段0 の反例 9）（v8 で明確化：未コミットの変更がある場所は、HEAD が origin/develop に含まれていても、取り込み済みとみなさない。gwt 自身が書く記録（`.gwt/` の下）だけの変更は、変更に数えない）
 - **FR-048**（#3927、failure disposition ordering）: Pre-PTY Monitor failure は具体的 error を log し、exact close の前に LaunchFailed を durably commit する。admission-time lifecycle generation は LaunchComplete と acknowledgement を通じて運ばれる。Post-PTY failure、NeedsHuman、acknowledgement failure、persistence failure、identity mismatch は pane と evidence を保持する。
 - **FR-049**（#3927、fallback-only PM contract）: gwt-pm は設定された runtime grace 経過後にのみ window を inventory でき、canonical owner/settlement/diagnostic state を再読し、runtime convergence が demonstrably missed した場合に限り exact inert target を close できる。AGENTS.md は本機能の execution contract ではない。
-- **FR-050**（転記時付番、原典 #4131 第 1 項）: 実行中の判定は exact child/process group の実在に基づく。Host の生存だけで消失した child を live としない。起動途中・他の生存 runtime・不確かな identity の保護は維持する。
+- **FR-050**（転記時付番、原典 #4131 第 1 項）: 実行中の判定は exact child/process group の実在に基づく。Host の生存だけで消失した child を live としない。起動途中・他の生存 runtime・不確かな identity の保護は維持する。終了していて、親の回収を待つだけの process は、実在に数えない。
 - **FR-051**（転記時付番、原典 #4131 第 2 項）: 正確な child 消失は既存の owner/Session lease と generation 再検証を経て回収する。manual handoff の証拠を捏造せず、既存 reaper と次回 launch の経路を使用する。unique commit の継承も同じ実体判定で保全する。
 - **FR-052**（転記時付番、原典 #4131 第 3 項）: Open の Launched 行が active/window/delivery に追跡されず、live pane もなく、ECR が Active または reaper Interrupted の場合、scan と JSON reconcile は再候補化する。Completed/明示 Blocked/Unknown は再 queue しない。
 - **FR-053**（転記時付番、原典 #4131 第 4 項）: Closed Issue の残存 launch binding は除去し、古い pane の再観測で readopt しない。正常な追跡復元は維持する。
@@ -285,3 +285,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v8 r1（2026-12-25、#3340）：自動の復元で、未コミットの変更がある場所を、取り込み済みとみなさないようにした（FR-047、AC-049）。gwt 自身が書く記録だけの変更は数えない。HEAD だけで判断すると、まだコミットしていない作業の会話が、次の起動で戻らなくなるためである。任された範囲での決定であり、後から変えられる。
 - v9 r1（2026-12-25、#7007）：意味変更。無くなった窓・タブ・ミニマップの表示を指す部分を、FR-013・FR-014・AC-001 に明記した。元の文面は変えていない。
 - v10 r1（2026-12-25、#7007、オーナー決定）：意味変更。Session の会話を、言葉と、1 つにまとめた作業に分けて渡すようにした（FR-067〜FR-071、AC-063〜AC-065）。画面の形は、直した全体のモックが決まってから agent-windows-tabs-split に書く。件数と量の上限は、任された範囲での決定であり、後から変えられる。
+- v10 r2（2026-12-26、#8149）：意味を変えない明確化。FR-050 の実在に、終了して回収を待つだけの process を数えないことを書いた。PID 1 の回収が遅いコンテナで、閉じた担当の席が空かなかった。

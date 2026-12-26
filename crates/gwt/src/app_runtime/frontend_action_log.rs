@@ -965,10 +965,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ListScheduler => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
         }
-        FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
-            FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
-                .mode(if *launch { "launch" } else { "register" })
-                .count(title.len())
+        FrontendEvent::AddTask { task, queue, .. } => {
+            FrontendUserActionLog::new("add_task", "issue_monitor")
+                .mode(if *queue { "queue" } else { "register" })
+                .count(task.title.len())
         }
         FrontendEvent::SchedulerLaunchNow { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")
@@ -1029,7 +1029,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
-        | FrontendEvent::LoadHomeSessions { .. }
+        | FrontendEvent::LoadToday { .. }
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }

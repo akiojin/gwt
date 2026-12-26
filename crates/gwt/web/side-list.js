@@ -14,11 +14,13 @@ const STATES = Object.freeze({
 const ORDER = Object.keys(STATES);
 const FOLDED_FROM = ORDER.indexOf("stopped");
 const TASKS_SHOWN = 8;
+// The first tasks in line of all projects together (project-list-screen FR-009).
+const NEXT_SHOWN = 3;
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-function withChange(list, { full, projects = [], tasks = [], removed = [] }) {
-  if (full) return { loaded: true, projects, tasks };
+function withChange(list, { full, projects = [], tasks = [], removed = [], pm = null }) {
+  if (full) return { loaded: true, projects, tasks, pm };
   if (!list.loaded) return list;
   const changedProjects = new Map(projects.map(project => [project.project_key, project]));
   const changedTasks = new Map(tasks.map(task => [task.id, task]));
@@ -32,6 +34,7 @@ function withChange(list, { full, projects = [], tasks = [], removed = [] }) {
     loaded: true,
     projects: list.projects.map(project => changedProjects.get(project.project_key) ?? project),
     tasks: [...kept, ...changedTasks.values()],
+    pm,
   };
 }
 
@@ -75,12 +78,13 @@ function projectRow(project, waiting, current, icon) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
   const [mark, note] = project.disconnected ? ["error", "Not connected"]
-    : project.error ? ["error", "Has an error"]
-      : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
+    : project.pm_error ? ["error", "The PM stopped with an error"]
+      : project.error ? ["error", "A task has an error"]
+        : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, ownIcon: Boolean(project.mark),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
-    mark, note, needs, needsLabel: needs ? `${plural(needs, "decision")} waiting` : "",
+    mark, note, running: project.running, needs, needsLabel: needs ? `${plural(needs, "decision")} waiting` : "",
     current: project.project_key === current,
   };
 }
@@ -104,12 +108,20 @@ function sideView({ list, waiting, currentKey }) {
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
       };
     });
+  const next = list.projects
+    .filter(project => !project.disconnected)
+    .flatMap(project => (project.next ?? []).map(({ issue_number: issue, title, position }) => ({
+      id: `${project.project_key}:${issue}`, projectKey: project.project_key, project: byKey.get(project.project_key).name,
+      issue, title: `#${issue} ${title}`, position, url: projectSessionUrlPath(project.project_key, { issue }),
+    })))
+    .sort((a, b) => a.position - b.position)
+    .slice(0, NEXT_SHOWN);
   const shown = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
-  return { loaded: list.loaded, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)) };
+  return { loaded: list.loaded, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {
-  let list = { loaded: false, projects: [], tasks: [] };
+  let list = { loaded: false, projects: [], tasks: [], pm: null };
   let waiting = {};
   const store = createUiStateStore(sideView({ list, waiting, currentKey }));
   const draw = () => store.update(() => sideView({ list, waiting, currentKey }));
