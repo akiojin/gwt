@@ -393,7 +393,7 @@ test.describe("Execution environment definitions", () => {
     const list = page.locator("[data-project-accounts]");
     await expect(list).toContainText("Same as this computer · 2 accounts");
     await page.screenshot({ path: info.outputPath("project-accounts.png"), fullPage: true });
-    await list.getByRole("radio", { name: /^Choose for this project/ }).check();
+    await list.getByRole("radio", { name: /^Choose for this project/ }).click();
     const claude = list.getByRole("checkbox", { name: /Claude/ });
     const codex = list.getByRole("checkbox", { name: /ChatGPT|Codex/ });
     await codex.click();
@@ -403,6 +403,7 @@ test.describe("Execution environment definitions", () => {
     await expect(list).toContainText("At least one stays checked.");
     await codex.click();
     await expect(claude).toBeEnabled();
+    await expect(codex).toBeChecked();
     expect((await sent(page, "set_project_accounts")).map((message: any) => message.account_ids)).toEqual([
       ["claude", "codex"], ["claude"], ["claude", "codex"]]);
 

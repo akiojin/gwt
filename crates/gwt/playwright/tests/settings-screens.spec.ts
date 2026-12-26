@@ -180,7 +180,7 @@ test.describe("Machine settings", () => {
         if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
-        if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
+        if (tab === "issues") await expect(panel.locator("[data-project-accounts]")).toContainText("Same as this computer · 2 accounts");
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
         if (tab === "system") await expect(panel.getByLabel("Repository address")).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
@@ -370,16 +370,18 @@ test.describe("Machine settings", () => {
     };
     await expect(panel).toContainText("Same as this computer · 2 accounts");
     await picture("project-accounts-same");
-    await panel.getByRole("radio", { name: /^Choose for this project/ }).check();
+    await panel.getByRole("radio", { name: /^Choose for this project/ }).click();
     await expect(panel).toContainText("2 chosen");
     const claude = panel.getByRole("checkbox", { name: /Claude/ });
     const codex = panel.getByRole("checkbox", { name: /ChatGPT|Codex/ });
-    await codex.uncheck();
+    await codex.click();
     await expect(claude).toBeDisabled();
+    await expect(codex).not.toBeChecked();
     await picture("project-accounts-chosen");
-    await panel.getByRole("radio", { name: /^Same as this computer/ }).check();
+    await panel.getByRole("radio", { name: /^Same as this computer/ }).click();
     await expect(panel.getByRole("checkbox")).toHaveCount(0);
-    await panel.getByRole("radio", { name: /^Choose for this project/ }).check();
+    await panel.getByRole("radio", { name: /^Choose for this project/ }).click();
+    await expect(panel).toContainText("1 chosen");
     await expect(codex, "the earlier choice is back").not.toBeChecked();
     expect((await sent(page, "set_project_accounts")).map((message: any) => message.account_ids)).toEqual([
       ["claude", "codex"], ["claude"], null, ["claude"]]);
