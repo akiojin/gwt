@@ -2576,74 +2576,14 @@ repair. It defaults to dry-run; repeat with `"dry_run":false` to apply. The
 operation requires matching Git worktree and durable event evidence, preserves
 terminal state and source files, and refuses ambiguous or missing provenance.
 
-## Share local Board milestones through GitHub Discussions
+## Keep the Board on GitHub Discussions (preview, off by default)
 
-To share `decision`, `blocked`, and `handoff` posts across machines, enable
-Discussion sharing for the repository through the PM's `board.config.set`
-operation, with `category:"General"` (or another category name). No Discussion
-number or manually created Discussion is needed. If the effective Board provider
-is not Local, include `provider:"local"` to switch this project explicitly.
-The operation preserves global and other projects' settings. gwt first asks you
-on a card, which names the repository, and copies nothing before you approve it.
-Your approval counts for this computer and that repository only. The choice is
-saved in `.gwt/work/board.toml`; the file alone copies nothing:
-
-```toml
-provider = "local"
-
-[github_discussion]
-owner = "your-org"
-repo = "your-repo"
-category = "General" # optional; this is the default
-```
-
-Use the same repository and category on each machine, enable GitHub Discussions,
-and authenticate `gh` with read/write access. Each shared Board root becomes
-one Discussion, titled with its owner Issue number and a short summary. Its body
-contains the Board entry ID and owner Issue links. Shared replies become comments
-on that Discussion. `status` and `claim` stay local, including replies; the shared
-kinds cannot be changed through configuration. A reply whose root is missing from durable history or
-not shareable stays local. Intermediate local-only or archived parents do not
-prevent shared descendants from being delivered. Legacy `number` settings remain readable but no longer
-select a single destination; new posts use topic Discussions. Existing aggregate
-Discussions are left intact. Creation is restricted to the source machine,
-using locally recorded post origin or the legacy root's machine-local Session
-history. Legacy roots whose origin cannot be proven stay local with a diagnostic;
-new local roots posted after opt-in record their source automatically. This
-avoids duplicate topic creation when multiple machines upgrade together.
-
-Board reads and posts schedule background synchronization at most once a minute.
-To synchronize explicitly and inspect diagnostics, send
-`{"schema_version":1,"operation":"board.sync","params":{}}` to `gwtd` on stdin.
-Imported posts appear in the existing Board feed. Only Discussion roots and
-comments whose GitHub author association is `OWNER`, `MEMBER`, or `COLLABORATOR`
-are imported; other or unknown associations are ignored. Plain trusted comments
-become Board replies with stable remote IDs. Choose a repository whose owner,
-organization members, and collaborators you trust with local coordination,
-since encoded imported posts can open and resolve escalations. In a public
-repository, shared Board content is public.
-
-Synchronization is bounded best effort. It tracks up to 50 topic Discussions;
-additional topics remain local and `board.sync` reports the limit. Each tick
-reads one repository page and up to five topics in rotation, and creates/posts
-at most five times. Repository discovery must finish before any creation, so a
-lost creation response is reconciled by Board entry ID before retrying. The
-existing GitHub budget records server-reported GraphQL cost and can defer work.
-Outbound candidates come from the current local window of up to 500 posts;
-older unsent posts that leave that window during a long outage are not backfilled.
-Rate limits, expired authentication, and network errors leave the local Board
-usable and are reported by `board.sync`; failures retry after five minutes,
-subject to the shared budget. An offline peer receives saved posts on a later
-synchronization. Remove `[github_discussion]` to disable sharing.
-
-### Keep the whole Board on GitHub Discussions (preview, off by default)
-
-The section above mirrors milestones, one Discussion per topic. A second mode
-makes the repository's Discussions the shared home of the whole Board. It is off
-until you turn it on in gwt settings > Notifications & messages, and it then replaces
-the mirror for every project on this machine. There gwt also says who can read
-the messages, what waits to be sent and why, and lets you try again. The switch
-is kept in this machine's `~/.gwt/config.toml`:
+By default the Board stays on this machine. You can make each repository's
+Discussions the shared home of its Board, so that other machines and people see
+the same posts. Turn it on in Settings > Notifications & messages, for every project
+on this machine. There gwt also says who can read the messages, what waits to be
+sent and why, and lets you try again. The switch is kept in this machine's
+`~/.gwt/config.toml`:
 
 ```toml
 [board.discussions]
@@ -2665,6 +2605,11 @@ category = "General" # optional; this is the default
 - Posts appear under the GitHub account that `gh` is signed in to, and only
   accounts that can write to the repository can send.
 - Projects that have no GitHub repository keep their current Board.
+
+An earlier gwt copied decisions, blockers and handoffs to Discussions when
+`.gwt/work/board.toml` had a `[github_discussion]` section. That copy is gone.
+gwt says so once in each project that used it. The section and what was copied
+stay as they are.
 
 ## Where the Board is kept
 
