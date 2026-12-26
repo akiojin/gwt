@@ -126,7 +126,7 @@ impl AppRuntime {
     }
 
     /// Save uploaded files in the folder where this Session works (SPEC
-    /// task-conversation-screen FR-026). The message that goes with them takes
+    /// task-conversation-screen FR-028). The message that goes with them takes
     /// the way it takes without files.
     pub(super) fn stage_session_files_events(
         &self,

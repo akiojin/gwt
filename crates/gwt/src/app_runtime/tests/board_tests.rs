@@ -298,7 +298,7 @@ fn issue_4359_board_decision_notifies_mentioned_idle_session_once_with_shared_re
 fn board_notification_is_tried_again_only_while_nothing_was_typed() {
     use gwt::pm_registry::PmDeliveryReceiptStatus::{Prepared, Refused, Unconfirmed};
     // The user's own words reach a resting agent as a decision does (SPEC
-    // task-conversation-screen FR-025).
+    // task-conversation-screen FR-027).
     for (author, kind, named, refusals, expected) in [
         (
             AuthorKind::User,
