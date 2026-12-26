@@ -657,16 +657,28 @@ async fn a_phone_that_cannot_be_saved_is_not_allowed() {
     let request_id = line.prove_pairing(&phone).await;
     stage.pairing("waiting").await;
 
+    let approve = || {
+        stage
+            .pc
+            .panel(json!({"action": "approve", "request_id": request_id}))
+    };
+    // Found out before anything changed: the phone goes on waiting.
     stage.pc.refuse_writes(true);
-    let view = stage
-        .pc
-        .panel(json!({"action": "approve", "request_id": request_id}))
-        .unwrap();
+    assert!(approve().is_err());
+    stage.pc.refuse_writes(false);
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(
+        (&view["enabled"], &view["pairing"]["stage"]),
+        (&json!(true), &json!("waiting"))
+    );
+
+    stage.pc.block_device_list(true);
+    let view = approve().unwrap();
     assert_eq!(view["enabled"], false);
     assert_eq!(view["stopped"]["unsaved"], "allowed_phone");
     line.ended().await;
 
-    stage.pc.refuse_writes(false);
+    stage.pc.block_device_list(false);
     stage.pc.turn_on().await;
     let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert_eq!(

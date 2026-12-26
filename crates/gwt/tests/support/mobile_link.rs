@@ -428,6 +428,17 @@ impl Pc {
         std::fs::set_permissions(lock, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    /// Stand a folder where the list of phones is written, or take it away.
+    pub fn block_device_list(&self, block: bool) {
+        let list = self.home.path().join(".gwt/mobile/host/devices.json");
+        if block {
+            let _ = std::fs::remove_file(&list);
+            std::fs::create_dir(list).unwrap();
+        } else {
+            std::fs::remove_dir(list).unwrap();
+        }
+    }
+
     /// Turn phone connections on, once the ones before have closed.
     pub async fn turn_on(&self) {
         for _ in 0..50 {
