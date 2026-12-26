@@ -235,6 +235,8 @@ fn real_model_bootstrap_installs_cpu_torch_before_runtime_dependencies() {
         .unwrap();
     assert_eq!(run["timeout-minutes"].as_u64(), Some(30));
     assert_eq!(run["continue-on-error"].as_bool(), Some(true));
+    // Its own failure must turn the optional signal red, not only its setup's.
+    assert_eq!(run["id"], "real-model");
     // Optional real-model work still runs after a fake-suite failure, but
     // cannot introduce new required failures through its setup steps.
     for name in [
@@ -258,7 +260,7 @@ fn real_model_bootstrap_installs_cpu_torch_before_runtime_dependencies() {
         .contains("steps.assets.outcome == 'success'"));
     assert_eq!(
         job["outputs"]["e5_failed"],
-        "${{ steps.home-guard.outcome == 'failure' || steps.hf-cache.outcome == 'failure' || steps.assets.outcome == 'failure' || steps.home-check.outcome == 'failure' }}"
+        "${{ steps.home-guard.outcome == 'failure' || steps.hf-cache.outcome == 'failure' || steps.assets.outcome == 'failure' || steps.real-model.outcome == 'failure' || steps.home-check.outcome == 'failure' }}"
     );
     let signal = &workflow["jobs"]["test-index-e2e"];
     assert_eq!(signal["name"], "Test (e5 e2e, optional)");

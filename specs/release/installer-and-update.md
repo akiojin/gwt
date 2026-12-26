@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -319,6 +319,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-106**: 自動適用は通常権限の msiexec を使用し、RunAs や legacy migration の許可を渡さない。helper でも適用前に同じ確認を行う。（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の箇条 2。元は ID なし、転記時に付番）
 - **FR-107**: machine/未知の範囲、書込み不可、legacy ProgramFiles 実体がある場合は staged と既存の具体的理由/手動導線を維持する。明示的手動 migration、全project再起動確認、由来/OFF/drain/checksum/resume/適用後version検証を維持する。旧machine登録を自動削除しない。（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の箇条 3。元は ID なし、転記時に付番）
 - **FR-108**: Windows MSI exit 3010 means installation completed but an OS restart is required. Persist that fact in the existing update-resume marker (legacy default false); when the next process still runs the old version, expose reboot-required/pending instead of ordinary failed update, retain staged state and the retry hold, and instruct the user to restart Windows. A matching running version still settles success and clears pending. Never initiate an OS reboot. This preserves the original actual-version acceptance boundary.（原典 Issue #5343 review refinement (PR #6596)。元は ID なし、転記時に付番）
+  - 補足（2026-12-26、#7007、実装の形）：管理者の許可で動かした MSI も、終わりの番号を受け取って同じに扱う。どちらも `/norestart` で動かし、gwt は Windows を再起動しない。マーカーに `os_restart_required` を残し、Windows の起動した時刻がその適用より前の間は、成功とも失敗とも決めない。その間は、gwt を開くたびに知らせ、更新の画面と設定に「入っている。Windows を再起動すると使える」と出し、別の更新を探して出すことも、取得も、適用もしない。待たせていたプロジェクトは進める。Windows が起動し直した後の開始で、動いている版を見て、成功か失敗に決める。起動した時刻が分からない時は、これまでどおり失敗とする。
 - **FR-109**: This amendment supersedes the failed-payload retention/manual retry rules from Issues #4801 and #5343 only when an apply has actually failed or resume reports a version mismatch. Permission refusal, operator defer, and a successful installation awaiting OS restart keep their existing rules.（原典 Issue #6757 の節の前書き。元は ID なし、転記時に付番）
 - **FR-110**: A stopped Session's Active execution must reach the existing exact generation reaper during update drain, independently of Monitor enablement. Retain leases, restore protection and live/unknown holder refusal; do not infer process death from a diagnostic pane alone.（原典 Issue #7072 の節の箇条 1。元は ID なし、転記時に付番）
 - **FR-111**: Retained Error/Stopped Monitor panes without a physical runtime must not consume max_active after stop. Preserve their diagnostic visibility and duplicate-pane protection; actual process census continues to reserve capacity.（原典 Issue #7072 の節の箇条 2。元は ID なし、転記時に付番）
@@ -527,6 +528,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-120**: 保留中の更新がある状態で、その更新を取得したものとは別の実行ファイルを起動すると、その実行ファイルがそのまま起動し、保留中の更新は適用も破棄もされない。（検証方法：`gwt` の `issue_8213_bootstrap_leaves_a_payload_staged_for_another_executable`、`gwt-core` の `issue_8213_pending_payload_names_the_executable_it_was_staged_for`、および保留中の更新を置いた `HOME` での別の実行ファイルの起動）（Issue #8213、FR-RC3）
 - **AC-121**: RC チャンネルの確認の控えが新しいまま正式チャンネルに変えると、控えの RC は候補に出ず、最新の正式リリースを取り直す。設定ファイルが壊れている RC の版は、次の RC へ進まない。（検証方法：`gwt-core` の `stable_channel_does_not_offer_a_prerelease_cached_by_the_rc_channel`、`unreadable_settings_keep_updates_on_formal_releases`）
 - **AC-122**: 夜だけにした端末で、5:59 に適用の予告が出ていて 6:00 になると、予告が取り下げられ、新しいタスクが始まるようになる。取得した版は残り、23:00 に同じ版の drain が始まる。昼に見つかった版は、23:00 に取得が始まる。人が押した更新は、昼でも進む。（検証方法：`an_automatic_update_waits_for_the_next_update_hours`、`night_hours_run_from_23_to_6_in_local_time`）
+- **AC-123**: MSI が 3010 で終わった後に古い版で開くと、失敗の記録が増えず、Windows の再起動を求める知らせが出て、更新の画面に更新の操作が出ない。Windows の再起動の後に新しい版で開くと成功、古い版のままなら失敗になる。（検証方法：自動テストと画面の確認。実際の Windows の MSI では未確認）（FR-108）
 
 ## 非機能要件
 
@@ -567,3 +569,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v11 r1（2026-12-25、#2041）：意味変更。置き換えの前に新しい版が動くかを確かめる FR-2041-3 と AC-2041-3 を足した。
 - v12 r1（2026-12-26、全体のモックの反映）：意味変更。自動の更新をする時間を選べる規則を FR-RC6・AC-122 に足した。
 - v13 r1（2026-12-26、#2041）：意味変更。Mac の許可の窓に gwt の名前が出る方法を、同梱する helper app から、更新役のプロセスが自分で求める形に替えた（FR-2041-4・AC-2041-4。FR-078・FR-079・FR-082・FR-083・FR-085 と、AC-032〜AC-034・AC-049〜AC-051 に注記）。常駐する特権の部品、新しい署名、旧方式へ戻る道を持たない。
+- v14 r1（2026-12-26、#7007）：意味変更。更新の後に Windows の再起動が要る時の扱いを、FR-108 の補足と AC-123 に書いた。

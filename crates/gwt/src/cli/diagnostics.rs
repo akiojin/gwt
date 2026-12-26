@@ -81,6 +81,9 @@ pub struct CpuDiagnostics {
     pub repo_path: String,
     pub gwt_processes: Vec<ProcessSnapshot>,
     pub runner_processes: Vec<ProcessSnapshot>,
+    /// Why the process lists above could not be measured. Null means that they
+    /// were, so an empty list then says that no such process runs.
+    pub processes_unavailable: Option<String>,
     pub host_cpu: HostCpuDiagnostics,
     pub binaries: BinaryDiagnostics,
     pub runtime: RuntimeDiagnostics,
@@ -156,7 +159,10 @@ pub struct StaleDiagnostics {
 }
 
 pub fn collect_cpu_diagnostics(repo_path: &Path) -> CpuDiagnostics {
-    let snapshots = collect_process_snapshots();
+    let (snapshots, processes_unavailable) = match collect_process_snapshots() {
+        Ok(snapshots) => (snapshots, None),
+        Err(reason) => (Vec::new(), Some(reason)),
+    };
     let host_cpu = collect_host_cpu_diagnostics(&snapshots);
     let gwt_processes = snapshots
         .iter()
@@ -201,6 +207,7 @@ pub fn collect_cpu_diagnostics(repo_path: &Path) -> CpuDiagnostics {
         repo_path: repo_path.display().to_string(),
         gwt_processes,
         runner_processes,
+        processes_unavailable,
         host_cpu,
         binaries,
         runtime,
@@ -222,7 +229,11 @@ fn collect_host_cpu_diagnostics(initial: &[ProcessSnapshot]) -> HostCpuDiagnosti
     if samples[0].is_some() {
         for _ in 1..HOST_CPU_SAMPLE_COUNT {
             std::thread::sleep(HOST_CPU_SAMPLE_INTERVAL);
-            samples.push(collect_process_snapshots().into_iter().find(is_fseventsd));
+            samples.push(
+                collect_process_snapshots()
+                    .ok()
+                    .and_then(|snapshots| snapshots.into_iter().find(is_fseventsd)),
+            );
         }
     }
     summarize_host_cpu_samples(&samples)
@@ -265,16 +276,92 @@ fn is_fseventsd(snapshot: &ProcessSnapshot) -> bool {
         .is_some_and(|name| name == "fseventsd")
 }
 
-fn collect_process_snapshots() -> Vec<ProcessSnapshot> {
-    let output = match gwt_core::process::hidden_command("ps")
+/// Every process of this computer. `ps` answers on macOS and Linux; Windows has
+/// none, so the process list of the operating system is read there.
+fn collect_process_snapshots() -> Result<Vec<ProcessSnapshot>, String> {
+    if cfg!(windows) {
+        system_process_snapshots()
+    } else {
+        ps_process_snapshots("ps")
+    }
+}
+
+fn ps_process_snapshots(program: &str) -> Result<Vec<ProcessSnapshot>, String> {
+    let output = gwt_core::process::hidden_command(program)
         .args(["axww", "-o", "pid=,ppid=,%cpu=,rss=,etime=,command="])
         .output()
-    {
-        Ok(output) if output.status.success() => output,
-        _ => return Vec::new(),
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_process_snapshots(&stdout)
+        .map_err(|error| format!("The process list could not be read: {program}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "The process list could not be read: {program} ended with {}",
+            output.status
+        ));
+    }
+    Ok(parse_process_snapshots(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+/// CPU is the share used between two readings, as `ps` cannot give it here.
+fn system_process_snapshots() -> Result<Vec<ProcessSnapshot>, String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let refresh = ProcessRefreshKind::nothing()
+        .with_cpu()
+        .with_memory()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet)
+        .without_tasks();
+    let mut system =
+        System::new().map_err(|error| format!("The process list could not be read: {error}"))?;
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+    if system.processes().is_empty() {
+        return Err("The process list could not be read: it came back empty".to_string());
+    }
+    Ok(system
+        .processes()
+        .iter()
+        .map(|(pid, process)| ProcessSnapshot {
+            pid: pid.as_u32(),
+            ppid: process.parent().map(sysinfo::Pid::as_u32),
+            cpu_percent: Some(f64::from(process.cpu_usage())),
+            rss_bytes: Some(process.memory()),
+            elapsed: Some(elapsed_label(process.run_time())),
+            command: process_command(process.exe(), process.cmd(), process.name()),
+        })
+        .collect())
+}
+
+/// The program with its full path, then its arguments: what `ps` prints. A
+/// process whose path this user may not read keeps its name.
+fn process_command(
+    exe: Option<&Path>,
+    args: &[std::ffi::OsString],
+    name: &std::ffi::OsStr,
+) -> String {
+    let program = exe
+        .map(Path::as_os_str)
+        .filter(|path| !path.is_empty())
+        .or_else(|| args.first().map(std::ffi::OsString::as_os_str))
+        .unwrap_or(name);
+    std::iter::once(program)
+        .chain(args.iter().skip(1).map(std::ffi::OsString::as_os_str))
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The elapsed time as `ps` writes it: `[[dd-]hh:]mm:ss`.
+fn elapsed_label(seconds: u64) -> String {
+    let (days, hours) = (seconds / 86_400, seconds / 3_600 % 24);
+    let (minutes, seconds) = (seconds / 60 % 60, seconds % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes:02}:{seconds:02}"),
+        (0, _) => format!("{hours:02}:{minutes:02}:{seconds:02}"),
+        _ => format!("{days}-{hours:02}:{minutes:02}:{seconds:02}"),
+    }
 }
 
 fn parse_process_snapshots(text: &str) -> Vec<ProcessSnapshot> {
@@ -310,10 +397,14 @@ fn parse_process_snapshot_line(line: &str) -> Option<ProcessSnapshot> {
 
 fn is_gwt_process(snapshot: &ProcessSnapshot) -> bool {
     let command = snapshot.command.as_str();
-    if command.contains("chroma_index_runner") || command.contains("/gwtd") {
+    if command.contains("chroma_index_runner")
+        || command.contains("/gwtd")
+        || command.contains("\\gwtd.exe")
+    {
         return false;
     }
-    command.contains("/GWT.app/Contents/MacOS/gwt")
+    command.contains("\\gwt.exe")
+        || command.contains("/GWT.app/Contents/MacOS/gwt")
         || command.contains("/target/debug/gwt")
         || command.contains("/target/release/gwt")
 }
@@ -558,6 +649,72 @@ mod tests {
         assert!(!is_gwt_process(&snapshots[2]));
         assert!(is_fseventsd(&snapshots[3]));
         assert!(!is_fseventsd(&snapshots[4]));
+    }
+
+    #[test]
+    fn a_process_list_that_cannot_be_read_says_why() {
+        let reason = ps_process_snapshots("gwt-test-no-such-program").unwrap_err();
+        assert!(
+            reason.starts_with("The process list could not be read: gwt-test-no-such-program: "),
+            "{reason}"
+        );
+    }
+
+    /// Windows has no `ps`: the same list comes from the operating system.
+    #[test]
+    fn the_operating_system_list_holds_this_process() {
+        let snapshots = system_process_snapshots().expect("process list");
+        let own = snapshots
+            .iter()
+            .find(|snapshot| snapshot.pid == std::process::id())
+            .expect("this test process");
+        assert!(own.rss_bytes.is_some_and(|bytes| bytes > 0));
+        assert!(own.cpu_percent.is_some_and(f64::is_finite));
+        assert!(own.ppid.is_some() && own.elapsed.is_some());
+        let exe = std::env::current_exe().unwrap();
+        assert!(own.command.contains(&*exe.to_string_lossy()), "{own:?}");
+    }
+
+    #[test]
+    fn windows_paths_are_told_apart_like_the_others() {
+        let snapshot = |exe: &str, args: &[&str]| ProcessSnapshot {
+            pid: 1,
+            ppid: None,
+            cpu_percent: None,
+            rss_bytes: None,
+            elapsed: None,
+            command: process_command(
+                Some(Path::new(exe)),
+                &args
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>(),
+                std::ffi::OsStr::new("name"),
+            ),
+        };
+        let gwt = snapshot(r"C:\Program Files\GWT\gwt.exe", &["gwt.exe", "--no-open"]);
+        assert_eq!(gwt.command, r"C:\Program Files\GWT\gwt.exe --no-open");
+        assert!(is_gwt_process(&gwt));
+        assert!(!is_gwt_process(&snapshot(
+            r"C:\Program Files\GWT\gwtd.exe",
+            &["gwtd.exe"]
+        )));
+        let runner = snapshot(
+            r"C:\py\python.exe",
+            &["python", r"C:\x\chroma_index_runner-a.py"],
+        );
+        assert!(is_chroma_runner_process(&runner) && !is_gwt_process(&runner));
+        assert_eq!(
+            process_command(None, &[], std::ffi::OsStr::new("System")),
+            "System"
+        );
+    }
+
+    #[test]
+    fn elapsed_time_is_written_like_ps() {
+        for (seconds, label) in [(5, "00:05"), (3_605, "01:00:05"), (187_265, "2-04:01:05")] {
+            assert_eq!(elapsed_label(seconds), label);
+        }
     }
 
     #[test]

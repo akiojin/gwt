@@ -294,7 +294,7 @@ pub fn clone_project_as_nested_bare(
 }
 
 /// git, gwt and every agent of the project would keep the address as it is
-/// (FR-067). A user name alone, as some hosts give it, is not a secret.
+/// (FR-068). A user name alone, as some hosts give it, is not a secret.
 fn refuse_sign_in_within(url: &str) -> Result<()> {
     let user = url
         .split_once("://")

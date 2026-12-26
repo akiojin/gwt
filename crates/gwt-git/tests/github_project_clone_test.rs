@@ -194,7 +194,7 @@ fn clone_project_as_nested_bare_cleans_up_when_default_branch_is_unknown() {
     );
 }
 
-/// workspace-initialization FR-067 (AC-052). The host does not exist, so a
+/// workspace-initialization FR-068 (AC-053). The host does not exist, so a
 /// regression fails by itself and reaches nobody.
 #[test]
 fn an_address_with_a_sign_in_is_refused_before_anything_is_made() {
