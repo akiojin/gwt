@@ -889,7 +889,7 @@ for (const width of [1440, 390]) {
       transfer.items.add(new File([new Uint8Array(bytes)], "clipboard.png", { type: "image/png" }));
       node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
     }, [...png]);
-    const list = home.getByRole("list", { name: "Draft attachments" });
+    const list = home.getByRole("list", { name: "Files to send" });
     await expect(list.getByRole("listitem")).toHaveCount(4);
     await list.getByRole("button", { name: "Remove remove.txt" }).click();
     await expect(list.getByRole("listitem")).toHaveCount(3);

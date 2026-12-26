@@ -1,4 +1,5 @@
 import { uploadAttachmentFile } from "./attachment-upload.js";
+import { createComposerFiles } from "./composer-files.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
@@ -50,6 +51,7 @@ const COPY = {
     clear: "Nothing needs a decision right now. Send me a message from the box below whenever you want something done.",
   },
   sending: "Sending…",
+  answerTakesNoFiles: "An answer to a question carries no files. Stop replying first, then add them to a message.",
   deferring: "Moving to the end of the queue…",
   deferred: "Kept waiting. Nothing was decided.",
   delivered: project => `Delivered to the Project Manager of ${project}.`,
@@ -142,6 +144,8 @@ const EMPTY_STATE = Object.freeze({
   all: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
+  // The files of the message being written, and why the last one was refused.
+  files: [], filesError: "",
   // Which earlier answers a project's page shows. The queue finds them.
   answers: NEWEST_ANSWERS,
 });
@@ -300,8 +304,10 @@ function reconcileSent(sent, projects) {
 
 function matchesSentText(nativeText, text, attachments) {
   if (!attachments?.length) return nativeText === text;
-  if (!nativeText.startsWith(`${text}\n\n`)) return false;
-  const suffix = nativeText.slice(text.length + 2);
+  // Files can go without a word. Then their places are all there is.
+  const words = text ? `${text}\n\n` : "", sent = text ? nativeText : nativeText.trimStart();
+  if (!sent.startsWith(words)) return false;
+  const suffix = sent.slice(words.length);
   if (!/^Files?: (?:\[)?"/.test(suffix)) return false;
   return attachments.every(({ uploadPathPrefix }) => suffix.includes(uploadPathPrefix));
 }
@@ -320,6 +326,7 @@ function withSendResult(state, requestId, ok, error, messageId) {
   };
   return {
     ...state, pending: null, failure: null, sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
+    files: state.files.filter(({ id }) => !pending.attachments?.some(sent => sent.id === id)), filesError: "",
     replyTo: state.replyTo?.id === pending.replyId ? null : state.replyTo,
     sent: reconcileSent([...state.sent, receipt], state.projects),
   };
@@ -414,7 +421,7 @@ function homeConversationView(state, route) {
   const keptIds = new Set(kept.map(topic => topic.held));
   const messages = state.sent.filter(message => !message.nativeId && !keptIds.has(message.messageId)).map(message => ({
     id: message.id, kind: "message", projectKey: message.projectKey, project: message.project,
-    createdAt: isoTime(message.at), lines: [message.text], attachments: message.attachments, status: COPY.delivered(message.project),
+    createdAt: isoTime(message.at), lines: [message.text].filter(Boolean), attachments: message.attachments, status: COPY.delivered(message.project),
   }));
   const replyWaiting = [
     ...state.sent.filter(message => message.waitingForReply).map(message => `reply-${message.id}`),
@@ -503,6 +510,7 @@ function homeConversationView(state, route) {
     composer: {
       replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
       projects,
+      files: state.files, filesError: state.filesError,
       status: pending?.fromComposer ? COPY.sending : "",
       error: state.failure && !state.failure.topicId ? state.failure.message : "",
       // Counts the composer messages confirmed delivered, so the surface
@@ -568,7 +576,7 @@ function overallView(state) {
     } else if (message.author === "owner") {
       const sentTo = message.cancelled ? [] : targets(message.sent_to);
       entries.push({ at: message.at, topic: {
-        id, kind: "message", createdAt: message.at, lines: [message.text],
+        id, kind: "message", createdAt: message.at, lines: [message.text].filter(Boolean),
         // This page's own send still has the pictures; the record keeps the names.
         attachments: state.sent.find(sent => sent.messageId === message.id)?.attachments
           ?? message.attachments?.map(({ name }, id) => ({ id, name })),
@@ -594,7 +602,7 @@ function overallView(state) {
   for (const sent of state.sent) {
     if (sent.projectKey !== OVERALL_PM || stored.has(sent.messageId)) continue;
     entries.push({ at: isoTime(sent.at), topic: { id: sent.id, kind: "message", createdAt: isoTime(sent.at),
-      lines: [sent.text], attachments: sent.attachments, status: OVERALL_COPY.recorded } });
+      lines: [sent.text].filter(Boolean), attachments: sent.attachments, status: OVERALL_COPY.recorded } });
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
     state.all.before != null ? state.all.messages[0]?.at : null)) entries.push({ at: topic.createdAt, topic });
@@ -745,6 +753,14 @@ export function createHomeConversation({
     return true;
   }
 
+  // The files of the box. They are added as soon as they are chosen, so what is
+  // wrong with one is known before the message goes (FR-054).
+  const files = createComposerFiles({ upload: file => uploadAttachmentFile(file), read: () => state.read().files,
+    write: (_box, update) => state.update(current => ({ ...current, files: update(current.files) })) });
+  // A picture is let go once neither the box nor a sent message shows it.
+  state.subscribe(current => [current.files, current.sent, current.pending], ([box, sent, pending]) =>
+    files.sweep([...box, ...sent.flatMap(message => message.attachments ?? []), ...(pending?.attachments ?? [])]));
+
   function decision(id) {
     return decisionsOf(state.read()).find(candidate => candidate.id === id) ?? null;
   }
@@ -849,25 +865,33 @@ export function createHomeConversation({
     clearReply() {
       state.update(current => ({ ...current, replyTo: null }));
     },
+    addFiles(chosen) {
+      const { replyTo } = state.read();
+      const filesError = replyTo && decision(replyTo.id) ? COPY.answerTakesNoFiles : files.choose("box", chosen);
+      state.update(current => ({ ...current, filesError }));
+    },
+    retryFile: id => files.retry("box", id),
+    removeFile(id) {
+      files.drop("box", id);
+      state.update(current => ({ ...current, filesError: "" }));
+    },
     // From the composer: an answer to the reply target, or a new message to
     // the PM of the chosen project.
-    uploadAttachment: uploadAttachmentFile,
-    submit(text, projectKey, attachments = [], uploads = []) {
+    submit(text, projectKey) {
       const body = String(text ?? "").trim();
-      const current = state.read();
-      if (!body || current.pending) return false;
+      const current = state.read(), attachments = current.files;
+      if (current.pending) return false;
       const { replyTo } = current;
-      if (replyTo && decision(replyTo.id)) {
-        if (attachments.length) return false;
-        return answer(replyTo.id, body, null, true);
-      }
+      if (replyTo && decision(replyTo.id)) return Boolean(body) && answer(replyTo.id, body, null, true);
+      if ((!body && !attachments.length) || !attachments.every(file => file.state === "ready")) return false;
       const words = withQuote(replyTo?.message?.subject, body);
       const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
-      const sentAttachments = attachments.map(({ file, id, preview }, index) => ({
-        name: file.name, id, preview,
-        uploadPathPrefix: `".gwt/drop-files/${uploads[index].upload_id.replaceAll("-", "")}-`,
+      const uploads = attachments.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" }));
+      const sentAttachments = attachments.map(({ name, id, preview, uploaded }) => ({
+        name, id, preview,
+        uploadPathPrefix: `".gwt/drop-files/${uploaded.upload_id.replaceAll("-", "")}-`,
       }));
       const previousIds = (project.conversation?.messages || [])
         .filter(message => message.role === "user" && matchesSentText(message.text, words, sentAttachments)).map(message => message.id);
@@ -920,6 +944,14 @@ export function createHomeConversation({
   });
   // The project list shows what this read already carries, and only when it changed.
   state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
+  // gwt takes each upload once, so what did not go is added again by itself.
+  let sending = null;
+  state.subscribe(current => current.pending, pending => {
+    const before = sending;
+    sending = pending;
+    if (pending || !before?.fromComposer || !before.uploads?.length || !state.read().files.length) return;
+    files.again("box", before.attachments.map(({ id }) => id));
+  });
   // A message in flight is given a bounded time to be confirmed; once it is
   // settled either way, the decisions are read again.
   state.subscribe(current => current.pending?.requestId ?? null, requestId => {

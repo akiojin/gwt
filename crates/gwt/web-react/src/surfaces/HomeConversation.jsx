@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { AttachButton, ComposerFiles } from "../components/ComposerFiles.jsx";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -56,6 +57,7 @@ const COPY = {
   draftReplyMessage: "Write your reply…",
   send: "Send",
   sendReply: "Reply",
+  adding: "The message can go once its files are added.",
   project: "Send to project",
   chooseProject: "Choose a project…",
   noProject: "Open a project first. Its Project Manager reads what you write here.",
@@ -239,19 +241,11 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
   </>;
 }
 
-const clipboardImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
-const maxAttachments = 16;
-
-function Attachments({ attachments, onRemove, disabled }) {
+// The files of a sent message: pictures while this page still has them, names after.
+function Attachments({ attachments }) {
   if (!attachments?.length) return null;
-  return <ul className="gwt-home__attachments" aria-label={onRemove ? "Draft attachments" : "Attachments"}>
-    {attachments.map(({ name, preview, id }) => (
-      <li key={id}>
-        {preview ? <img src={preview} alt={name} /> : <span>{name}</span>}
-        {onRemove ? <button type="button" className="wizard-button" disabled={disabled}
-          aria-label={`Remove ${name}`} onClick={() => onRemove(id)}>×</button> : null}
-      </li>
-    ))}
+  return <ul className="gwt-home__attachments" aria-label="Attachments">
+    {attachments.map(({ name, preview, id }) => <li key={id}>{preview ? <img src={preview} alt={name} /> : <span>{name}</span>}</li>)}
   </ul>;
 }
 
@@ -261,15 +255,6 @@ export function HomeConversation({ store, actions, drafts }) {
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
-  const [attachments, setAttachments] = useState(restored?.attachments ?? []);
-  const [attachmentError, setAttachmentError] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const uploadsInFlight = useRef(false);
-  const uploadedFiles = useRef(new Map());
-  const attachmentSendCount = useRef(null);
-  const nextAttachmentId = useRef(0);
-  const fileInputRef = useRef(null);
-  const [fileSelection, setFileSelection] = useState(0);
   const [chosenProject, setChosenProject] = useState("");
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState(null);
@@ -353,10 +338,6 @@ export function HomeConversation({ store, actions, drafts }) {
     if (composer.sentCount !== clearedCount.current) {
       clearedCount.current = composer.sentCount;
       setDraft("");
-      if (composer.sentCount === attachmentSendCount.current) {
-        setAttachments([]);
-        attachmentSendCount.current = null;
-      }
     }
   }, [composer.sentCount]);
 
@@ -369,8 +350,8 @@ export function HomeConversation({ store, actions, drafts }) {
   }, [view.quote]);
 
   useEffect(() => {
-    if (drafts) drafts.current = { draft, attachments, sentCount: composer.sentCount, quote: quoted.current };
-  }, [drafts, view.quote, draft, attachments, composer.sentCount]);
+    if (drafts) drafts.current = { draft, sentCount: composer.sentCount, quote: quoted.current };
+  }, [drafts, view.quote, draft, composer.sentCount]);
 
   useEffect(() => {
     if (!removing) return undefined;
@@ -415,66 +396,17 @@ export function HomeConversation({ store, actions, drafts }) {
   const target = answering ? { key: composer.replyTo.projectKey }
     : composer.replyTo ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
-  const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
+  const needsProject = !composer.replyTo && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = answering ? "" : !projects.length ? (draft.trim() && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : !projects.length ? ((draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
-  const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
-  const canAttach = !answering && !view.busy && !uploading;
-  const addAttachments = files => {
-    if (!canAttach || !files.length) return;
-    if (attachments.length + files.length > maxAttachments) {
-      setAttachmentError(`Choose up to ${maxAttachments} attachments.`);
-      return;
-    }
-    setAttachmentError("");
-    const added = files.map(file => ({
-      file,
-      name: file.name,
-      id: ++nextAttachmentId.current,
-      preview: clipboardImageTypes.has(file.type) ? URL.createObjectURL(file) : null,
-    }));
-    setAttachments(current => [...current, ...added]);
-  };
-  const removeAttachment = id => {
-    const removed = attachments.find(attachment => attachment.id === id);
-    if (removed?.preview) URL.revokeObjectURL(removed.preview);
-    uploadedFiles.current.delete(id);
-    setAttachments(current => current.filter(attachment => attachment.id !== id));
-    setAttachmentError("");
-  };
-  const drop = useFileDrop(canAttach ? addAttachments : null);
-  const submit = async event => {
+  const files = answering ? [] : composer.files;
+  const written = Boolean(draft.trim() || files.length);
+  const canSend = written && files.every(file => file.state === "ready") && Boolean(target) && !view.busy && reachable;
+  const drop = useFileDrop(actions.addFiles);
+  const submit = event => {
     event?.preventDefault();
-    if (!canSend || uploadsInFlight.current) return;
-    attachmentSendCount.current = null;
-    if (answering || !attachments.length) {
-      actions.submit(draft, target.key);
-      return;
-    }
-    uploadsInFlight.current = true;
-    setUploading(true);
-    setAttachmentError("");
-    try {
-      const uploads = [];
-      for (const { id, file } of attachments) {
-        // A retry sends only what has not arrived yet.
-        if (!uploadedFiles.current.has(id)) uploadedFiles.current.set(id, await actions.uploadAttachment(file));
-        uploads.push({ ...uploadedFiles.current.get(id), source: "uploaded" });
-      }
-      if (actions.submit(draft, target.key, attachments, uploads)) {
-        attachmentSendCount.current = composer.sentCount + 1;
-        // gwt takes each upload once, so a later attempt uploads again.
-        uploadedFiles.current.clear();
-      } else {
-        setAttachmentError("The message could not be sent. Your attachments are kept.");
-      }
-    } catch (error) {
-      setAttachmentError(`Attachment upload failed: ${error.message}`);
-    } finally {
-      uploadsInFlight.current = false;
-      setUploading(false);
-    }
+    if (canSend) actions.submit(draft, target.key);
   };
   const onDraftKeyDown = event => {
     if (sendsOnEnter(event)) submit(event);
@@ -661,16 +593,9 @@ export function HomeConversation({ store, actions, drafts }) {
             <button type="button" className="gwt-home__replychip-clear" aria-label={COPY.clearReply} title={COPY.clearReply} onClick={actions.clearReply}>×</button>
           </div>
         ) : null}
-        {!answering ? <Attachments attachments={attachments} onRemove={removeAttachment} disabled={!canAttach} /> : null}
+        <ComposerFiles files={files} disabled={Boolean(composer.status)} actions={actions} />
         <div className="gwt-home__compose-row">
-          {!answering ? <>
-            <input key={fileSelection} type="file" ref={fileInputRef} multiple hidden onChange={event => {
-              addAttachments(Array.from(event.target.files));
-              setFileSelection(selection => selection + 1);
-            }} />
-            <button type="button" className="wizard-button" disabled={!canAttach}
-              onClick={() => fileInputRef.current.click()}>Attach files</button>
-          </> : null}
+          {!answering ? <AttachButton disabled={Boolean(composer.status)} onChoose={actions.addFiles} /> : null}
           <textarea
             className="gwt-home__draft"
             ref={draftRef}
@@ -678,13 +603,12 @@ export function HomeConversation({ store, actions, drafts }) {
             aria-label={COPY.draft}
             placeholder={answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
-            readOnly={uploading || (view.busy && Boolean(composer.status))}
+            readOnly={Boolean(composer.status)}
             onPaste={event => {
-              if (!canAttach) return;
-              const images = Array.from(event.clipboardData.files).filter(file => clipboardImageTypes.has(file.type));
-              if (!images.length) return;
+              const pasted = Array.from(event.clipboardData?.files ?? []);
+              if (!pasted.length) return;
               event.preventDefault();
-              addAttachments(images);
+              actions.addFiles(pasted);
             }}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={onDraftKeyDown}
@@ -707,7 +631,7 @@ export function HomeConversation({ store, actions, drafts }) {
           </button>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : pmHint)}
+          {composer.filesError || composer.status || composer.error || (files.some(file => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint)}
         </p>
       </form>
 

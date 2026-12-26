@@ -133,7 +133,7 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   await click(chatHost.querySelector("[data-home-reply$='m-1']"));
   const chip = chatHost.querySelector("[data-home-replychip]");
   assert.match(chip.textContent, /Replying to.*Tests pass\. Merge it\?/);
-  assert.ok(chatHost.querySelector('input[type="file"]'), "a reply can carry files");
+  assert.ok(chatHost.querySelector('[data-action="add-files"]'), "a reply can carry files");
   await write(chatHost, "Yes, go on");
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);

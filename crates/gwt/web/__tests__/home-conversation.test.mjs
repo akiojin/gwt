@@ -736,30 +736,56 @@ test("a decision can be answered in words while the project's PM is stopped", as
   assert.equal(home().querySelector("[data-home-send]").disabled, false);
 });
 
-test("retrying a failed attachment sends only the files that have not arrived", async () => {
-  const { home, load, sends } = fixture();
+// pm-conversation-home FR-054 (AC-054).
+test("each file says how it goes, and only what failed is tried again", async () => {
+  const { home, load, sends, socket } = fixture();
   load([alpha], [project(alpha, [])]);
   const uploaded = [];
   let broken = true;
   globalThis.window.__gwtAttachmentUploader = async ({ file }) => {
     uploaded.push(file.name);
     if (broken && file.name === "two.txt") throw new Error("network");
-    return { upload_id: `id-${file.name}` };
+    return { upload_id: `id-${uploaded.length}`, filename: file.name };
   };
-  handlers(home().querySelector('input[type="file"]')).onChange({ target: { files: [{ name: "one.txt" }, { name: "two.txt" }] } });
-  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Read these" } });
+  const send = () => home().querySelector("[data-home-send]");
+  const rows = () => [...home().querySelectorAll(".gwt-home__composer [data-file]")].map(node => [node.dataset.file, node.dataset.fileState]);
+  const submit = async () => { handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} }); await settle(); };
+  const paste = { clipboardData: { files: [{ name: "one.txt", type: "text/plain" }, { name: "two.txt" }] }, preventDefault() {} };
+  handlers(home().querySelector(".gwt-home__draft")).onPaste(paste);
   await settle();
-  const send = async () => {
-    handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
-    await settle();
-    await settle();
-  };
-  await send();
-  assert.match(home().querySelector(".gwt-home__composer-status").textContent, /Attachment upload failed: network/);
+  assert.deepEqual(rows(), [["one.txt", "ready"], ["two.txt", "failed"]], "any file can be pasted");
+  assert.equal(send().disabled, true, "nothing goes without the one that failed");
   broken = false;
-  await send();
+  await click(home().querySelector('[data-action="retry-file"]'));
   assert.deepEqual(uploaded, ["one.txt", "two.txt", "two.txt"]);
-  assert.deepEqual(sends()[0].attachments.map(({ upload_id }) => upload_id), ["id-one.txt", "id-two.txt"]);
+  assert.equal(send().disabled, false, "files go without a word");
+  await submit();
+  assert.deepEqual([sends()[0].text, sends()[0].attachments.map(({ upload_id }) => upload_id)], ["\r", ["id-1", "id-3"]]);
+  // It did not go: gwt takes each upload once, so both are added again.
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "gone" });
+  await settle();
+  assert.deepEqual(rows().map(([, state]) => state), ["ready", "ready"]);
+  await submit();
+  assert.deepEqual(sends()[1].attachments.map(({ upload_id }) => upload_id), ["id-4", "id-5"]);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[1].request_id, ok: true });
+  await settle();
+  assert.deepEqual(rows(), []);
+  assert.match(home().querySelector("[data-home-sent] .gwt-home__attachments").textContent, /one\.txttwo\.txt/);
+  // The PM's own record takes its place, also when it has no words.
+  load([alpha], [project(alpha, [], { conversation: { messages: [{ id: "m1", role: "user",
+    text: 'Files: [".gwt/drop-files/id4-one.txt", ".gwt/drop-files/id5-two.txt"]' }] } })]);
+  await settle();
+  assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 1);
+});
+
+test("an answer to a question takes no files and says so", async () => {
+  const { home, load, topics } = fixture();
+  load([alpha], [project(alpha, [dOld])]);
+  await click(topics()[0].querySelector("[data-home-reply]"));
+  handlers(home()).onDrop({ dataTransfer: { files: [{ name: "one.txt" }] }, preventDefault() {} });
+  await settle();
+  assert.equal(home().querySelector("[data-file]"), null);
+  assert.match(home().querySelector(".gwt-home__composer-status").textContent, /answer to a question carries no files/);
 });
 
 const dragged = (window, kind, files) => {
