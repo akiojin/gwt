@@ -81,11 +81,23 @@ test.describe("Machine settings", () => {
         standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
         standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
       ];
+      const containers: any = [
+        { folder: "/fixture", branch: "develop", service: "db", state: "stopped", agents: [] },
+        { folder: "/fixture/work/issue-7", branch: "work/issue-7-keep-the-relay-open", service: "app", state: "running", agents: ["Claude Code"] },
+      ];
       const sharing: any = { enabled: false, category: "General", repository: "octo/app", url: "https://github.com/octo/app/discussions",
         visibility: "PUBLIC", unsent: 0, refused: 0 };
       const messagePlace = () => ({ kind: "project_board_config", project_root: "/fixture", resolved_provider: "local", resolved_source: "global",
         signed_in: false, sharing: structuredClone(sharing) });
       const answers: Record<string, (message: any) => object> = {
+        load_containers: ({ request_id }) => ({ kind: "containers", request_id, uses_compose: true, containers: structuredClone(containers) }),
+        change_container: ({ request_id, folder, service, action, agreed_agents }) => {
+          const row = containers.find((one: any) => one.folder === folder && one.service === service);
+          const asks = action === "recreate" || (action !== "start" && row.agents.length > 0);
+          const confirm = asks && agreed_agents == null ? { folder, service, action, agents: row.agents } : undefined;
+          if (!confirm) Object.assign(row, { state: action === "stop" ? "stopped" : "running", agents: [] });
+          return { kind: "containers", request_id, uses_compose: true, containers: structuredClone(containers), confirm };
+        },
         get_project_board_config: messagePlace,
         update_board_discussions: ({ enabled, category }) => {
           if (enabled !== undefined) sharing.enabled = enabled;
@@ -487,6 +499,25 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
     await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
     await expect(own).toContainText("None yet");
+  });
+
+  // docker-devcontainer-ui AC-031, AC-032.
+  test("the containers of the project are listed and a stop is asked first", async ({ page }, info) => {
+    await openSettingsTab(page, "issues");
+    const section = page.locator("[data-project-containers]");
+    await expect(section.locator('[data-container="db"]')).toContainText("develop. Stopped.");
+    await section.getByRole("button", { name: "Stop app in work/issue-7-keep-the-relay-open", exact: true }).click();
+    const ask = section.getByRole("group", { name: "Stop this container?" });
+    await expect(ask).toContainText("Claude Code works in it and stops too.");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await ask.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `it fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-containers-${width}.png`) });
+    }
+    await ask.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(section.locator('[data-container="app"]')).toContainText("Stopped.");
+    await expect(section.getByRole("button", { name: "Start app in work/issue-7-keep-the-relay-open", exact: true })).toBeVisible();
   });
 
   // worktree-cleanup FR-022.

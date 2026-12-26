@@ -91,6 +91,8 @@ impl ContainerSeat {
 /// The answer to both requests: the list, and what became of a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContainersReply {
+    /// Whether gwt can use Compose in any folder of the project.
+    pub uses_compose: bool,
     pub containers: Vec<ContainerRow>,
     /// Nothing was changed yet: the person has to agree to this one first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,10 +230,12 @@ pub fn list(folders: &[WorkFolder], seats: &[ContainerSeat]) -> ContainersReply 
     }
     match gwt_docker::list_compose_containers() {
         Ok(found) => ContainersReply {
+            uses_compose: true,
             containers: rows(&composes, found, seats),
             ..ContainersReply::default()
         },
         Err(error) => ContainersReply {
+            uses_compose: true,
             error: Some(format!("The containers could not be read. {error}")),
             ..ContainersReply::default()
         },

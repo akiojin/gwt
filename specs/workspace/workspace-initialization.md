@@ -2,8 +2,8 @@
 id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -239,6 +239,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-061（作らない）**: gwt は、元のブランチになる `develop` を、remote に聞かずに作らない。clone と作業の開始で remote に書き込むのは、その作業のブランチ（`work/*`）だけとする。`develop` を作るのは、利用者がそう選んだ時だけとする
 - **FR-062（既定のブランチが分からない時）**: `develop` が無く、remote の既定のブランチも確かめられない時は、推測した名前で進めない。clone と作業の開始を、理由を示して止める。clone で作りかけたものは片付ける（FR-044）
 - **FR-063（前に作られた develop）**: 前の gwt が作った `develop` は、そのまま元のブランチとして使う。gwt は消さない
+- **FR-064**: 移行が終わった時、プロジェクトを開いた時と同じ条件で PM を始める。人が開き直す必要は無い。プロジェクトが止めてある時は、始める操作をした時に始まる。
 
 ## 受け入れ基準
 
@@ -294,6 +295,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-044**: `develop` が無いリポジトリで作業を始めると、`work/*` が既定のブランチの先頭から作られ、remote に増えるのは `work/*` だけである。既定のブランチの名前が `main` でなくても同じである。（検証方法：実際の Git を使うテスト）（FR-060、FR-061）
 - **AC-045**: `develop` が無いリポジトリで、既定のブランチへマージされた PR が、作業が届いた記録として扱われる。`develop` があるリポジトリでは、これまでどおり `main` へのマージを届いた記録として扱わない。（検証方法：単体テスト）（FR-060）
 - **AC-046**: `develop` が無く、既定のブランチも確かめられない remote では、clone が理由を示して失敗し、作りかけのフォルダーが残らない。（検証方法：実際の Git を使うテスト）（FR-062）
+- **AC-047**: 移行を待っている間は PM が始まらず、移行が終わると、開き直さずに PM が1つ始まる。（検証方法：Rust unit）（FR-064）
 
 ## 非機能要件
 
@@ -330,6 +332,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 ## 変更履歴
 
+- v3 r1（2026-12-26、#7007）：意味変更。移行の後に PM が始まることを足した（FR-064、AC-047）。
 - v1 r1（2026-12-04）：Issue #1934 から転記。原典はコメント格納型（issuecomment-4240520373）で、2026-05-06（Workspace Home migration compatibility、FR-030・FR-031）・2026-05-13（Mandatory Migration：US-7、FR-032〜FR-035、AC-020〜AC-024／GitHub Repository Project Creation Revival：US-8、FR-036〜FR-045、AC-025〜AC-030）・2026-05-15（Branchless Clone Project：FR-046〜FR-049、AC-031〜AC-033）・2026-05-20（Open Project Auto-Select Retraction：US-7／US-8 の再定義、FR-050〜FR-054、AC-034〜AC-037、FR-004 改訂、FR-006・FR-018 廃止）の Update を含む。改訂・廃止の関係は各所に注記し、内容は原文どおりとした。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の US-1（初回ワークスペースセットアップ）・US-2（Normal Clone）・US-3（既存リポジトリの検出）・US-4（レガシー bare リポジトリのマイグレーション案内）・US-5（develop ブランチのコミット保護）の CORE-TUI ドメイン分を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1934 が明示されており、本仕様の転記注記にも「#1928（SPEC-10）の CORE-TUI 部分（workspace initialization）を分割したもの」と明記されている。#1928 の Phase 8（index lifecycle）は semantic-search-infrastructure（#1939）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目131・204 を統合し、FR-055〜FR-059・AC-038〜AC-042 を追記した。対応表は specs/MIGRATION.md を参照。

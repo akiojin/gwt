@@ -361,3 +361,25 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
 }
+
+/// Opening and saving the agent settings is seen on the screen itself.
+#[test]
+fn a_press_that_the_screen_answers_leaves_no_notice() {
+    let signal = |message: &str| {
+        NoticeSignal::of(
+            &DispatchTarget::Project(PROJECT.parse().expect("project key")),
+            &BackendEvent::SchedulerToast {
+                notification_transition_id: None,
+                notification_transition: None,
+                level: "info".into(),
+                message: message.into(),
+                issue_number: None,
+                host_notice: false,
+            },
+            |_| None,
+        )
+    };
+    assert_eq!(signal("Issues settings opened"), None);
+    assert_eq!(signal("Issues settings saved"), None);
+    assert!(signal("Issues launch requested").is_some());
+}

@@ -7913,13 +7913,16 @@ button.gwt-updates__waiting-row:focus-visible { outline-offset: -2px; }
 .gwt-updates__detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4) 42px; }
 .gwt-updates__detail h3 { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .gwt-updates__detail ul { padding-left: var(--space-5); list-style: disc; }
+.gwt-updates__builders { align-self: stretch; }
+.gwt-updates__builders > summary { width: fit-content; min-height: 32px; padding: var(--space-2) 0; color: var(--color-text-muted); cursor: pointer; }
+.gwt-updates__builders > section { margin-top: var(--space-3); }
 /* This screen shows the same state and actions as the floating notices. */
 body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-detail) { display: none; }
 @media (max-width: 760px) {
   .gwt-updates__page { gap: var(--space-5); padding: var(--space-4) var(--space-3) var(--space-10); }
   .gwt-updates__facts { flex-basis: calc(100% - 52px); }
   .gwt-updates__actions { width: 100%; }
-  .gwt-updates__button { min-height: 44px; }
+  .gwt-updates__button, .gwt-updates__builders > summary { min-height: 44px; }
   .gwt-updates__release-date { margin-left: auto; }
   .gwt-updates__release-counts { order: 1; flex: 1 0 100%; padding-left: 26px; white-space: normal; }
 }
