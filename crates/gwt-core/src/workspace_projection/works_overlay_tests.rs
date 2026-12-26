@@ -455,6 +455,26 @@ fn shared_reads_decode_the_works_once_and_still_publish_whole_files() {
     store.assert_closes_are_proven(false);
 }
 
+/// Issue #9051: a project whose Works are being read holds up no other.
+#[test]
+fn works_of_one_project_do_not_wait_for_another() {
+    let (busy, other) = (Store::new(), Store::new());
+    let _writes = ScopedOverlayWrites::set(false);
+    let _reads = ScopedSharedReads::set();
+    for store in [&busy, &other] {
+        load_workspace_work_items_from_path(&store.works).unwrap();
+    }
+    let entry = known(&busy.works).expect("the Works are kept");
+    let _reading = lock(&entry);
+    for _ in 0..2 {
+        assert!(load_workspace_work_items_from_path(&other.works)
+            .unwrap()
+            .is_some());
+    }
+    forget(&other.works);
+    assert!(known(&other.works).is_none());
+}
+
 /// Issue #8121: a launch stages its Work event behind an external commit. On
 /// a host its marker stores the Works the launch changed, as an ordinary
 /// update's does, and the receipt binds that stored payload: nothing reads,

@@ -186,16 +186,19 @@ pub fn latest_status_from_path(status_file: &Path) -> Result<Option<PmCurrentSta
         metadata.modified()?,
         file_identity(&metadata),
     );
-    let mut latest = LATEST_STATUS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, status)) = latest.get(status_file).filter(|(read, _)| *read == stamp) {
+    // Not held while the history is read: every project's status is here.
+    let latest = || {
+        LATEST_STATUS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, status)) = latest().get(status_file).filter(|(read, _)| *read == stamp) {
         return Ok(status.clone());
     }
     #[cfg(test)]
     LATEST_STATUS_PARSES.with(|parses| parses.set(parses.get() + 1));
     let status = read_status_history(&mut file, status_file)?.pop();
-    latest.insert(status_file.to_path_buf(), (stamp, status.clone()));
+    latest().insert(status_file.to_path_buf(), (stamp, status.clone()));
     Ok(status)
 }
 
