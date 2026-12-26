@@ -18,7 +18,11 @@ const selectState = state => state;
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
     ["general", "General", SettingsGeneral],
-    ["pm", "PM", ({ mounts }) => <MountPoint mount={mounts.projectManager} />],
+    ["pm", "PM", ({ active, mounts }) => <>
+      <MountPoint mount={mounts.pmOverview} active={active} />
+      <MountPoint mount={mounts.projectManager} />
+      <MountPoint mount={mounts.standingEverywhere} active={active} />
+    </>],
     ["work", "Work", SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
     ["environment", "Environment variables", ({ active, project, actions, mounts }) => <>

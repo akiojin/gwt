@@ -2742,7 +2742,9 @@ var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
 var import_AgentKanban = require("src/surfaces/AgentKanban.jsx");
 var import_MessageStorage = require("src/surfaces/MessageStorage.jsx");
 var import_LogEntries = require("src/surfaces/LogEntries.jsx");
+var import_PmOverview = require("src/surfaces/PmOverview.jsx");
 var import_PmSettingsPanel = require("src/surfaces/PmSettingsPanel.jsx");
+var import_StandingInstructions = require("src/surfaces/StandingInstructions.jsx");
 var import_UpdateModal = require("src/surfaces/UpdateModal.jsx");
 var import_update = require("src/hosts/update.js");
 var import_ManualUpdateCheck = require("src/surfaces/ManualUpdateCheck.jsx");
@@ -2751,6 +2753,7 @@ var import_ProviderUsage = require("src/surfaces/ProviderUsage.jsx");
 var import_NotificationCenter = require("src/surfaces/NotificationCenter.jsx");
 var import_ToastStack = require("src/surfaces/ToastStack.jsx");
 var import_NotificationSettings = require("src/surfaces/NotificationSettings.jsx");
+var import_ProjectMemory = require("src/surfaces/ProjectMemory.jsx");
 var import_ProjectScripts = require("src/surfaces/ProjectScripts.jsx");
 var import_SearchWindow = require("src/surfaces/SearchWindow.jsx");
 var import_ProfileWindow = require("src/surfaces/ProfileWindow.jsx");
@@ -2827,6 +2830,7 @@ const islands = Object.freeze({
   "notification-settings": import_NotificationSettings.NotificationSettings,
   "notification-offer": import_NotificationSettings.NotificationOffer,
   "pm-settings": import_PmSettingsPanel.PmSettingsPanel,
+  "project-memory": import_ProjectMemory.ProjectMemory,
   "project-scripts": import_ProjectScripts.ProjectScripts,
   "settings-window": import_SettingsWindow.SettingsWindow,
   "search-window": import_SearchWindow.SearchWindow,
@@ -2885,6 +2889,8 @@ const islands = Object.freeze({
   "developer-mode": import_DeveloperMode.DeveloperMode,
   "own-computers": import_OwnComputers.OwnComputers,
   "team-settings": import_TeamSettings.TeamSettings,
+  "pm-overview": import_PmOverview.PmOverview,
+  "standing-instructions": import_StandingInstructions.StandingInstructions,
   "task-conversation": import_TaskConversation.TaskConversation,
   "split-surfaces": import_SplitSurfaces.SplitSurfaces,
   "workspace-resume-picker": import_WorkspaceResumePicker.WorkspaceResumePicker,
@@ -10838,6 +10844,52 @@ function PhoneConnection({ store, actions }) {
 }
 });
 
+define("src/surfaces/PmOverview.jsx", (module, require) => {
+var PmOverview_exports = {};
+__export(PmOverview_exports, {
+  PmOverview: () => PmOverview
+});
+module.exports = __toCommonJS(PmOverview_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+const selectState = (state) => state;
+function Condition({ row }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": row.state === "blocked" ? "error" : void 0, "data-pm-state": row.state, children: row.text });
+}
+function Project({ row, own, actions }) {
+  const fix = row.state === "blocked" && !own;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: row.name, "data-pm-row": row.project_key, details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Condition, { row }), children: [
+    fix ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => actions.fix(row.project_key), "aria-label": `Fix the PM of ${row.name}`, children: "Fix" }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => actions.chat(row.project_key), "aria-label": `Open the chat with the PM of ${row.name}`, children: "Open chat" })
+  ] });
+}
+function PmOverview({ store, projectKey, open }) {
+  const { view, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-pm-overview": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Project Managers" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+      error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: error }) : null,
+      !view && !error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading how they are…" }) : null,
+      view ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          import_SettingsRow.SettingsRow,
+          {
+            title: "Overall PM",
+            "data-pm-row": "overall",
+            help: "You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back.",
+            details: view.overall ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Condition, { row: view.overall }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-pm-state": "off", children: "Not in use on this computer. Each project has a PM of its own." }),
+            children: view.overall ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => open.home(), children: "Open Home" }) : null
+          }
+        ),
+        view.projects.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Project, { row, own: row.project_key === projectKey, actions: open }, row.project_key))
+      ] }) : null
+    ] })
+  ] });
+}
+});
+
 define("src/surfaces/PmRegistrationRepair.jsx", (module, require) => {
 var PmRegistrationRepair_exports = {};
 __export(PmRegistrationRepair_exports, {
@@ -12039,6 +12091,180 @@ function ProjectExecutionStatus({ tone, title, text }) {
       children: text
     }
   );
+}
+});
+
+define("src/surfaces/ProjectMemory.jsx", (module, require) => {
+var ProjectMemory_exports = {};
+__export(ProjectMemory_exports, {
+  ProjectMemory: () => ProjectMemory
+});
+module.exports = __toCommonJS(ProjectMemory_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_focus = require("src/hosts/focus.js");
+var import_useDraft = require("src/hosts/useDraft.js");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_plain_text = require("src/surfaces/plain-text.js");
+const selectView = (view) => view;
+const PARTS = { Context: "When it came up", Learning: "What was learned", "Future Action": "Next time", "": "Text" };
+const plural = (count) => `${count.toLocaleString("en-US")} ${count === 1 ? "entry" : "entries"}`;
+const LONG = 480;
+function beginning(text) {
+  if (text.length <= LONG) return text;
+  const cut = text.slice(0, LONG);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"), LONG - 40)).trimEnd()}…`;
+}
+function dateLabel(date) {
+  const day = /* @__PURE__ */ new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(day.getTime()) ? date : day.toLocaleDateString("en-US", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
+}
+function EditEntry({ edit, busy, error, actions }) {
+  const first = (0, import_react.useRef)(null);
+  (0, import_react.useLayoutEffect)(() => (0, import_focus.focusElement)(first.current), []);
+  const [title, setTitle] = (0, import_useDraft.useDraft)(edit.title, (value) => actions.type({ title: value }));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "form",
+    {
+      className: "gwt-memory__edit",
+      "data-role": "memory-edit",
+      onSubmit: (event) => {
+        event.preventDefault();
+        actions.save();
+      },
+      onKeyDown: (event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          actions.cancel();
+        }
+      },
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Title" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ref: first, type: "text", className: "settings-input", autoComplete: "off", value: title, onInput: (event) => setTitle(event.currentTarget.value) })
+        ] }),
+        edit.names.map((name, at) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EditPart, { name, text: edit.parts[at], onType: (text) => actions.typePart(at, text) }, name)),
+        error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: error }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-memory__buttons", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary is-compact", "data-action": "save-memory", disabled: busy || !title.trim(), children: busy ? "Saving…" : "Save" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "cancel-memory", disabled: busy, onClick: actions.cancel, children: "Cancel" })
+        ] })
+      ]
+    }
+  );
+}
+function EditPart({ name, text, onType }) {
+  const [shown, setShown] = (0, import_useDraft.useDraft)(text, onType);
+  const id = (0, import_react.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-field", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: id, children: PARTS[name] || name }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", { id, className: "settings-input", rows: Math.min(12, Math.max(2, shown.split("\n").length)), value: shown, onInput: (event) => setShown(event.currentTarget.value) })
+  ] });
+}
+function Entry({ entry, busy, returned, actions }) {
+  const edit = (0, import_react.useRef)(null);
+  (0, import_react.useLayoutEffect)(() => {
+    if (returned) (0, import_focus.focusElement)(edit.current);
+  }, []);
+  const lead = entry.parts.find((part) => part.name === "Learning") || entry.parts[0];
+  const text = (0, import_plain_text.withoutMarks)(lead?.text || ""), short = beginning(text);
+  const rest = entry.parts.filter((part) => part.text && (part !== lead || short !== text));
+  const title = entry.title || "Untitled";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-role": "memory", "data-memory-id": entry.id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-memory__text", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: title }),
+      short ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: short }) : null,
+      rest.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "More" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: rest.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: PARTS[part.name] || part.name }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: (0, import_plain_text.withoutMarks)(part.text) })
+        ] }, part.name)) })
+      ] }) : null,
+      entry.task || entry.date ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-memory__origin", children: [
+        entry.task ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-memory__task", "data-action": "open-memory-task", onClick: () => actions.openTask(entry.task), children: `Task #${entry.task}` }) : null,
+        entry.date ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: entry.date, children: dateLabel(entry.date) }) : null
+      ] }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-memory__buttons", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { ref: edit, type: "button", className: "wizard-button is-compact", "data-action": "edit-memory", disabled: busy, "aria-label": `Edit: ${title}`, onClick: () => actions.edit(entry), children: "Edit" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "forget-memory", disabled: busy, "aria-label": `Forget: ${title}`, onClick: () => actions.forget(entry), children: "Forget" })
+    ] })
+  ] });
+}
+function Forgotten({ item, busy, actions }) {
+  const undo = (0, import_react.useRef)(null);
+  (0, import_react.useLayoutEffect)(() => (0, import_focus.focusElement)(undo.current), []);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-memory__gone", "data-role": "forgotten-memory", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { role: "status", children: [
+      "Forgotten: ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.title || "Untitled" }),
+      ". Tasks no longer read it."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { ref: undo, type: "button", className: "wizard-button is-compact", "data-action": "restore-memory", "aria-disabled": busy || void 0, "aria-label": `Undo: ${item.title || "Untitled"}`, onClick: () => {
+      if (!busy) actions.restore(item);
+    }, children: "Undo" })
+  ] });
+}
+function List({ view, actions }) {
+  const { view: { entries, matched, total }, forgotten, edit, returned, changing: busy, changeError } = view;
+  const known = new Set(entries.map((entry) => entry.id));
+  const gone = (after) => forgotten.filter((item) => (known.has(item.after) ? item.after : null) === after).map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forgotten, { item, busy, actions }, item.key));
+  const editor = edit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EditEntry, { edit, busy, error: changeError, actions }, edit.id) : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    edit && !known.has(edit.id) ? editor : null,
+    changeError && !edit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: changeError }) : null,
+    total || forgotten.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { "aria-label": "Project memory", children: [
+      gone(null),
+      entries.flatMap((entry) => [
+        edit?.id === entry.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-memory__editing", children: editor }, entry.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Entry, { entry, busy, returned: returned === entry.id, actions }, entry.id),
+        ...gone(entry.id)
+      ])
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: "Nothing yet. Tasks add to it as they learn something." }),
+    total && !matched ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", role: "status", children: `Nothing has every word of "${view.query.trim()}".` }) : null,
+    matched > entries.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-memory__more", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `${entries.length} of ${plural(matched)}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "more-memory", disabled: view.loading || busy, onClick: actions.more, children: "Show more" })
+    ] }) : null
+  ] });
+}
+function ProjectMemory({ store, actions, first }) {
+  const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
+  const section = (0, import_react.useRef)(null), shown = (0, import_react.useRef)(0);
+  const [query, setQuery] = (0, import_useDraft.useDraft)(view.query, actions.find);
+  const loaded = Boolean(view.view);
+  (0, import_react.useLayoutEffect)(() => {
+    if (!loaded || view.reveal === shown.current) return;
+    shown.current = view.reveal;
+    (0, import_focus.goToSection)(section.current);
+  }, [loaded, view.reveal]);
+  const total = view.view?.total || 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { ref: section, className: "gwt-memory", "aria-labelledby": "project-memory-title", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "settings-card-title", id: "project-memory-title", children: [
+      "Project memory",
+      total ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: plural(total) }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: "What tasks learned in this project. Agents search it before similar work and add to it. It is saved on this computer." }),
+      total > first || view.query ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "search",
+          className: "settings-input gwt-memory__find",
+          "data-role": "find-memory",
+          "aria-label": "Find in project memory",
+          placeholder: "Find in memory",
+          autoComplete: "off",
+          value: query,
+          onInput: (event) => setQuery(event.currentTarget.value)
+        }
+      ) : null,
+      view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-memory__failed", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: view.error }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "retry-memory", onClick: actions.retry, children: "Try again" })
+      ] }) : loaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { view, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", role: "status", children: "Loading…" })
+    ] })
+  ] });
 }
 });
 
@@ -13765,6 +13991,7 @@ var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_IndexSettings = require("src/surfaces/IndexSettings.jsx");
+var import_plain_text = require("src/surfaces/plain-text.js");
 const NARROW = 720;
 const isNarrow = (element) => {
   const width = element?.closest(".index-search-root")?.clientWidth || 0;
@@ -13815,7 +14042,7 @@ function Marked({ text, words }) {
   if (!escaped.length) return text;
   return text.split(new RegExp(`(${escaped.join("|")})`, "giu")).map((part, index) => index % 2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("mark", { children: part }, index) : part);
 }
-const plainText = (result) => ["files", "files-docs"].includes(result.scope) ? result.text : result.text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ").replace(/\*\*|`/g, "");
+const plainText = (result) => ["files", "files-docs"].includes(result.scope) ? result.text : (0, import_plain_text.withoutMarks)(result.text);
 function excerptLine(text, words) {
   const line = text.replace(/\s+/g, " ").trim();
   const lower = line.toLowerCase();
@@ -14875,11 +15102,13 @@ function SettingsProject({ windowId, active, project, reportsNote, stores, actio
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, actions }) : null,
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { project, state, pmPaused: paused, reportsNote, actions, mounts }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingHere, active: active && Boolean(project.root) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.githubIdentity, active: active && Boolean(project.root), keep: true }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.DrawnBy, { "data-settings-environments": "", start: mounts.environments, value: view }),
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EnvironmentVariables, { id: `settings-${windowId}-environment-set`, store: stores.environmentSets, project, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.scripts })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.scripts }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.memory })
     ] }) : null
   ] });
 }
@@ -14968,7 +15197,11 @@ const selectState = (state) => state;
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
     ["general", "General", import_SettingsGeneral.SettingsGeneral],
-    ["pm", "PM", ({ mounts }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.projectManager })],
+    ["pm", "PM", ({ active, mounts }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.pmOverview, active }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.projectManager }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingEverywhere, active })
+    ] })],
     ["work", "Work", import_SettingsMachine.SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
     ["environment", "Environment variables", ({ active, project, actions, mounts }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -15097,6 +15330,119 @@ function SplitSurfaces({ surface, message, catalogVersion, onPlaces, onTouched, 
         ]
       }
     )
+  ] });
+}
+});
+
+define("src/surfaces/StandingInstructions.jsx", (module, require) => {
+var StandingInstructions_exports = {};
+__export(StandingInstructions_exports, {
+  StandingInstructions: () => StandingInstructions
+});
+module.exports = __toCommonJS(StandingInstructions_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+const selectState = (state) => state;
+const LONGEST = 1e3;
+const day = (value) => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const numbers = (issues) => issues.map((issue) => `#${issue}`).join(", ");
+function source(scope, item) {
+  if (item.in_settings) return `Added ${day(item.added_at)}`;
+  return `Said to the ${scope === "overall_pm" ? "overall PM" : "PM"} on ${day(item.added_at)}`;
+}
+function Instruction({ scope, item, busy, actions }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  const withdraw = () => {
+    setAsking(false);
+    actions.withdraw(scope, item.id);
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: item.text,
+      help: source(scope, item),
+      "data-standing": item.id,
+      details: asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask", role: "group", "aria-label": "Withdraw this instruction?", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Withdraw this instruction?" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${numbers(item.issues)} may start by itself because of it. Without it, gwt waits for your word before it starts that again.` }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-link-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: () => setAsking(false), children: "Keep it" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: withdraw, children: "Withdraw" })
+        ] })
+      ] }) : null,
+      children: asking ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsControls.SettingsButton,
+        {
+          disabled: busy,
+          "aria-label": `Withdraw: ${item.text}`,
+          onClick: () => item.issues?.length ? setAsking(true) : withdraw(),
+          children: "Withdraw"
+        }
+      )
+    }
+  );
+}
+function Add({ scope, state, disabled, actions }) {
+  const { pending, error } = state;
+  const [text, setText] = (0, import_react.useState)("");
+  const adding = (0, import_react.useRef)(false);
+  (0, import_react.useEffect)(() => {
+    if (adding.current && pending !== "add") {
+      adding.current = false;
+      if (!error) setText("");
+    }
+  }, [pending, error]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "settings-standing-add", onSubmit: (event) => {
+    event.preventDefault();
+    if (!text.trim() || pending) return;
+    adding.current = true;
+    actions.add(scope, text);
+  }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "textarea",
+      {
+        className: "settings-input",
+        rows: 2,
+        maxLength: LONGEST,
+        value: text,
+        disabled,
+        "aria-label": "New standing instruction",
+        placeholder: "For example: do not start new tasks on Friday evening",
+        onChange: (event) => setText(event.target.value)
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: disabled || Boolean(pending) || !text.trim(), children: pending === "add" ? "Adding…" : "Add" })
+  ] });
+}
+function StandingInstructions({ store, actions, project = false, openOther }) {
+  const state = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const scope = project ? "project" : "every_project";
+  const lists = state.view?.lists.filter((list) => list.scope === "project" === project) ?? [];
+  const items = lists.flatMap((list) => list.items.map((item) => ({ scope: list.scope, item }))).sort((left, right) => right.item.added_at.localeCompare(left.item.added_at));
+  const lost = lists.some((list) => list.unreadable);
+  const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).length : 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-standing-instructions": scope, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Standing instructions" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+        project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on.",
+        project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          " ",
+          others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openOther, children: "gwt settings" }),
+          "."
+        ] }) : null
+      ] }),
+      state.view ? null : state.error ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading them…" }),
+      lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", className: "settings-help settings-row-attention", children: "The record of the instructions could not be read. Nothing is changed until it can." }) : null,
+      items.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Instruction, { ...entry, busy: Boolean(state.pending), actions }, entry.item.id)),
+      state.view && !items.length && !lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet. What you tell the PM to always do shows up here too." }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Add, { scope, state, disabled: !state.view || lost, actions }),
+      state.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: state.error }) : null
+    ] })
   ] });
 }
 });
@@ -16951,6 +17297,15 @@ function WorkspaceWindow({ id, element, store, onBody, onTerminal, onTerminalSel
     ] }, view.preset) : null
   ] });
 }
+});
+
+define("src/surfaces/plain-text.js", (module, require) => {
+var plain_text_exports = {};
+__export(plain_text_exports, {
+  withoutMarks: () => withoutMarks
+});
+module.exports = __toCommonJS(plain_text_exports);
+const withoutMarks = (text) => text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ").replace(/\*\*|`/g, "");
 });
 
 define("src/surfaces/settings-texts.js", (module, require) => {

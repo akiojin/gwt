@@ -826,7 +826,7 @@ test("the shortcuts of Home open its own views, and a project's screens on its p
   assert.deepEqual(assigned, [...["issues", "terminals", "index", "logs", "settings"].map(screen => `/p/${projectA.project_key}?view=${screen}`), "/?view=decisions"]);
 });
 
-// settings-and-profiles FR-041. The address comes from the menu bar or `gwt open`.
+// settings-and-profiles FR-043. The address comes from the menu bar or `gwt open`.
 test("gwt opens on the last screen while its project is still open, and on Home otherwise", () => {
   const place = `${projectA.project_key} logs`;
   const opened = (kept, projects) => {

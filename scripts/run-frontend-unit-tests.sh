@@ -40,6 +40,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/guide.test.mjs \
   crates/gwt/web/__tests__/index-settings-panel.test.mjs \
   crates/gwt/web/__tests__/project-hooks.test.mjs \
+  crates/gwt/web/__tests__/project-memory.test.mjs \
   crates/gwt/web/__tests__/index-status-controller.test.mjs \
   crates/gwt/web/__tests__/index-works-scope.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-surface.test.mjs \
@@ -68,6 +69,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/pm-chat.test.mjs \
   crates/gwt/web/__tests__/window-command-error.test.mjs \
   crates/gwt/web/__tests__/gui-english-copy.test.mjs \
+  crates/gwt/web/__tests__/pm-overview.test.mjs \
   crates/gwt/web/__tests__/pm-settings-panel.test.mjs \
   crates/gwt/web/__tests__/focus-trap.test.mjs \
   crates/gwt/web/__tests__/kanban-structure.test.mjs \

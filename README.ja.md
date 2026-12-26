@@ -2453,6 +2453,8 @@ PM の Q&A 投稿には、原文 `original`、種別 `kind`（`standing` / `one_
 `actions`、`issue_numbers` を持つ `instruction` を含めます。任意の `supersedes` に旧指示の ID を
 指定すると、旧レコードを残したまま `superseded_by` で置換先を記録します。秘密値は保存前に伏せます。
 Memory 検索で原文と結果を検索でき、取り消されていない常設指示は PM の起動時と各ターンに再読込します。
+常設指示は、自分で足すことも取り下げることもできます。すべてのプロジェクトに効くものは gwt settings の
+PM、1 つのプロジェクトだけのものはその Project settings で行います。取り下げても記録は残ります。
 
 常駐 PM は gwt 所有の runtime ディレクトリで起動します。リポジトリの skill、
 hook、`AGENTS.md`、`CLAUDE.md` は project の data として読めますが、PM の設定には

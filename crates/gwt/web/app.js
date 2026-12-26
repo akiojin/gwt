@@ -93,6 +93,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
+      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
@@ -105,6 +106,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
       import { createProjectHooks } from "/project-hooks.js";
+      import { createProjectMemory } from "/project-memory.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -858,6 +860,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs.openSpec(id);
           openSurface("specs");
         },
+        openMemory: words => {
+          projectMemory.show(words);
+          openToolSettings("issues");
+        },
         showFile: (target) => {
           repositoryScreen.showFile(target);
           openSurface("branches");
@@ -974,7 +980,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "project_memory"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1174,6 +1180,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
         if (connected) projectHooks.connected();
+        if (connected) projectMemory.connected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -4339,10 +4346,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       };
       const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
         confirm: message => window.confirm(message) });
+      const projectMemory = createProjectMemory({ send, projectRoot: () => activeProjectTab()?.project_root,
+        openTask: issue => openTask({ issue }) });
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const pmOverviewReplyModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+        changes: listener => sideListEvents.subscribe(event => event, listener),
+        open: {
+          home: () => window.location.assign(HUB_URL_PATH),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
+        } });
+      const standingReplyModel = createUiStateStore(null);
+      const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4380,6 +4399,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderUsagePanel,
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         projectHooks,
+        projectMemory,
         mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
@@ -4394,6 +4414,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         copyText: text => writeClipboardText(text),
         developerMode,
         teamSettings,
+        pmOverview,
+        standingInstructions,
         ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
@@ -5027,6 +5049,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "decision_counts":
             decisionCountsModel.update(current => decisionCountsFrom(current, event));
             break;
+          case "pm_overview":
+            pmOverviewReplyModel.update(() => event);
+            break;
+          case "standing_instructions":
+            standingReplyModel.update(() => event);
+            break;
           case "pm_restart_rejected":
             pmRestartRejection.update(() => event);
             break;
@@ -5339,6 +5367,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "hook_doctor":
             projectHooks.receive(event);
+            break;
+          case "project_memory":
+            projectMemory.receive(event);
             break;
           case "system_settings":
           case "system_settings_updated":
@@ -5789,10 +5820,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "terminals") openTasksView("split");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
-          else if (target === "chat" && message) projectChat?.openMessage(message);
-          else if (target === "needs" && decision) projectChat?.openDecision(decision);
           else if (target === "settings") openSettingsScreen("machine");
           else if (target === "project-settings") openSettingsScreen("project");
+          else if (target === "pm-settings") openToolSettings("pm");
+          else if (target === "chat" && message) projectChat?.openMessage(message);
+          else if (target === "needs" && decision) projectChat?.openDecision(decision);
           else openSurface(target);
         }
       }

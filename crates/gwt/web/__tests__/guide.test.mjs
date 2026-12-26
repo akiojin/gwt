@@ -1,4 +1,4 @@
-// settings-and-profiles FR-039: "How to use gwt".
+// settings-and-profiles FR-041: "How to use gwt".
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";

@@ -14,7 +14,10 @@
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
+// - pmOverview, standingInstructions: how every PM is, and what they always
+//   follow (pm-overview.js). Read while their section is open.
 // - projectHooks: the person's scripts for this project (project-hooks.js).
+// - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 import { cleanMark } from "./side-list.js";
@@ -77,6 +80,7 @@ export function createSettingsSurface({
   mountPmSettings,
   mountProjectsFolder,
   projectHooks = null,
+  projectMemory = null,
   renderProjectEnvironments,
   mountEnvironmentSets,
   mountNotificationSettings,
@@ -94,6 +98,8 @@ export function createSettingsSurface({
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
   teamSettings = null,
+  pmOverview = null,
+  standingInstructions = null,
   ownComputers = null,
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
@@ -495,7 +501,7 @@ export function createSettingsSurface({
   const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
 
   // What other surfaces put into this window.
-  function createMounts(windowData, project) {
+  function createMounts(body, windowData, project) {
     const dispatch = projectSend(project.root);
     return {
       projectsFolder: host => released(mountProjectsFolder(host)),
@@ -531,7 +537,12 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host)),
+      pmOverview: pmOverview && (host => pmOverview.mount(host)),
+      standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
+      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
+        openOther: () => openSection(body, "pm", true) })),
     };
   }
 
@@ -586,6 +597,7 @@ export function createSettingsSurface({
     if (section === "issues" && project.root) {
       send({ kind: "get_project_environment_set" });
       projectHooks?.check();
+      projectMemory?.check();
     }
     body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
   }
@@ -615,7 +627,7 @@ export function createSettingsSurface({
     opened.island = mountIsland("settings-window", container, {
       windowId: windowData.id, project, surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
-      actions: createActions(body, windowData, project), mounts: createMounts(windowData, project),
+      actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
     sectionOpened(body, opened, target);
   }

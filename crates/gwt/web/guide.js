@@ -1,7 +1,7 @@
 import { createIslandContainer, mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
-// "How to use gwt" (settings-and-profiles FR-039): short answers to what people
+// "How to use gwt" (settings-and-profiles FR-041): short answers to what people
 // ask most, opened from the settings. Nothing here depends on the project.
 const TOPICS = Object.freeze([
   { id: "needs", title: "What “Needs you” means",

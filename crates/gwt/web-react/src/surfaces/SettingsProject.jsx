@@ -19,7 +19,7 @@ const markNote = project => project.ownIcon ? "You chose this mark."
   : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one."
     : "The first letter of its name.";
 
-// FR-040: what stands for this project in the navigation of every page.
+// FR-042: what stands for this project in the navigation of every page.
 function Mark({ side, store, actions }) {
   const projects = useStoreSelector(side, selectProjects);
   const { pending, error, saved } = useStoreSelector(store, selectState);
@@ -132,12 +132,15 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
     {project.root ? <Mark side={stores.side} store={stores.projectMark} actions={actions} /> : null}
     {project.root ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
+    {/* What the PM of this project always follows. */}
+    <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />
     {/* Which GitHub identity this project uses. */}
     <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
     <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
     {project.root ? <>
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} actions={actions} />
       <MountPoint mount={mounts.scripts} />
+      <MountPoint mount={mounts.memory} />
     </> : null}
   </>;
 }
