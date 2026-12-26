@@ -31,13 +31,15 @@ function Pick({ view, actions, titleRef }) {
           <button type="button" className="wizard-button" data-open-choose disabled={view.choosing} onClick={actions.choose}>{view.choosing ? view.choosingLabel : view.choose}</button>
         ) : null}
       </form>
+      {view.source === "github" && view.listing ? <p className="gwt-initial__lead" role="status">{view.listingLabel}</p> : null}
+      {view.source === "github" && view.results ? <h3 className="gwt-open__list-title">{view.results.title}</h3> : null}
       {view.source === "github" && view.results ? (
         <ul className="gwt-initial__list" data-open-results>
-          {view.results.length ? view.results.map(result => (
+          {view.results.rows.length ? view.results.rows.map(result => (
             <li key={result.id}>
-              <button type="button" className="gwt-open__result" onClick={() => actions.select(result.id)}><b>{result.name}</b><span>{result.detail}</span></button>
+              <button type="button" className="gwt-open__result" onClick={() => actions.select(result.id)}><b>{result.name}{result.mark ? <span className="gwt-open__mark">{result.mark}</span> : null}</b><span>{result.detail}</span></button>
             </li>
-          )) : <li className="gwt-initial__row">{view.none}</li>}
+          )) : <li className="gwt-initial__row">{view.results.none}</li>}
         </ul>
       ) : null}
     </>
@@ -82,6 +84,8 @@ function Confirm({ view, actions, titleRef }) {
             <li className="gwt-initial__row" key={row.id} data-open-row={row.id}>
               <span className="gwt-initial__text"><b>{row.label}</b><span data-mono={row.mono || undefined}>{row.value}</span>{row.note ? <span>{row.note}</span> : null}</span>
               {row.action ? <button type="button" className="wizard-button" aria-label={`${row.action}: ${row.label}`} aria-expanded={row.choice ? row.open : undefined} disabled={view.opening || view.choosing} onClick={row.choice ? actions.showAccounts : actions.choose}>{row.action}</button> : null}
+              {row.turn ? <input type="checkbox" role="switch" className="settings-checkbox settings-switch" data-open-auto aria-label={row.turn.label}
+                checked={row.turn.on} disabled={view.opening} onChange={() => actions.turnAuto(!row.turn.on)} /> : null}
               {row.pick ? <SettingsSelect aria-label={row.label} data-open-base="" value={row.pick.value} disabled={view.opening || row.pick.busy}
                 choices={row.pick.names.map(name => [name, name || "Choose…"])} onChoose={actions.useBase} /> : null}
               {row.open ? <AccountChoice choice={row.choice} disabled={view.opening} onChoose={actions.useAccounts} /> : null}

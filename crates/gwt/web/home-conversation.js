@@ -7,7 +7,7 @@ import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectPmMessageUrlPath, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
-import { overallLimitNotice, pmState } from "./pm-notices.js";
+import { overallNotice, pmState } from "./pm-notices.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -143,6 +143,7 @@ const EMPTY_STATE = Object.freeze({
   all: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
+  overallStart: null,
   // Which earlier answers a project's page shows. The queue finds them.
   answers: NEWEST_ANSWERS,
   // The message this page was opened on, while it is not among those read:
@@ -151,6 +152,7 @@ const EMPTY_STATE = Object.freeze({
   sought: null,
 });
 
+const sameOverallHold = (before, now) => JSON.stringify(before?.pm_hold ?? null) === JSON.stringify(now?.pm_hold ?? null);
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
 
 // What a decisions snapshot changes. It keeps each queue as delivered; the
@@ -177,6 +179,7 @@ function withDecisions(state, event, olderPage = false) {
   return withProjects({
     ...state, pm, all, loaded: true, appliedRequest: event.request_id,
     pmStart: projects.every(project => sameHold(priorProjects.get(project.key), project)) ? state.pmStart : null,
+    overallStart: sameOverallHold(state.all, all) ? state.overallStart : null,
     sent: reconcileSent(state.sent, projects),
   }, projects);
 }
@@ -619,8 +622,8 @@ function overallView(state) {
     state.all.before != null ? state.all.messages[0]?.at : null)) entries.push({ at: topic.createdAt, topic });
   const topics = withReplies(entries.sort(byTime).map(entry => entry.topic));
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
-  const limit = state.all.pm_limit ? overallLimitNotice(state.all.pm_limit) : null;
-  const replying = !limit && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
+  const held = overallNotice(state.all, state.overallStart);
+  const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
   const failed = [...new Set([...state.all.unreadable || [], ...state.projects.filter(project => project.error)
     .map(project => ({ project_key: project.key, name: project.title }))].map(item => title(item.project_key) ?? item.name))];
   return {
@@ -630,8 +633,8 @@ function overallView(state) {
     greeting: base.guide || base.noneOpen || base.waiting == null ? base.greeting
       : base.waiting ? OVERALL_COPY.greeting.waiting(base.waiting) : OVERALL_COPY.greeting.clear,
     notices: [...failed.map(COPY.loadFailed), ...(state.all.error ? [OVERALL_COPY.unreadable] : [])],
-    pmNote: OVERALL_COPY.states[state.all.pm_state] ?? "",
-    pmNotice: limit?.notice ?? null,
+    pmNote: held ? "" : OVERALL_COPY.states[state.all.pm_state] ?? "",
+    pmNotice: held?.notice ?? null,
     resolved: [],
     topics: replying ? [...topics, { id: "reply-overall", kind: "reply-waiting" }] : topics,
     latestRoute: newest?.id ?? null,
@@ -640,7 +643,7 @@ function overallView(state) {
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     hasOlder: state.all.before != null,
     initialMessage: null,
-    composer: { ...base.composer, projects: [{ key: OVERALL_PM, title: base.pm.name, mentionable: false, pmAvailable: true, sendable: true, hint: limit?.hint ?? "" }] },
+    composer: { ...base.composer, projects: [{ key: OVERALL_PM, title: base.pm.name, mentionable: false, pmAvailable: true, sendable: true, hint: held?.hint ?? "" }] },
   };
 }
 
@@ -786,8 +789,17 @@ export function createHomeConversation({
     state.update(current => (current.pmStart?.asked ? { ...current, pmStart: { error: message } } : current));
   }
 
+  // The same for the overall PM, whose refusal comes as the answer itself.
+  function startOverall(id) {
+    const requestId = ++requestSequence;
+    const sent = send({ kind: "start_overall_pm", request_id: requestId, ...(id === "overall-start-over" ? { new_conversation: true } : {}) }) === "sent";
+    state.update(current => ({ ...current, overallStart: sent ? { asked: id, requestId } : { error: COPY.disconnected } }));
+    if (sent) win.setTimeout(() => state.update(current => (current.overallStart?.requestId === requestId ? { ...current, overallStart: null } : current)), SEND_TIMEOUT_MS);
+  }
+
   const actions = {
     noticeAction(id, notice) {
+      if (id === "overall-start" || id === "overall-start-over") return startOverall(id);
       if (id === "open-project") return win.location.assign(projectUrlPath(notice.projectKey));
       if (id === "pm-start") {
         state.update(current => ({ ...current, pmStart: { asked: true } }));
@@ -912,6 +924,10 @@ export function createHomeConversation({
       if (olderPage) olderPageRequest = null;
       if (event.request_id === historyRequest) historyRequest = null;
       state.update(current => withDecisions(current, event, olderPage));
+      return true;
+    }
+    if (event?.kind === "overall_pm_start") {
+      state.update(current => (event.error && current.overallStart?.requestId === event.request_id ? { ...current, overallStart: { error: event.error } } : current));
       return true;
     }
     if (event?.kind === "home_message_result") {

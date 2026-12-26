@@ -39,7 +39,7 @@ mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
-pub use person_stop::PersonStops;
+pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,

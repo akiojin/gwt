@@ -45,14 +45,14 @@ const VIEW = {
   auto_cleanup: { device: "off", project: null, repository_known: true, recent: [] },
 };
 
-function fixture({ sendResult = "sent" } = {}) {
+function fixture({ sendResult = "sent", side } = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const calls = { sent: [], issues: [], windows: [], started: [], cleanUps: [], copied: [] };
   const repliesModel = createUiStateStore({ reply: null });
   const screen = createRepositoryScreen({
-    document, repliesModel,
+    document, repliesModel, side,
     send: message => { calls.sent.push(message); return sendResult; },
     onOpenIssue: number => calls.issues.push(number),
     onOpenWindow: id => calls.windows.push(id),
@@ -384,4 +384,15 @@ test("a project without a repository on origin has no GitHub part", async () => 
   await page.open({ ...VIEW, github: [], auto_cleanup: { ...VIEW.auto_cleanup, repository_known: false } });
   assert.equal(page.find(".repo-screen__github"), null);
   page.screen.dispose();
+});
+
+test("an agent in a worktree shows what its task does now", async () => {
+  const agent = VIEW.worktrees.flatMap(worktree => worktree.agents)[0];
+  const side = createUiStateStore({ tasks: [{ windowId: agent.window_id, state: "waiting", stateLabel: "Waiting for you" }], more: [] });
+  const page = fixture({ side });
+  await page.open();
+  assert.match(page.text(".repo-screen__cell-agents .task-mark"), /Waiting for you/);
+  side.update(() => ({ tasks: [], more: [{ windowId: agent.window_id, state: "running", stateLabel: "Running" }] }));
+  await settle();
+  assert.equal(page.find(".repo-screen__cell-agents .task-mark").dataset.state, "running");
 });

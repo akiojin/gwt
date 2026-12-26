@@ -34,6 +34,13 @@ const COPY = {
     },
   },
   update: { label: "Update", title: version => `gwt updates: version ${version} is available` },
+  // The PM of the project a page shows (gui-full-refresh FR-016).
+  ownPm: {
+    title: "The Project Manager of this project",
+    running: ["active", "PM running"], starting: ["launching", "PM starting"],
+    waiting: ["auth_required", "PM waits for you"], limit: ["quota_hold", "PM waits for its limit"],
+    blocked: ["error", "PM could not start"], error: ["error", "PM stopped with an error"], stopped: ["error", "PM not running"],
+  },
   switchProject: "Switch project",
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
@@ -102,9 +109,6 @@ const DESTINATIONS = Object.freeze([
   { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 
-// Screens of this computer that a project's page serves.
-const SERVED_BY_A_PROJECT = new Set(["settings", "updates", "bug"]);
-
 // The screens that belong to the project a page shows.
 const PROJECT_SURFACES = new Set(DESTINATIONS.filter(({ place }) => place.startsWith("project-") || place === "project").map(({ surface }) => surface));
 const TAB_SURFACES = new Set(DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface));
@@ -132,8 +136,7 @@ function chromeView(shown, handlers) {
   const state = ["themes", "task", "agent"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
-    const served = !state.noProjects || !SERVED_BY_A_PROJECT.has(destination.id);
-    const reason = destination.kind === "sheet" || (served && typeof handlers[destination.opens || destination.id] === "function")
+    const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
       ? "" : COPY.unavailable.needsProject;
     return {
       id: destination.id,
@@ -217,6 +220,7 @@ function chromeView(shown, handlers) {
     brand: COPY.brand,
     device: state.device,
     project: state.project,
+    ownPm: COPY.ownPm[state.ownPm] ? { tone: COPY.ownPm[state.ownPm][0], label: COPY.ownPm[state.ownPm][1], title: COPY.ownPm.title } : null,
     sharing: state.sharing,
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
@@ -236,8 +240,8 @@ function chromeView(shown, handlers) {
 export function createAppChrome({ document, handlers = {}, currentKey = null }) {
   const sideList = createSideList({ currentKey });
   let state = {
-    connection: "unavailable", notice: null, noProjects: false,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null,
+    connection: "unavailable", notice: null,
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null, ownPm: null,
     navigationHidden: readNavigationHidden(document.defaultView),
   };
   setNavigationHidden(document, state.navigationHidden);
@@ -315,10 +319,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     receive: event => {
       const taken = sideList.receive(event), { pm } = sideList.store.read();
       if (pm !== state.pmState) set({ pmState: pm });
+      const own = sideList.store.read().projects.find(project => project.current)?.pm ?? null;
+      if (own !== state.ownPm) set({ ownPm: own });
       return taken;
     },
-    // The projects and tasks, for a page that says more of them.
-    side: sideList.store,
     // The version of gwt that waits to be installed, if any.
     setUpdate: version => { if ((version || null) !== state.update) set({ update: version || null }); },
     // The machine this page is served from; several can be open in one browser.
@@ -332,7 +336,6 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       if (JSON.stringify(sharing) !== JSON.stringify(state.sharing)) set({ sharing });
     },
     // The Hub page knows whether a project is open to serve these screens.
-    setNoProjects: noProjects => { if (noProjects !== state.noProjects) set({ noProjects }); },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => {

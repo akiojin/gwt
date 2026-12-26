@@ -152,6 +152,20 @@ test("Logs scope selector exposes Project and Global and sends its state in load
   assert.equal(sent.at(-1)?.scope, "global");
 });
 
+// logs-window FR-010, AC-007.
+test("what asks for gwt's own log gets it, in a new window and in an open one", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const shown = [];
+  const { body, sent, surface } = createFixture(createLogsSurface, { focusOrSpawnPreset: preset => shown.push(preset) });
+  surface.openMachineLog();
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  assert.deepEqual(shown, ["logs"]);
+  assert.equal(sent.find(message => message.kind === "load_logs").scope, "global");
+  assert.equal(surface.ensureLogState("logs-2").scope, "project", "only that window");
+  surface.openMachineLog();
+  assert.equal(surface.ensureLogState("logs-2").scope, "global");
+});
+
 test("Project and Global modes accept mutually exclusive live log scopes", async () => {
   const { createLogsSurface } = await importLogsSurface();
   const { surface } = createFixture(createLogsSurface);
@@ -628,7 +642,7 @@ test("each alert counts once however its file and live copies interleave", async
       }),
       live: (second) => receive("log_entry_appended", { entry: entry((liveId += 1), second) }),
       gap: () => receive("log_stream_gap"),
-      read: () => surface.jumpToUnreadLogs("logs-1"),
+      read: () => { while (state.unreadAlerts) surface.jumpToUnreadLogs("logs-1"); },
       refresh: () => surface.requestLogs("logs-1"),
       notice: (second) => receive("log_entry_appended", { entry: {
         ...entry((liveId += 1), second),
@@ -734,10 +748,29 @@ test("the jump to an unread alert opens it even when the filters hide it", async
   state.severity = "error";
   state.query = "nothing like this";
   receive("log_entry_appended", { entry: record(2, "warn") });
-  assert.equal(body.querySelector(".logs-unread-button").textContent, "1 unread alert");
+  assert.equal(body.querySelector(".logs-unread-button").textContent, "Next unread: 1 warning");
   click(".logs-unread-button");
   assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "2");
   assert.deepEqual([state.severity, state.query, state.unreadAlerts], ["debug", "", 0]);
+});
+
+// FR-019: one press, one alert.
+test("the unread alerts are counted by kind and opened one by one, the oldest first", async () => {
+  const { receive, record, click, body, state } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "error")] });
+  for (const [id, severity] of [[2, "warn"], [3, "info"], [4, "error"], [5, "error"]]) receive("log_entry_appended", { entry: record(id, severity) });
+  const button = body.querySelector(".logs-unread-button");
+  const opened = () => body.querySelector(".logs-entry.selected").dataset.logId;
+  assert.equal(button.textContent, "Next unread: 2 errors, 1 warning");
+  click(".logs-unread-button");
+  assert.equal(opened(), "2");
+  assert.equal(button.textContent, "Next unread: 2 errors");
+  click(".logs-unread-button");
+  assert.equal(opened(), "4");
+  click(".logs-unread-button");
+  assert.equal(opened(), "5");
+  assert.equal(button.hidden, true);
+  assert.equal(state.unreadAlerts, 0);
 });
 
 test("no records, no match and a failed read say different things", async () => {

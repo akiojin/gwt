@@ -2,8 +2,8 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 14
-revision: 2
+version: 15
+revision: 1
 status: current
 depends_on:
   - runtime-daemon
@@ -216,7 +216,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-062**: 次回 gwt 起動時、bootstrap は `~/.gwt/pending-update/<version>/manifest.json` を読み、`current_version < pending_version` かつ checksum 一致なら `replace_bundle_executables` を実行し、pending dir をクリーンアップし、同 args で `exec` (Unix) / `re-spawn` (Windows) しなければならない。
 - **FR-063**: download / replace / verify のいずれかが失敗した場合、backend は `BackendEvent::UpdateApplyError { stage, reason, log_path }` を frontend に送信し、`#update-modal` は `failed` 状態に遷移し、`Stage` / `Reason` / `Log path` を表示し、`[Open log] [Retry] [Close]` を提供しなければならない。
 - **FR-064**: `apply_update_state_and_exit` は撤去し、`start_update_download` / `commit_update_restart_now` / `commit_update_later_pending` の 3 関数に分割しなければならない。`std::process::exit(0)` は `commit_update_restart_now` 内でのみ呼ばれ、download 中・ready 状態・Later 選択時には親プロセスを終了してはならない。
-- **FR-065**: update stage (`download_start` / `download_progress` / `download_complete` / `persist_pending` / `replace_binary` / `spawn_new` / `cancel` / `fail`) は `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンで OS default app (macOS: `open`、Linux: `xdg-open`、Windows: `start`) で開けなければならない。
+- **FR-065**: update stage (`download_start` / `download_progress` / `download_complete` / `persist_pending` / `replace_binary` / `spawn_new` / `cancel` / `fail`) は `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンは、画面の中の gwt 全体のログ（logs-window FR-010）を開かなければならない。スマホや別のパソコンの画面でも読めるようにするためである。プロジェクトを開いていないページだけは、そのファイルを OS default app (macOS: `open`、Linux: `xdg-open`、Windows: `start`) で開く。
 - **FR-066**: completion gate として、CI green だけでは Phase 14 を done にしてはならない。Gate 3 manual smoke (実 GitHub Release を使った往復 1 回の手動検証) を tasks.md の最終 task に必須化し、未通過のままで PR を merge してはならない。
 
 ### 2026-05-28 追補: Update ready modal visual polish
@@ -382,7 +382,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-022**: gwt GUI が `update_state` available を受信すると、右下には `button#update-cta` が 1 つだけ表示され、`.update-toast` と `.update-button` は DOM に残らない。ユーザーが `#update-cta` 自体をクリックすると確認ダイアログが表示され、承認すると `{ kind: "apply_update" }` が送信され、CTA は `Applying update...` を表示して dismiss control は表示されない。（原典シナリオ 22：更新 CTA 全体がクリック可能な単一 button として動作する）
 - **AC-023**: 何らかの stale DOM により `.update-toast` と `.update-button` が存在する状態で gwt GUI が `update_state` available を受信すると、frontend は `.update-toast` と `.update-button` を削除し、右下の更新通知は単一 `#update-cta` に統一される。（原典シナリオ 23：旧 split UI が残っていても次の update_state で正規化される）
 - **AC-024**: `.update-cta` をクリックすると `#update-modal` が開き、`downloading` 状態でタイトル `Updating gwt`、progress bar、`12.4 MB / 15.8 MB` のような byte counter、`[Cancel]` が表示され、backend からの `update_progress` イベントごとに progress bar と byte counter が更新される。download が完了すると modal は `ready` 状態に遷移し、タイトル `Update ready`、`v9.25.0 → v9.26.0` の説明、`[Later] [Restart now]` が表示される。（原典シナリオ 24：クリック後に進捗 modal が開き、ダウンロード完了で Update ready に遷移する）
-- **AC-025**: 進捗 modal の最中に backend で download error が発生し、backend が `update_apply_error { stage: "Download asset", reason: "HTTP 503", log_path: "..." }` を送信すると、`#update-modal` は `failed` 状態に遷移し、`Stage` / `Reason` / `Log path` / `[Open log] [Retry] [Close]` を表示する。`[Retry]` は download を再実行し、`[Open log]` は OS default app でログファイルを開き、`[Close]` は modal を閉じて CTA を `available` に戻す。（原典シナリオ 25：失敗は同じ modal の `failed` 状態で詳細表示される）
+- **AC-025**: 進捗 modal の最中に backend で download error が発生し、backend が `update_apply_error { stage: "Download asset", reason: "HTTP 503", log_path: "..." }` を送信すると、`#update-modal` は `failed` 状態に遷移し、`Stage` / `Reason` / `Log path` / `[Open log] [Retry] [Close]` を表示する。`[Retry]` は download を再実行し、`[Open log]` は画面の中の gwt 全体のログを開き、`[Close]` は modal を閉じて CTA を `available` に戻す。（原典シナリオ 25：失敗は同じ modal の `failed` 状態で詳細表示される）
 - **AC-026**: `Update ready` 状態で `[Restart now]` をクリックすると、開いている全 pane / Agent session が SIGTERM → SIGKILL され、helper が pending binary を swap して新 gwt を再起動する。同じ状態で `[Later]` をクリックすると、modal が閉じ、download 済 binary は `~/.gwt/pending-update/v9.26.0/` に保持され、CTA は `Update v9.26.0 ready — Restart now` に変わって `x` (dismiss) ボタンが表示され、同 session の polling は停止する。（原典シナリオ 26：`[Restart now]` で確認なし即 restart、`[Later]` で binary 保持）
 - **AC-027**: `[Later]` を選んだ後にユーザーが gwt を手動で quit して次回 gwt を起動すると、bootstrap が `~/.gwt/pending-update/v9.26.0/manifest.json` を読み、`current_version (9.25.0) < pending_version (9.26.0)` を確認し、asset checksum が manifest と一致することを検証する。その後 `replace_bundle_executables` で binary を swap して pending dir を cleanup し、同 args で `exec` し、ユーザーには新バージョンが起動したように見える。（原典シナリオ 27：次回起動時に pending binary が透明適用される）
 - **AC-028**: update download が完了して `#update-modal[data-state="ready"]` が表示されると、panel は内容量に対して過大ではなく、background scrim により terminal content より modal が優先され、body text は `gwt vX.Y.Z is ready to install.` と表示される。`View release notes` は subdued link-style action として表示されて `Later` / `Restart now` と同じ button group には混ざらず、`Later` と `Restart now` は同じ高さ・typography・focus-visible contract を持つ。（原典シナリオ 28：Update ready modal が compact な operational dialog として見える）
@@ -572,3 +572,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v13 r1（2026-12-26、#2041）：意味変更。Mac の許可の窓に gwt の名前が出る方法を、同梱する helper app から、更新役のプロセスが自分で求める形に替えた（FR-2041-4・AC-2041-4。FR-078・FR-079・FR-082・FR-083・FR-085 と、AC-032〜AC-034・AC-049〜AC-051 に注記）。常駐する特権の部品、新しい署名、旧方式へ戻る道を持たない。
 - v14 r1（2026-12-26、#7007）：意味変更。更新の後に Windows の再起動が要る時の扱いを、FR-108 の補足と AC-123 に書いた。
 - v14 r2（2026-12-26、#7007、全体のモックとの比べ直し）：更新が成功したことを、次に開いた画面で 1 回だけ知らせることと、待っている物と止まる物を、中の言葉（claim、lease、execution）ではなく普通の言葉で出すことを、FR-RC6 の次に書いた。
+- v15 r1（2026-12-26、#7007、全体のモックとの比べ直し）：意味変更。更新の失敗の `Open log` は、gwt が動くパソコンでファイルを開かず、画面の中の gwt のログを開く（FR-065、AC-025、AC-047）。

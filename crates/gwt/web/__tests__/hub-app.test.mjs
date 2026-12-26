@@ -64,6 +64,8 @@ function hubState(projects, recent = []) {
   return { kind: "hub_state", hub: { app_version: "9.9.9", projects, recent_projects: recent } };
 }
 
+const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+
 test("the page at / never carries the Project workspace, and its Projects view is the picker", () => {
   const { app, document, sockets } = fixture();
   assert.equal(document.title, "gwt — Home");
@@ -106,6 +108,23 @@ test("open and recent Projects are path-free links that open in this tab", () =>
   assert.equal(pending.getAttribute("href"), null, "an unresolved Recent entry is not a link");
 });
 
+// project-list-screen FR-012.
+test("a closed project says when it was opened last, and that its folder is gone", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const closed = more => sockets[0].deliver(hubState([projectA], [{ path: "/Users/me/work/beta", title: "Beta", kind: "git", project_key: projectB.project_key, ...more }]));
+  const row = () => document.querySelector(`[data-hub-list="recent"] [data-project-row="${projectB.project_key}"]`);
+  closed({ opened_at: "2026-12-20T01:00:00Z" });
+  assert.match(row().textContent, /Last opened Dec 20/);
+  assert.ok(!row().querySelector("[data-find-folder]"));
+  closed({ folder_gone: true });
+  assert.match(row().textContent, /moved, renamed or deleted/);
+  row().querySelector("[data-find-folder]").click();
+  await settle();
+  assert.equal(chosen(document), "folder");
+});
+
 test("Projects are found by name, and closed ones by their path without showing it", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
@@ -144,31 +163,97 @@ test("an address opens the view it names", () => {
 
 test("a screen that needs a project says so when none is open", () => {
   const { app, document, sockets, assigned } = fixture();
-  const entry = id => document.querySelector(`[data-destination="${id}"]`);
   const said = () => document.querySelector("[data-hub-needs-project]");
   sockets[0].open();
   sockets[0].deliver(hubState([], []));
-  for (const id of ["settings", "updates", "bug"]) {
-    assert.equal(entry(id).getAttribute("aria-disabled"), "true", id);
-    assert.match(entry(id).getAttribute("title"), /Open a project/, id);
-  }
-  assert.equal(entry("environments").hasAttribute("aria-disabled"), false);
-  // The shortcuts and the bell's "Notification settings" have no such mark.
   assert.equal(said().hidden, true);
-  for (const [open, words] of [[app.openSettings, /gwt settings are shown/], [() => app.openInProject("updates"), /gwt updates/], [() => app.openInProject("bug"), /report about gwt/], [() => app.runCommand("open-logs"), /This screen belongs to a project/]]) {
-    open();
-    assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-    assert.match(said().textContent, /^Open a project first\./);
-    assert.match(said().textContent, words);
-  }
+  app.runCommand("open-logs");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+  assert.match(said().textContent, /^Open a project first\. This screen belongs to a project/);
   app.showView("home");
   assert.equal(said().hidden, true, "it goes with the screen it was said on");
-  app.openSettings();
+  app.runCommand("open-logs");
   sockets[0].deliver(hubState([projectA]));
   assert.equal(said().hidden, true);
-  assert.equal(entry("settings").hasAttribute("aria-disabled"), false);
   app.openSettings();
   assert.deepEqual(assigned, [`/p/${projectA.project_key}?view=settings`]);
+});
+
+
+// notification-toast-center FR-040: the cards on the page at `/`.
+test("a question and finished work show in the corner of Home too, but not over the list", async () => {
+  const { app, document, sockets, assigned } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  const notice = (id, more) => ({ id, project_key: projectA.project_key, level: "info", category: "decision", title: "Which color?", message: "Blue or green", window_id: null, issue_number: 7,
+    count: 1, times: ["2026-12-26T01:00:00Z"], latest_at: "2026-12-26T01:00:00Z", details: null, had_details: false, unread: true, resolved: false, ...more });
+  const cards = () => [...document.querySelectorAll(".toast-alerts__item")];
+  sockets[0].deliver({ kind: "notice_list", full: true, notices: [notice("n-0")] });
+  await settle();
+  assert.equal(cards().length, 0, "what was there before is not news");
+  sockets[0].deliver({ kind: "notice_list", notices: [notice("n-1")] });
+  await settle();
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].textContent, /Which color\?/);
+  assert.match(cards()[0].textContent, /#7/);
+  cards()[0].click();
+  await settle();
+  assert.deepEqual(sockets[0].sent.filter(({ kind }) => kind === "mark_notices"), [{ kind: "mark_notices", ids: ["n-1"], action: "read" }]);
+  assert.match(assigned[0], /^\/p\//);
+  app.showView("notifications");
+  const before = cards().length;
+  sockets[0].deliver({ kind: "notice_list", notices: [notice("n-2")] });
+  await settle();
+  assert.equal(cards().length, before, "the list has it already");
+});
+
+// project-list-screen FR-011.
+test("gwt's settings, its updates and a report about it open with no project", async () => {
+  const { app, document, sockets, assigned } = fixture();
+  const entry = id => document.querySelector(`[data-destination="${id}"]`);
+  const view = () => document.querySelector("[data-hub]").dataset.hubView;
+  const sent = kind => sockets[0].sent.filter(message => message.kind === kind);
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  for (const id of ["settings", "updates", "bug"]) assert.equal(entry(id).hasAttribute("aria-disabled"), false, id);
+  entry("settings").click();
+  await settle();
+  assert.equal(view(), "settings");
+  const settings = document.querySelector(".settings-root");
+  assert.match(settings.querySelector("h2").textContent, /gwt settings/);
+  assert.deepEqual([...settings.querySelectorAll("[data-settings-tab]")].map(tab => tab.dataset.settingsTab),
+    ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"], "nothing of a project");
+  assert.equal(settings.querySelector('[data-action="open-logs"]'), null, "Logs belong to a project");
+  sockets[0].deliver({ kind: "machine_settings", open_screen: "home", settings_directory: "/home/me/.gwt", worktree_cleanup: "off" });
+  await settle();
+  assert.match(settings.textContent, /\/home\/me\/\.gwt/);
+  settings.querySelector('[data-settings-tab="pm"]').click();
+  await settle();
+  const asked = sent("load_pm_overview").at(-1);
+  sockets[0].deliver({ kind: "pm_overview", request_id: asked.request_id, overall_on: true, overall: { project_key: "o", name: "Overall PM", state: "running" }, projects: [] });
+  await settle();
+  assert.ok(settings.querySelector('[data-pm-row="overall"]'), JSON.stringify(sockets[0].sent.map(({ kind }) => kind)));
+  settings.querySelector('[data-settings-tab="environment"]').click();
+  await settle();
+  assert.match(settings.querySelector('[data-settings-panel="environment"]').textContent, /Open a project to see and change the sets/);
+
+  sockets[0].deliver({ kind: "update_state", state: "available", latest: "9.10.0", asset_url: "x" });
+  entry("updates").click();
+  await settle();
+  assert.equal(view(), "updates");
+  assert.equal(document.querySelector(".settings-root"), null);
+  const [notes] = sent("open_release_notes");
+  sockets[0].deliver({ kind: "release_notes_payload", id: notes.id, current_version: "9.9.9", entries: [{ version: "9.9.9", date: "2026-12-26", sections: [{ title: "Fixes", body_tree: [] }] }] });
+  await settle();
+  assert.match(document.querySelector("[data-updates-status]").textContent, /9\.10\.0/);
+  assert.equal(document.querySelector("#update-cta"), null, "the navigation marks it; no second notice");
+
+  entry("bug").click();
+  await settle();
+  assert.equal(view(), "updates", "the sheet opens over the screen");
+  assert.equal(sent("bug_report")[0].action, "open");
+  assert.ok(document.body.querySelector("[data-bug-send]"), "the sheet is on the page");
+  assert.deepEqual(assigned, []);
 });
 
 test("empty catalog states are explicit", () => {
@@ -330,6 +415,33 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.deepEqual(requests(), [{ kind: "set_project_autonomy", project_key: projectA.project_key,
     running: false, force_stop: { deadline_ms: 1, target } }]);
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
+});
+
+// Stopping asks what becomes of the work, and finishing first is the default.
+test("a project can stop at once, and its tasks go back to the front", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  const socket = sockets[0];
+  socket.open();
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  socket.deliver(hubState([{ ...projectA, autonomy }]));
+  const sent = () => socket.sent.filter(message => message.kind === "set_project_autonomy");
+  const stop = async way => {
+    document.querySelector('[data-project-autonomy-action="stop"]').click();
+    await settle();
+    assert.equal(document.querySelector('[data-project-stop-way="finish"]').checked, true);
+    if (way) document.querySelector(`[data-project-stop-way="${way}"]`).click();
+    await settle();
+    document.querySelector("[data-project-stop-confirm]").click();
+    await settle();
+    return sent().at(-1);
+  };
+  assert.equal((await stop()).now, undefined);
+  assert.deepEqual(await stop("now"), { kind: "set_project_autonomy", project_key: projectA.project_key, running: false, now: true });
+  socket.deliver(hubState([{ ...projectA, autonomy: { ...autonomy, active_agents: 0 } }]));
+  document.querySelector('[data-project-autonomy-action="stop"]').click();
+  await settle();
+  assert.ok(!document.querySelector("[data-project-stop-way]"), "nothing works, so there is nothing to choose");
 });
 
 const chosen = document => document.querySelector('[data-open-source][aria-pressed="true"]').dataset.openSource;
@@ -521,7 +633,7 @@ test("the menu bar's Clone opens the repositories of GitHub, and an unknown acti
   const clone = fixture("?action=clone");
   clone.sockets[0].open();
   assert.equal(chosen(clone.document), "github");
-  assert.deepEqual(kinds(clone.sockets[0]), ["frontend_ready"]);
+  assert.deepEqual(kinds(clone.sockets[0]), ["frontend_ready", "github_repository_search"]);
   const unknown = fixture("?action=unknown");
   unknown.sockets[0].open();
   assert.equal(unknown.document.querySelector("[data-hub]").dataset.hubView, "home");
@@ -734,7 +846,7 @@ test("gwt opens on the last screen while its project is still open, and on Home 
 });
 
 // pm-conversation-home FR-035: the sign-in runs over Home.
-test("AC-054: Home says that the GitHub sign-in ended, and signs in where the person is", async () => {
+test("AC-055: Home says that the GitHub sign-in ended, and signs in where the person is", async () => {
   const { document, sockets: [socket] } = fixture();
   const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
   const hub = github_sign_in => ({ kind: "hub_state", hub: { ...hubState([projectA]).hub, github_sign_in } });

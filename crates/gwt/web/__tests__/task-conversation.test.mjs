@@ -47,11 +47,11 @@ function screen(first, options = {}) {
 test("the conversation opens first, with what was done folded into one line between the messages", () => {
   const page = screen(task([agent("a")]));
   page.history("a", [words("m1", "user", "Tidy the panel.", 1), words("m2", "assistant", "Done. **24** tests pass.", 9)],
-    { conversation: { work: [work("k1", "m1", 12, { failed: 1 })] } });
+    { conversation: { work: [work("k1", "m1", 12, { failed: 1, commands: 7, changed_files: 1, read_files: 3 })] } });
   assert.equal(page.container.querySelector("[data-task]").dataset.tab, "conversation");
   assert.deepEqual([...page.container.querySelectorAll("[data-item]")].map(node => node.dataset.item), ["person", "work", "agent"]);
   const row = page.container.querySelector("[data-work] > button");
-  assert.match(row.textContent, /Work · 12 steps.*cargo test.*1 failed.*8 min/);
+  assert.match(row.textContent, /Work · 12 steps7 commands · 1 file changed · 3 files read.*cargo test.*1 failed.*8 min/);
   assert.equal(row.getAttribute("aria-expanded"), "false");
   assert.equal(page.sent.some(message => message.kind === "load_session_work"), false, "the steps are read when they are opened");
   page.close();
@@ -332,6 +332,7 @@ test("a task that could not start stands on the same screen, with its reason and
   page.model.show(task([agent("a", { launch: { stage: "docker_image" } })]));
   assert.equal(page.container.querySelector("[data-task-failure]"), null);
   assert.match(page.text("[data-launch-stage]")[0], /Agent a is starting.*container image/);
+  assert.deepEqual([...page.container.querySelectorAll("[data-stage-state]")].map(node => node.dataset.stageState), ["done", "done", "done", "now", "next", "next", "next"]);
   page.close();
 });
 
