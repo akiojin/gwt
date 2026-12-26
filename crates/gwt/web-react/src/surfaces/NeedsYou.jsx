@@ -75,6 +75,7 @@ export function Answer({ card, busy, onAsk, actions }) {
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
+      {card.balance.length ? <Facts facts={card.balance} /> : null}
       <DecisionOptions options={card.options} busy={busy} onAnswer={index => actions.answer(card.id, index)} />
       {writing ? (
         <form className="need-own" onSubmit={send}>

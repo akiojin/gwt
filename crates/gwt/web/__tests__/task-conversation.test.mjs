@@ -355,16 +355,17 @@ test("a stop on its way can be taken back or hurried, and a stopped task put bac
 
 test("a pending question is answered in the conversation", async () => {
   const answers = [];
-  const question = { id: "q1", question: "Keep the old file?", lead: "", deferred: false, facts: [{ label: "Impact", value: "The panel grows." }],
+  const question = { id: "q1", question: "Keep the old file?", lead: "", deferred: false, balance: [{ label: "Still unknown", value: "Who reads it." }], facts: [{ label: "Impact", value: "The panel grows." }],
     options: [{ value: "Keep", label: "Keep", effect: "Nothing changes.", recommended: true }, { value: "Remove", label: "Remove", effect: "", recommended: false }] };
   const page = screen(task([agent("a")], { question }), { onAnswer: (asked, answer) => answers.push([asked.id, answer]) });
   assert.match(page.text('[data-question] [data-home-option="0"]')[0], /Keep.*Recommended.*Nothing changes\./);
   page.click('[data-question] [data-home-option="1"]');
   page.click("[data-question] [data-home-defer]");
   assert.deepEqual(answers, [["q1", "2. Remove"], ["q1", null]]);
+  assert.match(page.text("[data-question] .need-facts")[0], /Still unknown.*Who reads it\./);
   page.click("[data-question] [data-need-details]");
   await new Promise(resolve => setTimeout(resolve));
-  assert.match(page.text("[data-question] .need-facts")[0], /Impact.*The panel grows\./);
+  assert.match(page.text("[data-question] .need-facts")[1], /Impact.*The panel grows\./);
   page.close();
 });
 

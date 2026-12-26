@@ -294,6 +294,8 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
             options: vec!["Keep".into(), "Change".into()],
             option_effects: Vec::new(),
             recommendation: Some("Keep".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
             reason: None,
             session_id: Some("gone".into()),
             from_pm: false,
