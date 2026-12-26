@@ -629,7 +629,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             let project_root = scheduler_project_root(env, project_root.as_deref())?;
             let timing =
                 crate::work_results::timing::task_timing(&project_root).map_err(io_as_api_error)?;
-            out.push_str(&serde_json::to_string(&timing).map_err(serde_as_api_error)?);
+            out.push_str(&serde_json::to_string(&timing).map_err(super::serde_as_api_error)?);
             out.push('\n');
             0
         }
