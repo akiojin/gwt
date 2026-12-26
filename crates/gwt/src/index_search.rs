@@ -36,6 +36,8 @@ const SEARCH_UNAVAILABLE_LEASE_RECOVERY: &str = "Another index job holds the hos
 const SEARCH_UNAVAILABLE_RUNNER_RECOVERY: &str = "The index runner failed to start or finish; check index.status for runtime health and run index.repair when a scope reports repair_required, then retry after the indicated delay.";
 const SEARCH_UNAVAILABLE_COMMON_RECOVERY: &str = "For a known, approved owner, code investigation and approved implementation may proceed while retrying. Before choosing or routing an owner or creating an Issue/SPEC, recover semantic search or use the index-independent GitHub search as the duplicate preflight: gh search issues --repo <owner>/<repo> '<query>'.";
 
+pub(crate) const PYTHON_REQUIRED_RECOVERY: &str = "Tell the person what is missing and how to install it. Do not install it yourself. Until then use the index-independent GitHub search as the duplicate preflight: gh search issues --repo <owner>/<repo> '<query>'.";
+
 /// Exit code for retryable "index not ready" search failures (Phase 70
 /// FR-388): missing / corrupt scopes that did not repair within the wait
 /// window must never degrade into a silent empty success.
@@ -184,13 +186,16 @@ pub(crate) enum IndexSearchAttemptError {
     Public(IndexSearchError),
     Unavailable(IndexSearchUnavailable),
     RepairRequired(IndexSearchRepairRequired),
+    /// This machine has no Python the search can use. Trying again changes
+    /// nothing until the person has installed one; the text says how.
+    PythonRequired(String),
 }
 
 impl IndexSearchAttemptError {
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
             Self::Public(error) => error.exit_code(),
-            Self::Unavailable(_) | Self::RepairRequired(_) => 1,
+            Self::Unavailable(_) | Self::RepairRequired(_) | Self::PythonRequired(_) => 1,
         }
     }
 
@@ -199,6 +204,7 @@ impl IndexSearchAttemptError {
             Self::Public(error) => error.error_code(),
             Self::Unavailable(_) => Some("SEARCH_UNAVAILABLE"),
             Self::RepairRequired(_) => Some("INDEX_REPAIR_REQUIRED"),
+            Self::PythonRequired(_) => Some("PYTHON_REQUIRED"),
         }
     }
 
@@ -206,7 +212,7 @@ impl IndexSearchAttemptError {
         match self {
             Self::Public(error) => error.retryable(),
             Self::Unavailable(_) => true,
-            Self::RepairRequired(_) => false,
+            Self::RepairRequired(_) | Self::PythonRequired(_) => false,
         }
     }
 
@@ -214,7 +220,7 @@ impl IndexSearchAttemptError {
         match self {
             Self::Public(error) => error.retry_after_ms(),
             Self::Unavailable(unavailable) => Some(unavailable.retry_after_ms),
-            Self::RepairRequired(_) => None,
+            Self::RepairRequired(_) | Self::PythonRequired(_) => None,
         }
     }
 
@@ -227,6 +233,10 @@ impl IndexSearchAttemptError {
             Self::RepairRequired(required) => IndexSearchError::SearchFailed(IndexSearchFailed {
                 reason: format!("{}; {}", required.reason, required.recovery),
                 affected_scopes: required.affected_scopes,
+            }),
+            Self::PythonRequired(guidance) => IndexSearchError::SearchFailed(IndexSearchFailed {
+                reason: guidance,
+                affected_scopes: Vec::new(),
             }),
         }
     }
@@ -252,6 +262,7 @@ impl std::fmt::Display for IndexSearchAttemptError {
                 "index repair required: {}; {}",
                 required.reason, required.recovery,
             ),
+            Self::PythonRequired(guidance) => f.write_str(guidance),
         }
     }
 }
@@ -338,7 +349,7 @@ pub(crate) fn search_project_index_attempt(
             .map_err(|_| search_unavailable_error("project index git context unavailable"))?;
     phases.mark("git_context");
     gwt_core::runtime::ensure_project_index_runtime()
-        .map_err(|_| search_unavailable_error("project index runtime unavailable"))?;
+        .map_err(|error| runtime_unavailable(&error))?;
     phases.mark("runtime");
 
     let effective_scopes = if scopes.is_empty() {
@@ -1308,6 +1319,23 @@ fn search_unavailable_error(reason: impl Into<String>) -> IndexSearchAttemptErro
         retry_after_ms: SEARCH_RETRY_AFTER_MS,
         holder: None,
     })
+}
+
+/// Only a missing Python has words for the person. Other failures of the
+/// runtime can clear on their own, and their detail holds paths of this machine.
+fn runtime_unavailable(error: &gwt_core::GwtError) -> IndexSearchAttemptError {
+    use gwt_core::runtime::{
+        project_index_runtime_error_kind, project_index_runtime_error_text,
+        ProjectIndexRuntimeErrorKind,
+    };
+    match project_index_runtime_error_kind(&error.to_string()) {
+        Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired) => {
+            IndexSearchAttemptError::PythonRequired(sanitize_runner_diagnostic(
+                &project_index_runtime_error_text(error),
+            ))
+        }
+        _ => search_unavailable_error("project index runtime unavailable"),
+    }
 }
 
 /// A transport that ended without an answer. While the resident worker is
@@ -3671,6 +3699,28 @@ mod tests {
         assert!(!message.contains('\u{1b}'));
         assert!(!message.contains("ghp_"));
         assert!(message.len() < RUNNER_DIAGNOSTIC_MAX_BYTES);
+    }
+
+    /// setup-prerequisites-discoverability AC-005, AC-007.
+    #[test]
+    fn a_missing_python_is_said_with_what_to_do_and_not_tried_again() {
+        let guidance = "Search needs Python 3.10 to 3.14. Install it.";
+        let missing = runtime_unavailable(&gwt_core::GwtError::Other(format!(
+            "[gwt-project-index-python-install] {guidance}"
+        )));
+        assert_eq!(missing.error_code(), Some("PYTHON_REQUIRED"));
+        assert!(!missing.retryable());
+        assert_eq!(missing.retry_after_ms(), None);
+        assert_eq!(missing.exit_code(), 1);
+        assert_eq!(missing.to_string(), guidance);
+        assert_eq!(missing.into_public().to_string(), guidance);
+
+        let broken = runtime_unavailable(&gwt_core::GwtError::Other(
+            "[gwt-project-index-runtime] pip failed in /Users/someone".into(),
+        ));
+        assert_eq!(broken.error_code(), Some("SEARCH_UNAVAILABLE"));
+        assert!(broken.retryable());
+        assert!(!broken.to_string().contains("someone"));
     }
 
     /// Issue #3866 AC-3: `cancelled` and `repair_stopped` hold until an

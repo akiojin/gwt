@@ -206,7 +206,7 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10〜3.14 が使えること
+  Python 3.10〜3.14 が使えること（無い時は、検索が入れ方を案内します）
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
