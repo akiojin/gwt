@@ -3,7 +3,7 @@ id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
 version: 9
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -262,7 +262,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-120: Approved transport wrappers for `pr.create`, `pr.edit`, `pr.ready`, `pr.draft`, Deliver/auto-merge, future `pr.merge`, issue/spec update, release, and branch push must issue and consume intents, run the mutation, then perform remote readback before reporting success.
 - FR-121: `gh pr merge` / auto-merge enablement, direct merge REST/GraphQL, protected/default branch push, force push, tag push, branch delete, check/status mutation, branch protection/ruleset mutation, and repository content mutation must be denied by default outside trusted wrappers.
 - FR-122: `git push` policy must be ref-aware. It may allow read-only fetch and approved feature branch push only with owner-bound intent or typed non-producing profile; default branch, protected branch, force, delete, and tag pushes require stronger explicit intents and server-side backstop verification.
-- FR-122a: `git push` の決まりは、送り先の ref だけで決める。所有権、記帳、検証の状態は見ない。自分の作業ブランチを送ること（`--force-with-lease` を含む）は止めない。共有のブランチ（`main`、`master`、`develop`、リモートの既定のブランチ）へ別のブランチの中身を送ること、`--force`、リモートのブランチの削除、タグ、全ブランチの一括の送信は止める。共有のブランチを開いている作業場所から、そのブランチ自身を送ることは止めない（リリースの手順が使う）。人が自分の端末で行う送信には関わらない。
+- FR-122a: `git push` の決まりは、送り先の ref だけで決める。所有権、記帳、検証の状態は見ない。自分の作業ブランチを送ること（`--force-with-lease` を含む）は止めない。共有のブランチ（`main`、`master`、`develop`、リモートの既定のブランチ、人が選んだ元のブランチ）へ別のブランチの中身を送ること、`--force`、リモートのブランチの削除、タグ、全ブランチの一括の送信は止める。共有のブランチを開いている作業場所から、そのブランチ自身を送ることは止めない（リリースの手順が使う）。人が自分の端末で行う送信には関わらない。
   - 3 問の判定（specs/core/execution-gate-removal.md FR-034）：満たせる（作業ブランチを送り、`pr.create` で渡す。人が望む送信は、人が自分の端末で行える）。見える（止めた理由と次の手を、その場で担当に返す）。誤爆しない（コマンドの引数として読み、引用された文や、別の語の中の文字には反応しない。変数で書かれた送り先は止めない）。
 - FR-122b: 操作の前の確認の途中で別の確認が失敗しても、コマンドの文だけで決まる拒否はそのまま返す。それ以外の操作は、確認の失敗を理由に止めない（specs/skills/hooks-redesign-gate-triage.md FR-021）。どのツールでも同じ。
 - FR-123: Server-side backstop checks must cover branch protection/rulesets, required checks, restricted merge/direct-push rights, token scope, and auditability for autonomous/high-risk flows. If local hooks cannot prove enforcement, final gates fail closed or require human/admin setup
@@ -964,3 +964,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v7 r2（2026-12-26、#8149）：受け入れ基準が途中で変わったことの検出と知らせを作り、FR-058〜FR-066 の節に今の形を書いた。頼みの取り下げ（FR-152・FR-153 の一部）も作り、今の形を書いた。
 - v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
 - v9 r1（2026-12-26、#8149）：意味変更。`git push` の決まりを、送り先だけで決まる形に定めた（FR-122a・AC-122-1）。確認の失敗と、文だけで決まる拒否の関係を定めた（FR-122b・AC-122-2）。
+- v9 r2（2026-12-26、#8149）：FR-122a の共有のブランチに、人が選んだ元のブランチ（workspace-initialization FR-070）を加えた。

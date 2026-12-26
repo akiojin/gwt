@@ -21,8 +21,8 @@ use crate::setup_checks::Probe;
 const FILE_LIMIT: usize = 20_000;
 /// GitHub warns about files over 50 MB and refuses the ones over 100 MB.
 const LARGE_BYTES: u64 = 50_000_000;
-/// How much of a file is searched for keys.
-const SEARCHED_BYTES: u64 = 1_000_000;
+/// How much of a file tells whether it is text, which is then read whole.
+const TOLD_BY_BYTES: u64 = 8_000;
 /// Left-out files named on the screen. The rest are counted.
 const NAMED_LIMIT: usize = 50;
 
@@ -93,6 +93,7 @@ pub struct FirstRecord {
 pub fn look(folder: &Path, probe: &Probe) -> FirstRecord {
     match examine(folder, probe) {
         Ok((files, mut left_out)) => {
+            let files = files.len();
             let more_left_out = left_out.len().saturating_sub(NAMED_LIMIT);
             left_out.truncate(NAMED_LIMIT);
             FirstRecord {
@@ -169,8 +170,8 @@ fn run(probe: &Probe, program: &str, args: &[&str]) -> Result<String, String> {
     ))
 }
 
-/// The number of files for the record, and everything left out of it.
-fn examine(folder: &Path, probe: &Probe) -> Result<(usize, Vec<LeftOut>), String> {
+/// The files for the record, and everything left out of it.
+fn examine(folder: &Path, probe: &Probe) -> Result<(Vec<String>, Vec<LeftOut>), String> {
     if folder.parent().is_none()
         || gwt_config::home::user_home()
             .is_some_and(|home| dunce::canonicalize(home).ok() == dunce::canonicalize(folder).ok())
@@ -204,11 +205,11 @@ fn examine(folder: &Path, probe: &Probe) -> Result<(usize, Vec<LeftOut>), String
     let mut again = vec!["ls-files", "--others", "--ignored", "--directory", "-z"];
     again.extend(patterns.iter().map(String::as_str));
     let mut left_out: Vec<LeftOut> = Vec::new();
-    let mut files = 0;
+    let mut files = Vec::new();
     for path in paths {
         match reason_to_leave_out(folder, &path) {
             Some(why) => left_out.push(LeftOut { path, why }),
-            None => files += 1,
+            None => files.push(path),
         }
     }
     left_out.extend(list(&again)?.into_iter().map(|path| LeftOut {
@@ -232,8 +233,8 @@ fn reason_to_leave_out(folder: &Path, path: &str) -> Option<LeftOutReason> {
     if path.ends_with('/') {
         return Some(LeftOutReason::Repository);
     }
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    if name_tells_a_secret(&name) {
+    let path_in_lowercase = path.to_lowercase();
+    if name_tells_a_secret(&path_in_lowercase) {
         return Some(LeftOutReason::Secret);
     }
     let file = folder.join(path);
@@ -244,32 +245,90 @@ fn reason_to_leave_out(folder: &Path, path: &str) -> Option<LeftOutReason> {
     if !about.is_file() {
         return None;
     }
-    let mut start = Vec::new();
-    if fs::File::open(&file)
-        .and_then(|file| file.take(SEARCHED_BYTES).read_to_end(&mut start))
-        .is_err()
-    {
-        return Some(LeftOutReason::Unreadable);
+    if about.len() > LARGE_BYTES {
+        return Some(LeftOutReason::Large);
     }
-    if !start.contains(&0)
-        && gwt_core::process_console::redact::holds_a_key(&String::from_utf8_lossy(&start))
-    {
-        return Some(LeftOutReason::Secret);
+    match text_of(&file) {
+        Ok(Some(text)) => (gwt_core::process_console::redact::holds_a_key(&text)
+            || (path_in_lowercase.ends_with(".npmrc") && npm_signs_in(&text)))
+        .then_some(LeftOutReason::Secret),
+        Ok(None) => None,
+        Err(_) => Some(LeftOutReason::Unreadable),
     }
-    (about.len() > LARGE_BYTES).then_some(LeftOutReason::Large)
+}
+
+/// The text of `file`, or `None` when it holds something else.
+fn text_of(file: &Path) -> std::io::Result<Option<String>> {
+    let mut file = fs::File::open(file)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(TOLD_BY_BYTES).read_to_end(&mut bytes)?;
+    // Windows tools write text in two bytes a letter, and say so first.
+    let wide: Option<fn([u8; 2]) -> u16> = match bytes.get(..2) {
+        Some([0xff, 0xfe]) => Some(u16::from_le_bytes),
+        Some([0xfe, 0xff]) => Some(u16::from_be_bytes),
+        _ => None,
+    };
+    if wide.is_none() && bytes.contains(&0) {
+        return Ok(None);
+    }
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(match wide {
+        Some(letter) => {
+            let (pairs, _) = bytes.as_chunks::<2>();
+            let letters: Vec<u16> = pairs.iter().map(|pair| letter(*pair)).collect();
+            String::from_utf16_lossy(&letters)
+        }
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    }))
+}
+
+/// `.npmrc` is often shared without a sign-in, or names a variable for it.
+fn npm_signs_in(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            let key = key.trim().to_lowercase();
+            ["_authtoken", "_password", "_auth"]
+                .iter()
+                .any(|word| key.ends_with(word))
+                && !value.trim().is_empty()
+                && !value.contains("${")
+        })
+    })
 }
 
 /// Files whose name says what they hold. Keys kept as text are found by their
 /// text, so a certificate or a presentation with the same ending stays in.
-fn name_tells_a_secret(name: &str) -> bool {
+fn name_tells_a_secret(path: &str) -> bool {
+    let mut folders: Vec<&str> = path.split('/').collect();
+    let name = folders.pop().unwrap_or_default();
+    if folders
+        .iter()
+        .any(|folder| [".ssh", ".aws", ".gnupg", ".kube"].contains(folder))
+    {
+        return true;
+    }
     let example = ["example", "sample", "template", "dist"]
         .iter()
         .any(|word| name.ends_with(&format!(".{word}")));
     let environment = name == ".env" || name.starts_with(".env.") || name.ends_with(".env");
-    (environment && !example)
-        || [".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"]
-            .iter()
-            .any(|ending| name.ends_with(ending))
+    if example {
+        return false;
+    }
+    environment
+        || [
+            ".p12",
+            ".pfx",
+            ".jks",
+            ".keystore",
+            ".kdbx",
+            ".ppk",
+            ".tfstate",
+            ".tfstate.backup",
+            ".tfvars",
+            ".tfvars.json",
+        ]
+        .iter()
+        .any(|ending| name.ends_with(ending))
         || [
             ".netrc",
             "_netrc",
@@ -281,10 +340,20 @@ fn name_tells_a_secret(name: &str) -> bool {
             "id_ecdsa",
             "id_ed25519",
             "credentials",
-            "terraform.tfstate",
-            "terraform.tfstate.backup",
+            ".envrc",
+            ".pypirc",
+            ".dockercfg",
+            "master.key",
+            "wp-config.php",
+            "local.settings.json",
         ]
         .contains(&name)
+        || name
+            .split_once('.')
+            .is_some_and(|(stem, _)| ["password", "passwords", "secret", "secrets"].contains(&stem))
+            && [".txt", ".md", ".csv", ".properties", ".xml", ".json"]
+                .iter()
+                .any(|ending| name.ends_with(ending))
         || [
             "credentials",
             "secrets",
@@ -329,7 +398,7 @@ fn write_excludes(git_dir: &Path, made_again: &[&str], left_out: &[LeftOut]) -> 
 }
 
 fn record(folder: &Path, probe: &Probe) -> Result<(), String> {
-    let (_, left_out) = examine(folder, probe)?;
+    let (files, left_out) = examine(folder, probe)?;
     let problem = |error: std::io::Error| format!("The folder could not be put under Git: {error}");
     // Beside the files, so that putting it in place is one rename.
     let scratch = tempfile::Builder::new()
@@ -351,14 +420,14 @@ fn record(folder: &Path, probe: &Probe) -> Result<(), String> {
     write_excludes(&git_dir, &made_again(folder), &left_out)?;
     git(probe, &git_dir, folder, &["add", "--all"])?;
     let taken = git(probe, &git_dir, folder, &["ls-files", "-z"])?;
-    if let Some(left) = left_out.iter().find(|left| {
-        taken
-            .split('\0')
-            .any(|path| path == left.path.trim_end_matches('/'))
-    }) {
+    // Only what was looked at goes in, whatever has come into the folder since.
+    let files: std::collections::HashSet<&str> = files.iter().map(String::as_str).collect();
+    if let Some(path) = taken
+        .split('\0')
+        .find(|path| !path.is_empty() && !files.contains(path))
+    {
         return Err(format!(
-            "{} could not be left out, so nothing was changed.",
-            left.path
+            "{path} was not to go into the first record, so nothing was changed. Check the folder again."
         ));
     }
     git(
@@ -382,12 +451,45 @@ fn record(folder: &Path, probe: &Probe) -> Result<(), String> {
 
 fn put_on_github(folder: &Path, name: &str, probe: &Probe) -> Result<(), String> {
     let here = text(folder)?;
-    if run(probe, "git", &["-C", here, "remote", "get-url", "origin"]).is_err() {
+    let private = |answer: &str| {
+        let about: serde_json::Value = serde_json::from_str(answer)
+            .map_err(|error| format!("GitHub's answer could not be read: {error}"))?;
+        match (about["full_name"].as_str(), about["private"].as_bool()) {
+            (Some(repository), Some(true)) => Ok(repository.to_owned()),
+            _ => Err(
+                "GitHub did not say that the repository is private, so no file was sent."
+                    .to_owned(),
+            ),
+        }
+    };
+    if let Ok(origin) = run(
+        probe,
+        "git",
+        &["-C", here, "config", "--get", "remote.origin.url"],
+    ) {
+        // From an earlier try. It may have been opened to everyone since.
+        let (owner, name) = crate::scheduler_worker::parse_github_remote_url(origin.trim())
+            .ok_or("This folder already belongs to a repository that is not on GitHub.")?;
         let answer = run(
             probe,
             "gh",
             &[
                 "api",
+                "--hostname",
+                "github.com",
+                &format!("repos/{owner}/{name}"),
+            ],
+        )
+        .map_err(|error| format!("The repository could not be read on GitHub: {error}"))?;
+        private(&answer)?;
+    } else {
+        let answer = run(
+            probe,
+            "gh",
+            &[
+                "api",
+                "--hostname",
+                "github.com",
                 "--method",
                 "POST",
                 "user/repos",
@@ -406,15 +508,7 @@ fn put_on_github(folder: &Path, name: &str, probe: &Probe) -> Result<(), String>
                 format!("The repository could not be made on GitHub: {error}")
             }
         })?;
-        let made: serde_json::Value = serde_json::from_str(&answer)
-            .map_err(|error| format!("GitHub's answer could not be read: {error}"))?;
-        let (Some(repository), Some(true)) =
-            (made["full_name"].as_str(), made["private"].as_bool())
-        else {
-            return Err(
-                "GitHub did not say that the repository is private, so no file was sent.".into(),
-            );
-        };
+        let repository = private(&answer)?;
         let address = format!("https://github.com/{repository}.git");
         run(
             probe,
