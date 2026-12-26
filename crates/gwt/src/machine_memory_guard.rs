@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::IssueMonitorStopTarget;
+use crate::SchedulerStopTarget;
 
 /// Danger samples in a row before anything stops, so that a short peak does not.
 const SAMPLES: u32 = 2;
@@ -73,20 +73,19 @@ impl MachineMemoryGuard {
 }
 
 /// Every running launch of the queues of these projects, the newest first.
-pub(crate) fn newest_launches(project_roots: &[PathBuf]) -> Vec<(PathBuf, IssueMonitorStopTarget)> {
+pub(crate) fn newest_launches(project_roots: &[PathBuf]) -> Vec<(PathBuf, SchedulerStopTarget)> {
     let mut launches = Vec::new();
     for root in project_roots {
-        let prefs = match crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(root),
-        ) {
+        let prefs = match crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
+            root,
+        )) {
             Ok(prefs) => prefs,
             Err(error) => {
                 tracing::warn!(%error, "Issues of a project are unreadable, so none of them stops");
                 continue;
             }
         };
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         launches.extend(
             monitor
                 .running_launches()

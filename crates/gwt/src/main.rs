@@ -78,7 +78,7 @@ pub(crate) use app_runtime::{
     ActiveWorkProjectionPrepared, AgentFrontendDispatchOutcome, AppEventProxy, AppRuntime,
     BlockingTaskSpawner, DispatchTarget, IssueLaunchWizardPrepared, OutboundEvent,
     ProjectNavigationPayload, ProjectNavigationPrepared, ProjectOpenTarget, ProjectTabRuntime,
-    ScheduledIssueMonitorScanOutcome, WindowAddress, WindowCloseMonitorResult,
+    ScheduledSchedulerScanOutcome, WindowAddress, WindowCloseMonitorResult,
 };
 pub(crate) use attachment_upload::{AttachmentUploadStore, UploadedAttachment};
 pub(crate) use docker_launch::detect_wizard_docker_context_and_status;
@@ -930,7 +930,7 @@ const UPDATE_CONTROL_CLIENT_ID: &str = "update-control";
 /// each enabled project, and therefore the worst-case gap after one dies.
 ///
 /// Deliberately independent of the user-tunable
-/// `IssueMonitorConfig::poll_interval_secs`. Inheriting a long scan cadence
+/// `SchedulerConfig::poll_interval_secs`. Inheriting a long scan cadence
 /// would mean a crashed daemon leaves `scan_now` and `daemon.subscribe` unavailable for
 /// minutes, which is the state Issue #3633 was filed about.
 const RUNTIME_DAEMON_ENSURE_INTERVAL: Duration = Duration::from_secs(30);
@@ -2089,7 +2089,7 @@ struct BoardDaemonSubscriberRegistry {
 
 impl BoardDaemonSubscriberRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
-        let materializer_ready = app.issue_monitor_materializer_ready();
+        let materializer_ready = app.scheduler_materializer_ready();
         let mut active_roots = HashSet::new();
         for tab in &app.tabs {
             let Some(context) = app.project_context(&tab.id) else {
@@ -2284,7 +2284,7 @@ fn daemon_subscriber_channels() -> Vec<String> {
         gwt::runtime_daemon_events::RUNTIME_STATUS_CHANNEL.to_string(),
         gwt::runtime_daemon_events::RUNTIME_HOOK_CHANNEL.to_string(),
         gwt::runtime_daemon_events::RUNTIME_APPROVAL_OVERLAY_CHANNEL.to_string(),
-        gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string(),
+        gwt::runtime_daemon_events::SCHEDULER_CHANNEL.to_string(),
     ]
 }
 
@@ -2322,13 +2322,13 @@ fn daemon_broadcast_user_event(
         gwt::runtime_daemon_events::RuntimeDaemonEvent::ApprovalOverlay { id, waiting } => {
             Some(UserEvent::DaemonRuntimeApprovalOverlay { id, waiting })
         }
-        gwt::runtime_daemon_events::RuntimeDaemonEvent::IssueMonitor { event } => {
-            issue_monitor_daemon_user_event(event, project_root)
+        gwt::runtime_daemon_events::RuntimeDaemonEvent::Scheduler { event } => {
+            scheduler_daemon_user_event(event, project_root)
         }
     }
 }
 
-fn issue_monitor_daemon_user_event(
+fn scheduler_daemon_user_event(
     mut event: serde_json::Value,
     project_root: &Path,
 ) -> Option<UserEvent> {
@@ -2338,26 +2338,26 @@ fn issue_monitor_daemon_user_event(
         .unwrap_or(serde_json::Value::Null);
     match event.get("event")?.as_str()? {
         "status" => {
-            let status: gwt::IssueMonitorStatusView = serde_json::from_value(payload).ok()?;
-            Some(UserEvent::IssueMonitorDaemonStatus {
+            let status: gwt::SchedulerStatusView = serde_json::from_value(payload).ok()?;
+            Some(UserEvent::SchedulerDaemonStatus {
                 project_root: project_root.to_path_buf(),
                 status: Box::new(status),
             })
         }
-        "status_unchanged" => Some(UserEvent::IssueMonitorDaemonUnchanged {
+        "status_unchanged" => Some(UserEvent::SchedulerDaemonUnchanged {
             project_root: project_root.to_path_buf(),
         }),
         "inbox" => {
-            let items: Vec<gwt::IssueMonitorInboxItem> = serde_json::from_value(payload).ok()?;
+            let items: Vec<gwt::SchedulerInboxItem> = serde_json::from_value(payload).ok()?;
             // SPEC-3431 T-093: routed through the runtime (not straight to a
             // broadcast) so the PM wake path observes daemon-driven activity.
-            Some(UserEvent::IssueMonitorDaemonInbox {
+            Some(UserEvent::SchedulerDaemonInbox {
                 project_root: project_root.to_path_buf(),
                 items,
             })
         }
         "toast" => {
-            let toast = BackendEvent::IssueMonitorToast {
+            let toast = BackendEvent::SchedulerToast {
                 host_notice: false,
                 notification_transition_id: payload
                     .get("notification_transition_id")
@@ -2399,9 +2399,9 @@ fn issue_monitor_daemon_user_event(
                 .map(str::to_string);
             let launch_session_strategy = match payload.get("launch_session_strategy") {
                 Some(value) => serde_json::from_value(value.clone()).ok()?,
-                None => gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                None => gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
             };
-            Some(UserEvent::IssueMonitorLaunchRequest {
+            Some(UserEvent::SchedulerLaunchRequest {
                 project_root: project_root.to_path_buf(),
                 issue_number,
                 linked_issue_kind,
@@ -2420,7 +2420,7 @@ fn issue_monitor_daemon_user_event(
             if window_id.is_empty() {
                 return None;
             }
-            Some(UserEvent::IssueMonitorIdlePaneClose {
+            Some(UserEvent::SchedulerIdlePaneClose {
                 window_id,
                 issue_number: payload
                     .get("issue_number")
@@ -2436,7 +2436,7 @@ fn issue_monitor_daemon_user_event(
             // SPEC #3200 Option A: the daemon asks the GUI to spawn an independent
             // review agent for a PR-ready autonomous issue.
             let dispatch: gwt::AutonomousReviewDispatch = serde_json::from_value(payload).ok()?;
-            Some(UserEvent::IssueMonitorReviewDispatch {
+            Some(UserEvent::SchedulerReviewDispatch {
                 project_root: project_root.to_path_buf(),
                 dispatch,
             })
@@ -2603,9 +2603,7 @@ enum UserEvent {
     SupportedAgentMaintenanceComplete(
         Box<app_runtime::agent_maintenance::AgentMaintenanceCompletion>,
     ),
-    IssueMonitorLaunchDeliveryAcknowledged(
-        Box<app_runtime::IssueMonitorLaunchDeliveryAcknowledged>,
-    ),
+    SchedulerLaunchDeliveryAcknowledged(Box<app_runtime::SchedulerLaunchDeliveryAcknowledged>),
     DrainAppEvents,
     TransientBrowserEnded {
         generation: u64,
@@ -2829,57 +2827,57 @@ enum UserEvent {
         id: String,
         waiting: bool,
     },
-    IssueMonitorLaunchPrepared(Box<app_runtime::IssueMonitorLaunchPrepared>),
+    SchedulerLaunchPrepared(Box<app_runtime::SchedulerLaunchPrepared>),
     /// Issue #5379: startup restore admission verdicts from the blocking worker.
     StartupAutoResumeAdmissionPrepared(Box<app_runtime::StartupAutoResumeAdmissionPrepared>),
     /// Issue #7702: continue GUI work that yielded so queued terminal input
     /// can run on the next turn.
     GuiSliceContinue,
-    IssueMonitorPreflightRejected(Box<app_runtime::IssueMonitorPreflightRejected>),
-    IssueMonitorLaunchFactsPrefetched(Box<app_runtime::IssueMonitorLaunchFactsPrefetched>),
-    IssueMonitorLaunchRequest {
+    SchedulerPreflightRejected(Box<app_runtime::SchedulerPreflightRejected>),
+    SchedulerLaunchFactsPrefetched(Box<app_runtime::SchedulerLaunchFactsPrefetched>),
+    SchedulerLaunchRequest {
         project_root: PathBuf,
         issue_number: u64,
         linked_issue_kind: gwt::LinkedIssueKind,
         delivery_id: Option<String>,
-        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        launch_session_strategy: gwt::SchedulerLaunchSessionStrategy,
         reservation_id: Option<String>,
     },
-    IssueMonitorCapacityChanged {
+    SchedulerCapacityChanged {
         context: app_runtime::ProjectContext,
         revision: (u64, u64),
         update: gwt::agent_capacity::CapacityUpdate,
     },
     /// The daemon's periodic observation when its status says nothing new.
-    IssueMonitorDaemonUnchanged {
+    SchedulerDaemonUnchanged {
         project_root: PathBuf,
     },
-    IssueMonitorDaemonStatus {
+    SchedulerDaemonStatus {
         project_root: PathBuf,
-        status: Box<gwt::IssueMonitorStatusView>,
+        status: Box<gwt::SchedulerStatusView>,
     },
-    IssueMonitorListPrepared(Box<app_runtime::PreparedIssueMonitorList>),
-    IssueMonitorLaneControlPrepared(Box<app_runtime::PreparedIssueMonitorLaneControl>),
+    SchedulerListPrepared(Box<app_runtime::PreparedSchedulerList>),
+    SchedulerLaneControlPrepared(Box<app_runtime::PreparedSchedulerLaneControl>),
     ProjectForceStopComplete {
         project_root: PathBuf,
         client_id: ClientId,
         revision: app_runtime::ProjectForceStopRevision,
         error: Option<String>,
-        status: Option<Box<gwt::IssueMonitorStatusView>>,
+        status: Option<Box<gwt::SchedulerStatusView>>,
     },
     TaskStopComplete(Box<app_runtime::TaskStopCompletion>),
-    IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
+    SchedulerProfilesSaved(Box<app_runtime::SchedulerProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
-    IssueMonitorDaemonInbox {
+    SchedulerDaemonInbox {
         project_root: PathBuf,
-        items: Vec<gwt::IssueMonitorInboxItem>,
+        items: Vec<gwt::SchedulerInboxItem>,
     },
     /// Issue #3505 / SPEC-3431 FR-108(b): the GUI-owned scheduled monitor
     /// tick — drives local scans and the PM periodic wake.
-    IssueMonitorScheduledTick,
+    SchedulerScheduledTick,
     /// Existing claims have deadlines independent of candidate scans.
-    IssueMonitorClaimRenewalTick,
+    SchedulerClaimRenewalTick,
     /// Issue #3633: keep a runtime daemon alive for every enabled project.
     ///
     /// Separate from the scan tick because the two cadences answer different
@@ -2902,11 +2900,11 @@ enum UserEvent {
         now: gwt_core::timestamp::UtcTimestamp,
         observations: Vec<app_runtime::UpdateDrainObservation>,
     },
-    IssueMonitorScheduledScanComplete {
+    SchedulerScheduledScanComplete {
         project_root: PathBuf,
         prefs_path: PathBuf,
         now: String,
-        outcome: Result<ScheduledIssueMonitorScanOutcome, String>,
+        outcome: Result<ScheduledSchedulerScanOutcome, String>,
         /// Materialized worker failures from vanished-window exact release.
         /// Tao turns these strings into toasts without entering prefs or
         /// daemon I/O.
@@ -2914,19 +2912,19 @@ enum UserEvent {
     },
     /// Completion of an off-event-loop physical answer submit to an exact
     /// live pane. Durable delivery acknowledgment begins only on this event.
-    IssueMonitorAnswerDeliveryComplete(app_runtime::IssueMonitorAnswerDelivery),
+    SchedulerAnswerDeliveryComplete(app_runtime::SchedulerAnswerDelivery),
     PmWakeDeliveryComplete(app_runtime::pm::PmWakeDelivery),
-    IssueMonitorScheduledScanPrepared(Box<app_runtime::PreparedScheduledIssueMonitorScan>),
+    SchedulerScheduledScanPrepared(Box<app_runtime::PreparedScheduledSchedulerScan>),
     /// Issue #4084 AC-2/AC-3: close the pane of an idle agent window whose
     /// Issues launch the daemon already released (daemon → GUI).
-    IssueMonitorIdlePaneClose {
+    SchedulerIdlePaneClose {
         window_id: String,
         issue_number: Option<u64>,
         idle_kind: String,
     },
     /// SPEC #3200 Option A: spawn an independent review agent for a PR-ready
     /// autonomous issue (daemon → GUI).
-    IssueMonitorReviewDispatch {
+    SchedulerReviewDispatch {
         project_root: PathBuf,
         dispatch: gwt::AutonomousReviewDispatch,
     },
@@ -3361,7 +3359,7 @@ mod tests {
             .rsplit_once("StartupAutoResumeAdmissionPrepared(prepared)) => {")
             .expect("admission handler")
             .1
-            .split_once("IssueMonitorPreflightRejected")
+            .split_once("SchedulerPreflightRejected")
             .expect("next handler")
             .0;
         assert!(handler.contains("dispatch_startup_auto_resume_admission_prepared("));
@@ -3912,7 +3910,7 @@ mod tests {
         assert!(channels.iter().any(|channel| channel == "workspace"));
         assert!(channels
             .iter()
-            .any(|channel| channel == gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL));
+            .any(|channel| channel == gwt::runtime_daemon_events::SCHEDULER_CHANNEL));
         assert!(channels
             .iter()
             .any(|channel| channel == gwt::runtime_daemon_events::RUNTIME_OUTPUT_CHANNEL));
@@ -4208,18 +4206,18 @@ mod tests {
     }
 
     #[test]
-    fn daemon_broadcast_issue_monitor_payloads_map_to_frontend_dispatch_and_launch_request() {
+    fn daemon_broadcast_scheduler_payloads_map_to_frontend_dispatch_and_launch_request() {
         let project_root = Path::new("/tmp/gwt-project");
-        let toast = super::issue_monitor_daemon_user_event(
+        let toast = super::scheduler_daemon_user_event(
             serde_json::json!({"event": "toast", "payload": {"message": "project notice", "issue_number": 42}}),
             project_root,
         ).expect("toast event");
         assert!(matches!(toast, UserEvent::Dispatch(events) if matches!(
             &events[..],
-            [OutboundEvent { target: crate::app_runtime::DispatchTarget::Project(key), event: BackendEvent::IssueMonitorToast { .. }, .. }]
+            [OutboundEvent { target: crate::app_runtime::DispatchTarget::Project(key), event: BackendEvent::SchedulerToast { .. }, .. }]
                 if key == &gwt_core::paths::resolve_project_scope(project_root).hash
         )));
-        let typed = super::issue_monitor_daemon_user_event(
+        let typed = super::scheduler_daemon_user_event(
             serde_json::json!({"event": "toast", "payload": {
                 "message": "decision required", "issue_number": 42,
                 "notification_transition": "needs_human",
@@ -4234,7 +4232,7 @@ mod tests {
         let wire = serde_json::to_value(&events[0].event).expect("toast wire");
         assert_eq!(wire["notification_transition"], "needs_human");
         assert_eq!(wire["notification_transition_id"], "source-transition");
-        let status = gwt::IssueMonitorStatusView {
+        let status = gwt::SchedulerStatusView {
             verification_capacity: None,
             event_history: Vec::new(),
             max_active_agents_scope: "machine".to_string(),
@@ -4259,7 +4257,7 @@ mod tests {
             active_issue_number: None,
             last_scan_at: Some("2026-06-23T10:00:00Z".to_string()),
             last_error: None,
-            launch_profile_source: gwt::IssueMonitorLaunchProfileSource::Default,
+            launch_profile_source: gwt::SchedulerLaunchProfileSource::Default,
             launch_profile_summary: "configure before auto start".to_string(),
             autonomous_mode: false,
             automatic_start_notice: false,
@@ -4274,19 +4272,19 @@ mod tests {
             provider_quota_holds: Vec::new(),
             usage_threshold_percent: 80,
         };
-        let status_payload = gwt::runtime_daemon_events::issue_monitor_payload(
+        let status_payload = gwt::runtime_daemon_events::scheduler_payload(
             "status",
             serde_json::to_value(status.clone()).expect("status serializes"),
             42,
         );
         let status_event = super::daemon_broadcast_user_event(
-            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::SCHEDULER_CHANNEL,
             status_payload,
             project_root,
             99,
         );
         match status_event {
-            Some(UserEvent::IssueMonitorDaemonStatus {
+            Some(UserEvent::SchedulerDaemonStatus {
                 project_root: actual_project_root,
                 status: actual,
             }) => {
@@ -4297,8 +4295,8 @@ mod tests {
         }
 
         let unchanged_event = super::daemon_broadcast_user_event(
-            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
-            gwt::runtime_daemon_events::issue_monitor_payload(
+            gwt::runtime_daemon_events::SCHEDULER_CHANNEL,
+            gwt::runtime_daemon_events::scheduler_payload(
                 "status_unchanged",
                 serde_json::json!({}),
                 42,
@@ -4308,11 +4306,11 @@ mod tests {
         );
         assert!(matches!(
             unchanged_event,
-            Some(UserEvent::IssueMonitorDaemonUnchanged { project_root: actual })
+            Some(UserEvent::SchedulerDaemonUnchanged { project_root: actual })
                 if actual == project_root
         ));
 
-        let launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
+        let launch_payload = gwt::runtime_daemon_events::scheduler_payload(
             "launch_request",
             serde_json::json!({
                 "issue_number": 42,
@@ -4324,12 +4322,12 @@ mod tests {
             42,
         );
         match super::daemon_broadcast_user_event(
-            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::SCHEDULER_CHANNEL,
             launch_payload,
             project_root,
             99,
         ) {
-            Some(UserEvent::IssueMonitorLaunchRequest {
+            Some(UserEvent::SchedulerLaunchRequest {
                 project_root: actual_project_root,
                 issue_number,
                 linked_issue_kind,
@@ -4344,13 +4342,13 @@ mod tests {
                 assert_eq!(delivery_id.as_deref(), Some("launch:effect-42"));
                 assert_eq!(
                     launch_session_strategy,
-                    gwt::IssueMonitorLaunchSessionStrategy::FreshRequired
+                    gwt::SchedulerLaunchSessionStrategy::FreshRequired
                 );
             }
             other => panic!("unexpected Issues launch event: {other:?}"),
         }
 
-        let legacy_launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
+        let legacy_launch_payload = gwt::runtime_daemon_events::scheduler_payload(
             "launch_request",
             serde_json::json!({
                 "issue_number": 43,
@@ -4360,13 +4358,13 @@ mod tests {
         );
         assert!(matches!(
             super::daemon_broadcast_user_event(
-                gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+                gwt::runtime_daemon_events::SCHEDULER_CHANNEL,
                 legacy_launch_payload,
                 project_root,
                 99,
             ),
-            Some(UserEvent::IssueMonitorLaunchRequest {
-                launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+            Some(UserEvent::SchedulerLaunchRequest {
+                launch_session_strategy: gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
                 reservation_id: None,
                 ..
             })
@@ -4384,18 +4382,18 @@ mod tests {
             slice: None,
             design: None,
         };
-        let review_payload = gwt::runtime_daemon_events::issue_monitor_payload(
+        let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
             serde_json::to_value(&dispatch).expect("dispatch serializes"),
             42,
         );
         match super::daemon_broadcast_user_event(
-            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::SCHEDULER_CHANNEL,
             review_payload,
             project_root,
             99,
         ) {
-            Some(UserEvent::IssueMonitorReviewDispatch {
+            Some(UserEvent::SchedulerReviewDispatch {
                 project_root: actual_project_root,
                 dispatch: actual_dispatch,
             }) => {
@@ -5947,7 +5945,7 @@ mod tests {
             mobile_host: Default::default(),
             test_project_owners: HashMap::new(),
             _runtime_namespace_gc: None,
-            issue_monitor_review_dispatch_windows: std::collections::HashSet::new(),
+            scheduler_review_dispatch_windows: std::collections::HashSet::new(),
             tabs,
             active_tab_id: active_tab_id.map(str::to_owned),
             project_states: crate::app_runtime::initial_project_states(&project_tab_incarnations),
@@ -5986,22 +5984,22 @@ mod tests {
             pending_launch_feedback_contexts: HashMap::new(),
             pending_launch_delivery_acks: HashMap::new(),
             pending_launch_completions: HashMap::new(),
-            issue_monitor_launch_deliveries: HashMap::new(),
-            issue_monitor_launch_failure_causes: HashMap::new(),
-            issue_monitor_launch_preparations: std::collections::HashSet::new(),
-            issue_monitor_launch_attempts: std::collections::HashMap::new(),
-            issue_monitor_stale_retry_at: HashMap::new(),
-            issue_monitor_cleanup_retries: HashMap::new(),
-            issue_monitor_launch_queue: Vec::new(),
-            issue_monitor_materializer_id: "main-test-materializer".to_string(),
-            issue_monitor_fallback_commit_timeout:
-                crate::app_runtime::TEST_ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT,
-            issue_monitor_profile_saves: HashMap::new(),
-            issue_monitor_control_lanes: HashMap::new(),
+            scheduler_launch_deliveries: HashMap::new(),
+            scheduler_launch_failure_causes: HashMap::new(),
+            scheduler_launch_preparations: std::collections::HashSet::new(),
+            scheduler_launch_attempts: std::collections::HashMap::new(),
+            scheduler_stale_retry_at: HashMap::new(),
+            scheduler_cleanup_retries: HashMap::new(),
+            scheduler_launch_queue: Vec::new(),
+            scheduler_materializer_id: "main-test-materializer".to_string(),
+            scheduler_fallback_commit_timeout:
+                crate::app_runtime::TEST_SCHEDULER_FALLBACK_COMMIT_TIMEOUT,
+            scheduler_profile_saves: HashMap::new(),
+            scheduler_control_lanes: HashMap::new(),
             runtime_hook_agent_failures_in_flight: HashMap::new(),
             // Issue #3676 AC-2: fail-open in tests so ambient credential
             // state never decides a launch.
-            issue_monitor_provider_auth_probe: |_| gwt::issue_monitor::ProviderAuthState::Unknown,
+            scheduler_provider_auth_probe: |_| gwt::scheduler::ProviderAuthState::Unknown,
             daemon_supervisor: Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
             pending_workspace_resume_contexts: HashMap::new(),
             pending_continue_work: HashMap::new(),
@@ -6015,7 +6013,7 @@ mod tests {
             pending_pm_launch_retry_tabs: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
-            deferred_issue_monitor_launches: None,
+            deferred_scheduler_launches: None,
             startup_generation_reaper_pending: false,
             startup_worktree_inventories: HashMap::new(),
             pending_auto_resume_sources: HashMap::new(),
@@ -6083,7 +6081,7 @@ mod tests {
             released_provider_quota_notices: std::collections::HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: std::collections::HashMap::new(),
-            last_issue_monitor_heartbeat: std::collections::HashMap::new(),
+            last_scheduler_heartbeat: std::collections::HashMap::new(),
             agent_capability_issuer: None,
             agent_capability_tokens: HashMap::new(),
             issue_link_cache_dir: gwt_core::paths::gwt_cache_dir(),
@@ -6155,8 +6153,8 @@ mod tests {
             workspace_resume_context: None,
             agent_kanban_target: None,
             auto_submit_after_runtime_resolution: false,
-            issue_monitor_profile_save: None,
-            issue_monitor_launch_issue_number: None,
+            scheduler_profile_save: None,
+            scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
             manual_holder_intent: None,
         }
@@ -6278,8 +6276,8 @@ mod tests {
             workspace_resume_context: None,
             agent_kanban_target: None,
             auto_submit_after_runtime_resolution: false,
-            issue_monitor_profile_save: None,
-            issue_monitor_launch_issue_number: None,
+            scheduler_profile_save: None,
+            scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
             manual_holder_intent: None,
         }
@@ -6444,15 +6442,15 @@ mod tests {
         let _home = ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
-        gwt::save_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-            &gwt::IssueMonitorPrefs {
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&repo),
+            &gwt::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
         )
         .unwrap();
-        let legacy_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+        let legacy_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
         let mut legacy: serde_json::Value =
             serde_json::from_slice(&fs::read(&legacy_path).unwrap()).unwrap();
         legacy["auto_apply_updates"] = serde_json::json!(true);
@@ -6627,7 +6625,7 @@ mod tests {
         );
         let (mut runtime, user_events) =
             sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
         let state = gwt_core::update::UpdateState::Available {
             current: "9.105.0".into(),
             latest: "9.106.0".into(),
@@ -6639,9 +6637,9 @@ mod tests {
             [(false, Some(true)), (true, Some(false)), (true, None)]
         {
             gwt::update_settings::set(Some(auto_apply_updates.unwrap_or(true))).unwrap();
-            gwt::save_issue_monitor_prefs(
+            gwt::save_scheduler_prefs(
                 &prefs_path,
-                &gwt::IssueMonitorPrefs {
+                &gwt::SchedulerPrefs {
                     autonomous_mode,
                     ..Default::default()
                 },
@@ -6754,9 +6752,9 @@ mod tests {
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
         gwt::update_settings::set(Some(true)).unwrap();
-        gwt::save_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-            &gwt::IssueMonitorPrefs {
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&repo),
+            &gwt::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -6876,14 +6874,14 @@ mod tests {
         let _gwt_home = ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-        gwt::save_issue_monitor_prefs(
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+        gwt::save_scheduler_prefs(
             &prefs_path,
-            &gwt::IssueMonitorPrefs {
-                update_drain: Some(gwt::IssueMonitorUpdateDrain {
+            &gwt::SchedulerPrefs {
+                update_drain: Some(gwt::SchedulerUpdateDrain {
                     version: "9.107.0".into(),
                     since: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                    reason: gwt::SchedulerUpdateDrainReason::Auto,
                     automatic: None,
                     blocking: Vec::new(),
                 }),
@@ -6936,7 +6934,7 @@ mod tests {
         );
         assert!(!old_dir.exists(), "the superseded download must be removed");
         assert!(
-            gwt::load_issue_monitor_prefs(&prefs_path)
+            gwt::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .update_drain
                 .is_none(),
@@ -8825,8 +8823,8 @@ mod tests {
             workspace_resume_context: None,
             agent_kanban_target: None,
             auto_submit_after_runtime_resolution: false,
-            issue_monitor_profile_save: None,
-            issue_monitor_launch_issue_number: None,
+            scheduler_profile_save: None,
+            scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
             manual_holder_intent: None,
         });
@@ -11679,16 +11677,14 @@ fn main() -> std::io::Result<()> {
     {
         let tick_proxy = proxy.clone();
         let interval = std::time::Duration::from_secs(
-            gwt::IssueMonitorConfig::default()
-                .poll_interval_secs
-                .max(60),
+            gwt::SchedulerConfig::default().poll_interval_secs.max(60),
         );
         if let Err(error) = std::thread::Builder::new()
             .name("issue-monitor-scheduled-tick".to_string())
             .spawn(move || loop {
                 std::thread::sleep(interval);
                 if tick_proxy
-                    .send_event(UserEvent::IssueMonitorScheduledTick)
+                    .send_event(UserEvent::SchedulerScheduledTick)
                     .is_err()
                 {
                     break;
@@ -11701,13 +11697,13 @@ fn main() -> std::io::Result<()> {
     {
         let tick_proxy = proxy.clone();
         let interval = std::time::Duration::from_secs(
-            gwt::IssueMonitorConfig::default().claim_heartbeat_interval_secs(),
+            gwt::SchedulerConfig::default().claim_heartbeat_interval_secs(),
         );
         if let Err(error) = std::thread::Builder::new()
             .name("issue-monitor-claim-renewal-tick".to_string())
             .spawn(move || loop {
                 if tick_proxy
-                    .send_event(UserEvent::IssueMonitorClaimRenewalTick)
+                    .send_event(UserEvent::SchedulerClaimRenewalTick)
                     .is_err()
                 {
                     break;
@@ -11923,7 +11919,7 @@ fn main() -> std::io::Result<()> {
                         });
                     if changed
                         && capacity_proxy
-                            .send_event(UserEvent::IssueMonitorCapacityChanged {
+                            .send_event(UserEvent::SchedulerCapacityChanged {
                                 context: context.clone(),
                                 revision,
                                 update: update.clone(),
@@ -12840,8 +12836,8 @@ fn main() -> std::io::Result<()> {
                 let events = app.handle_daemon_runtime_hook_event(event);
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorLaunchPrepared(prepared)) => {
-                clients.dispatch(app.handle_issue_monitor_launch_prepared(*prepared));
+            Event::UserEvent(UserEvent::SchedulerLaunchPrepared(prepared)) => {
+                clients.dispatch(app.handle_scheduler_launch_prepared(*prepared));
             }
             Event::UserEvent(UserEvent::StartupAutoResumeAdmissionPrepared(prepared)) => {
                 dispatch_startup_auto_resume_admission_prepared(
@@ -12855,13 +12851,13 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::GuiSliceContinue) => {
                 clients.dispatch(app.continue_gui_slice());
             }
-            Event::UserEvent(UserEvent::IssueMonitorPreflightRejected(completion)) => {
+            Event::UserEvent(UserEvent::SchedulerPreflightRejected(completion)) => {
                 clients.dispatch(app.handle_monitor_preflight_rejected(*completion));
             }
-            Event::UserEvent(UserEvent::IssueMonitorLaunchFactsPrefetched(prefetched)) => {
-                clients.dispatch(app.handle_issue_monitor_launch_facts_prefetched(*prefetched));
+            Event::UserEvent(UserEvent::SchedulerLaunchFactsPrefetched(prefetched)) => {
+                clients.dispatch(app.handle_scheduler_launch_facts_prefetched(*prefetched));
             }
-            Event::UserEvent(UserEvent::IssueMonitorLaunchRequest {
+            Event::UserEvent(UserEvent::SchedulerLaunchRequest {
                 project_root,
                 issue_number,
                 linked_issue_kind,
@@ -12869,8 +12865,8 @@ fn main() -> std::io::Result<()> {
                 launch_session_strategy,
                 reservation_id,
             }) => {
-                let events = app.issue_monitor_launch_request_events(
-                    app_runtime::DeferredIssueMonitorLaunch {
+                let events = app.scheduler_launch_request_events(
+                    app_runtime::DeferredSchedulerLaunch {
                         project_root,
                         issue_number,
                         linked_issue_kind,
@@ -12881,12 +12877,12 @@ fn main() -> std::io::Result<()> {
                 );
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorScheduledTick) => {
-                let events = app.issue_monitor_scheduled_tick_events();
+            Event::UserEvent(UserEvent::SchedulerScheduledTick) => {
+                let events = app.scheduler_scheduled_tick_events();
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorClaimRenewalTick) => {
-                let events = app.issue_monitor_claim_renewal_tick_events();
+            Event::UserEvent(UserEvent::SchedulerClaimRenewalTick) => {
+                let events = app.scheduler_claim_renewal_tick_events();
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
@@ -12916,7 +12912,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::UpdateDrainObserved { now, observations }) => {
                 clients.dispatch(app.update_drain_observed_events(now, observations));
             }
-            Event::UserEvent(UserEvent::IssueMonitorScheduledScanComplete {
+            Event::UserEvent(UserEvent::SchedulerScheduledScanComplete {
                 project_root,
                 prefs_path,
                 now,
@@ -12930,7 +12926,7 @@ fn main() -> std::io::Result<()> {
                             tracing::warn!(?project_root, %message, "dropping scan failure without an open project owner");
                             return None;
                         };
-                        Some(OutboundEvent::project(context.project_key, BackendEvent::IssueMonitorToast {
+                        Some(OutboundEvent::project(context.project_key, BackendEvent::SchedulerToast {
                             host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
@@ -12940,7 +12936,7 @@ fn main() -> std::io::Result<()> {
                         }).with_error_project_root(&project_root))
                     })
                     .collect::<Vec<_>>();
-                events.extend(app.issue_monitor_scheduled_scan_complete_events(
+                events.extend(app.scheduler_scheduled_scan_complete_events(
                     &project_root,
                     &prefs_path,
                     &now,
@@ -12948,16 +12944,16 @@ fn main() -> std::io::Result<()> {
                 ));
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorScheduledScanPrepared(prepared)) => {
-                clients.dispatch(app.issue_monitor_scheduled_scan_prepared_events(*prepared));
+            Event::UserEvent(UserEvent::SchedulerScheduledScanPrepared(prepared)) => {
+                clients.dispatch(app.scheduler_scheduled_scan_prepared_events(*prepared));
             }
-            Event::UserEvent(UserEvent::IssueMonitorProfilesSaved(completion)) => {
-                let events = app.handle_issue_monitor_profiles_saved(*completion);
+            Event::UserEvent(UserEvent::SchedulerProfilesSaved(completion)) => {
+                let events = app.handle_scheduler_profiles_saved(*completion);
                 app.observe_notification_toasts(&events);
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
-                clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
+            Event::UserEvent(UserEvent::SchedulerListPrepared(prepared)) => {
+                clients.dispatch(app.scheduler_list_prepared_events(*prepared));
             }
             Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
                 clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
@@ -12965,45 +12961,45 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::TaskStopComplete(completion)) => {
                 clients.dispatch(app.task_stop_complete_events(*completion));
             }
-            Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
-                clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));
+            Event::UserEvent(UserEvent::SchedulerLaneControlPrepared(prepared)) => {
+                clients.dispatch(app.scheduler_lane_control_prepared_events(*prepared));
             }
             Event::UserEvent(UserEvent::PmWakeDeliveryComplete(delivery)) => {
                 clients.dispatch(app.pm_wake_delivery_complete(delivery));
             }
-            Event::UserEvent(UserEvent::IssueMonitorCapacityChanged { context, revision, update }) => {
-                clients.dispatch(app.issue_monitor_capacity_changed_events(&context, revision, update));
+            Event::UserEvent(UserEvent::SchedulerCapacityChanged { context, revision, update }) => {
+                clients.dispatch(app.scheduler_capacity_changed_events(&context, revision, update));
             }
-            Event::UserEvent(UserEvent::IssueMonitorDaemonStatus {
+            Event::UserEvent(UserEvent::SchedulerDaemonStatus {
                 project_root,
                 status,
             }) => {
-                clients.dispatch(app.issue_monitor_daemon_status_events(&project_root, status));
+                clients.dispatch(app.scheduler_daemon_status_events(&project_root, status));
             }
-            Event::UserEvent(UserEvent::IssueMonitorDaemonUnchanged { project_root }) => {
+            Event::UserEvent(UserEvent::SchedulerDaemonUnchanged { project_root }) => {
                 clients.dispatch(app.retry_pm_wake_for_cached_inbox_events(&project_root));
             }
-            Event::UserEvent(UserEvent::IssueMonitorDaemonInbox {
+            Event::UserEvent(UserEvent::SchedulerDaemonInbox {
                 project_root,
                 items,
             }) => {
-                clients.dispatch(app.issue_monitor_daemon_inbox_events(&project_root, items));
+                clients.dispatch(app.scheduler_daemon_inbox_events(&project_root, items));
             }
-            Event::UserEvent(UserEvent::IssueMonitorIdlePaneClose {
+            Event::UserEvent(UserEvent::SchedulerIdlePaneClose {
                 window_id,
                 issue_number,
                 idle_kind,
             }) => {
                 let events =
-                    app.issue_monitor_idle_pane_close_events(&window_id, issue_number, &idle_kind);
+                    app.scheduler_idle_pane_close_events(&window_id, issue_number, &idle_kind);
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorReviewDispatch {
+            Event::UserEvent(UserEvent::SchedulerReviewDispatch {
                 project_root,
                 dispatch,
             }) => {
                 let events =
-                    app.auto_dispatch_issue_monitor_review_events_for_project(
+                    app.auto_dispatch_scheduler_review_events_for_project(
                         &project_root,
                         dispatch,
                     );
@@ -13100,8 +13096,8 @@ fn main() -> std::io::Result<()> {
                 drop((window_id, window_generation));
                 unreachable!("pure launch preparation fixture has no native GUI event loop")
             }
-            Event::UserEvent(UserEvent::IssueMonitorLaunchDeliveryAcknowledged(acknowledged)) => {
-                clients.dispatch(app.handle_issue_monitor_launch_delivery_ack(*acknowledged));
+            Event::UserEvent(UserEvent::SchedulerLaunchDeliveryAcknowledged(acknowledged)) => {
+                clients.dispatch(app.handle_scheduler_launch_delivery_ack(*acknowledged));
             }
             Event::UserEvent(UserEvent::PmWorktreePrepared {
                 continuation,
@@ -13110,8 +13106,8 @@ fn main() -> std::io::Result<()> {
                 let events = app.handle_pm_worktree_prepared(*continuation, result);
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::IssueMonitorAnswerDeliveryComplete(delivery)) => {
-                clients.dispatch(app.handle_issue_monitor_answer_delivery_complete(delivery));
+            Event::UserEvent(UserEvent::SchedulerAnswerDeliveryComplete(delivery)) => {
+                clients.dispatch(app.handle_scheduler_answer_delivery_complete(delivery));
             }
             Event::UserEvent(UserEvent::IssueLaunchWizardPrepared(prepared)) => {
                 let events = app.handle_issue_launch_wizard_prepared(prepared);

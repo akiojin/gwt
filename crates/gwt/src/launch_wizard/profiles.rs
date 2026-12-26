@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn agent_settings_override_session_defaults_without_changing_runtime() {
         let profile = |value| -> LaunchWizardPreviousProfile {
-            serde_json::from_value::<crate::IssueMonitorLaunchProfile>(value)
+            serde_json::from_value::<crate::SchedulerLaunchProfile>(value)
                 .unwrap()
                 .into()
         };

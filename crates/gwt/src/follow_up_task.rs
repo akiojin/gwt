@@ -80,7 +80,7 @@ pub fn add_follow_up_task(
 
 /// Its pull request is in, so its agent is done although the Issue is open.
 fn merged(project_root: &Path, issue: u64) -> bool {
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(project_root))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
         .is_ok_and(|prefs| prefs.merged_issues.contains(&issue))
 }
 
@@ -136,13 +136,11 @@ fn put_under_the_same_theme(
 
 fn queue_last(project_root: &Path, issue: u64) -> io::Result<()> {
     let now = UtcTimestamp::now().to_rfc3339_seconds();
-    crate::try_mutate_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+    crate::try_mutate_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             monitor.terminal_queue_push(&[issue], "operator", &now);
             *prefs = monitor.prefs();
             Ok(())
@@ -229,9 +227,8 @@ mod tests {
             .unwrap();
         assert_eq!(parent.number.0, theme);
         let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-                .unwrap();
-        let monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs);
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root)).unwrap();
+        let monitor = crate::SchedulerState::with_prefs(Default::default(), prefs);
         let queue: Vec<_> = monitor
             .status_view()
             .terminal_queue

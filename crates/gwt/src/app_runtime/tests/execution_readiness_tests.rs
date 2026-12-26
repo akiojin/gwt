@@ -970,11 +970,11 @@ fn fresh_execution_session_start_routes_monitor_ack_to_feedback_owner_project() 
     let foreign = temp.path().join("active-gui-project");
     fs::create_dir_all(&foreign).unwrap();
     init_repo_with_initial_commit(&foreign);
-    let foreign_path = gwt::issue_monitor_prefs_path_for_repo_path(&foreign);
-    gwt::save_issue_monitor_prefs(
+    let foreign_path = gwt::scheduler_prefs_path_for_repo_path(&foreign);
+    gwt::save_scheduler_prefs(
         &foreign_path,
-        &gwt::IssueMonitorPrefs {
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 900,
                 window_id: "foreign::sentinel".into(),
             }],
@@ -999,11 +999,10 @@ fn fresh_execution_session_start_routes_monitor_ack_to_feedback_owner_project() 
         "active GUI project cannot redirect the fixed owner's Monitor ACK"
     );
     let prefs =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo))
-            .unwrap();
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&fixture.repo)).unwrap();
     assert_eq!(
         prefs.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: fixture.authority.number,
             window_id: fixture.captured.id.clone()
         }]
@@ -1018,13 +1017,13 @@ fn fresh_execution_session_start_routes_monitor_ack_to_feedback_owner_project() 
 /// durable delivery ACK — if it emitted the plain "launch succeeded" events the
 /// delivery tuple would stay pending forever and the daemon would redeliver it.
 #[test]
-fn fresh_execution_session_start_acks_durable_issue_monitor_launch_delivery() {
+fn fresh_execution_session_start_acks_durable_scheduler_launch_delivery() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let fixture = owner_monitor_fresh_fixture(temp.path(), "fresh-monitor-delivery", true, false);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&fixture.repo);
     assert_eq!(
-        gwt::load_issue_monitor_prefs(&prefs_path)
+        gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .pending_launch_deliveries
             .len(),
@@ -1036,7 +1035,7 @@ fn fresh_execution_session_start_acks_durable_issue_monitor_launch_delivery() {
             .launch_feedback_context
             .as_ref()
             .unwrap()
-            .issue_monitor_project_root
+            .scheduler_project_root
             .as_ref()
             .unwrap(),
         gwt_core::daemon::RuntimeTarget::Host,
@@ -1064,7 +1063,7 @@ fn fresh_execution_session_start_acks_durable_issue_monitor_launch_delivery() {
             .agents
             .iter()
             .any(|agent| agent.session_id == fixture.pending.binding.session_id)));
-    assert!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap().pending_launch_deliveries.is_empty(), "authenticated readiness must durably consume its deferred exact delivery despite malformed endpoint fallback");
+    assert!(gwt::load_scheduler_prefs(&prefs_path).unwrap().pending_launch_deliveries.is_empty(), "authenticated readiness must durably consume its deferred exact delivery despite malformed endpoint fallback");
     fixture.shutdown();
 }
 
@@ -1074,9 +1073,9 @@ fn wait_owner_monitor_fresh_ack(fixture: &OwnerFreshLaunchFixture) {
         // test-hygiene: allow-wall-clock-deadline Bounds actual owner/daemon delivery; the persisted exact binding is the success condition.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo),
-                )
+                let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+                    &fixture.repo,
+                ))
                 .unwrap();
                 if prefs.pending_launch_deliveries.is_empty()
                     && prefs.launched_issues.iter().any(|row| {
@@ -1189,7 +1188,7 @@ fn assert_grok_startup_progress(accepted: Option<&str>) {
                         .launch_feedback_context
                         .as_ref()
                         .unwrap()
-                        .issue_monitor_delivery_id
+                        .scheduler_delivery_id
                         .clone(),
                 }),
         )
@@ -1416,7 +1415,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
         // Compare the committed prefs, not the file: the file is a mirror that a
         // commit publishes after the Agent registry, so its bytes may still be
         // the previous ones once the commit is observable.
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&fixture.repo);
         let id = fixture.captured.id.clone();
         let incarnation = fixture.captured.incarnation;
         if matches!(failure, "startup-submitted" | "startup-replaced") {
@@ -1463,12 +1462,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .block_on(fixture.owner.probe(&id, incarnation))
                     .unwrap();
                 assert!(current.monitor_startup_at.is_none());
-                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_scheduler_prefs(&prefs_path).unwrap(), before);
                 assert!(current.pty.try_wait().unwrap().is_none());
             } else {
                 fixture
@@ -1483,7 +1482,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .launch_feedback_context
                     .as_ref()
                     .unwrap()
-                    .issue_monitor_project_root
+                    .scheduler_project_root
                     .as_ref()
                     .unwrap();
                 let raw = id.split_once("::").unwrap().1;
@@ -1492,12 +1491,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     raw,
                     super::pane_control_tests::control_launch_config(root, 2360),
                 );
-                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_scheduler_prefs(&prefs_path).unwrap(), before);
                 let current = fixture
                     .executor
                     .block_on(fixture.owner.probe(&id, successor.incarnation))
@@ -1646,7 +1645,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .unwrap();
                 assert_eq!(health["reconciliation_required"], true);
                 assert_eq!(
-                    gwt::load_issue_monitor_prefs(&prefs_path)
+                    gwt::load_scheduler_prefs(&prefs_path)
                         .unwrap()
                         .pending_launch_deliveries
                         .len(),
@@ -1686,7 +1685,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 "{failure}: Close was never acknowledged: {unknown:?}"
             );
         }
-        let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         assert!(
             prefs.pending_launch_deliveries.is_empty(),
             "{failure}: exact delivery must settle before owned window removal"
@@ -1763,7 +1762,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 loop {
                     fixture.owner.wait_monitor_idle().await.unwrap();
                     let bytes = fs::read(&prefs_path).unwrap();
-                    let prefs: gwt::IssueMonitorPrefs = serde_json::from_slice(&bytes).unwrap();
+                    let prefs: gwt::SchedulerPrefs = serde_json::from_slice(&bytes).unwrap();
                     if prefs
                         .monitor_runtime_counts
                         .get(&census_key)
@@ -1804,7 +1803,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 .launch_feedback_context
                 .as_ref()
                 .unwrap()
-                .issue_monitor_project_root
+                .scheduler_project_root
                 .as_ref()
                 .unwrap();
             let mut retry = owner_monitor_read(root, 2359);
@@ -1845,7 +1844,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 .launch_feedback_context
                 .as_ref()
                 .unwrap()
-                .issue_monitor_project_root
+                .scheduler_project_root
                 .as_ref()
                 .unwrap();
             let successor = super::pane_control_tests::control_owner_launch(
@@ -2133,7 +2132,7 @@ fn fresh_execution_session_replacement_before_work_commit_preserves_predecessor_
 }
 
 #[test]
-fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidate() {
+fn scheduler_scan_reconciles_activated_launch_but_preserves_unready_candidate() {
     let _env_guard = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2157,9 +2156,9 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             true,
             false,
         );
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&fixture.repo);
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&prefs_path)
+            gwt::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .pending_launch_deliveries
                 .len(),
@@ -2167,11 +2166,11 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
         );
         // SPEC #4740: the test judges the committed control, not how fast it commits.
         let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-            &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
         );
-        gwt::daemon_publisher::publish_durable_issue_monitor_control(
+        gwt::daemon_publisher::publish_durable_scheduler_control(
             &fixture.repo,
-            gwt::runtime_daemon_events::issue_monitor_payload(
+            gwt::runtime_daemon_events::scheduler_payload(
                 "control",
                 serde_json::json!({"scan_now":true}),
                 std::process::id(),
@@ -2205,12 +2204,12 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             !activated,
             "only already Activated authority may repair its deferred readiness"
         );
-        let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         if activated {
             assert!(prefs.pending_launch_deliveries.is_empty());
             assert_eq!(
                 prefs.launched_issues,
-                vec![gwt::IssueMonitorLaunchedIssue {
+                vec![gwt::SchedulerLaunchedIssue {
                     issue_number: fixture.authority.number,
                     window_id: fixture.captured.id.clone()
                 }]
@@ -2383,12 +2382,11 @@ fn fresh_monitor_powershell_session_start_activates_prepared_successor_and_ackno
         .issuer
         .grant_is_current(promoted.grant.as_ref().unwrap()));
     let prefs =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo))
-            .unwrap();
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&fixture.repo)).unwrap();
     assert!(prefs.launching_issues.is_empty());
     assert_eq!(
         prefs.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: fixture.authority.number,
             window_id: fixture.captured.id.clone()
         }]
@@ -3160,20 +3158,18 @@ fn assert_owner_fresh_worker_completion(scenario: &str) {
                         })
                     })
                     .unwrap_or(true)
-                    || gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-                        &repo,
-                    ))
-                    .map(|prefs| {
-                        prefs.agent_roster.is_some_and(|roster| {
-                            roster.members.iter().any(|member| {
-                                member.assignment.as_ref().is_some_and(|assignment| {
-                                    assignment.session_id.as_deref()
-                                        == Some(pending.binding.session_id.as_str())
+                    || gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
+                        .map(|prefs| {
+                            prefs.agent_roster.is_some_and(|roster| {
+                                roster.members.iter().any(|member| {
+                                    member.assignment.as_ref().is_some_and(|assignment| {
+                                        assignment.session_id.as_deref()
+                                            == Some(pending.binding.session_id.as_str())
+                                    })
                                 })
                             })
                         })
-                    })
-                    .unwrap_or(true)
+                        .unwrap_or(true)
                 {
                     tokio::task::yield_now().await;
                 }

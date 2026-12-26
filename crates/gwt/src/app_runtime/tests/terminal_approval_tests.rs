@@ -1435,14 +1435,14 @@ fn app_runtime_provider_auth_notice_parks_the_live_owner_from_pty_output() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id, repo) = monitor_owned_codex_output_fixture(temp.path());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let output = b"\x1b[2J\x1b[H\xe2\x96\xa0 Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.\r\n";
     process_test_owner_output(&mut runtime, &window_id, output);
     let persisted = owner_fixture_block_on(async {
         // test-hygiene: allow-wall-clock-deadline Observe the real Monitor failure transaction; elapsed time cannot establish handoff ownership.
         tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs.autonomous_records.iter().any(|record| {
                     record.issue_number == 42 && record.phase == gwt::AutonomousPhase::NeedsHuman
                 }) {
@@ -1560,7 +1560,7 @@ fn app_runtime_codex_directory_trust_prompt_escalates_only_monitor_owned_live_wi
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id, repo) = monitor_owned_codex_output_fixture(temp.path());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let prompt = b"\x1b[2J\x1b[HYou are in /tmp/managed-worktree\r\n\r\n\
         Do you trust the contents of this directory? Working with untrusted contents comes with higher\r\n\
         risk of prompt injection. Trusting the directory allows project-local config, hooks, and exec\r\n\
@@ -1571,7 +1571,7 @@ fn app_runtime_codex_directory_trust_prompt_escalates_only_monitor_owned_live_wi
         // test-hygiene: allow-wall-clock-deadline Observe the actual Monitor handoff transaction, not a guessed scheduling delay.
         tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs.autonomous_records.iter().any(|record| {
                     record.issue_number == 42 && record.phase == gwt::AutonomousPhase::NeedsHuman
                 }) {
@@ -1647,7 +1647,7 @@ fn app_runtime_directory_trust_prompt_is_inert_for_unowned_codex_window() {
         BackendEvent::TerminalPreview { .. }
     ));
     assert!(
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
             .map_or(true, |prefs| prefs.failed_issues.is_empty())
     );
     assert!(!runtime.window_approval_waiting.contains_key(&window_id));

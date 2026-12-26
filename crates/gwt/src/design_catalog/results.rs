@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::issue_monitor_review::{CriterionOutcome, IndependentReviewVerdict};
+use crate::scheduler_review::{CriterionOutcome, IndependentReviewVerdict};
 
 use super::{item_id, REVIEW_CRITERION};
 

@@ -1165,14 +1165,17 @@ fn workspace_sources_pass_every_hygiene_gate() {
     failures.extend(production_home_read_failure(&scan));
     failures.extend(test_home_read_failure(&scan));
     failures.extend(
-        check_domain_env_reads(include_str!("domain_env_baseline.txt"), &scan.domain_env_reads)
-            .err()
-            .map(|problems| {
-                format!(
-                    "domain crates past the env boundary (docs/design-catalog.md DC-2):\n{}",
-                    problems.join("\n")
-                )
-            }),
+        check_domain_env_reads(
+            include_str!("domain_env_baseline.txt"),
+            &scan.domain_env_reads,
+        )
+        .err()
+        .map(|problems| {
+            format!(
+                "domain crates past the env boundary (docs/design-catalog.md DC-2):\n{}",
+                problems.join("\n")
+            )
+        }),
     );
 
     assert!(
@@ -1334,7 +1337,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
             "pm_crash_with_unreadable_registration_preserves_durable_state",
         ),
         (
-            "crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs",
+            "crates/gwt/src/app_runtime/tests/scheduler_claim_tests.rs",
             "issue_5642_consumed_delivery_ack_replay_preserves_the_exact_live_pane",
         ),
         (
@@ -1347,7 +1350,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
         ),
         (
             "crates/gwt/src/app_runtime/tests/execution_readiness_tests.rs",
-            "issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidate",
+            "scheduler_scan_reconciles_activated_launch_but_preserves_unready_candidate",
         ),
         (
             "crates/gwt/src/app_runtime/tests/pane_control_tests.rs",
@@ -2652,9 +2655,8 @@ mod hygiene {
     /// How often production code reads the process env itself.
     pub fn production_env_reads(source: &Lexed) -> usize {
         static RE: OnceLock<Regex> = OnceLock::new();
-        let read = RE.get_or_init(|| {
-            Regex::new(r"\bstd::env::vars?(?:_os)?\b").expect("valid regex")
-        });
+        let read =
+            RE.get_or_init(|| Regex::new(r"\bstd::env::vars?(?:_os)?\b").expect("valid regex"));
         let tests = scannable_lines(&source.code, &source.depths, SourceKind::CfgTestBlocksOnly);
         (0..source.raw.len())
             .filter(|index| !tests[*index])

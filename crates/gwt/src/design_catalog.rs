@@ -537,7 +537,7 @@ pub fn review_comment(
     reviewed_sha: &str,
     project_root: &Path,
 ) -> Option<String> {
-    use crate::issue_monitor_review::{CriterionOutcome, IndependentReviewVerdict};
+    use crate::scheduler_review::{CriterionOutcome, IndependentReviewVerdict};
     let verdict = serde_json::from_str::<IndependentReviewVerdict>(verdict_raw.trim()).ok()?;
     let check = verdict
         .criteria

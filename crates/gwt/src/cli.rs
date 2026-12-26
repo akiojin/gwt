@@ -18,6 +18,7 @@ pub mod daemon;
 pub(crate) mod decision;
 pub mod delivered_owner;
 pub(crate) mod delivery_paths;
+mod design;
 mod diagnostics;
 mod discuss;
 pub(crate) mod discussion;
@@ -33,7 +34,6 @@ mod fleet_disposition;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
-mod design;
 mod handover;
 pub mod hook;
 pub mod host_contract;
@@ -110,10 +110,11 @@ pub fn run_feedback_private_role(argv: &[String]) -> Option<i32> {
 pub use actions::{ActionsCommand, ActionsDispatchCall, ActionsRerunTarget, ReleasePolicyContext};
 pub use board::{BoardCommand, BoardPostCommand};
 pub use commands::{
-    CriterionJudgment, IssueBodyEdit, IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition,
-    PrCommand, StartGateAction,
+    CriterionJudgment, IssueBodyEdit, IssueCommand, IssueLabelAction, PrCommand,
+    SchedulerPriorityPosition, StartGateAction,
 };
 pub use completion_pr::CompletionPrCandidate;
+pub use design::DesignCommand;
 pub use diagnostics::DiagnosticsCommand;
 pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
@@ -121,7 +122,6 @@ pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
 use error_mapping::{io_as_api_error, serde_as_api_error};
 use gwt_github::SpecOpsError;
-pub use design::DesignCommand;
 pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;

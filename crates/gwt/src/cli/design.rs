@@ -5,7 +5,7 @@ use gwt_github::{client::ApiError, IssueNumber, SectionName, SpecOpsError};
 
 use super::CliEnv;
 use crate::design_catalog::{self, Stack, CATALOG_PATH};
-use crate::issue_monitor_design_phase::{evaluate_design_decisions, evaluate_design_phase_gate};
+use crate::scheduler_design_phase::{evaluate_design_decisions, evaluate_design_phase_gate};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesignCommand {
