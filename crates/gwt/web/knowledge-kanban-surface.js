@@ -1398,12 +1398,18 @@ export function createKnowledgeKanbanSurface({
       let newIssueIsland = null;
       let addTaskRequest = 0;
 
+      // Says why nothing was added. A dialog that was closed meanwhile opens
+      // again: the person would take the task for added.
+      function refuseNewIssue(error) {
+        newIssueModel.update(form => ({ ...form, open: true, adding: false, error }));
+      }
+
       // The answer to the last request. The task exists from here on, so what
       // went wrong after that is said beside the list and not in the dialog.
       taskAddedModel.subscribe(({ reply }) => reply, ({ request_id: requestId, task, error }) => {
         if (requestId !== addTaskRequest || !newIssueModel.read().adding) return;
         if (!task) {
-          newIssueModel.update(form => ({ ...form, adding: false, error: error || "The task could not be added." }));
+          refuseNewIssue(error || "The task could not be added.");
           return;
         }
         newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
@@ -2088,6 +2094,11 @@ export function createKnowledgeKanbanSurface({
       function handleKnowledgeTransportChange(online, recoverSnapshots = false) {
         const disconnected = knowledgeTransportOnline && !online;
         knowledgeTransportOnline = online;
+        // The answer went to the lost connection. gwt finds a task it already
+        // added by its words, so the same button is the way on.
+        if (disconnected && newIssueModel.read().adding) {
+          refuseNewIssue("The connection to gwt was lost before it answered. Press Add again once it is back. A task that was already added is not added twice.");
+        }
         for (const [windowId, state] of knowledgeBridgeStateMap.entries()) {
           if (disconnected && state.loading && !state.loadQueued) {
             // Only a read sent before this disconnect needs a replacement.

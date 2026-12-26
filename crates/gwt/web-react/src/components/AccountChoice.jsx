@@ -25,7 +25,7 @@ export function AccountChoice({ choice, disabled = false, onChoose }) {
       {choice.warning ? <p className="account-choice__warning" role="alert">{choice.warning}</p> : null}
       {choice.same ? (
         <ul className="account-choice__used" aria-label="Accounts in use">
-          {used.map(row => <li key={row.id} data-account={row.id} title={row.reason || undefined} data-waiting={row.usable ? undefined : ""}><b>{row.product}</b> {row.name}</li>)}
+          {used.map(row => <li key={row.id} data-account={row.id} data-waiting={row.usable ? undefined : ""}><b>{row.product}</b> {row.name}{row.reason ? <span className="account-choice__reason"> · {row.reason}</span> : null}</li>)}
         </ul>
       ) : (
         <ul className="account-choice__list" aria-label="Accounts of this computer">

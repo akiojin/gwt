@@ -1173,7 +1173,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
           projectsFolder.connectionLost();
-        } else if (rosterShown) {
+        } else {
+          // The chat tells of the chosen accounts that nothing can start with
+          // (tools-and-accounts FR-033), whatever screen is open.
           send({ kind: "get_execution_environments" });
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
