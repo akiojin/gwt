@@ -13846,9 +13846,7 @@ impl AppRuntime {
                     request_id,
                     Vec::new(),
                 ),
-                Err(error) => {
-                    home_conversation::home_send_refusal(&client_id, request_id, &error)
-                }
+                Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },
             FrontendEvent::StageSessionFiles {
                 request_id,

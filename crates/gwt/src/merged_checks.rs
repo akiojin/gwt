@@ -206,8 +206,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.merged_issue_settlements = vec![crate::MergedIssueSettlement {
+        let merged_issue_settlements = vec![crate::MergedIssueSettlement {
             issue_number: 7,
             pr_number: 31,
             merge_sha: Some("aaa".into()),
@@ -227,6 +226,10 @@ mod tests {
             ),
         }]
         .into();
+        let prefs = crate::IssueMonitorPrefs {
+            merged_issue_settlements,
+            ..Default::default()
+        };
         crate::save_issue_monitor_prefs(
             &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
             &prefs,
