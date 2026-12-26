@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useState } from "react";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -33,7 +34,7 @@ export function OpenProjectPathDialog({ store, onChoose, onOpen, onEdit, onClose
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}
       onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
       <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="open-project-path-title" aria-busy={open && pending} tabIndex={-1} ref={dialog}>
-        <div className="modal-header"><h2 id="open-project-path-title">Open Project</h2></div>
+        <div className="modal-header"><h2 id="open-project-path-title">Open Project</h2><SheetClose onClose={onClose} /></div>
         <div className="modal-body">
           <p className="project-picker-copy" role="status" hidden={!message}>{message}</p>
           <OpenProjectPathForm open path={path} onEdit={onEdit} onOpen={onOpen} />

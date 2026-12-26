@@ -2776,7 +2776,7 @@ function useFocusTrap(active, container = null, { focusDialog = Boolean(containe
     previous.current ??= doc.activeElement;
     const release = (0, import_createFocusTrap.createFocusTrap)(dialog, { document: doc });
     if (focusDialog) dialog.focus({ preventScroll: true });
-    else dialog.querySelector("button")?.focus();
+    else (dialog.querySelector("button:not([data-sheet-close])") ?? dialog).focus();
     return release;
   }, [active, container, focusDialog]);
   (0, import_react.useLayoutEffect)(() => giveBack, []);
@@ -3505,6 +3505,7 @@ __export(AccountPool_exports, {
 });
 module.exports = __toCommonJS(AccountPool_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
@@ -3542,7 +3543,10 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
         "aria-modal": "true",
         "aria-labelledby": titleId,
         children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: titleId, children: title }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: titleId, children: title }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: onDismiss })
+          ] }),
           children
         ]
       }
@@ -5126,6 +5130,7 @@ __export(BugReport_exports, {
 });
 module.exports = __toCommonJS(BugReport_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -5357,7 +5362,8 @@ function BugReport({ store, actions }) {
               COPY.tabs.history,
               state.reports?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "bug-report__count", children: state.reports.length }) : null
             ] })
-          ] })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: actions.close })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__body", children: [
           state.notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "bug-report__notice", "data-tone": state.notice.tone, role: state.notice.tone === "error" ? "alert" : "status", "data-bug-notice": true, children: [
@@ -5384,6 +5390,7 @@ __export(CloseProjectModal_exports, {
 });
 module.exports = __toCommonJS(CloseProjectModal_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -5463,7 +5470,10 @@ function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onRetry })
         if (event.target === event.currentTarget && showPreview) onCancel();
       },
       children: open && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": "close-project-title", tabIndex: -1, ref: dialog, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "close-project-title", children: showPreview ? "Close Project?" : "Check Project Choice" }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "modal-header", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "close-project-title", children: showPreview ? "Close Project?" : "Check Project Choice" }),
+          showPreview ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: onCancel }) : null
+        ] }),
         showPreview ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ClosePreview, { preview, onCancel, onConfirm }, preview.token?.nonce) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: absent ? "No saved receipt was observed. The request may still be in flight. Check status before continuing." : "The result is unconfirmed. Check the saved choice before retrying." }) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "modal-footer", children: [
@@ -6496,6 +6506,7 @@ __export(GithubApps_exports, {
 });
 module.exports = __toCommonJS(GithubApps_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_StateIcon = require("src/components/StateIcon.jsx");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -6522,7 +6533,10 @@ function Dialog({ title, onClose, actions, children, ...rest }) {
       onClose();
     }
   }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: dialog, className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-title`, ...rest, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: `${id}-title`, children: title }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "modal-header", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: `${id}-title`, children: title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose })
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", { className: "modal-footer", children: actions })
   ] }) });
@@ -6835,6 +6849,7 @@ __export(Guide_exports, {
 });
 module.exports = __toCommonJS(Guide_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectOpen = (state) => state.open;
@@ -6862,7 +6877,7 @@ function Guide({ store, topics, onClose }) {
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-guide__head", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "gwt-guide-title", children: "How to use gwt" }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-guide-close": true, onClick: onClose, children: "Close" })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose })
         ] }),
         topics.map(({ id, title, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-guide__topic", "data-guide-topic": id, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: title }),
@@ -11058,6 +11073,7 @@ __export(NewIssue_exports, {
 });
 module.exports = __toCommonJS(NewIssue_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -11120,7 +11136,10 @@ function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose }) {
           onKeyDown,
           onSubmit: add,
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "issue-new-heading", children: COPY.title }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "modal-header", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "issue-new-heading", children: COPY.title }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose })
+            ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body issue-new-body", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-new-pm", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.pm }),
@@ -11673,6 +11692,7 @@ __export(OpenProjectPath_exports, {
 });
 module.exports = __toCommonJS(OpenProjectPath_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
@@ -11725,7 +11745,10 @@ function OpenProjectPathDialog({ store, onChoose, onOpen, onEdit, onClose }) {
         }
       },
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": "open-project-path-title", "aria-busy": open && pending, tabIndex: -1, ref: dialog, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "open-project-path-title", children: "Open Project" }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "open-project-path-title", children: "Open Project" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-picker-copy", role: "status", hidden: !message, children: message }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenProjectPathForm, { open: true, path, onEdit, onOpen })
@@ -12788,6 +12811,7 @@ __export(ProjectAutonomy_exports, {
 });
 module.exports = __toCommonJS(ProjectAutonomy_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_focus = require("src/hosts/focus.js");
@@ -12960,7 +12984,10 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
             if (event.target === event.currentTarget) close();
           },
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": titleId, "aria-describedby": bodyId, ref: dialogRef, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: titleId, children: notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: titleId, children: notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: close })
+            ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
               projectTitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-stop-subject", children: projectTitle }) : null,
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: bodyId, children: notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody })
@@ -13013,6 +13040,7 @@ __export(ProjectCloneModal_exports, {
 });
 module.exports = __toCommonJS(ProjectCloneModal_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 function Field({ name, label, value, placeholder, onEdit }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "clone-project-field", children: [
@@ -13079,7 +13107,7 @@ function ProjectCloneModal({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "clone-project-modal-title", children: "Clone Project" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "clone-project-subtitle", children: "Create a new gwt project from a GitHub repository." })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: onClose, disabled: s.cloning, children: "Close" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose, disabled: s.cloning })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body clone-project-body", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "clone-project-mode-row", children: ["url", "search"].map((mode) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -13967,6 +13995,7 @@ __export(ProjectThemes_exports, {
 });
 module.exports = __toCommonJS(ProjectThemes_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
@@ -14217,7 +14246,10 @@ function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst 
     };
   }, []);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-backdrop open", ...marks, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": id, ref, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id, children: title }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id, children: title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { disabled: busy, onClose: onCancel })
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
       children,
       error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__error", role: "alert", children: error }) : null
@@ -14645,6 +14677,7 @@ __export(ReleaseNotesWindow_exports, {
 });
 module.exports = __toCommonJS(ReleaseNotesWindow_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -14874,11 +14907,14 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
         if (event.key === "Escape") cancel();
       },
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { id: "release-notes-downgrade-title", children: [
-          "Downgrade to v",
-          version,
-          "?"
-        ] }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { id: "release-notes-downgrade-title", children: [
+            "Downgrade to v",
+            version,
+            "?"
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: cancel })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: "Downgrading installs an older build. Data formats are not guaranteed to be backward-compatible across versions." }),
           stopsAutomatic ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", "data-downgrade-stops-automatic": true, children: COPY.stopsAutomatic }) : null
@@ -17185,6 +17221,7 @@ __export(StatusStrip_exports, {
 });
 module.exports = __toCommonJS(StatusStrip_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react_dom = require("react-dom");
 var import_useClock = require("src/hosts/useClock.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
@@ -17383,7 +17420,10 @@ function RestartDialog({ open, onCancel, onConfirm }) {
         }
       },
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-restart-title", "aria-describedby": "owner-restart-description", tabIndex: -1, ref: dialog, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "owner-restart-title", children: "Restart unresponsive daemon?" }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "owner-restart-title", children: "Restart unresponsive daemon?" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: onCancel })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", id: "owner-restart-description", children: "Restarting stops all agents hosted by this daemon, including agents in other open projects. Diagnostics are saved first. GWT then sends SIGTERM and, if the daemon does not exit during the grace period, SIGKILL. Unsaved terminal work may be lost." }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-owner-restart-cancel": "", onClick: onCancel, children: "Cancel" }),
@@ -19005,6 +19045,7 @@ __export(UpdateModal_exports, {
 });
 module.exports = __toCommonJS(UpdateModal_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
@@ -19191,7 +19232,10 @@ function UpdateModal(props) {
             }
           },
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "update-modal-title", children: title }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "update-modal-title", children: title }),
+              confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { disabled: submitted, onClose: onCancelRestart }) : null
+            ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children: body }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "update-modal__actions modal-footer", children: actions })
           ]

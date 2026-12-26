@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { focusElement } from "../hosts/focus.js";
@@ -162,7 +163,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
         <div className="modal-backdrop open" {...{ [notice ? "data-project-start-dialog" : "data-project-stop-dialog"]: "" }}
           onClick={event => { if (event.target === event.currentTarget) close(); }}>
           <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={bodyId} ref={dialogRef}>
-            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle}</h2></div>
+            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle}</h2><SheetClose onClose={close} /></div>
             <div className="modal-body">
               {projectTitle ? <p className="project-stop-subject">{projectTitle}</p> : null}
               <p id={bodyId}>{notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody}</p>

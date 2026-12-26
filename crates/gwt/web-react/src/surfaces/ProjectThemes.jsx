@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -314,7 +315,7 @@ function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst 
   return (
     <div className="modal-backdrop open" {...marks}>
       <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={id} ref={ref}>
-        <div className="modal-header"><h2 id={id}>{title}</h2></div>
+        <div className="modal-header"><h2 id={id}>{title}</h2><SheetClose disabled={busy} onClose={onCancel} /></div>
         <div className="modal-body">
           {children}
           {error ? <p className="project-themes__error" role="alert">{error}</p> : null}

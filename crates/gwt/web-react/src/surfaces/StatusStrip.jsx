@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { createPortal } from "react-dom";
 import { useClock } from "../hosts/useClock.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -144,7 +145,7 @@ function RestartDialog({ open, onCancel, onConfirm }) {
       onClick={event => { if (event.target === event.currentTarget) onCancel(); }}
       onKeyDown={event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); } }}>
       <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="owner-restart-title" aria-describedby="owner-restart-description" tabIndex={-1} ref={dialog}>
-        <div className="modal-header"><h2 id="owner-restart-title">Restart unresponsive daemon?</h2></div>
+        <div className="modal-header"><h2 id="owner-restart-title">Restart unresponsive daemon?</h2><SheetClose onClose={onCancel} /></div>
         <div className="modal-body" id="owner-restart-description">
           Restarting stops all agents hosted by this daemon, including agents in other open projects. Diagnostics are saved first. GWT then sends SIGTERM and, if the daemon does not exit during the grace period, SIGKILL. Unsaved terminal work may be lost.
         </div>

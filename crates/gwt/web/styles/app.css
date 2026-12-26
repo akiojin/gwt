@@ -4545,7 +4545,8 @@ summary.profile-group-title:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  width: min(520px, calc(100vw - 32px));
+  box-sizing: border-box;
+  width: min(720px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   overflow: auto;
   padding: var(--space-4);
@@ -4594,6 +4595,41 @@ summary.profile-group-title:focus-visible {
   justify-content: flex-end;
   gap: var(--space-3);
   margin-top: 10px;
+}
+/* The head of a sheet stays above the words that scroll: the title, the × and
+   a line under them. The wizard has a head of its own. */
+.modal-shell:not(.is-wizard) > .modal-header {
+  position: sticky;
+  z-index: 1;
+  top: calc(-1 * var(--space-4));
+  align-items: center;
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-raised);
+}
+.modal-shell:not(.is-wizard) > .modal-header h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--type-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* On a phone a sheet comes from the bottom edge, where the thumb is. */
+@media (max-width: 860px) {
+  .modal-backdrop:has(> .modal-shell:not(.is-wizard, .is-drawer-shell)) {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal-backdrop > .modal-shell:not(.is-wizard, .is-drawer-shell) {
+    width: 100%;
+    max-width: none;
+    max-height: 88dvh;
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .modal-backdrop > .modal-shell:is(.gwt-guide, .bug-report) { padding-bottom: env(safe-area-inset-bottom); }
 }
 #migration-modal .modal-footer {
   flex-wrap: wrap;
@@ -8109,9 +8145,9 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 }
 
 /* "How to use gwt": one row for each question. */
-.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: auto; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-raised); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; }
+.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; padding: 0; font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; }
 .gwt-guide__head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
-.gwt-guide__head h2 { margin: 0; font-size: var(--type-md); font-weight: 600; }
+.gwt-guide__head h2 { margin: 0; font-size: var(--type-sm); font-weight: 600; }
 .gwt-guide > * { flex: none; }
 .gwt-guide__topic + .gwt-guide__topic { border-top: 1px solid var(--color-border); }
 .gwt-guide__topic > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: var(--space-2) var(--space-4); font-weight: 500; cursor: pointer; list-style: none; }
@@ -8126,15 +8162,14 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
    The "Report a bug" sheet (SPEC bug-report-sheet).
    The body scrolls; the head and the buttons stay in view.
    ============================================================ */
-.modal-shell.bug-report { display: flex; flex-direction: column; gap: 0; box-sizing: border-box; width: min(680px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-raised); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.modal-shell.bug-report { gap: 0; padding: 0; overflow: hidden; font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .bug-report :is(h2, h3, h4, p, ul, pre) { margin: 0; }
-.bug-report h2 { font-size: var(--type-md); font-weight: 600; }
-.bug-report h3 { font-size: var(--type-sm); font-weight: 600; }
+.bug-report :is(h2, h3) { font-size: var(--type-sm); font-weight: 600; }
 .bug-report h4 { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .bug-report a { color: var(--color-link); }
 .bug-report :is(button, a, summary, textarea, input, pre):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.bug-report__head { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
-.bug-report__tabs { display: inline-flex; gap: var(--space-1); padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
+.bug-report__head { display: flex; flex: none; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
+.bug-report__tabs { display: inline-flex; flex: none; margin-left: auto; gap: var(--space-1); padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .bug-report__tabs button { min-height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
 .bug-report__tabs button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text); font-weight: 600; box-shadow: 0 0 0 1px var(--color-border-strong); }
 .bug-report__count { margin-left: var(--space-2); font-variant-numeric: tabular-nums; }
@@ -8179,7 +8214,6 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report__outcome strong { color: var(--color-text); font-weight: 600; }
 .bug-report__detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3) 38px; }
 @media (max-width: 760px) {
-  .modal-shell.bug-report { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); }
   .bug-report :is(.wizard-button, .bug-report__tabs button) { min-height: 44px; }
   .bug-report__field textarea { font-size: 16px; }
   .bug-report__foot > p { flex-basis: 100%; }

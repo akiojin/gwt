@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -265,7 +266,7 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
       <div ref={ref} className="update-modal__panel modal-shell" role="dialog" aria-modal="true"
         aria-labelledby="release-notes-downgrade-title" tabIndex={-1}
         onKeyDown={event => { if (event.key === "Escape") cancel(); }}>
-        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2></div>
+        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2><SheetClose onClose={cancel} /></div>
         <div className="modal-body">
           <p className="update-modal__hint">
             Downgrading installs an older build. Data formats are not guaranteed

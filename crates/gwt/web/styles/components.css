@@ -294,28 +294,9 @@ body {
 }
 
 .modal-shell.update-modal__panel {
-  width: min(420px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
-  padding: var(--space-6);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--color-raised);
-  color: var(--color-text);
-  box-shadow: var(--shadow-2);
   font-family: var(--font-body);
   font-size: var(--type-sm);
   line-height: 1.5;
-}
-
-.update-modal__panel .modal-header h2 {
-  margin: 0 0 var(--space-4);
-  color: var(--color-text-strong);
-  font-family: var(--font-body);
-  font-size: var(--type-lg);
-  font-weight: 600;
-  letter-spacing: 0;
-  line-height: 1.2;
 }
 
 .update-modal__version {
@@ -382,7 +363,6 @@ body {
   align-items: center;
   gap: var(--space-2);
   justify-content: flex-end;
-  margin-top: var(--space-5);
   flex-wrap: wrap;
 }
 
@@ -5472,11 +5452,6 @@ button.workspace-board-ref:focus-visible {
    re-declaring `.modal-shell` so the bundled CSS keeps the canonical
    `.modal-shell` primitive contract enforced by
    `embedded_web_modal_frame_primitives_define_shared_contracts`. */
-:root[data-theme] .workspace-resume-picker-shell {
-  width: min(560px, calc(100vw - 32px));
-  gap: var(--space-3);
-}
-
 :root[data-theme] .workspace-resume-picker-title {
   margin: 0;
   font-family: var(--font-display);

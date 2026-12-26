@@ -16,7 +16,7 @@ test("the guide lists its questions, each with its answer, and closes", async ()
   await settled();
   assert.deepEqual([...document.querySelectorAll("[data-guide-topic]")].map(topic => topic.dataset.guideTopic), ["needs", "home", "worktrees", "terminals"]);
   for (const topic of document.querySelectorAll("[data-guide-topic]")) assert.ok(topic.querySelector("p").textContent.length > 40);
-  document.querySelector("[data-guide-close]").click();
+  document.querySelector("[data-sheet-close]").click();
   await settled();
   assert.equal(document.querySelector("[role=dialog]"), null);
 });

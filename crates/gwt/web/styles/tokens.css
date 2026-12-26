@@ -60,7 +60,7 @@
   --color-surface: #141518;
   --color-raised: #1b1c20;
   --color-surface-elevated: #1b1c20;
-  --color-overlay: rgba(4, 7, 12, 0.72);
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(0, 0, 0, 0.55);
 
   --color-text: #ededef;
@@ -151,7 +151,7 @@
   --color-surface: #ffffff;
   --color-raised: #ffffff;
   --color-surface-elevated: #ebebed;
-  --color-overlay: rgba(20, 22, 26, 0.62);
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(20, 22, 26, 0.45);
 
   --color-text: #18181b;

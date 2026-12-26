@@ -824,8 +824,8 @@ test("phase20: update modal composes shared primitives with compact Operator sty
   const linkRule = cssRule(".update-modal__link");
 
   assert.doesNotMatch(modalRule, /position:\s*fixed|inset:|display:\s*flex/);
-  assert.match(panelRule, /width:\s*min\(420px,\s*calc\(100vw - 32px\)\)/);
-  assert.match(panelRule, /padding:\s*var\(--space-6\)/);
+  // Its width, ground and frame are those of every sheet (.modal-shell).
+  assert.doesNotMatch(panelRule, /width:|padding:|background:|border/);
   assert.match(actionRule, /align-items:\s*center/);
   assert.match(buttonRule, /min-height:\s*36px/);
   assert.match(buttonRule, /font-size:\s*var\(--type-sm\)/);
