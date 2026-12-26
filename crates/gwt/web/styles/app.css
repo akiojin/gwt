@@ -5995,7 +5995,7 @@ a.gwt-hub__project:hover,
      Issue scrolls under its tabs, not the body alone. */
   .issue-bridge-root .issue-preview-shell:has(> .issue-detail-body) { overflow: hidden auto; }
   .issue-preview-shell:has(> .issue-detail-body) > * { flex: none; }
-  .issue-preview-shell > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; }
+  .issue-preview-shell > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; background: inherit; }
   .issue-preview-shell > .issue-detail-body { overflow: visible; }
 }
 /* /Issue #5321 */
