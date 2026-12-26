@@ -413,6 +413,29 @@ mod tests {
         assert_eq!(places, [false, true, true]);
     }
 
+    /// FR-034: starting work and one exact operation are allowed at the
+    /// computer alone, whatever the question is about.
+    #[test]
+    fn a_question_that_lets_gwt_act_is_answered_at_the_computer() {
+        let scope =
+            json!({"operation": "issue.monitor.first_order", "params_sha256": "0".repeat(64)});
+        let waiting = [item(
+            "start",
+            json!({"kind": "pm_decision", "confirms": scope}),
+        )];
+        for ask in [
+            json!({"ask": "choose", "question": "start", "option": 0}),
+            json!({"ask": "answer", "question": "start", "text": "Start"}),
+            json!({"ask": "later", "question": "start"}),
+        ] {
+            let ask = serde_json::from_value::<MobileAsk>(ask).unwrap();
+            assert_eq!(ask.admit(&waiting), Err(MobileRefusal::OnComputer));
+        }
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+        assert!(seen.questions[0].on_computer);
+    }
+
     #[test]
     fn an_ask_is_checked_against_what_waits() {
         let waiting = [
