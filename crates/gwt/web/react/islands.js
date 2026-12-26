@@ -4300,6 +4300,8 @@ function Entry({ entry, onActivate }) {
         icon ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "app-head__icon", viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false", children: icon.map((path) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: path }, path)) }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__label", children: entry.label }),
         entry.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: entry.mark }) : null,
+        entry.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state app-head__state", "data-state": entry.state.tone, children: entry.state.label }) : null,
+        entry.pill ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__pill", children: entry.pill }) : null,
         entry.count === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__count", hidden: !entry.count, children: entry.count }),
         entry.hasError === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__error", hidden: !entry.hasError, "aria-hidden": "true", children: "!" })
       ]
@@ -4373,15 +4375,14 @@ function TaskRow({ task, onFollow }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: task.state, label: task.stateLabel })
   ] }) });
 }
-function SideProjects({ store, onFollow }) {
-  const projects = (0, import_useStoreSelector.useStoreSelector)(store, selectProjects);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "side-list", "data-side-projects": true, "aria-label": "Projects", children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+function ProjectRow({ project, onFollow, ...link }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "a",
     {
       className: "side-row",
       href: project.url,
-      "data-side-project": project.key,
       title: project.name,
+      ...link,
       "aria-current": project.current ? "page" : void 0,
       onClick: (event) => onFollow(project, event),
       children: [
@@ -4391,7 +4392,11 @@ function SideProjects({ store, onFollow }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { project })
       ]
     }
-  ) }, project.key)) });
+  );
+}
+function SideProjects({ store, onFollow }) {
+  const projects = (0, import_useStoreSelector.useStoreSelector)(store, selectProjects);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "side-list", "data-side-projects": true, "aria-label": "Projects", children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectRow, { project, onFollow, "data-side-project": project.key }) }, project.key)) });
 }
 function SideTasks({ store, onFollow }) {
   const { loaded, tasks, more } = (0, import_useStoreSelector.useStoreSelector)(store, selectModel);
@@ -4545,6 +4550,63 @@ function AppTabs({ store, onChoose }) {
 }
 const selectBrand = (state) => state.brand;
 const selectProject = (state) => state.project;
+const selectSwitchLabel = (state) => state.switchLabel;
+function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
+  const projects = (0, import_useStoreSelector.useStoreSelector)(side, selectProjects);
+  const [open, setOpen] = (0, import_react.useState)(false);
+  const button = (0, import_react.useRef)(null), menu = (0, import_react.useRef)(null);
+  (0, import_react.useEffect)(() => {
+    if (!open) return void 0;
+    const document = button.current.ownerDocument;
+    const onPress = (event) => {
+      if (!button.current?.contains(event.target) && !menu.current?.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      (0, import_focus.focusElement)(button.current);
+    };
+    document.addEventListener("click", onPress);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onPress);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  const follow = (project, event) => {
+    setOpen(false);
+    onFollow(project, event);
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-switch", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      "button",
+      {
+        type: "button",
+        className: "project-switch__button",
+        "data-project-switch": true,
+        ref: button,
+        "aria-label": `${label}: ${name}`,
+        "aria-expanded": open,
+        "aria-controls": "project-switch-menu",
+        onClick: () => setOpen(!open),
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", children: name }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4" }) })
+        ]
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", { className: "project-switch__menu", id: "project-switch-menu", ref: menu, "aria-label": label, hidden: !open, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "side-list", children: [
+      projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectRow, { project, onFollow: follow, "data-switch-project": project.key }) }, project.key)),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "side-row", "data-switch-open": true, onClick: () => {
+        setOpen(false);
+        onChoose("open");
+      }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "app-head__icon", viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false", children: ICONS.open.map((path) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: path }, path)) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "side-row__name", children: "Open a project" })
+      ] }) })
+    ] }) })
+  ] });
+}
 const selectShowNavigation = (state) => state.showNavigation;
 function ShowNavigation({ store, onToggleNavigation }) {
   const copy = (0, import_useStoreSelector.useStoreSelector)(store, selectShowNavigation);
@@ -4553,22 +4615,24 @@ function ShowNavigation({ store, onToggleNavigation }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 5v14" })
   ] }) }) : null;
 }
-function AppHeaderContext({ store, onToggleNavigation }) {
+function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
+  const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
   const show = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowNavigation, { store, onToggleNavigation });
   return project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     show,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectSwitch, { name: project.name, label, side, onChoose, onFollow }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "app-head__project", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name }),
       project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label }) : null
     ] })
   ] }) : show;
 }
-function AppHeader({ store, onChoose, onToggleNavigation }) {
+function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const brand = (0, import_useStoreSelector.useStoreSelector)(store, selectBrand);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "app-head", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__brand", children: brand }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppHeaderContext, { store, onToggleNavigation }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppHeaderContext, { store, side, onChoose, onFollow, onToggleNavigation }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "app-head__row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppHeaderNav, { store, onChoose }) })
   ] });
 }
@@ -7472,6 +7536,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_OpenProjectPath = require("src/surfaces/OpenProjectPath.jsx");
 var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
+var import_TaskMark = require("src/components/TaskMark.jsx");
 const selectState = (state) => state;
 function HubNotices({ store }) {
   const { offline, opened, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -7486,6 +7551,49 @@ function HubNotices({ store }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: opened.href, "data-project-key": opened.key, children: "Go to the project" })
     ] }) : null }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__error", role: "alert", hidden: !error, children: error })
+  ] });
+}
+function Now({ store, canChange, onChange }) {
+  const { today, atOnce } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  if (!today.length && !atOnce) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__now", "data-hub-now": "", children: [
+    today.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__today", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Today" }),
+      today.map(({ kind, value, label }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { "data-today": kind, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: value }),
+        " ",
+        label
+      ] }, kind))
+    ] }) : null,
+    atOnce ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__at-once", "data-at-once": "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tasks at once" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: atOnce.running }),
+        " of ",
+        atOnce.limit
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__places", "aria-hidden": "true", children: Array.from({ length: atOnce.limit }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-on": index < atOnce.running ? "" : void 0 }, index)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: atOnce.free ? `${atOnce.free} more can start` : "No more can start now" }),
+      canChange ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-hub-action": "change-at-once", onClick: onChange, children: "Change" }) : null
+    ] }) : null
+  ] });
+}
+const selectNext = (state) => state.next;
+function NextTasks({ store }) {
+  const next = (0, import_useStoreSelector.useStoreSelector)(store, selectNext);
+  if (!next.length) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__section", "aria-labelledby": "gwt-hub-next-title", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "gwt-hub__section-title", id: "gwt-hub-next-title", children: "Next to start" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-hub__list", "data-hub-list": "next", children: next.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-hub__item", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { className: "gwt-hub__next", href: task.url, "data-next-task": task.id, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "queued" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__next-title", children: task.title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-hub__next-place", children: [
+        task.project,
+        " · No. ",
+        task.position,
+        " in line"
+      ] })
+    ] }) }, task.id)) })
   ] });
 }
 const ProjectLink = ({ project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__project", href: project.href, "data-project-key": project.key, children: project.name });
@@ -7524,13 +7632,14 @@ function Section({ id, title, list, copy, hidden, items, empty, row, children })
     children
   ] });
 }
-function HubProjects({ store, actions }) {
+function HubProjects({ store, side, now, actions }) {
   const { shown, open, closed, orphans, search, choosing } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub", "data-hub-projects": "", "aria-labelledby": "gwt-hub-title", hidden: !shown, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-hub__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "gwt-hub__title", id: "gwt-hub-title", children: "Projects" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__lead", children: "The projects on this computer." })
     ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Now, { store: now, canChange: open.total > 0, onChange: actions.changeAtOnce }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "input",
       {
@@ -7569,6 +7678,7 @@ function HubProjects({ store, actions }) {
         row: (project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenRow, { project, actions })
       }
     ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NextTasks, { store: side }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Section,
       {

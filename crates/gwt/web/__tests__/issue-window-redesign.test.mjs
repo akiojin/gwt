@@ -154,7 +154,7 @@ test("AC-23: reading from GitHub again says when it was last read", async (t) =>
 
 test("Issue #5321: only a current failure is offered; waiting and stopped history are not", async (t) => {
   const page = await makeFixture();
-  const { surface, reported } = page;
+  const { surface } = page;
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   for (const [status, key] of [
     [{ enabled: false, state: "disabled", last_error: "old error", agent_blackout: "old blackout" }, ""],
@@ -167,7 +167,6 @@ test("Issue #5321: only a current failure is offered; waiting and stopped histor
     surface.applySchedulerStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
     assert.equal(failureShown(page), key);
   }
-  assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
 
 // --- T-033 / AC-24 ---------------------------------------------------------
@@ -240,14 +239,9 @@ test("AC-24: a monitor error offers its center item without adding a row", async
     state: "error",
     last_error: "issue #3785: scan failed\nstack line",
   });
+  assert.deepEqual(reported, [], "gwt keeps the notice of it");
   assert.equal(failureShown(page), monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
   assert.equal(root.childElementCount, childCount, "no row is added to the screen");
-  assert.deepEqual(reported.at(-1), {
-    key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
-    title: "Issues",
-    message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
-    details: "issue #3785: scan failed\nstack line",
-  });
 });
 
 test("AC-24: a fleet outage is announced through the button and the center, not a banner row", async (t) => {
@@ -257,13 +251,8 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
   const outage = "No implementation agent has been running for 1800s while 9 issue(s) were runnable";
 
   surface.applySchedulerStatus({ ...STATUS, agent_blackout: outage });
+  assert.deepEqual(reported, [], "gwt keeps the notice of it");
   assert.equal(failureShown(page), "issue-monitor:agent_blackout");
-  assert.deepEqual(reported.at(-1), {
-    key: "issue-monitor:agent_blackout",
-    title: "Issues",
-    message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
-    details: outage,
-  });
 
   surface.applySchedulerStatus(STATUS);
   assert.equal(failureShown(page), "");
@@ -884,7 +873,7 @@ test("Issue #4499: running profile is separate from next-tier overrides in both 
 test("Issues list bursts render once while controls and notifications stay synchronous", async (t) => {
   const frames = new Set();
   let renders = 0;
-  const { body, surface, state, reported, resolved } = await makeFixture({ surface: {
+  const { body, surface, state, resolved } = await makeFixture({ surface: {
     scheduleFrame(run) { frames.add(run); return () => frames.delete(run); },
     renderOtherWork() { renders++; },
   } });
@@ -905,7 +894,6 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(surface.schedulerModel.read().status.queue_len, 49);
   assert.equal(surface.schedulerModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
-  assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(surface.schedulerModel.read().counts.queue, 49, "the shared counts stay current");
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");

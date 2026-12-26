@@ -1,0 +1,64 @@
+/* project-list-screen FR-009, FR-010 — what the list says about every project. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { createProjectListNow } from "../project-list-now.js";
+
+const known = (count, unread_projects = 0) => ({ count, unread_projects });
+function fixture() {
+  const sent = [];
+  const now = createProjectListNow({ send: message => sent.push(message) });
+  return { now, sent, said: () => now.store.read().today.map(({ value, label }) => `${value} ${label}`) };
+}
+
+test("today is read when the list shows and when a task leaves meanwhile, not otherwise", () => {
+  const { now, sent } = fixture();
+  now.connected();
+  now.receive({ kind: "side_list", removed: ["a"] });
+  assert.deepEqual(sent, [], "nobody looks at the list");
+  now.show(true);
+  now.show(true);
+  assert.deepEqual(sent, [{ kind: "load_today", request_id: 1 }]);
+  now.receive({ kind: "side_list", removed: [] });
+  assert.equal(sent.length, 1);
+  now.receive({ kind: "side_list", removed: ["a"] });
+  assert.equal(sent.length, 2);
+  now.connectionLost();
+  now.receive({ kind: "side_list", removed: ["b"] });
+  assert.equal(sent.length, 2);
+  now.connected();
+  assert.equal(sent.length, 3, "the reply before a lost connection never comes");
+  now.show(false);
+  now.connected();
+  assert.equal(sent.length, 3);
+});
+
+test("a number nobody knows is left out, and one that is partly known is a minimum", () => {
+  const { now, said } = fixture();
+  assert.deepEqual(said(), []);
+  now.connected();
+  now.show(true);
+  now.receive({ kind: "provider_usage", consumption: [] });
+  now.receive({ kind: "today", request_id: 1, finished: known(0), landed: known(0, 1) });
+  assert.deepEqual(said(), ["0 tasks finished"], "a project that was not read is not zero");
+  now.receive({ kind: "side_list", removed: ["a"] });
+  now.receive({ kind: "today", request_id: 1, finished: known(9), landed: known(9) });
+  assert.deepEqual(said(), ["0 tasks finished"], "an older answer changes nothing");
+  now.receive({ kind: "today", request_id: 2, finished: known(1), landed: known(1, 1) });
+  now.receive({ kind: "provider_usage", consumption: [
+    { provider: "claude_code", today: { input: 1_000_000, output: 200_000, cached: 40_000 } }, { provider: "codex", today: { input: 0, output: 1_000, cached: 0 } }] });
+  assert.deepEqual(said(), ["1.2M tokens", "1 task finished", "1+ pull requests landed"]);
+});
+
+test("the tasks at once need both the limit and the list, and never count below no place", () => {
+  const { now } = fixture();
+  const projects = running => ({ loaded: true, projects: running.map(count => ({ running: count })) });
+  now.setProjects(projects([2, 1]));
+  assert.equal(now.store.read().atOnce, null);
+  now.receive({ kind: "machine_settings", worker_count: 5 });
+  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 5, free: 2 });
+  now.receive({ kind: "machine_settings", worker_count: 2 });
+  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 2, free: 0 }, "a lower limit lets running tasks go on");
+  now.receive({ kind: "machine_settings", worker_count: null });
+  assert.equal(now.store.read().atOnce, null);
+});

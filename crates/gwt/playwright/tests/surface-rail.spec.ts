@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
 import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
 import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
@@ -259,6 +260,8 @@ test.describe("Surface rail", () => {
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
+    await tellNotices(page, { id: "wait", category: "decision", level: "warn", title: "Waiting for input",
+      message: "Split the report is waiting for your input.", window_id: "agent-one" });
     const notice = page.locator(".toast-alerts__item").filter({ hasText: "Split the report is waiting for your input." });
     await expect(notice).toBeVisible();
     await expect(notice).not.toContainText("agent-one");

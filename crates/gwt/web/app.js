@@ -69,16 +69,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
       import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
-      // SPEC-2356 Anshin Addendum (FR-040): the in-app attention toaster ships
-      // alongside the server-intent desktop notifier in the same module.
-      import {
-        createAgentCompletionNotifier,
-        createAgentAttentionToaster,
-        notificationForTransition,
-        monitorDiagnostic,
-        monitorNoticeIdentity,
-        projectNoticeName,
-      } from "/agent-completion-notifications.js";
+      import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
       import { createDeveloperMode } from "/developer-mode.js";
@@ -102,6 +93,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
+      import { createNoticeCards, createNoticeList } from "/notice-list.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
@@ -896,6 +888,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           versionState.latest = latest;
         }
         footerInfo.setVersion(formatVersionLabel());
+        appChrome.setUpdate(versionState.latest);
         if (pendingAboutHashOpen && versionState.current) {
           pendingAboutHashOpen = false;
           releaseNotesWindow.openAbout(versionState.current || null);
@@ -1489,11 +1482,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function isHubNavigationMessage(kind) {
         return ["open_project_dialog", "reopen_recent_project",
-          "select_clone_project_parent", "github_repository_search", "clone_project_start"].includes(kind);
+          "select_clone_project_parent", "github_repository_search", "clone_project_start", "mark_notices"].includes(kind);
       }
 
       function isHubNavigationResult(kind) {
-        return ["hub_state", "side_list", "project_open_error", "project_opened",
+        return ["hub_state", "side_list", "notice_list", "project_open_error", "project_opened",
           "picker_started", "picker_selected", "picker_cancelled", "picker_error", "picker_busy",
           "clone_project_parent_selected", "github_repository_search_results",
           "github_repository_search_error", "clone_project_progress", "clone_project_done",
@@ -1952,12 +1945,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             if (appState.active_tab_id !== null && nextAppState.active_tab_id !== appState.active_tab_id) splitSurfaces?.close();
             appState = nextAppState;
             // Runtime snapshots observe unmounted windows too. Reconcile
-            // attention against the full catalog, never DOM membership.
+            // against the full catalog, never DOM membership.
             const currentWindowIds = allProjectWindowIdSet();
             for (const windowId of windowRuntimeStateMap.keys()) {
               if (currentWindowIds.has(windowId)) continue;
-              agentAttentionToaster.forgetWindow(windowId);
-              alertsToasts.dismiss(`attention-${windowId}`);
               windowRuntimeStateMap.delete(windowId);
               windowRuntimeStateSinceMap.delete(windowId);
               detailMap.delete(windowId);
@@ -2789,7 +2780,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
 
-      function applyStatus(windowId, status, detail, source = "snapshot", retryable = false) {
+      function applyStatus(windowId, status, detail, source = "snapshot") {
         return traceMeasure(
           UI_TRACE_EVENT.applyStatus,
           { window_id: windowId, status },
@@ -2826,19 +2817,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             const effectiveDetail = detailMap.get(windowId) || "";
             publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined,
               HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined);
-            // SPEC-2356 Anshin Addendum (FR-040): only agent panes (the presets
-            // that carry a waiting state) raise in-app attention toasts.
-            if (windowData && presetSupportsWaitingStatus(windowData.preset)) {
-              agentAttentionToaster.handleRuntimeState({
-                windowId,
-                runtimeState,
-                windowData,
-                statusDetail: effectiveDetail,
-                projectKey: windowContext?.tab.project_key || windowContext?.tab.id,
-                source,
-                retryable,
-              });
-            }
             const nextRuntimeStatusKey = windowRuntimeStatusRenderKey(
               windowId,
               runtimeState,
@@ -3725,6 +3703,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
+        openLastingNotice: state => notificationCenter.open({ state }),
         openHome: () => window.location.assign(HUB_URL_PATH),
         openPmChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
@@ -3814,61 +3793,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         });
       }
 
-      // SPEC-2356 Anshin Addendum (FR-040), now on the shared alerts stack
-      // (SPEC #3206): in-app attention toast that surfaces even while the
-      // operator is present. Activation selects the window in its surface.
-      // ERROR is sticky so a failure is never missed; quieter
-      // flavors auto-hide. Deduped per window so a window never doubles up.
-      function showAttentionToast(notice) {
-        const flavor = notice.flavor || "needs_input";
-        const level = flavor === "error" ? "error" : flavor === "done" ? "done" : "warn";
-        const timeoutMs = flavor === "error" ? 0 : flavor === "done" ? 8_000 : 14_000;
-        const category = flavor === "needs_input" ? "decision" : flavor === "done" ? "report" : "info";
-        const windowData = workspaceWindowById(notice.windowId);
-        const issueNumber = windowData?.linked_issue_number;
-        const alert = {
-          id: notice.id,
-          level,
-          title: notice.title || "Agent attention",
-          message: notice.body || "",
-          dismissible: true,
-          timeoutMs,
-          onActivate: () => frameWindow(notice.windowId),
-          condition: true,
-          issueNumber,
-          target: { type: "window", id: notice.windowId, issueNumber },
-        };
-        // FR-011: recorded regardless of the toast; the history row keeps the
-        // jump-to (Sc 7) and survives the window's toast being dismissed.
-        const id = flavor === "error"
-          ? notificationCenter.recordSurfaceNotice({ key: notice.id, category, ...alert })
-          : notificationCenter.record({ kind: "attention", category, ...alert });
-        showNoticeCard({ ...alert, source: noticeSource(issueNumber), onActivate: () => notificationCenter.activate(id) });
-        if (category === "decision") notificationSettings.decisionArrived();
-      }
-
-      // The corner card of a notice the history has. The Notifications screen
-      // already shows it, so no card covers the list there.
+      // A card says what the Notifications screen has, so none covers the
+      // list there.
       function showNoticeCard(card) {
         if (!notificationCenter.isOpen()) alertsToasts.push(card);
-      }
-
-      function noticeSource(issueNumber) {
-        return [projectNoticeName(activeProjectTab()), issueNumber && `#${issueNumber}`].filter(Boolean).join(" ");
-      }
-
-      // notification-toast-center FR-027: an Issues notice that waits for an
-      // answer or reports finished work also shows in the corner. A failure
-      // that waits for an answer stays until it is handled.
-      function announceMonitorNotice(id, { level, category, title, genericTitle, message, issueNumber }) {
-        if (category === "decision") notificationSettings.decisionArrived();
-        if (id == null || !["decision", "report"].includes(category)) return;
-        showNoticeCard({
-          id: `notice-${id}`, level, title: genericTitle ? message : title, message: genericTitle ? null : message,
-          source: noticeSource(issueNumber), dismissible: true,
-          timeoutMs: category === "report" ? 8_000 : level === "error" ? 0 : 14_000,
-          onActivate: () => notificationCenter.activate(id),
-        });
       }
 
       // notification-toast-center FR-026: what a notification row opens. A
@@ -4078,6 +4006,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // sink; firing/dedup/gating stay in the controllers.
       const ISSUES_SCREEN = Object.freeze({ type: "surface", surface: "issues" });
       const SETTINGS_SCREEN = Object.freeze({ type: "surface", surface: "settings" });
+      const UPDATES_SCREEN = Object.freeze({ type: "surface", surface: "updates" });
+      // What gwt keeps for this project and this machine (FR-038).
+      const noticeList = createNoticeList({ send });
+      const isNoticeHere = notice => notice.project_key === null || notice.project_key === activeProjectKey();
+      function openKeptNotice({ project_key: projectKey, window_id: id, issue_number: issueNumber }) {
+        if (id) openNotificationTarget({ type: "window", id, issueNumber });
+        else if (issueNumber) openNotificationTarget({ type: "issue", number: issueNumber });
+        else openNotificationTarget(projectKey === null ? UPDATES_SCREEN : ISSUES_SCREEN);
+      }
       const notificationSurfaceArea = document.querySelector(".surface-area");
       let surfaceBeforeNotifications = null;
       let focusBeforeNotifications = null;
@@ -4085,6 +4022,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey }) : null,
         projectName: () => projectNoticeName(activeProjectTab()),
         openTarget: openNotificationTarget,
+        kept: { list: noticeList, includes: isNoticeHere, open: openKeptNotice },
         onSettled: (id, toastId) => { alertsToasts.dismiss(`notice-${id}`); alertsToasts.dismiss(toastId); },
         show: () => {
           surfaceBeforeNotifications = splitSurfaces?.activeSurface() ?? null;
@@ -4099,6 +4037,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       });
       notificationCenter.mount(notificationSurfaceArea);
+      windowCatalogModel.subscribe(model => model.catalog, notificationCenter.projectNamed);
       const notificationSettings = createNotificationSettings({ window, send, onPermissionChange: () => projectPageMetadata.reportAttention() });
       notificationSettings.mount(notificationCenter.footer(), { compact: true });
       notificationSettings.mountOffer(notificationSurfaceArea, notificationSurfaceArea.firstChild);
@@ -4171,6 +4110,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const operatorNoticeStack = document.getElementById("operator-notice-stack");
       alertsToasts.mount(operatorNoticeStack || document.body);
+      createNoticeCards({
+        list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
+        show: (card, notice) => {
+          const source = [projectNoticeName(activeProjectTab()), notice.issue_number && `#${notice.issue_number}`];
+          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => notificationCenter.activate(notice.id) });
+          if (notice.category === "decision") notificationSettings.decisionArrived();
+        },
+      });
+      const noticeChanges = createUiStateStore(null);
+      noticeChanges.subscribe(event => event, event => { if (event) noticeList.receive(event); });
 
       const agentKanbanSurface = createAgentKanbanSurface({
         activeWorkspace,
@@ -4785,7 +4734,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const terminalStatusModel = createUiStateStore(null);
       terminalStatusModel.subscribe(state => state, state => {
         if (!state) return;
-        applyStatus(state.id, state.status, state.detail, state.kind, state.retryable);
+        applyStatus(state.id, state.status, state.detail, state.kind);
         if (state.kind === "terminal_status") {
           startupMetrics.onTerminalStatus(state.id, state.status, terminalMap.get(state.id));
         }
@@ -4802,76 +4751,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           target: { type: "window", id: event.id } });
         // A failure stays until it is read or dismissed (notification-toast-center FR-030).
         showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
-      });
-
-      const schedulerNotificationModel = createUiStateStore(null);
-      schedulerNotificationModel.subscribe(event => event, event => {
-        if (!event) return;
-        // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
-        const project = event.host_notice ? null : activeProjectTab();
-        const projectRoot = project?.project_root;
-        const projectName = project ? projectNoticeName(project) : event.host_notice ? null : "";
-        if (event.level === "error") {
-          const diagnostic = monitorDiagnostic({ ...event, kind: event.notification_transition });
-          if (diagnostic) {
-            const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
-            const notice = { ...diagnostic, projectRoot, project: projectName, title: transition?.title || "Issues", issueNumber: event.issue_number,
-              target: event.issue_number ? undefined : ISSUES_SCREEN, level: "error", transition: event.notification_transition };
-            const id = diagnostic.stalled ? notificationCenter.recordSurfaceNotice({
-              ...notice, category: event.notice_category, occurrence: true, originalMessage: event.message,
-            }) : notificationCenter.recordError({ ...notice, category: event.notice_category });
-            if (event.notice_category === "decision") announceMonitorNotice(id, { ...notice, category: event.notice_category });
-          }
-          return;
-        }
-        // Repeated launch attempts update one Issue notice until it is dismissed.
-        if (event.level === "info" && !event.notification_transition
-          && event.message === "Issues launch requested"
-          && Number.isInteger(event.issue_number) && event.issue_number > 0) {
-          notificationCenter.recordSurfaceNotice({
-            projectRoot, project: projectName, issueNumber: event.issue_number, occurrence: true,
-            key: `issue-monitor:launch-requested:${event.issue_number}`,
-            level: event.level,
-            category: event.notice_category,
-            title: "Issues",
-            genericTitle: true,
-            message: event.message,
-          });
-          return;
-        }
-        const monitorNotice = notificationForTransition({
-          source: "monitor",
-          state: event?.notification_transition,
-          issueNumber: event?.issue_number,
-        });
-        // SPEC #3206 v2 FR-011 / FR-012: every autonomous event is recorded
-        // into the notification center history FIRST and independently of
-        // any display path, so events that fire while no Issue window is
-        // open (or while the operator is away) are never lost.
-        // The optional typed transition changes wording on this one surface;
-        // inbox snapshots never generate a second notification.
-        const notice = {
-          projectRoot,
-          project: projectName,
-          transition: event?.notification_transition,
-          level: event?.level,
-          category: event?.notice_category,
-          title: monitorNotice?.title || "Issues",
-          genericTitle: !monitorNotice,
-          message: event?.message,
-          issueNumber: event?.issue_number,
-        };
-        const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
-        announceMonitorNotice(id, notice);
-      });
-
-      // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.
-      const agentAttentionToaster = createAgentAttentionToaster({
-        showToast: showAttentionToast,
-        dismissToast: (id) => {
-          alertsToasts.dismiss(id);
-          notificationCenter.removeNotice(id);
-        },
       });
 
       const workspaceWindowManager = Object.freeze({
@@ -4983,6 +4862,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
           case "side_list":
             sideListEvents.update(() => ({ ...event }));
+            break;
+          case "notice_list":
+            noticeChanges.update(() => ({ ...event }));
             break;
           case "project_not_found": {
             if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
@@ -5147,9 +5029,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();
-            break;
-          case "issue_monitor_toast":
-            schedulerNotificationModel.update(() => ({ ...event }));
             break;
           case "terminal_output":
             applyPmWindowReceiveEvent(event);

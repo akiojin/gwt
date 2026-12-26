@@ -295,14 +295,6 @@ test("a failed Issue window renderer does not leave another window on the previo
   assert.match(second.querySelector('.knowledge-row').textContent, /Recorded work/);
 });
 
-test("a failed Issues notification cannot prevent the controls from reading committed status", async (t) => {
-  const { body, surface } = await makeFixture({ reportSurfaceError() { throw new Error("notification failed"); }, projectAutonomy: running });
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  assert.throws(() => surface.applySchedulerStatus({ enabled: true, state: "active", queue_len: 1, active_count: 1, max_active_agents: 2, last_error: "scan failed" }), /notification failed/);
-  assert.equal(body.querySelector('[data-count="running"]').textContent, "0");
-  assert.match(runNote(body), /Tasks start in the PM's order/);
-});
-
 test("a failed initial window subscription can be mounted again without leaving a partial registration", async (t) => {
   let failInitial = false;
   const { surface, document, windowMap, sent } = await makeFixture({ renderOtherWork() {
@@ -1006,28 +998,6 @@ test("Tasks show the monitor's state for each issue and open it with one press",
 // User ruling 2026-09-04: the Issue window shows no error surface of its own.
 // It reports every error to the notification center and renders nothing.
 
-test("Issue #6932 counts scan occurrences without treating repeated snapshots or continued diagnostics as new errors", async (t) => {
-  const spies = errorSpies();
-  const { surface } = await makeFixture(spies.options);
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const status = { enabled: true, state: "error", queue_len: 0, active_count: 0, max_active_agents: 1,
-    last_error_source: "scan_failure", last_error: "Issues scan failed at open-pr-readback stage: deadline exceeded after 30s", last_scan_at: "2026-11-09T00:00:00Z" };
-  surface.applySchedulerStatus(status);
-  surface.applySchedulerStatus(status);
-  assert.equal(spies.reported.length, 1);
-  surface.applySchedulerStatus({ ...status, last_scan_at: "2026-11-09T00:01:00Z", last_error: status.last_error.replace("30s", "31s") });
-  assert.equal(spies.reported.length, 2);
-  assert.equal(spies.reported[0].key, spies.reported[1].key);
-  for (const disposition of ["stale_readback", "previous_candidates"]) {
-    surface.applySchedulerStatus({ ...status, last_error: `scan continued: candidate-load failed (continued_with_${disposition}): offline` });
-  }
-  assert.equal(spies.reported.length, 2);
-  assert.deepEqual(spies.resolved, [spies.reported[0].key]);
-  surface.applySchedulerStatus({ ...status, last_error_source: "failed_issues", last_error: "issue #42: previous failure" });
-  surface.applySchedulerStatus({ ...status, last_error_source: "failed_issues", last_error: "issue #42: previous failure", last_scan_at: "2026-11-09T01:00:00Z" });
-  assert.equal(spies.reported.length, 3, "a healthy scan does not repeat a retained Issue failure");
-});
-
 test("FR-017 / #5284: current Issues error is read in the center through the labelled diagnostics action", async (t) => {
   const spies = errorSpies();
   const { body, surface, opened } = await makeFixture(spies.options);
@@ -1036,22 +1006,13 @@ test("FR-017 / #5284: current Issues error is read in the center through the lab
   assert.equal(body.querySelector(".surface-error-indicator"), null, "no compact indicator either");
 
   surface.applySchedulerStatus({ enabled: true, state: "error", queue_len: 0, active_count: 0, max_active_agents: 1, last_error: "issue #3785: scan failed" });
-  assert.deepEqual(spies.reported, [
-    { key: monitorDiagnostic({ message: "issue #3785: scan failed" }).key, title: "Issues",
-      message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
-      details: "issue #3785: scan failed" },
-  ]);
+  assert.deepEqual(spies.reported, [], "gwt keeps the notice of it");
   assert.equal(body.querySelector(".surface-error-indicator"), null, "still nothing in the surface");
   body.querySelector('[data-action="monitor-diagnostics"]').click();
   assert.equal(opened.at(-1), monitorDiagnostic({ message: "issue #3785: scan failed" }).key);
 
-  // issue_monitor_status is re-broadcast constantly — an unchanged error is
-  // not a new occurrence.
-  surface.applySchedulerStatus({ enabled: true, state: "error", queue_len: 0, active_count: 0, max_active_agents: 1, last_error: "issue #3785: scan failed" });
-  assert.equal(spies.reported.length, 1);
-
   surface.applySchedulerStatus({ enabled: true, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 1, last_error: null });
-  assert.deepEqual(spies.resolved, [monitorDiagnostic({ message: "issue #3785: scan failed" }).key], "recovery resolves the center row");
+  assert.equal(spies.resolved.at(-1), monitorDiagnostic({ message: "issue #3785: scan failed" }).key, "recovery resolves a row of the page");
 });
 
 test("FR-017: Issue window load errors report to the center without a red status band", async (t) => {
@@ -1117,23 +1078,24 @@ test("A fleet outage is shown even while a per-issue error occupies the error li
       "No implementation agent has been running for 1800s while 9 issue(s) were runnable; the fleet has been down since 2026-08-17T00:00:00Z",
   });
 
-  assert.match(spies.reported[0].message, /No implementation agent.*waiting.*Check/);
-  assert.doesNotMatch(spies.reported[0].message, /2026-08-17T/);
   assert.equal(failureShown(page), "issue-monitor:agent_blackout", "the outage outranks the per-issue error");
-  // FR-017 (user ruling 2026-09-04): errors are read in the notification
-  // center. The outage reports under its own key, so it never competes for the
-  // single `last_error` slot the per-issue failure already holds.
-  assert.deepEqual(
-    spies.reported.map((entry) => [entry.key, entry.details]),
-    [
-      [
-        "issue-monitor:agent_blackout",
-        "No implementation agent has been running for 1800s while 9 issue(s) were runnable; the fleet has been down since 2026-08-17T00:00:00Z",
-      ],
-      [monitorDiagnostic({ message: "issue #2338: an execution generation already exists" }).key, "issue #2338: an execution generation already exists"],
-    ],
-    "the per-issue error keeps its own channel rather than being overwritten",
-  );
+  const asked = [];
+  const kept = await makeFixture({ ...spies.options, projectAutonomy: running, openLastingNotice: state => asked.push(state) });
+  t.after(() => kept.surface.clearKnowledgeBridgeState("win-1"));
+  const reported = spies.reported.length;
+  for (const agent_blackout of ["no agent for 1800s", null]) {
+    kept.surface.applySchedulerStatus({ enabled: true, state: "error", queue_len: 9, last_error: "issue #2338: scan failed", agent_blackout });
+    kept.body.querySelector('[data-action="monitor-diagnostics"]').click();
+  }
+  assert.deepEqual(asked, ["no_agent", "issues_failure"], "Details leads to the row gwt keeps");
+  assert.equal(spies.reported.length, reported, "and adds none of the page");
+
+  const removed = await makeFixture({ ...spies.options, projectAutonomy: running, openSurfaceNotice: () => false });
+  t.after(() => removed.surface.clearKnowledgeBridgeState("win-1"));
+  removed.surface.applySchedulerStatus({ enabled: true, state: "error", queue_len: 9, agent_blackout: "no agent for 1800s" });
+  removed.body.querySelector('[data-action="monitor-diagnostics"]').click();
+  assert.deepEqual(spies.reported.at(-1), { key: "issue-monitor:agent_blackout", title: "Issues", message: "no agent for 1800s", details: undefined },
+    "a person who removed gwt's row can still read it");
 });
 
 // Issue #3628 AC-3: a row whose launch died had no GUI recovery at all. The

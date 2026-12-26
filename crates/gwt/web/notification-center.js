@@ -26,6 +26,7 @@
 // across a reload (FR-032).
 
 import { createIslandContainer, mountIsland, placeIslandContainer, revealNotification } from "./react/islands.js";
+import { shownNotice } from "./notice-list.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 const DEFAULT_MAX_RETAINED = 100;
@@ -43,10 +44,17 @@ export const CATEGORY_LABEL = Object.freeze({
   info: "Info",
 });
 
-export function countByCategory(rows) {
-  const counts = { decision: 0, report: 0, info: 0 };
-  for (const row of rows) counts[row.category] += 1;
-  return counts;
+/** What the bell and the category tabs count. */
+export function countNotices(rows) {
+  const unread = rows.filter(row => row.unread);
+  const categoryCounts = { decision: 0, report: 0, info: 0 };
+  for (const row of rows) categoryCounts[row.category] += 1;
+  return {
+    unreadCount: unread.length,
+    unreadDecisions: unread.filter(row => row.category === "decision").length,
+    unreadHasError: unread.some(row => row.level === "error"),
+    categoryCounts,
+  };
 }
 
 // cyrb53, a 53-bit string hash. A row is matched by this value and not by its
@@ -87,11 +95,7 @@ export function createNotificationHistory({
   // Commands stay outside snapshots; retained row IDs own their callbacks.
   const activations = new Map();
   let nextId = 0;
-  const summarize = (rows, dropped, open) => ({ rows, dropped, open,
-    unreadCount: rows.filter(row => row.unread).length,
-    unreadDecisions: rows.filter(row => row.unread && row.category === "decision").length,
-    categoryCounts: countByCategory(rows),
-    unreadHasError: rows.some(row => row.unread && row.level === "error") });
+  const summarize = (rows, dropped, open) => ({ rows, dropped, open, ...countNotices(rows) });
   const canOpen = (id, target) => activations.has(id) || Boolean(target && openTarget);
   const restoredRows = (saved?.rows ?? []).slice(0, maxRetained > 0 ? maxRetained : undefined).map(row => {
     const id = ++nextId;
@@ -213,7 +217,6 @@ export function createNotificationHistory({
       updateRows(entry => entry.id === row.id ? { ...entry, resolved: true, unread: false } : entry);
       return true;
     },
-    removeNotice: key => { const row = keyedRow(key); return row ? dismiss(row.id) : false; },
     setOpen(open) {
       const state = store.read();
       if (state.open !== open) publish({ ...state, open });
@@ -240,6 +243,8 @@ export function createNotificationHistory({
  * @param {(target: object) => void} [opts.openTarget]
  * @param {() => string} [opts.projectName] the project a notice without `project` belongs to
  * @param {object} [opts.storage] see notification-storage.js
+ * @param {{list: object, includes: (row: object) => boolean, open: (row: object) => void}} [opts.kept]
+ *   the notices gwt keeps (notice-list.js), which of them belong here and how one opens
  * @param {(id: number, toastId: string | null) => void} [opts.onSettled] a notice was read, resolved or removed
  */
 export function createNotificationCenter({
@@ -250,6 +255,7 @@ export function createNotificationCenter({
   openTarget = null,
   projectName,
   storage = null,
+  kept = null,
   onSettled = () => {},
 } = {}) {
   const renderedRows = new Map();
@@ -266,9 +272,52 @@ export function createNotificationCenter({
   const history = createNotificationHistory({ maxRetained, now, openTarget, projectName, saved: storage?.load() });
   const unreadListeners = new Set();
   const openListeners = new Set();
-  const unreadCount = () => history.read().unreadCount;
-  const unreadDecisions = () => history.read().unreadDecisions;
-  const unreadHasError = () => history.read().unreadHasError;
+  const unreadCount = () => read().unreadCount;
+  const unreadDecisions = () => read().unreadDecisions;
+  const unreadHasError = () => read().unreadHasError;
+
+  // The rows of the page itself and those gwt keeps, as one history (FR-038).
+  // gwt names its rows with text, the page numbers its own.
+  // What gwt dropped is counted for all projects together, so Home says it.
+  const keptRows = () => kept ? kept.list.read().rows.filter(kept.includes) : [];
+  const name = () => projectName?.() ?? "";
+  let drawnName = null;
+  const isKept = id => typeof id === "string";
+  function read() {
+    const own = history.read();
+    const others = keptRows();
+    if (!others.length) return own;
+    const rows = [...own.rows, ...others.map(row => shownNotice(row, row.project_key === null ? null : name()))]
+      .sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt));
+    return { ...own, rows, ...countNotices(rows) };
+  }
+
+  function markRead(id) {
+    if (isKept(id)) kept.list.markRead([id]);
+    else history.markRead(id);
+  }
+
+  function activate(id) {
+    if (!isKept(id)) { history.activate(id); return; }
+    const row = kept.list.find(id);
+    markRead(id);
+    if (row) kept.open(row);
+  }
+
+  function dismiss(id) {
+    if (isKept(id)) kept.list.dismiss([id]);
+    else history.dismiss(id);
+  }
+
+  function markAllRead() {
+    history.markAllRead();
+    kept?.list.markRead(keptRows().map(row => row.id));
+  }
+
+  function clear(category) {
+    history.clear(category);
+    kept?.list.dismiss(keptRows().filter(row => !category || row.category === category).map(row => row.id));
+  }
 
   function notify(listeners, ...values) {
     for (const listener of listeners) {
@@ -281,20 +330,25 @@ export function createNotificationCenter({
   }
 
   function view() {
-    const { rows, categoryCounts, dropped, unreadCount: unread } = history.read();
+    const { rows, categoryCounts, dropped, unreadCount: unread } = read();
     return {
       rows, categoryCounts, dropped, unread, filter, now: now(),
       categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
       bindRow, bindFooter: node => { footer = node; },
-      activate: history.activate, dismiss: history.dismiss, markRead: history.markRead,
-      markAllRead: history.markAllRead, setFilter,
-      clear: () => history.clear(filter === "all" ? null : filter),
+      activate, dismiss, markRead, markAllRead, setFilter,
+      clear: () => clear(filter === "all" ? null : filter),
     };
+  }
+
+  function draw() {
+    drawnName = name();
+    if (island) island.update(view());
+    else if (element) island = mountIsland("notification-center", element, view());
   }
 
   function setFilter(next) {
     filter = next;
-    island?.update(view());
+    draw();
   }
 
   function settleToasts(previousRows, rows) {
@@ -314,8 +368,7 @@ export function createNotificationCenter({
     placeIslandContainer(element, null, parking);
     let previousRows = history.read().rows;
     history.subscribe(state => state, ({ rows, dropped }) => {
-      if (island) island.update(view());
-      else island = mountIsland("notification-center", element, view());
+      draw();
       if (rows !== previousRows) {
         const before = previousRows;
         previousRows = rows;
@@ -325,6 +378,14 @@ export function createNotificationCenter({
       }
     });
     storage?.onRemoteChange(history.applyRemoteChange);
+    let keptBefore = keptRows();
+    kept?.list.subscribe(() => {
+      const rows = keptRows();
+      if (rows.length === keptBefore.length && rows.every((row, index) => row === keptBefore[index])) return;
+      keptBefore = rows;
+      draw();
+      notify(unreadListeners, unreadCount(), unreadHasError());
+    });
     return element;
   }
 
@@ -340,15 +401,18 @@ export function createNotificationCenter({
   // before the page can show it.
   const recorder = method => notice => element ? history[method](notice) : null;
 
-  function open(key, projectRoot) {
+  /** `target` is the key of a notice of this page, or `{state}` for what gwt says lasts. */
+  function open(target, projectRoot) {
     if (!history.read().open) (show ?? (() => setHost(parking)))();
-    if (key == null) return undefined;
-    const row = history.keyedRow(key, projectRoot);
+    if (target == null) return undefined;
+    const row = target.state
+      ? keptRows().find(kept => kept.state === target.state && !kept.resolved)
+      : history.keyedRow(target, projectRoot);
     if (!row) return false;
     if (filter !== "all" && filter !== row.category) setFilter("all");
     const entry = renderedRows.get(row.id);
     if (!entry) return false;
-    history.markRead(row.id);
+    markRead(row.id);
     revealNotification(entry);
     return true;
   }
@@ -372,8 +436,7 @@ export function createNotificationCenter({
     recordSurfaceNotice: recorder("recordSurfaceNotice"),
     recordError: recorder("recordError"),
     resolveError: history.resolveError,
-    removeNotice: history.removeNotice,
-    activate: history.activate,
+    activate,
     open,
     close,
     toggle: () => (history.read().open ? close() : open()),
@@ -381,14 +444,15 @@ export function createNotificationCenter({
     unreadCount,
     unreadDecisions,
     unreadHasError,
-    markAllRead: history.markAllRead,
-    clearAll: () => { history.clear(); },
+    markAllRead,
+    clearAll: () => clear(null),
     onUnreadChange: subscribeTo(unreadListeners),
     onOpenChange: subscribeTo(openListeners),
-    read: history.read,
-    subscribe: history.subscribe,
-    count: () => history.read().rows.length,
-    droppedCount: () => history.read().dropped,
+    read,
+    // The name of the project can arrive after its notices.
+    projectNamed() { if (drawnName !== name()) draw(); },
+    count: () => read().rows.length,
+    droppedCount: () => read().dropped,
     element: () => element,
     footer: () => footer,
     rowElement: id => renderedRows.get(id) ?? null,
